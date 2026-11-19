@@ -33,11 +33,11 @@
 	<p>One of these answers your fans. The other swings the hammer at your trolls. Both read your YouTube comments, so here is what each one does, how each one bills, and which one fits your channel.</p>
 
 	<h2 id="summary" tabindex="-1">Summary</h2>
-	<p>CommentShark writes and posts replies and runs moderation rules. Moderaty scores published top-level comments with AI, applies your rules and protected handles, and holds uncertain comments for your review. Moderaty never writes a reply. Both tools work on YouTube only. I built Moderaty, so weigh this page accordingly. Moderaty is not affiliated with CommentShark, and I read every CommentShark figure below from its own public pages on {COMMENTSHARK_RETRIEVED}.</p>
+	<p>CommentShark writes and posts replies and runs moderation rules. Moderaty scores published comments and replies with AI, applies your rules and protected handles, and holds uncertain comments for your review. Moderaty never writes a reply. Both tools work on YouTube only. I built Moderaty, so weigh this page accordingly. Moderaty is not affiliated with CommentShark, and I read every CommentShark figure below from its own public pages on {COMMENTSHARK_RETRIEVED}.</p>
 
 	<h2 id="key-takeaways" tabindex="-1">Key takeaways</h2>
 	<ul aria-label="Key takeaways">
-		<li>If you want AI to answer your fans, CommentShark is built for that. If you want AI scoring of harmful top-level comments with a review queue, Moderaty is built for that.</li>
+		<li>If you want AI to answer your fans, CommentShark is built for that. If you want AI scoring of harmful comments and replies with a review queue, Moderaty is built for that.</li>
 		<li>The prices do not compare one to one. CommentShark counts an action each time a rule matches a comment. Moderaty spends a credit on each comment it scores with AI.</li>
 		<li>Moderaty's hosted plan is ${MONTHLY_PLAN_USD} a month for {INCLUDED_COMMENTS} AI classifications, which is {centsEach}¢ per comment on the monthly plan. CommentShark's paid plans run from $19 to $139 a month.</li>
 		<li>Neither tool can heart or pin comments through YouTube, and neither moderates live chat.</li>
@@ -111,13 +111,13 @@
 	<h2 id="neither" tabindex="-1">What neither tool does</h2>
 	<ul>
 		<li>Neither can heart, like or pin comments. CommentShark's FAQ says YouTube's API does not allow it, and Moderaty has no such action either.</li>
-		<li>Neither moderates live chat. CommentShark covers video comments only, and Moderaty covers published top-level comments only.</li>
+		<li>Neither moderates live chat. CommentShark covers video comments only, and Moderaty covers published comments and replies only.</li>
 		<li>Neither stops a comment from being public first. Both check comments that have already been posted, so keep YouTube's own Basic or Strict filter on whichever tool you choose.</li>
 		<li>Neither is real-time. CommentShark checks every 30 minutes on paid plans. Moderaty works through one channel and one page of up to 100 comments per background run.</li>
 	</ul>
 
 	<h2 id="choosing" tabindex="-1">How to choose</h2>
-	<p>If you want AI to answer your fans, I'd use CommentShark. It's good at that, and Moderaty will never write a reply. If you want AI scoring for harmful top-level comments, with a review queue, protected handles, bans and optional rules, I'd use Moderaty.</p>
+	<p>If you want AI to answer your fans, I'd use CommentShark. It's good at that, and Moderaty will never write a reply. If you want AI scoring for harmful comments and replies, with a review queue, protected handles, bans and optional rules, I'd use Moderaty.</p>
 	<ul>
 		<li>Choose CommentShark when the work is answering questions, thanking fans and tracking sentiment.</li>
 		<li>Choose Moderaty when the work is catching hate, spam and scams before you read them, and you want to preview the rules on old comments first.</li>
@@ -134,9 +134,9 @@
 
 	<h2 id="faq" tabindex="-1">Frequently asked questions</h2>
 	<h3>Is Moderaty an alternative to CommentShark?</h3>
-	<p>For moderation, yes. For replies, no. Moderaty does not write replies, so a channel that wants AI replies needs a tool built for them.</p>
+	<p>For moderation, yes. For writing replies, no. Moderaty does not write replies, so a channel that wants AI replies needs a tool built for them.</p>
 	<h3>Can Moderaty reply to comments?</h3>
-	<p>No. Moderaty works on published top-level comments and never writes a reply.</p>
+	<p>No. Moderaty moderates published comments and replies, and it never writes a reply.</p>
 	<h3>Does Moderaty have a free plan?</h3>
 	<p>Self-hosting is free from Moderaty, and you pay your own infrastructure and OpenAI costs. On the hosted service, an unpaid account gets one free dry run in total, which scores the newest 100 comments. See the <a href="/pricing">pricing page</a>.</p>
 	<h3>How does Moderaty decide what to hold?</h3>

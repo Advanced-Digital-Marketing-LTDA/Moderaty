@@ -18,7 +18,7 @@
 			</div>
 			<h3 class="chunk-title">Your mornings.</h3>
 			<p class="chunk-body">
-				An illustrative batch: 47 top-level comments, 6 queued for review. Your rules and AI
+				An illustrative batch: 47 comments and replies, 6 queued for review. Your rules and AI
 				scoring handle decisions where they can; uncertain results still need you. Check the
 				queue and channel status to see what needs attention.
 			</p>
@@ -28,7 +28,7 @@
 				<Icon name="users-three" size={28} />
 				<h3 class="chunk-title">Your rules as your channel grows.</h3>
 				<p class="chunk-body">
-					Moderaty applies your rules to scanned top-level comments in background batches.
+					Moderaty applies your rules to scanned comments and replies in background batches.
 					Larger backlogs take additional checks. Paused channels and failed checks need attention.
 				</p>
 			</Reveal>

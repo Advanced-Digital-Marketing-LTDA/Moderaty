@@ -6,7 +6,7 @@ export const COMMENT_REVIEW_ROUTINE = {
 	description: 'Run a 15-minute YouTube comment review routine on a timer: clear Held for review first, skim published comments next, then turn repeat trolls into rules.'
 } as const;
 
-export const COMMENT_REVIEW_ROUTINE_EDITION = { updated: '2026-11-06', readingMinutes: 9 } as const;
+export const COMMENT_REVIEW_ROUTINE_EDITION = { updated: '2026-11-06', readingMinutes: 10 } as const;
 
 export const COMMENT_REVIEW_ROUTINE_SECTIONS = [
 	{ id: 'why-a-timer', title: 'Why a timer beats scrolling comments all day' },

@@ -358,7 +358,7 @@
 	<h2 id="comments" tabindex="-1">What is in the comments under those views</h2>
 	<p>
 		Views are free. Here is what they pay. Then there are the comments.
-		Moderaty screens published top-level comments on your channel with your rules and AI scoring, and sends uncertain ones to your review
+		Moderaty screens published comments and replies on your channel with your rules and AI scoring, and sends uncertain ones to your review
 		queue. It does not reply to viewers. It does not change your RPM.
 	</p>
 	<p class="closing-links"><a class="cta" href="/login">Connect your YouTube channel</a><a href="/pricing">See pricing</a></p>

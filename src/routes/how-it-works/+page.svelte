@@ -24,7 +24,7 @@
 		{
 			question: 'Which comments does Moderaty scan?',
 			answer:
-				'Moderaty scans published top-level comments on connected, active YouTube channels. Live chat moderation is coming soon. Until then, it does not scan live chat, and it does not run a separate sweep of comments YouTube has already held or marked as spam.',
+				'Moderaty scans published comments and replies on connected, active YouTube channels. Live chat moderation is coming soon. Until then, it does not scan live chat, and it does not run a separate sweep of comments YouTube has already held or marked as spam.',
 			link: '/#scope',
 			linkText: 'See the published coverage details.'
 		},
@@ -92,7 +92,7 @@
 		<p class="eyebrow">Comment protection for YouTube creators</p>
 		<h1>How Moderaty works: trolls, meet your rulebook.</h1>
 		<p class="hero-copy">
-			Moderaty checks published top-level comments on connected, active channels. AI scoring checks the comments your rules leave, and custom rules are optional. Protected handles
+			Moderaty checks published comments and replies on connected, active channels. AI scoring checks the comments your rules leave, and custom rules are optional. Protected handles
 			skip both rules and AI scoring. Borderline results wait for a person, and the audit log records
 			what happened.
 		</p>
@@ -101,7 +101,7 @@
 			<a class="button-secondary" href="/pricing">Compare hosting plans</a>
 		</div>
 		<p class="scope-note">
-			Live chat moderation is coming soon. Moderaty does not scan replies, live chat, or a separate queue of comments YouTube has already held or
+			Live chat moderation is coming soon. Replies are checked on channels where the owner has turned on reply moderation. Moderaty does not scan live chat, or a separate queue of comments YouTube has already held or
 			marked as spam. <a href="/#scope">Check the current coverage and access details.</a>
 		</p>
 	</header>

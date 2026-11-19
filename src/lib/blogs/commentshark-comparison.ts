@@ -10,7 +10,7 @@ export const COMMENTSHARK_COMPARISON = {
 // Every CommentShark fact on the page was read from its own public pages on this date.
 export const COMMENTSHARK_RETRIEVED = '2026-11-19';
 
-export const COMMENTSHARK_COMPARISON_EDITION = { updated: COMMENTSHARK_RETRIEVED, readingMinutes: 8 } as const;
+export const COMMENTSHARK_COMPARISON_EDITION = { updated: COMMENTSHARK_RETRIEVED, readingMinutes: 9 } as const;
 
 export const COMMENTSHARK_COMPARISON_SECTIONS = [
 	{ id: 'at-a-glance', title: 'Moderaty and CommentShark at a glance' },
@@ -59,7 +59,7 @@ export const MODERATY_PLANS = [
 export const COMPARISON_ROWS = [
 	{
 		topic: 'Built for',
-		moderaty: 'Moderating published top-level comments with AI scoring, your rules and a human review queue.',
+		moderaty: 'Moderating published comments and replies with AI scoring, your rules and a human review queue.',
 		commentshark: 'Replying to, moderating and deleting comments with rules you write, including AI-written replies.'
 	},
 	{
