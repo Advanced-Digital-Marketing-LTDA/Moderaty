@@ -29,7 +29,6 @@ export const variables = defineEnvVars({
 	PROTON_FROM_NAME: optional,
 	PROTON_SMTP_TOKEN: optional,
 	PROTON_SMTP_USERNAME: optional,
-	REPLY_SWEEP_QUOTA_CEILING: optional,
 	STRIPE_PRICE_CREDITS_100: optional,
 	STRIPE_PRICE_CREDITS_500: optional,
 	STRIPE_PRICE_CREDITS_2000: optional,

@@ -3,10 +3,9 @@ import { and, asc, desc, eq, gt, inArray, isNull, lte, ne, sql } from 'drizzle-o
 import { maybeTriggerAutoTopUp } from '$lib/server/billing/autotopup';
 import { loadProtectedIdentities, loadProtectedAuthors, type ProtectedIdentities } from '$lib/server/allowlist';
 import { hasHumanClaim } from './human-claims';
-import { env } from '$env/dynamic/private';
 import { db } from '$lib/server/db';
 import { auditLog, channels, comments, moderationActions } from '$lib/server/db/schema';
-import { readQuotaExhaustedToday, readReplyCeiling, readYoutubeUnitsToday, REPLY_WRITE_RESERVE_UNITS, YOUTUBE_UNIT_COST } from '$lib/server/quota';
+import { readQuotaExhaustedToday, REPLY_DELETE_CAP_PER_TICK, REPLY_WRITE_RESERVE_UNITS } from '$lib/server/quota';
 import { assertBeforeDeadline, DeadlineExceededError, RequestNotSentError } from '$lib/server/http';
 import {
 	CommentNotFoundError,
@@ -694,20 +693,17 @@ async function applyDeletes(actions: OutstandingAction[], accessToken: string, d
 
 /**
  * The pending rows this run may claim. Reply holds, rejects and bans go out in batches of 50, so a run claims at most
- * REPLY_WRITE_RESERVE_UNITS of them, and reply deletes take what the day has beyond that reserve. With no ceiling, a quota
- * refusal today, or less than a reserve left, no reply row is claimed: it stays pending for a later run. Top-level rows pass through.
+ * REPLY_WRITE_RESERVE_UNITS of them, and at most REPLY_DELETE_CAP_PER_TICK reply deletes. With reply moderation off or a
+ * quota refusal today, no reply row is claimed: it stays pending for a later run. Top-level rows pass through.
  */
 async function admitReplyWrites(channelId: string, pending: OutstandingAction[], replyIds: ReadonlySet<string>): Promise<OutstandingAction[]> {
 	if (!pending.some((action) => replyIds.has(action.commentId))) return pending;
 	const now = Date.now();
 	// Staged before the owner turned reply moderation off: those replies stay pending, and no reply is written.
 	const channel = await db.select({ since: channels.moderateRepliesSince }).from(channels).where(eq(channels.id, channelId)).get();
-	const ceiling = readReplyCeiling(env.REPLY_SWEEP_QUOTA_CEILING);
-	const closed = !channel?.since || ceiling.kind === 'disabled' || (await readQuotaExhaustedToday(db, now));
-	const remaining = ceiling.kind === 'cap' && !closed ? ceiling.units - (await readYoutubeUnitsToday(db, now)) : 0;
-	const open = remaining >= REPLY_WRITE_RESERVE_UNITS;
+	const open = Boolean(channel?.since) && !(await readQuotaExhaustedToday(db, now));
 	let batchRows = REPLY_WRITE_RESERVE_UNITS; // two setModerationStatus calls of up to 50 ids each
-	let deleteRows = open ? Math.floor((remaining - REPLY_WRITE_RESERVE_UNITS) / YOUTUBE_UNIT_COST['comments.delete']) : 0;
+	let deleteRows = open ? REPLY_DELETE_CAP_PER_TICK : 0;
 	const admitted: OutstandingAction[] = [];
 	for (const action of pending) {
 		if (!replyIds.has(action.commentId)) {

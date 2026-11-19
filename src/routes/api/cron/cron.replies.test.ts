@@ -22,7 +22,7 @@ const SWEEP_SUB_DEADLINE_MS = 10_000;
 
 const mocks = vi.hoisted(() => ({
 	// A hosted deployment with no complimentary accounts, as in cron.gate.test.ts: unset values fail the billing sweeps loudly.
-	env: { CRON_SECRET: 'test-secret', DRY_RUN: 'false', ENCRYPTION_KEY: 'cron-replies-test-key', MODERATY_DEPLOYMENT: 'official-hosted', UNLIMITED_ACCESS_EMAILS: 'not-an-email', REPLY_SWEEP_QUOTA_CEILING: '1000000' } as Record<string, string | undefined>,
+	env: { CRON_SECRET: 'test-secret', DRY_RUN: 'false', ENCRYPTION_KEY: 'cron-replies-test-key', MODERATY_DEPLOYMENT: 'official-hosted', UNLIMITED_ACCESS_EMAILS: 'not-an-email' } as Record<string, string | undefined>,
 	order: [] as string[],
 	runChannel: vi.fn(),
 	runReplySweep: vi.fn(),
@@ -244,30 +244,6 @@ test('a due, eligible tick refreshes the token exactly once and fetches its firs
 	expect(mocks.refreshAccessToken).toHaveBeenCalledWith('refresh-token', FIXED_NOW + RUN_BUDGET_MS);
 	expect(mocks.fetchNewComments).toHaveBeenCalledTimes(1);
 	expect(mocks.fetchNewComments).toHaveBeenCalledWith('UC-due', 'access-token', SINCE, expect.anything());
-});
-
-test('with REPLY_SWEEP_QUOTA_CEILING unset, an eligible channel refreshes no token, fetches nothing and reports ceiling-not-set', async () => {
-	const actual = await vi.importActual<typeof import('$lib/server/pipeline/replySweep')>('$lib/server/pipeline/replySweep');
-	mocks.runReplySweep.mockImplementationOnce(actual.runReplySweep);
-	mocks.env.REPLY_SWEEP_QUOTA_CEILING = undefined;
-	const error = quietErrors();
-	try {
-		await seedChannel('UC-no-ceiling', { moderateRepliesSince: SINCE });
-
-		const body = await callBody();
-
-		expect(mocks.refreshAccessToken).not.toHaveBeenCalled();
-		expect(mocks.fetchNewComments).not.toHaveBeenCalled();
-		expect(body.results['UC-no-ceiling']).toEqual({
-			...runResult(),
-			replySweep: { fetched: 0, fresh: 0, staged: 0, deferred: 0, acted: 0, queued: 0, ownRepliesSkipped: 0, status: 'skipped', reason: 'ceiling-not-set', shortfall: 0 }
-		});
-		expect(body.digest).toEqual({ status: 'skipped', reason: 'disabled' });
-		expect(mocks.order).toEqual(['runChannel:live', 'digest']);
-		expect(error).toHaveBeenCalledWith(expect.stringContaining('REPLY_SWEEP_QUOTA_CEILING'));
-	} finally {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = '1000000';
-	}
 });
 
 test('a failed token refresh is reported as replySweepError, leaves run health and the digest alone, and fetches nothing', async () => {

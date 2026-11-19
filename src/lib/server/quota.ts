@@ -29,10 +29,13 @@ export const YOUTUBE_UNIT_COST: Record<YoutubeEndpoint, number> = {
 };
 
 /**
- * Units one run reserves for reply holds, rejects and bans: two setModerationStatus calls at 50 units each, carrying up to
- * 50 ids apiece. Reply deletes take only what the day has beyond this reserve, so a run's reply writes never pass the ceiling.
+ * Reply holds, rejects and bans a run writes: two setModerationStatus calls at 50 units each, carrying up to 50 ids
+ * apiece. Both the units and the rows come to 100.
  */
 export const REPLY_WRITE_RESERVE_UNITS = 2 * YOUTUBE_UNIT_COST['comments.setModerationStatus'];
+
+/** Reply deletes per tick or run (each costs 50 quota units); the rest are hidden as rejects, or wait as pending. */
+export const REPLY_DELETE_CAP_PER_TICK = 10;
 
 /** Units recorded since the last successful flush, keyed by the Pacific day they were recorded on. Lives in memory, so a flush is what makes it durable. */
 const pendingByDay = new Map<string, number>();
@@ -106,23 +109,6 @@ export async function readQuotaExhaustedToday(database: QuotaDb, nowMs: number):
 		.get();
 	if (!row) return false;
 	return row.exhaustedAt !== null;
-}
-
-export type ReplyCeiling =
-	| { kind: 'cap'; units: number }
-	| { kind: 'disabled'; reason: 'ceiling-not-set' | 'kill-switch' | 'ceiling-invalid' };
-
-/**
- * Reads REPLY_SWEEP_QUOTA_CEILING. Never throws: a bad value disables reply checks only, so top-level moderation
- * keeps running. The caller logs the reason.
- */
-export function readReplyCeiling(raw: string | undefined): ReplyCeiling {
-	const value = (raw ?? '').trim();
-	if (value === '') return { kind: 'disabled', reason: 'ceiling-not-set' };
-	if (value === '0') return { kind: 'disabled', reason: 'kill-switch' };
-	const units = /^[1-9][0-9]*$/.test(value) ? Number(value) : Number.NaN;
-	if (Number.isSafeInteger(units)) return { kind: 'cap', units };
-	return { kind: 'disabled', reason: 'ceiling-invalid' };
 }
 
 /** The reasons YouTube gives for a quota or rate budget that is spent (the text youtube.ts puts in the error). */

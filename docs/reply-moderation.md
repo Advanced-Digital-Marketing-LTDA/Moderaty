@@ -2,7 +2,7 @@
 
 Reply moderation checks replies to top-level comments on channels whose owner turns it on. It is off by default and is set per channel on the channel's Overview tab. This document covers the design, the limits, the YouTube quota model, failure handling, the operator runbook, and the API facts the design depends on.
 
-Code: `src/lib/server/pipeline/replySweep.ts` (the recheck pass), `src/lib/server/quota.ts` (the quota meter and ceiling), `src/lib/server/youtube.ts` (reply fetch and the `ytFetch` meter), `src/routes/api/cron/+server.ts` (the tick), `src/routes/(app)/channels/[id]/+page.server.ts` (the owner setting). The recheck is named "sweep" in code identifiers only.
+Code: `src/lib/server/pipeline/replySweep.ts` (the recheck pass), `src/lib/server/quota.ts` (the quota meter), `src/lib/server/youtube.ts` (reply fetch and the `ytFetch` meter), `src/routes/api/cron/+server.ts` (the tick), `src/routes/(app)/channels/[id]/+page.server.ts` (the owner setting). The recheck is named "sweep" in code identifiers only.
 
 ## Purpose and scope
 
@@ -36,7 +36,7 @@ Gates, in order (`refusedBy`, then the quota gate). A refused gate makes no YouT
 3. Org unpaid: `unpaid`.
 4. `DRY_RUN=true`: `dry-run`.
 5. Under 8 seconds left before the deadline (`REPLY_SWEEP_MIN_REMAINING_MS`): `no-time`.
-6. Quota gate (see [Quota model](#quota-model)): `ceiling-not-set`, `kill-switch`, `ceiling-invalid`, `quota-exhausted-today`, `quota-ceiling-reached`.
+6. Quota gate (see [Quota model](#quota-model)): `quota-exhausted-today`.
 
 When no pass is in flight, a tick is idle unless `now >= reply_sweep_last_at + 1 h` (`REPLY_SWEEP_INTERVAL_MS`). An idle tick makes no call and no write. Enabling the setting sets `reply_sweep_last_at` to the enable instant, so the first pass runs at least one hour later.
 
@@ -92,7 +92,7 @@ Every checkpoint write is a transaction. It asserts the channel is still active,
 
 - Per tick: 100 fresh replies, 10 reply lookup calls, 5 pages per thread.
 - Per tick: at most 10 reply deletes (`REPLY_DELETE_CAP_PER_TICK`) and no more than the day's remaining quota allows after a 100-unit batch reserve (the floor of the remaining units less 100, over 50). Each further reply delete is stored as a reject, with the text `delete budget reached, hidden instead` appended to its reason. Each reply delete is its own 50-unit `comments.delete` call. A reply hidden instead is a reject, and rejects share `comments.setModerationStatus` calls of up to 50 ids, so a hidden reply costs no more than a delete and less when it shares a call. The cap limits how many delete calls a tick makes.
-- Per run, before any call: a run claims at most 100 pending batched reply rows (holds, rejects and bans) and as many pending reply deletes as the day pays for after the reserve. With no ceiling, a quota refusal today, a disabled setting, or fewer than 100 units left, no pending reply row is written. It stays pending until a later run has room.
+- Per run, before any call: a run claims at most 100 pending batched reply rows (holds, rejects and bans) and at most 10 pending reply deletes (`REPLY_DELETE_CAP_PER_TICK`). With reply moderation off or a quota refusal today, no pending reply row is written. It stays pending until a later run.
 - Coverage is partial on busy threads. The shortfall shows the owner how many replies the last pass did not cover.
 - Each reply is scored on its own text. The parent comment is not part of the scoring context, so terse replies can be scored without their context.
 - Each AI-scored reply consumes one credit, as a top-level comment does. Rule matches and protected handles are not charged.
@@ -121,20 +121,11 @@ Recorded in `YOUTUBE_UNIT_COST` (`quota.ts`). The costs are Google's documented 
 - The Pacific day is the calendar date in `America/Los_Angeles` (`pacificDay`). Google resets quota at midnight Pacific time.
 - Table `youtube_quota_usage`: `day` (primary key, `YYYY-MM-DD`), `units` (integer, default 0), `exhausted_at` (ISO instant, NULL unless a quota refusal stamped the day).
 
-### The ceiling
+### No unit ceiling
 
-`REPLY_SWEEP_QUOTA_CEILING` is the operator's daily cap for reply checks, in YouTube units per Pacific day. It is read where the recheck is considered, not at handler start (`readReplyCeiling`).
+No operator setting and no unit total gates a reply check. A check is bounded by its per-tick caps (100 fresh replies, 10 lookup calls with at most 5 pages per thread, 10 reply deletes, the rest hidden as rejects) and by the hourly interval per channel. YouTube's own refusal stops the day: a quota-family refusal stamps the day (`exhausted_at`), and from then until the Pacific day rolls over every reply check is skipped with `quota-exhausted-today` and a warning, and no pending reply row is written. The channel page shows state `paused-quota-today` for that day: "YouTube refused a reply check for quota today, so reply checks wait until midnight Pacific time." The status line also shows the pass state, the last-check time when no pass is in flight, and the shortfall, and it shows no unit counts.
 
-| Value | Result | Reason |
-| --- | --- | --- |
-| unset or empty | reply checks off | `ceiling-not-set` |
-| `0` | reply checks off (kill switch) | `kill-switch` |
-| positive whole number | daily cap | none |
-| anything else (negative, decimal, text) | reply checks off | `ceiling-invalid` |
-
-Only the recheck is disabled. The cron keeps moderating top-level comments in every case. A disabled ceiling is logged on every tick that reaches the quota gate (`console.error` for unset and invalid, `console.warn` for the kill switch). The channel page shows "Reply checks are paused by a server setting".
-
-When today's units (stored plus pending) reach the ceiling, the tick is skipped with `quota-ceiling-reached` and a warning. The channel page shows the quota pause for that day (state `paused-quota-today`). The sentence it shows for that pause is "YouTube refused a reply check for quota today, so reply checks wait until midnight Pacific time.", which is inaccurate for the ceiling case. Rewording it is an open copy item awaiting the owner. The server load checks whether the ceiling is disabled, whether the day is stamped as exhausted, and whether today's units have reached the ceiling. Besides the pause, the status line shows the pass state, the last-check time when no pass is in flight, and the shortfall, and it shows no unit counts. The cron response carries `replySweep.reason`, and the server log carries the warning.
+Reply checks share the project's daily YouTube quota with top-level moderation. The meter is a lower bound, so compare it with the Cloud Console quota chart; if reply checks use too much of the day, lower the per-tick caps in code.
 
 ### Quota exhaustion
 
@@ -160,14 +151,11 @@ Open question: `rateLimitExceeded` and `userRateLimitExceeded` are treated the s
 
 1. **Migrations first.** Apply `drizzle/0075_reply_moderation_columns.sql` and then `drizzle/0076_youtube_quota_usage.sql` to each database before deploying this code. The channel page reads `youtube_quota_usage` on every load. Migrations are run by a human (DEPLOY.md §1). Afterwards, verify the schema actually changed: the six new columns on `channels` and `comments`, and the `youtube_quota_usage` table. Do not rely on the migrate command's exit status alone.
    - Migration 0075 is hand-written. It adds six columns and keeps `channel_allowed_handles.resolved_channel_id`. See [db SPEC](../src/lib/server/db/SPEC.md).
-2. **Set the ceiling.** Set `REPLY_SWEEP_QUOTA_CEILING` as a Runtime Variable with Build Variable OFF. The variable is documented in `.env.example` and in [COOLIFY](COOLIFY.md). Leave it unset, or set `0`, to keep reply checks off.
-3. **Read the pause states.**
-   - "Reply checks are paused by a server setting": the ceiling is unset, `0` or invalid. Look for `reply recheck off: REPLY_SWEEP_QUOTA_CEILING ...` in the server log.
-   - "YouTube refused a reply check for quota today": a quota-family refusal stamped today, or today's units at the ceiling. The page shows this same wording for both causes, which is inaccurate for the ceiling case; rewording it is an open copy item awaiting the owner (see [the ceiling](#the-ceiling)). For a refusal, look for `YouTube quota exhausted` in the server log on the tick that stamps the day; later ticks that day log `reply recheck skipped for channel <id>: YouTube quota was exhausted today`. Reply checks resume on the next Pacific day.
-   - A day at the ceiling shows as paused-quota-today on the channel page, as does a day YouTube refused. Look for `reply recheck skipped for today: ... reached REPLY_SWEEP_QUOTA_CEILING` in the server log, and `replySweep.reason = quota-ceiling-reached` in the cron response.
+2. **Nothing to configure.** Reply checks run for each channel whose owner turned reply moderation on. There is no environment variable for them.
+3. **Read the pause state.** "YouTube refused a reply check for quota today": a quota-family refusal stamped today. Look for `YouTube quota exhausted` in the server log on the tick that stamps the day; later ticks that day log `reply recheck skipped for channel <id>: YouTube quota was exhausted today`, and the cron response carries `replySweep.reason = quota-exhausted-today`. Reply checks resume on the next Pacific day.
 4. **Read the cron response.** Each channel's entry under `results` carries `replySweep` (`status`, `reason`, `fetched`, `fresh`, `staged`, `deferred`, `acted`, `queued`, `shortfall`, `ownRepliesSkipped`, and `replyActionFailures`, present only when greater than zero) and, on failure, `replySweepError`. A `replySweepError` makes the scheduled task exit non-zero, so Coolify alerts the operator, as it does for other failed sweeps. A top-level `quotaFlushError` means the day's units did not reach the database. `failureDiagnostics` carries the classified error for each reported failure.
 5. **Recover a parked reply.** Parked actions are never retried. Find the comment in the review queue (Reply tag, "(reply)" action labels), or find `failed` rows in the audit log, then approve, reject or delete it. Check the comment on YouTube Studio first: after a network error YouTube may already have applied the change.
-6. **Check the meter against Google.** The meter is a lower bound. Compare it with the Cloud Console quota chart before raising the ceiling.
+6. **Check the meter against Google.** The meter is a lower bound. Compare it with the Cloud Console quota chart.
 7. **Dry-run deployments.** Under `DRY_RUN=true` no reply check runs, and the owner action refuses to change the setting (HTTP 409).
 
 ## API facts

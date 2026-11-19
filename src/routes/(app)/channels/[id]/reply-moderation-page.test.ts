@@ -46,7 +46,7 @@ const CHANNEL: ChannelRow = {
 
 type ChannelOverrides = Partial<ChannelRow>;
 
-function renderOverview(options: { role?: string; ch?: ChannelOverrides; form?: unknown; replyPause?: 'paused-by-server' | 'paused-quota-today' | null } = {}) {
+function renderOverview(options: { role?: string; ch?: ChannelOverrides; form?: unknown; replyPause?: 'paused-quota-today' | null } = {}) {
 	const data = {
 		ch: { ...CHANNEL, ...options.ch },
 		pending: 0,
@@ -172,7 +172,7 @@ test.each([{ shortfall: null }, { shortfall: 0 }])('no shortfall attribute is re
 	expect(statusTag(body)).not.toContain('data-shortfall');
 });
 
-test.each(['paused-by-server', 'paused-quota-today'] as const)('a %s pause shows as its own status state, not as the checkpoint it hides', (replyPause) => {
+test.each(['paused-quota-today'] as const)('a %s pause shows as its own status state, not as the checkpoint it hides', (replyPause) => {
 	const body = renderOverview({
 		replyPause,
 		ch: { moderateRepliesSince: isoBefore(2 * DAY), replySweepBoundary: isoBefore(3 * DAY), replySweepLastAt: isoBefore(HOUR) }

@@ -123,15 +123,11 @@ describe('replyCheckStatus with a pause', () => {
 		expect(CHECKPOINTS.map(({ row }) => replyCheckStatus(row, NOW_ISO))).toEqual(['first-check-pending', 'in-progress', 'stale', 'last-check']);
 	});
 
-	test.each(CHECKPOINTS)('a server pause shows as paused-by-server over $name', ({ row }) => {
-		expect(replyCheckStatus(row, NOW_ISO, 'paused-by-server')).toBe('paused-by-server');
-	});
-
 	test.each(CHECKPOINTS)('a quota pause shows as paused-quota-today over $name', ({ row }) => {
 		expect(replyCheckStatus(row, NOW_ISO, 'paused-quota-today')).toBe('paused-quota-today');
 	});
 
-	test.each(['paused-by-server', 'paused-quota-today'] as const)('a %s pause does not show while reply moderation is off', (pause) => {
+	test.each(['paused-quota-today'] as const)('a %s pause does not show while reply moderation is off', (pause) => {
 		expect(replyCheckStatus(channel({ replySweepLastAt: '2026-11-07T11:00:00.000Z' }), NOW_ISO, pause)).toBe('off');
 	});
 

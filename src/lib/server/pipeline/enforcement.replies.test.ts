@@ -127,7 +127,6 @@ beforeEach(() => {
 	youtube.reset();
 	vi.stubGlobal('fetch', youtube.fetch);
 	mocks.env.DRY_RUN = 'false';
-	mocks.env.REPLY_SWEEP_QUOTA_CEILING = '1000000';
 	mocks.scoreComment.mockReset();
 	mocks.scoreComment.mockResolvedValue({ score: 0.1, scores: {} });
 	mocks.detectJailbreak.mockReset();
@@ -456,7 +455,6 @@ describe('a human claim that lands during a refused reply write', () => {
 
 describe('the reply write budget', () => {
 	beforeEach(async () => {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = '1000';
 		vi.useFakeTimers({ toFake: ['Date'] });
 		vi.setSystemTime(Date.parse('2026-11-07T12:00:00.000Z'));
 		// Units recorded by earlier tests in this file are still pending in memory. Drain them, then start the day empty.
@@ -466,18 +464,6 @@ describe('the reply write budget', () => {
 
 	afterEach(() => {
 		vi.useRealTimers();
-	});
-
-	test('a reply reject waits when the day cannot pay for a whole batch of reply writes', async () => {
-		await seedChannel({ moderateRepliesSince: CURSOR });
-		await db().insert(youtubeQuotaUsage).values({ day: '2026-11-07', units: 950 });
-		await seedComment('reply-1', 'rejected', 'top-1', 'rule');
-		await seedAction('reply-1', 'reject', 'pending');
-
-		await ENFORCE();
-
-		expect(writesFor('moderation', 'reply-1')).toEqual([]);
-		expect(await actionOf('reply-1')).toMatchObject({ state: 'pending' });
 	});
 
 	test('a pending reply reject is not written once the owner has turned reply moderation off', async () => {
@@ -491,18 +477,29 @@ describe('the reply write budget', () => {
 		expect(await actionOf('reply-1')).toMatchObject({ state: 'pending' });
 	});
 
-	test('pending reply deletes are admitted only up to what the day pays for after one batch is reserved', async () => {
+	test('pending reply deletes are admitted up to the per-run cap, however many units the day has used', async () => {
 		await seedChannel({ moderateRepliesSince: CURSOR });
-		// 700 used of 1000 leaves 300. A batch reserves 100, so 200 remain: four deletes at 50 each.
-		await db().insert(youtubeQuotaUsage).values({ day: '2026-11-07', units: 700 });
-		for (let i = 1; i <= 6; i += 1) {
+		await db().insert(youtubeQuotaUsage).values({ day: '2026-11-07', units: 5_000_000 });
+		for (let i = 1; i <= 12; i += 1) {
 			await seedComment(`reply-${i}`, 'rejected', 'top-1', 'rule');
 			await seedAction(`reply-${i}`, 'delete', 'pending');
 		}
 
 		await ENFORCE();
 
-		const deleted = [1, 2, 3, 4, 5, 6].filter((i) => writesFor('remove', `reply-${i}`).length > 0);
-		expect(deleted).toHaveLength(4);
+		const deleted = Array.from({ length: 12 }, (_, index) => index + 1).filter((i) => writesFor('remove', `reply-${i}`).length > 0);
+		expect(deleted).toHaveLength(10);
+	});
+
+	test('a pending reply reject is written when the day has used any number of units', async () => {
+		await seedChannel({ moderateRepliesSince: CURSOR });
+		await db().insert(youtubeQuotaUsage).values({ day: '2026-11-07', units: 5_000_000 });
+		await seedComment('reply-1', 'rejected', 'top-1', 'rule');
+		await seedAction('reply-1', 'reject', 'pending');
+
+		await ENFORCE();
+
+		expect(writesFor('moderation', 'reply-1')).toHaveLength(1);
+		expect(await actionOf('reply-1')).toMatchObject({ state: 'completed' });
 	});
 });

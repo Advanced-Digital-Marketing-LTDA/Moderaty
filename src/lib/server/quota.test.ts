@@ -9,7 +9,6 @@ import {
 	markQuotaExhausted,
 	pacificDay,
 	readQuotaExhaustedToday,
-	readReplyCeiling,
 	readYoutubeUnitsToday,
 	recordYoutubeUnits,
 	YOUTUBE_UNIT_COST
@@ -75,26 +74,6 @@ describe('pacificDay', () => {
 
 	test('the Pacific day follows daylight saving time, so 06:59:59 UTC in July is still the previous day', () => {
 		expect(pacificDay(Date.parse('2026-07-01T06:59:59.000Z'))).toBe('2026-06-30');
-	});
-});
-
-describe('readReplyCeiling', () => {
-	test.each<[string | undefined, ReturnType<typeof readReplyCeiling>]>([
-		[undefined, { kind: 'disabled', reason: 'ceiling-not-set' }],
-		['', { kind: 'disabled', reason: 'ceiling-not-set' }],
-		['   ', { kind: 'disabled', reason: 'ceiling-not-set' }],
-		['0', { kind: 'disabled', reason: 'kill-switch' }],
-		['1', { kind: 'cap', units: 1 }],
-		['250000', { kind: 'cap', units: 250000 }],
-		[' 12 ', { kind: 'cap', units: 12 }],
-		['-5', { kind: 'disabled', reason: 'ceiling-invalid' }],
-		['1.5', { kind: 'disabled', reason: 'ceiling-invalid' }],
-		['1e3', { kind: 'disabled', reason: 'ceiling-invalid' }],
-		['0x10', { kind: 'disabled', reason: 'ceiling-invalid' }],
-		['abc', { kind: 'disabled', reason: 'ceiling-invalid' }],
-		['99999999999999999999', { kind: 'disabled', reason: 'ceiling-invalid' }]
-	])('the ceiling setting %j reads as %j', (raw, expected) => {
-		expect(readReplyCeiling(raw)).toEqual(expected);
 	});
 });
 
