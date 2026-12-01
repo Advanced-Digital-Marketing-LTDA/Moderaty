@@ -26,7 +26,8 @@ absorbed by the tool, not by themselves.
 ## Product Purpose
 
 Moderaty is comment protection for YouTube creators. It reads every new
-top-level comment on a connected channel so the creator never has to, enforces
+comment on a connected channel, and every new reply on channels with reply
+moderation turned on, so the creator never has to, enforces
 the creator's rules first, scores what rules miss with OpenAI Moderation, and
 routes borderline cases to a human review queue. Success means the creator never
 reads another hate comment while their community's norms are enforced
@@ -86,8 +87,9 @@ Category line: "Comment protection for YouTube creators."
 - Enforcement durability: every moderation intent is recorded locally before
   any YouTube write and confirmed after; `DRY_RUN=true` records preview audit
   rows without staging comments or sending YouTube writes.
-- Comment text is never stored longer than 500 characters. Top-level comments
-  only; reply moderation is an explicit non-goal.
+- Comment text is never stored longer than 500 characters. Moderaty
+  moderates comments and replies; reply moderation is opt-in per channel and
+  off by default.
 - Stack: SvelteKit 3 + Svelte 5 + TypeScript; adapter-netlify is the default,
   and adapter-node is selected at build time for Coolify. Drizzle ORM over
   libSQL (`file:local.db` dev, Turso prod). Approved dependencies only; no auth

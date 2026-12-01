@@ -21,7 +21,7 @@
 
 	<p>You open your channel's comments to check one reply. Forty minutes later you are still scrolling, and the held queue has grown again. If that sounds like your evenings, run one fixed session in the same order each time, 15 minutes or whatever length fits your channel, and stop when the timer rings.</p>
 			<h2 id="summary" tabindex="-1">Summary</h2>
-		<p>Reading comments all day is how you end up debating the Ackchyually Guy at midnight. A 15-minute comment review routine works best on a timer, in a fixed order. Set the comment filters once, then leave them alone until your rules change. If the repeat work outgrows the timer, Moderaty’s AI scoring can check published top-level comments. Uncertain cases go to a review queue you check.</p>
+		<p>Reading comments all day is how you end up debating the Ackchyually Guy at midnight. A 15-minute comment review routine works best on a timer, in a fixed order. Set the comment filters once, then leave them alone until your rules change. If the repeat work outgrows the timer, Moderaty’s AI scoring can check published comments and replies. Uncertain cases go to a review queue you check.</p>
 
 		<h2 id="key-takeaways" tabindex="-1">Key takeaways</h2>
 		<ul aria-label="Key takeaways">
@@ -71,10 +71,10 @@
 	<p>I'd say it plainly: no filter catches everything. Spam gets through, and real comments get held. Plan for both by keeping time in every session for held comments and the published list.</p>
 
 	<h2 id="hand-part-to-a-tool" tabindex="-1">When to hand part of the routine to a tool</h2>
-	<p>If you want a tool for the repeat work, start with <a href="/how-it-works/">how Moderaty fits your routine</a>. Its AI scoring covers published top-level comments on connected, active YouTube channels. Any rules you add run before that scoring, and protected handles bypass both rules and AI scoring.</p>
+	<p>If you want a tool for the repeat work, start with <a href="/how-it-works/">how Moderaty fits your routine</a>. Its AI scoring covers published comments and replies on connected, active YouTube channels. Any rules you add run before that scoring, and protected handles bypass both rules and AI scoring.</p>
 	<p>Picture a busy Sunday with the same crypto offer under every upload. Uncertain results and scoring failures go to a review queue, and you make the call on those.</p>
 		<p>If you also want recurring questions and criticism grouped, Moderaty’s optional feedback digest does that. It is opt-in per channel, read-only, and never changes a moderation decision.</p>
-	<p>Live chat moderation is coming soon. Until it ships, live chat, replies, and YouTube's own Held or spam queues are <a href="/how-it-works/">outside its scope</a>, so the Held for review step stays with you. Requested holds wait for YouTube's confirmation. Deletions are permanent, and a ban can't be lifted inside Moderaty.</p>
+	<p>Live chat moderation is coming soon. Until it ships, live chat and YouTube's own Held or spam queues are <a href="/how-it-works/">outside its scope</a>, so the Held for review step stays with you. Requested holds wait for YouTube's confirmation. Deletions are permanent, and a ban can't be lifted inside Moderaty.</p>
 	<p><a href="/pricing">Moderaty's pricing page</a> lists the hosted plan at $9 a month, and the monthly allowance is 900 AI classifications shared across moderation and enabled digests. That means $9 does not buy unlimited AI. Extra credits cost $20.40 for 500 or $64.65 for 2,000, and automatic top-up is off by default. Lifetime hosting costs $49 once, limited to 1,000 places, and you bring and pay for your own OpenAI key separately. Self-hosting costs nothing from Moderaty under PolyForm Shield 1.0.0, but infrastructure and OpenAI usage cost extra.</p>
 	<p>Access uses the youtube.force-ssl permission, and you can revoke it in your Google account settings.</p>
 	<p>Your next session starts with the Held for review tab. Set a timer, work the three blocks in order, and end when the time is up.</p>
@@ -85,7 +85,7 @@
 		<h3>Does the routine catch every spam comment?</h3>
 		<p>No. Some spam slips past, and some real comments land in the held queue, so keep time for the published list as well as the held one.</p>
 		<h3>Does Moderaty replace the routine?</h3>
-		<p>No. If you use Moderaty, its AI scoring checks published top-level comments. Uncertain cases and scoring failures go to a review queue you check. Live chat moderation is coming soon. Until it ships, live chat, replies, and YouTube’s own Held and spam queues stay outside its scope.</p>
+		<p>No. If you use Moderaty, its AI scoring checks published comments and replies. Uncertain cases and scoring failures go to a review queue you check. Replies are checked on channels where the owner has turned on reply moderation. Live chat moderation is coming soon. Until it ships, live chat and YouTube’s own Held and spam queues stay outside its scope.</p>
 		<h3>Do I need a tool to run this routine?</h3>
 		<p>No. The routine works in YouTube Studio alone. Look at a tool only if the repeat work outgrows your timer.</p>
 

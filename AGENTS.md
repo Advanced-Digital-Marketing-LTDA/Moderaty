@@ -453,8 +453,10 @@ neutral corporate copy during SEO, claims, or legal passes.
   house cast: trolls get the hammer, comments get bonked, the Ackchyually
   Guy, the Edge Lord, the Crypto Bot, the Brigadier, "go touch grass",
   "choose your fighter". Reuse and extend it.
-- **Facts stay literal.** Coverage limits (published top-level comments
-  only; no replies, live chat, or YouTube's Held queue), irreversible
+- **Facts stay literal.** Coverage limits (published comments and replies,
+  with replies checked only where the owner turned reply moderation on; no live
+  chat or YouTube's Held queue; history scans, dry-run previews, and the feedback
+  digest read top-level comments only), irreversible
   actions (deletes, bans), dry-run caveats, pricing, OAuth scope, and
   privacy/retention statements are written plainly, never as a punchline,
   and the copy guard tests must keep passing.

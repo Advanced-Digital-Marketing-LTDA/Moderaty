@@ -26,8 +26,8 @@
 			<div class="step-text">
 				<h3 class="step-title">Your rules fire first.</h3>
 				<p class="step-body">
-					Protected handles skip rules and AI. Your rules run first on the remaining top-level
-					comments in each background batch. A matching rule selects hold, reject, delete, or ban;
+					Protected handles skip rules and AI. Your rules run first on the remaining comments
+					and replies in each background batch. A matching rule selects hold, reject, delete, or ban;
 					Moderaty records the decision before sending the action to YouTube. Use keywords,
 					patterns, or blocked users. Unsafe regex patterns are rejected when you save them.
 				</p>
