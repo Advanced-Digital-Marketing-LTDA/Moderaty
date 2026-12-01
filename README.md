@@ -1,8 +1,8 @@
 # Moderaty
 
 Moderaty is a source-available YouTube comment protection platform for creators,
-licensed under [PolyForm Shield License 1.0.0](LICENSE). It checks top-level
-comments on connected channels, applies your rules before AI, and sends uncertain
+licensed under [PolyForm Shield License 1.0.0](LICENSE). It checks comments
+and replies on connected channels, applies your rules before AI, and sends uncertain
 decisions to a human review queue.
 
 [![Codacy Badge](https://app.codacy.com/project/badge/Grade/a971fb52cb6142efab9a17572f3e3f57)](https://app.codacy.com/gh/Advanced-Digital-Marketing-LTDA/Moderaty/dashboard?utm_source=github&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
@@ -27,7 +27,7 @@ decisions to a human review queue.
 
 - Connects YouTube channels through Google OAuth.
 - Skips rules and AI for protected handles.
-- Matches top-level comments against keyword, regex, and blocked-user rules.
+- Matches comments and replies against keyword, regex, and blocked-user rules.
 - Applies `hold`, `reject`, `delete`, or `ban` actions to matching comments.
 - Uses OpenAI moderation and an optional per-channel tone pass for comments that
   rules do not decide — screened for prompt injection first, with flagged
@@ -37,14 +37,14 @@ decisions to a human review queue.
   comments retry on a later check instead.
 - Records decisions in an audit log and supports `DRY_RUN=true` previews.
 
-Scanning covers published top-level comments on connected, active channels.
+Scanning covers published comments and replies on connected, active channels.
 Replies are rechecked only on channels whose owner turns on reply moderation (off
 by default): replies published after it was turned on, under top-level comments
 from the last 72 hours, within the daily YouTube quota set by
 `REPLY_SWEEP_QUOTA_CEILING` ([docs/reply-moderation.md](docs/reply-moderation.md)).
 Live chat and separate sweeps of YouTube's held-for-review or spam queues are
 outside the current scanning scope. History scans use the same
-retrieval path, with 1, 3, 6, 12, or 24-month windows. Moderation history can apply
+retrieval path but read top-level comments only, with 1, 3, 6, 12, or 24-month windows. Moderation history can apply
 actions; feedback history is read-only. Starting either live history scan requires
 purchased credits, available paid subscription allowance, or, for lifetime teams,
 a usable OpenAI key.

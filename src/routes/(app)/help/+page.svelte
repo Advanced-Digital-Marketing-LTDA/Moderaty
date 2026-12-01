@@ -52,7 +52,7 @@
 <section id="moderation" class="card">
 	<h2>Moderation and sensitivity</h2>
 	<p>
-		Moderaty scans published top-level comments on connected, active channels in background batches.
+		Moderaty scans published comments and replies on connected, active channels in background batches.
 		Replies are checked only on channels where the owner has turned on reply moderation; see
 		<a href="#reply-moderation">Reply moderation</a> below. YouTube's Held queue, comments YouTube
 		classifies as spam, and live chat are outside the scanning scope. Protected handles are checked first,

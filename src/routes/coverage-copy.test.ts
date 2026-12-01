@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
 import { visibleText } from './blogs/article-text';
@@ -53,9 +54,27 @@ test.each(SOURCES)('%s names top-level comments only for features that read noth
 	expect(stray).toEqual([]);
 });
 
+const deniesReplies = (sentence: string) =>
+	/repl(?:y|ies)\b[^.]*\b(?:outside|not covered|not scanned)|(?:does|do) not scan replies|\bno replies\b/i.test(sentence) && !FEATURES_THAT_READ_TOP_LEVEL_ONLY.test(sentence);
+
 test.each(SOURCES)('%s does not say replies are outside the scanning scope', (_name, read) => {
-	const denied = sentences(read()).filter((sentence) => /repl(?:y|ies)\b[^.]*\b(?:outside|not covered|not scanned)|(?:does|do) not scan replies|\bno replies\b/i.test(sentence) && !FEATURES_THAT_READ_TOP_LEVEL_ONLY.test(sentence));
-	expect(denied).toEqual([]);
+	expect(sentences(read()).filter(deniesReplies)).toEqual([]);
+});
+
+// The repo docs that describe Moderaty to readers and to agents follow the same rule as the pages.
+const REPO_DOCS = ['README.md', 'PRODUCT.md', 'AGENTS.md'] as const;
+const repoDoc = (file: string) => flat(readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8'));
+
+test.each(REPO_DOCS)('%s does not say replies are outside the scanning scope', (file) => {
+	expect(sentences(repoDoc(file)).filter(deniesReplies)).toEqual([]);
+});
+
+test.each(REPO_DOCS)('%s says Moderaty moderates comments and replies', (file) => {
+	expect(repoDoc(file)).toMatch(/comments and replies/i);
+});
+
+test('PRODUCT.md no longer calls reply moderation a non-goal', () => {
+	expect(repoDoc('PRODUCT.md')).not.toMatch(/reply moderation is an explicit non-goal/i);
 });
 
 test('the comparison page and the how-it-works page name replies where they list what Moderaty checks', () => {
