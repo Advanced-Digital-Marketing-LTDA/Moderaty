@@ -104,10 +104,9 @@
 		shortfall, which the channel's Overview tab shows for the last check.
 	</p>
 	<p>
-		Deleting a reply and some other actions use YouTube quota. The server operator sets a daily quota ceiling
-		for reply checks. When that ceiling is not set to a positive whole number, reply checks pause and the
-		channel page says so; top-level moderation keeps running. If YouTube refuses a reply check for quota or
-		rate limits, reply checks pause until the next Pacific day.
+		Deleting a reply and some other actions use YouTube quota. If YouTube refuses a reply check for quota or
+		rate limits, reply checks pause until the next Pacific day, and the channel page says so. Moderation of
+		top-level comments keeps running.
 	</p>
 </section>
 

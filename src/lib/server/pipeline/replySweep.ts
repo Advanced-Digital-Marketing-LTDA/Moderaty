@@ -7,7 +7,7 @@ import { db } from '$lib/server/db';
 import { channels } from '$lib/server/db/schema';
 import { DeadlineExceededError } from '$lib/server/http';
 import { fetchNewComments, MAX_REPLY_LOOKUPS_PER_TICK, type CommentPage, type NewComment } from '$lib/server/youtube';
-import { isQuotaFailure, markQuotaExhausted, readQuotaExhaustedToday, readReplyCeiling, readYoutubeUnitsToday, REPLY_WRITE_RESERVE_UNITS, YOUTUBE_UNIT_COST } from '$lib/server/quota';
+import { isQuotaFailure, markQuotaExhausted, readQuotaExhaustedToday, REPLY_DELETE_CAP_PER_TICK } from '$lib/server/quota';
 import { assertChannelActive, ChannelDeactivatedError, runEnforcement } from './enforcement';
 import { decideAndStage } from './run';
 import { storedCommentIds } from './scoring';
@@ -28,8 +28,6 @@ export const REPLY_SWEEP_MIN_REMAINING_MS = 8_000;
 export const REPLY_SWEEP_SUB_DEADLINE_MS = 10_000;
 /** Fresh replies scored per tick; the rest hold the page for the next tick. */
 export const REPLY_FRESH_CAP_PER_TICK = 100;
-/** Reply deletes per tick (each costs 50 quota units); the rest are hidden as rejects. */
-export const REPLY_DELETE_CAP_PER_TICK = 10;
 
 const DELETE_BUDGET_NOTE = 'delete budget reached, hidden instead';
 
@@ -135,34 +133,13 @@ async function refusedBy(channel: Channel, deadline: number, nowMs: number): Pro
 }
 
 /**
- * The quota gate, after the channel gates. A missing, zero or invalid ceiling disables reply checks only, loudly and
- * without a throw, so top-level moderation keeps running. A day a quota refusal stamped, or a day at or past the
- * ceiling, skips this tick. Reads only.
+ * The quota gate, after the channel gates. A day YouTube refused for quota, which stamped it, skips this tick. Reads only.
+ * No unit total gates a check: the per-tick caps bound a check, and YouTube's own refusal stops the day.
  */
 async function refusedByQuota(channelId: string, nowMs: number): Promise<string | null> {
-	const ceiling = readReplyCeiling(env.REPLY_SWEEP_QUOTA_CEILING);
-	if (ceiling.kind === 'disabled') {
-		logDisabledCeiling(ceiling.reason);
-		return ceiling.reason;
-	}
-	if (await readQuotaExhaustedToday(db, nowMs)) {
-		console.warn(`reply recheck skipped for channel ${channelId}: YouTube quota was exhausted today`);
-		return 'quota-exhausted-today';
-	}
-	const used = await readYoutubeUnitsToday(db, nowMs);
-	if (used < ceiling.units) return null;
-	console.warn(`reply recheck skipped for today: ${used} YouTube units reached REPLY_SWEEP_QUOTA_CEILING (${ceiling.units})`);
-	return 'quota-ceiling-reached';
-}
-
-/** A zero ceiling is a deliberate off switch; a missing or invalid one is a configuration error and says so. */
-function logDisabledCeiling(reason: 'ceiling-not-set' | 'kill-switch' | 'ceiling-invalid'): void {
-	if (reason === 'kill-switch') {
-		console.warn('reply recheck off: REPLY_SWEEP_QUOTA_CEILING is 0 (kill switch)');
-		return;
-	}
-	const problem = reason === 'ceiling-not-set' ? 'is not set' : 'is invalid';
-	console.error(`reply recheck off: REPLY_SWEEP_QUOTA_CEILING ${problem}; set a positive whole number of units, or 0 to disable`);
+	if (!(await readQuotaExhaustedToday(db, nowMs))) return null;
+	console.warn(`reply recheck skipped for channel ${channelId}: YouTube quota was exhausted today`);
+	return 'quota-exhausted-today';
 }
 
 /**
@@ -256,12 +233,11 @@ function candidateReplies(comments: NewComment[], sinceMs: number): NewComment[]
 }
 
 async function stageReplies(pass: Pass, processed: NewComment[], page: CommentPage, deadline: number) {
-	const deleteAllowance = await replyDeleteAllowance(pass.nowMs);
 	const staging = await decideAndStage(
 		pass.channel.id,
 		{ comments: processed, nextPageToken: page.nextPageToken, reachedCursor: page.reachedCursor },
 		page.comments.length,
-		{ channel: pass.channel, accessToken: pass.accessToken, deadline, dryRun: false, window: undefined, rescan: undefined, adjust: (decisions) => capReplyDeletes(decisions, deleteAllowance) }
+		{ channel: pass.channel, accessToken: pass.accessToken, deadline, dryRun: false, window: undefined, rescan: undefined, adjust: capReplyDeletes }
 	);
 	if (staging.stagedCount + staging.deferred !== processed.length) {
 		throw new Error(`reply recheck staged ${staging.stagedCount} of ${processed.length} fresh replies for channel ${pass.channel.id}; not advancing`);
@@ -331,26 +307,11 @@ async function abandonPass(pass: Pass, page: CommentPage, counts: Partial<ReplyS
 }
 
 /**
- * How many reply deletes the day's remaining ceiling can pay for, each at the delete's unit cost. Read at staging time,
- * so this tick's own fetch is already counted. The quota gate refuses a disabled ceiling before any fetch, so reaching
- * here with one is an invariant breach, and it throws rather than allowing deletes without a budget.
- */
-async function replyDeleteAllowance(nowMs: number): Promise<number> {
-	const ceiling = readReplyCeiling(env.REPLY_SWEEP_QUOTA_CEILING);
-	if (ceiling.kind === 'disabled') {
-		throw new Error(`reply delete allowance requested without a quota cap: the ceiling is disabled (${ceiling.reason})`);
-	}
-	const remaining = ceiling.units - (await readYoutubeUnitsToday(db, nowMs)) - REPLY_WRITE_RESERVE_UNITS;
-	return Math.max(0, Math.floor(remaining / YOUTUBE_UNIT_COST['comments.delete']));
-}
-
-/**
  * Keeps the first reply deletes this tick may send, and hides each further one as a reject, so the budget never refuses
- * a decision outright. The tick allows REPLY_DELETE_CAP_PER_TICK, or fewer when `affordable` (the day's allowance) is
- * lower. Top-level decisions pass through unchanged.
+ * a decision outright. The tick allows REPLY_DELETE_CAP_PER_TICK. Top-level decisions pass through unchanged.
  */
-export function capReplyDeletes(decisions: Decision[], affordable = REPLY_DELETE_CAP_PER_TICK): Decision[] {
-	const allowed = Math.min(REPLY_DELETE_CAP_PER_TICK, affordable);
+export function capReplyDeletes(decisions: Decision[]): Decision[] {
+	const allowed = REPLY_DELETE_CAP_PER_TICK;
 	let kept = 0;
 	return decisions.map((decision) => {
 		if (!decision.comment.parentId || decision.youtubeAction !== 'delete') return decision;

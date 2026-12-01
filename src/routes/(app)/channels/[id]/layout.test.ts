@@ -7,7 +7,7 @@ import { auditLog, channels, comments, youtubeQuotaUsage } from '$lib/server/db/
 import { load } from './+layout.server';
 
 const mocks = vi.hoisted(() => ({
-	env: { ...process.env, REPLY_SWEEP_QUOTA_CEILING: '1000000' } as Record<string, string | undefined>
+	env: { ...process.env } as Record<string, string | undefined>
 }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 
@@ -203,7 +203,6 @@ describe('reply pause', () => {
 	beforeEach(async () => {
 		vi.useFakeTimers({ toFake: ['Date'] });
 		vi.setSystemTime(new Date(NOON));
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = '1000000';
 		await wipeTables(['youtube_quota_usage']);
 	});
 
@@ -212,15 +211,10 @@ describe('reply pause', () => {
 	});
 
 	test.each([
-		{ label: 'unset', ceiling: undefined, stamp: null, pause: 'paused-by-server' },
-		{ label: 'zero', ceiling: '0', stamp: null, pause: 'paused-by-server' },
-		{ label: 'malformed', ceiling: 'abc', stamp: null, pause: 'paused-by-server' },
-		{ label: 'unset, with today stamped', ceiling: undefined, stamp: { day: '2026-11-07', exhaustedAt: NOON }, pause: 'paused-by-server' },
-		{ label: 'set, with today stamped', ceiling: '1000000', stamp: { day: '2026-11-07', exhaustedAt: NOON }, pause: 'paused-quota-today' },
-		{ label: 'set, with yesterday stamped', ceiling: '1000000', stamp: { day: '2026-11-06', exhaustedAt: '2026-11-06T12:00:00.000Z' }, pause: null },
-		{ label: 'set, nothing stamped', ceiling: '1000000', stamp: null, pause: null }
-	])('the reply pause with the ceiling $label reads $pause', async ({ ceiling, stamp, pause }) => {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = ceiling;
+		{ label: 'today stamped', stamp: { day: '2026-11-07', exhaustedAt: NOON }, pause: 'paused-quota-today' },
+		{ label: 'yesterday stamped', stamp: { day: '2026-11-06', exhaustedAt: '2026-11-06T12:00:00.000Z' }, pause: null },
+		{ label: 'nothing stamped', stamp: null, pause: null }
+	])('the reply pause with $label reads $pause', async ({ stamp, pause }) => {
 		await seedChannel('UC1');
 		if (stamp !== null) await testDb().db.insert(youtubeQuotaUsage).values({ day: stamp.day, units: 0, exhaustedAt: stamp.exhaustedAt });
 
@@ -229,17 +223,13 @@ describe('reply pause', () => {
 		expect(data.replyPause).toBe(pause);
 	});
 
-	test.each([
-		{ label: 'at the ceiling', units: 1000, pause: 'paused-quota-today' },
-		{ label: 'one unit under the ceiling', units: 999, pause: null }
-	])('with the ceiling at 1000 and $units units used today, the reply pause is $pause ($label)', async ({ units, pause }) => {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = '1000';
+	test('a day with any number of units used but no quota refusal does not pause reply checks', async () => {
 		await seedChannel('UC1');
-		await testDb().db.insert(youtubeQuotaUsage).values({ day: '2026-11-07', units, exhaustedAt: null });
+		await testDb().db.insert(youtubeQuotaUsage).values({ day: '2026-11-07', units: 5_000_000, exhaustedAt: null });
 
 		const data = (await loadLayout('UC1')) as LayoutData;
 
-		expect(data.replyPause).toBe(pause);
+		expect(data.replyPause).toBeNull();
 	});
 });
 

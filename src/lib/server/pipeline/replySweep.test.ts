@@ -6,8 +6,7 @@ const mocks = vi.hoisted(() => ({
 		DRY_RUN: 'false',
 		MODERATY_DEPLOYMENT: 'official-hosted',
 		UNLIMITED_ACCESS_EMAILS: '',
-		OPENAI_API_KEY: 'test-openai-key',
-		REPLY_SWEEP_QUOTA_CEILING: '1000000'
+		OPENAI_API_KEY: 'test-openai-key'
 	} as Record<string, string | undefined>,
 	scoreComment: vi.fn(),
 	detectJailbreak: vi.fn()
@@ -698,26 +697,6 @@ test('capReplyDeletes keeps the first ten reply deletes, hides the rest as rejec
 	expect(deletes.every((item) => item.youtubeAction === 'delete')).toBe(true);
 });
 
-test('capReplyDeletes keeps only as many reply deletes as the day can still afford, and hides the rest as rejects', () => {
-	const deletes = Array.from({ length: 5 }, (_, index) => decision(`afford-${index + 1}`, 'top-1', 'delete'));
-	const hiddenReason = `${DECISION_REASON}; delete budget reached, hidden instead`;
-
-	const output = capReplyDeletes(deletes, 3);
-
-	expect(output.slice(0, 3)).toEqual(deletes.slice(0, 3));
-	expect(output.slice(3)).toEqual([
-		{ ...deletes[3], status: 'rejected', auditAction: 'reject', youtubeAction: 'reject', reason: hiddenReason },
-		{ ...deletes[4], status: 'rejected', auditAction: 'reject', youtubeAction: 'reject', reason: hiddenReason }
-	]);
-});
-
-test('capReplyDeletes allows no reply delete when the day affords none, and never more than the per-tick cap', () => {
-	const deletes = Array.from({ length: 12 }, (_, index) => decision(`none-${index + 1}`, 'top-1', 'delete'));
-
-	expect(capReplyDeletes(deletes, 0).map((item) => item.youtubeAction)).toEqual(Array(12).fill('reject'));
-	expect(capReplyDeletes(deletes, 50).map((item) => item.youtubeAction)).toEqual([...Array(10).fill('delete'), 'reject', 'reject']);
-});
-
 /** Documented unit cost of each recorded YouTube route, keyed as the stub records it. */
 const COST_BY_ROUTE: Record<string, number> = {
 	'GET /commentThreads': YOUTUBE_UNIT_COST['commentThreads.list'],
@@ -729,10 +708,6 @@ const COST_BY_ROUTE: Record<string, number> = {
 };
 
 describe('lazy access token and quota-day skip', () => {
-	afterEach(() => {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = '1000000';
-	});
-
 	test('an idle tick, one not yet due, never asks for a token and makes no YouTube call', async () => {
 		await seed({ replySweepLastAt: iso(NOW_MS - HOUR + 1) });
 		const getAccessToken = vi.fn(async () => 'access-token');
@@ -759,19 +734,6 @@ describe('lazy access token and quota-day skip', () => {
 		expect(callsWhenAsked).toEqual([0]);
 	});
 
-	test('a ceiling that disables reply checks never asks for a token', async () => {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = undefined;
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		await seed();
-		const getAccessToken = vi.fn(async () => 'access-token');
-
-		const result = await runReplySweep(await loadRow(), getAccessToken, clockMs + HOUR, now);
-
-		expect(result).toMatchObject({ status: 'skipped', reason: 'ceiling-not-set' });
-		expect(getAccessToken).toHaveBeenCalledTimes(0);
-		expect(youtube.calls).toEqual([]);
-	});
-
 	test('a day already stamped as quota-exhausted skips with no token, no YouTube call and no write, and one warning naming the channel', async () => {
 		await testDb().db.insert(youtubeQuotaUsage).values({ day: '2026-11-07', units: 0, exhaustedAt: iso(NOW_MS - HOUR) });
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -790,23 +752,7 @@ describe('lazy access token and quota-day skip', () => {
 		expect(warn).toHaveBeenCalledWith('reply recheck skipped for channel UC1: YouTube quota was exhausted today');
 	});
 
-	test('a stamped day with the ceiling unset reports the ceiling reason: the ceiling is checked before the stamp', async () => {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = undefined;
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		await testDb().db.insert(youtubeQuotaUsage).values({ day: '2026-11-07', units: 0, exhaustedAt: iso(NOW_MS - HOUR) });
-		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-		await seed();
-		const getAccessToken = vi.fn(async () => 'access-token');
-
-		const result = await runReplySweep(await loadRow(), getAccessToken, clockMs + HOUR, now);
-
-		expect(result).toMatchObject({ status: 'skipped', reason: 'ceiling-not-set' });
-		expect(getAccessToken).toHaveBeenCalledTimes(0);
-		expect(warn).not.toHaveBeenCalled();
-	});
-
-	test('a stamped day at the unit cap reports quota-exhausted-today: the stamp is checked before the cap', async () => {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = '100';
+	test('a stamped day that also has units stored reports quota-exhausted-today', async () => {
 		await testDb().db.insert(youtubeQuotaUsage).values({ day: '2026-11-07', units: 100, exhaustedAt: iso(NOW_MS - HOUR) });
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		await seed();
@@ -836,14 +782,9 @@ describe('quota guard', () => {
 	const TODAY = '2026-11-07';
 
 	beforeEach(async () => {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = '1000000';
 		// Drain units left pending by earlier tests in this file, then start today's meter empty.
 		await flushYoutubeUnits(testDb().db);
 		await wipeTables(['youtube_quota_usage']);
-	});
-
-	afterEach(() => {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = '1000000';
 	});
 
 	async function storeUnits(units: number) {
@@ -856,36 +797,8 @@ describe('quota guard', () => {
 
 	const IN_FLIGHT = { replySweepBoundary: SINCE, replySweepPageToken: 'page-2', replySweepLastAt: iso(NOW_MS - 5 * MINUTE), replySweepShortfall: 0 };
 
-	test('a day total at the ceiling skips the check: no YouTube call and no channel write', async () => {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = '100';
-		await storeUnits(100);
-		await seed();
-		const before = await loadRow();
-
-		const result = await tick();
-
-		expect(result).toMatchObject({ status: 'skipped', reason: 'quota-ceiling-reached' });
-		expect(youtube.calls).toEqual([]);
-		expect(await loadRow()).toEqual(before);
-	});
-
-	test('units recorded in this invocation but not yet flushed count toward the ceiling', async () => {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = '100';
-		await storeUnits(90);
-		for (let call = 0; call < 20; call += 1) recordYoutubeUnits('commentThreads.list', NOW_MS);
-		await seed();
-		const before = await loadRow();
-
-		const result = await tick();
-
-		expect(result).toMatchObject({ status: 'skipped', reason: 'quota-ceiling-reached' });
-		expect(youtube.calls).toEqual([]);
-		expect(await loadRow()).toEqual(before);
-	});
-
-	test('a day total one unit below the ceiling runs the check', async () => {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = '100';
-		await storeUnits(99);
+	test('a day total of any size runs the check: there is no unit ceiling', async () => {
+		await storeUnits(5_000_000);
 		await seed();
 
 		const result = await tick();
@@ -894,32 +807,18 @@ describe('quota guard', () => {
 		expect(youtube.calls.map((call) => call.route)).toEqual(['GET /commentThreads']);
 	});
 
-	test.each([
-		{ setting: undefined, reason: 'ceiling-not-set' },
-		{ setting: '0', reason: 'kill-switch' },
-		{ setting: 'abc', reason: 'ceiling-invalid' }
-	])('the ceiling setting $setting disables reply checks only: no YouTube call, no channel write, reason $reason', async ({ setting, reason }) => {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = setting;
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(console, 'warn').mockImplementation(() => {});
-		await seed();
-		const before = await loadRow();
+	test('the retired REPLY_SWEEP_QUOTA_CEILING setting is ignored, whatever its value', async () => {
+		mocks.env.REPLY_SWEEP_QUOTA_CEILING = '0';
+		try {
+			await storeUnits(5_000_000);
+			await seed();
 
-		const result = await tick();
+			const result = await tick();
 
-		expect(result).toMatchObject({ status: 'skipped', reason });
-		expect(youtube.calls).toEqual([]);
-		expect(await loadRow()).toEqual(before);
-	});
-
-	test('an unset ceiling is logged loudly, naming the variable', async () => {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = undefined;
-		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-		await seed();
-
-		await tick();
-
-		expect(error).toHaveBeenCalledWith(expect.stringContaining('REPLY_SWEEP_QUOTA_CEILING'));
+			expect(result.status).toBe('finished');
+		} finally {
+			delete mocks.env.REPLY_SWEEP_QUOTA_CEILING;
+		}
 	});
 
 	test('a quota refusal on the fetch is stamped for today, logged, and rethrown; the checkpoint does not move', async () => {
@@ -981,53 +880,29 @@ describe('quota guard', () => {
 		expect(await replyColumns()).toEqual({ since: SINCE, boundary: SINCE, token: 'page-2', lastAt: iso(NOW_MS - 5 * MINUTE), shortfall: 0 });
 	});
 
-	test('with 960 of the 1000 units used today, a reply delete is hidden as a reject and neither write is sent until the day has room for a batch', async () => {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = '1000';
-		const ruleId = await addRule('delete');
-		await storeUnits(960);
+	test('a reply delete is sent however many units the day has already used', async () => {
+		await addRule('delete');
+		await storeUnits(5_000_000);
 		await seed();
 		youtube.threads = () => listPage([thread('top-1', THREAD_AT, { totalReplyCount: 1, replies: [resource('del-1', REPLY_AT, 'viewer-b', 'spam-word reply')] })]);
 
 		const result = await tick();
 
-		// 961 units used leaves 39, less than the 100-unit batch reserve, so the staged reject waits as pending.
 		expect(result).toMatchObject({ status: 'finished', fresh: 1, staged: 1 });
-		expect(youtube.deleted).toEqual([]);
-		expect(youtube.moderated).toEqual([]);
-		expect(await actionRows()).toEqual([
-			{ commentId: 'del-1', action: 'reject', state: 'pending', reason: `rule #${ruleId} (keyword: spam-word); delete budget reached, hidden instead` }
-		]);
+		expect(youtube.deleted).toEqual(['del-1']);
 	});
 
-	test('with 840 of the 1000 units used before this tick, one reply delete is allowed after the batch reserve and the second is hidden as a reject', async () => {
-		mocks.env.REPLY_SWEEP_QUOTA_CEILING = '1000';
+	test('a tick deletes at most the per-tick cap of replies and hides the rest as rejects', async () => {
 		await addRule('delete');
-		// 840 stored plus this tick's fetch leaves 158. The 100-unit batch reserve leaves 58, which pays for one 50-unit delete.
-		await storeUnits(840);
 		await seed();
-		youtube.threads = () =>
-			listPage([thread('top-1', THREAD_AT, { totalReplyCount: 2, replies: [resource('del-a', REPLY_AT, 'viewer-b', 'spam-word reply'), resource('del-b', REPLY_AT, 'viewer-c', 'spam-word reply')] })]);
+		const ids = Array.from({ length: 12 }, (_, index) => `del-${index + 1}`);
+		youtube.threads = () => listPage([thread('top-1', THREAD_AT, { totalReplyCount: 12, replies: ids.map((id, index) => resource(id, REPLY_AT, `viewer-${index}`, 'spam-word reply')) })]);
 
 		const result = await tick();
 
-		expect(result).toMatchObject({ status: 'finished', staged: 2 });
-		expect(youtube.deleted).toEqual(['del-a']);
-		expect(youtube.moderated).toEqual([{ ids: ['del-b'], status: 'rejected' }]);
-	});
-
-	test('a ceiling that turns off between the quota gate and staging fails the tick loudly, and no reply delete is sent', async () => {
-		await addRule('delete');
-		await seed();
-		youtube.threads = () => {
-			// The fetch is the only work between the quota gate and staging, so the ceiling changes after the gate has passed.
-			mocks.env.REPLY_SWEEP_QUOTA_CEILING = undefined;
-			return listPage([thread('top-1', THREAD_AT, { totalReplyCount: 1, replies: [resource('del-1', REPLY_AT, 'viewer-b', 'spam-word reply')] })]);
-		};
-
-		await expect(tick()).rejects.toThrow('reply delete allowance requested without a quota cap: the ceiling is disabled (ceiling-not-set)');
-
-		expect(youtube.deleted).toEqual([]);
-		expect(youtube.moderated).toEqual([]);
+		expect(result).toMatchObject({ status: 'finished', staged: 12 });
+		expect(youtube.deleted).toHaveLength(10);
+		expect(youtube.moderated).toEqual([{ ids: expect.arrayContaining(['del-11', 'del-12']), status: 'rejected' }]);
 	});
 
 	test('the units recorded for one check equal the documented cost of every YouTube call the check made', async () => {

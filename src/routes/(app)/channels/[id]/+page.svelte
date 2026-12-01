@@ -220,8 +220,6 @@
 			Checking replies now. Busy threads can take several runs.
 		{:else if replyState === 'stale'}
 			The last check stalled before it finished. It restarts on a later run.
-		{:else if replyState === 'paused-by-server'}
-			Reply checks are paused by a server setting. Top-level comments are still moderated.
 		{:else if replyState === 'paused-quota-today'}
 			YouTube refused a reply check for quota today, so reply checks wait until midnight Pacific time.
 		{:else if replyState === 'last-check' && ch.replySweepLastAt}
