@@ -1,7 +1,7 @@
 export const SPAM_COMMENTS = {
 	path: '/blogs/how-to-stop-spam-and-scam-comments-on-youtube/',
 	title: 'How to stop spam and scam YouTube comments',
-	description: 'Start with YouTube’s native controls, add narrow rules for scam patterns, and let Moderaty’s AI scoring check published top-level comments for toxicity.'
+	description: 'Start with YouTube’s native controls, add narrow rules for scam patterns, and let Moderaty’s AI scoring check published comments and replies for toxicity.'
 } as const;
 
 // readingMinutes is the rendered article's word count at 200 words per minute,

@@ -51,7 +51,7 @@
 			<span class="number" aria-hidden="true">01</span>
 			<h3>The AI scores what your rules leave.</h3>
 			<p>
-				Moderaty scores each published top-level comment that no rule or protected handle decides, across 13 moderation categories, and
+				Moderaty scores each published comment or reply that no rule or protected handle decides, across 13 moderation categories, and
 				screens for prompt-injection attempts. Protected handles skip both rules and AI scoring. High scores from the main AI check delete the comment, and the very highest also ban the author on YouTube. Deletions are permanent, and Moderaty cannot lift a ban inside the app.			</p>
 		</article>
 		<article class="panel">
@@ -194,7 +194,7 @@
 	<p class="eyebrow">Coverage and control</p>
 	<h2 id="scope-title" class="section-title">What gets bonked, and what doesn't</h2>
 	<p class="lede">
-		Moderaty scans <strong>published top-level YouTube comments</strong> on connected,
+		Moderaty scans <strong>published YouTube comments and replies</strong> on connected,
 		active channels. It can also scan published top-level comment history in supported
 		windows, subject to the plan's usage requirements.
 	</p>

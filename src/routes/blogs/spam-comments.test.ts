@@ -10,7 +10,7 @@ test('spam guide renders its answer, safe examples, qualified preview route, and
 		expect(body).toContain(`href="#${id}"`);
 	}
 	for (const rule of SPAM_RULE_EXAMPLES) expect(body).toContain(rule.pattern);
-	for (const text of ['Key Takeaways', 'About the author', 'Andrew Philip Weilbacher', 'one free moderation dry-run attempt', 'published top-level comments', 'does not verify a hosted channel run']) expect(body).toContain(text);
+	for (const text of ['Key Takeaways', 'About the author', 'Andrew Philip Weilbacher', 'one free moderation dry-run attempt', 'published comments and replies', 'does not verify a hosted channel run']) expect(body).toContain(text);
 	expect(body).toMatch(/By <a[^>]*href="#author"[^>]*>Andrew Philip Weilbacher<\/a>/);
 	expect(body).toContain('Andrew Philip Weilbacher is the founder of Moderaty and a YouTube Creator.');
 	expect(body).toContain('href="/login"');
