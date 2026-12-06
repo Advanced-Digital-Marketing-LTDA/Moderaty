@@ -85,3 +85,28 @@ describe('vite.config.ts wiring', () => {
 	});
 });
 
+describe('sveltekit.options.js Content-Security-Policy', () => {
+	it('sends the full policy report-only, with nonces, and reports to the CSP endpoint', async () => {
+		const mod = await import('./sveltekit.options.js?role=csp');
+		const { csp } = mod.default as { csp: { mode: string; directives?: unknown; reportOnly: Record<string, string[]> } };
+		expect(csp.mode).toBe('auto');
+		// Nothing enforced here: the hook's frame-ancestors header is the only
+		// enforced CSP, and an enforced SvelteKit policy would be overwritten by it.
+		expect(csp.directives).toBeUndefined();
+		expect(csp.reportOnly).toEqual({
+			'default-src': ['self'],
+			'script-src': ['self'],
+			'style-src': ['self', 'unsafe-inline'],
+			'img-src': ['self', 'data:'],
+			'font-src': ['self'],
+			'connect-src': ['self'],
+			'form-action': ['self', 'https://accounts.google.com', 'https://checkout.stripe.com', 'https://billing.stripe.com'],
+			'frame-ancestors': ['none'],
+			'base-uri': ['self'],
+			'object-src': ['none'],
+			'report-uri': ['/api/csp-report']
+		});
+		expect(mod.CSP_REPORT_PATH).toBe('/api/csp-report');
+		expect(readFileSync('src/routes/api/csp-report/+server.ts', 'utf8')).toContain('export const POST');
+	});
+});

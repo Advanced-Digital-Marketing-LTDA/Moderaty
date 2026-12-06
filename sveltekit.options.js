@@ -16,6 +16,32 @@ if (deployTarget && deployTarget !== 'node') {
 }
 const useNode = deployTarget === 'node';
 
+/** Where browsers POST Content-Security-Policy violation reports. */
+export const CSP_REPORT_PATH = '/api/csp-report';
+
+// Report-only: browsers report violations to CSP_REPORT_PATH and block
+// nothing. SvelteKit adds a per-request nonce to its own inline scripts.
+// 'unsafe-inline' styles cover Svelte's style attributes; with it present
+// SvelteKit adds no style nonce (a nonce would void 'unsafe-inline').
+// The Umami analytics origin is runtime configuration, so
+// src/lib/server/securityHeaders.ts adds it to connect-src per request.
+// frame-ancestors is enforced separately by the Content-Security-Policy
+// header set in src/lib/server/securityHeaders.ts.
+/** @type {NonNullable<import('@sveltejs/kit/vite').Config['csp']>['reportOnly']} */
+const cspReportOnly = {
+	'default-src': ['self'],
+	'script-src': ['self'],
+	'style-src': ['self', 'unsafe-inline'],
+	'img-src': ['self', 'data:'],
+	'font-src': ['self'],
+	'connect-src': ['self'],
+	'form-action': ['self', 'https://accounts.google.com', 'https://checkout.stripe.com', 'https://billing.stripe.com'],
+	'frame-ancestors': ['none'],
+	'base-uri': ['self'],
+	'object-src': ['none'],
+	'report-uri': [CSP_REPORT_PATH]
+};
+
 export default {
 	compilerOptions: {
 		// Force runes mode for the project, except for libraries. Can be removed in Svelte 6.
@@ -24,6 +50,7 @@ export default {
 		preserveComments: false
 	},
 	adapter: useNode ? adapterNode() : adapterNetlify(),
+	csp: { mode: /** @type {const} */ ('auto'), reportOnly: cspReportOnly },
 	// `alias` is deprecated in SvelteKit 3 in favour of subpath imports (`#lib`).
 	// Kept so `$lib` keeps resolving without rewriting every import; migrate in a follow-up.
 	alias: { $lib: 'src/lib' }
