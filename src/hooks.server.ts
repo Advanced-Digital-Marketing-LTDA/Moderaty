@@ -10,6 +10,7 @@ import { getSessionUser, SESSION_COOKIE } from '$lib/server/session';
 import { isNoIndexRoute, PUBLIC_BLOG_ROUTE_IDS } from '$lib/server/siteIndex';
 import { emitOperationalEvent } from '$lib/server/operationalEvents';
 import { escapeHtml } from '$lib/server/emailText';
+import { applySecurityHeaders } from '$lib/server/securityHeaders';
 import { dropShadowedFallbackTitle } from '$lib/server/documentTitle';
 import errorPage from './error.html?raw';
 
@@ -50,6 +51,7 @@ function correlate(response: Response, event: Event): Response {
 	const headers = new Headers(response.headers);
 	headers.set('X-Request-ID', event.locals.requestId);
 	if (isNoIndexRoute(event.route.id)) headers.set('X-Robots-Tag', 'noindex');
+	applySecurityHeaders(headers);
 	return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 

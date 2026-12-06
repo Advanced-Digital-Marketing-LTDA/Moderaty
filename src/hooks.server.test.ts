@@ -853,3 +853,56 @@ test.each([503, 500])('enhanced form hook failures return usable ActionResults (
 	expect(response.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/);
 	expect(JSON.stringify(result)).not.toContain('synthetic-private-value');
 });
+
+// FirstSited scan 2026-12-06: the live site sent no security headers after the
+// move from Netlify to Coolify. Every response that leaves handle() must carry
+// them: rendered pages, auth redirects, bypassed endpoints, 304s, data
+// redirects and the controlled error pages built outside resolve().
+const EXPECTED_SECURITY_HEADERS = {
+	'strict-transport-security': 'max-age=31536000',
+	'x-content-type-options': 'nosniff',
+	'referrer-policy': 'strict-origin-when-cross-origin',
+	'x-frame-options': 'DENY',
+	'content-security-policy': "frame-ancestors 'none'",
+	'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()'
+};
+
+function expectSecurityHeaders(response: Response) {
+	expect(Object.fromEntries(Object.keys(EXPECTED_SECURITY_HEADERS).map((name) => [name, response.headers.get(name)]))).toEqual(EXPECTED_SECURITY_HEADERS);
+}
+
+test.each([
+	['rendered page', '/', undefined, async () => new Response('ok', { headers: { 'content-type': 'text/html' } })],
+	['auth redirect', '/(app)/dashboard', undefined, async () => new Response(null, { status: 302, headers: { location: '/login' } })],
+	['bypassed health endpoint', '/api/health', undefined, async () => new Response('{"ok":true}')],
+	['public blog page', '/blogs', undefined, async () => new Response('article')],
+	['demo page', '/demo', undefined, async () => new Response('demo')],
+	['conditional 304', '/', '"same-page"', async () => new Response('unchanged', { headers: { etag: '"same-page"' } })]
+])('security headers reach the %s response', async (_label, routeId, ifNoneMatch, resolve) => {
+	mocks.getSessionUser.mockResolvedValue(null);
+	const request = new Request('http://localhost/', { headers: ifNoneMatch ? { 'if-none-match': ifNoneMatch } : {} });
+	const response = await handle({ event: { ...makeEvent(), route: { id: routeId }, request }, resolve } as never);
+	if (ifNoneMatch) expect(response.status).toBe(304);
+	expectSecurityHeaders(response);
+});
+
+test('security headers reach data-request redirects and controlled hook errors', async () => {
+	mocks.getSessionUser.mockResolvedValue(null);
+	const dataEvent = { ...makeEvent(), route: { id: '/(app)/dashboard' }, isDataRequest: true, request: new Request('http://localhost/dashboard/__data.json') };
+	const dataRedirect = await handle({ event: dataEvent, resolve: async () => new Response(null, { status: 302, headers: { location: '/login' } }) } as never);
+	expect(await dataRedirect.json()).toEqual({ type: 'redirect', location: '/login' });
+	expectSecurityHeaders(dataRedirect);
+
+	let failure;
+	try { error(503, 'Migrations pending'); } catch (e) { failure = e; }
+	mocks.assertMigrationsCurrent.mockRejectedValue(failure);
+	const errorPage = await handle({ event: { ...makeEvent(), request: new Request('http://localhost/', { headers: { accept: 'text/html' } }) }, resolve: vi.fn() } as never);
+	expect(errorPage.status).toBe(503);
+	expectSecurityHeaders(errorPage);
+});
+
+test('a route cannot weaken the security headers', async () => {
+	mocks.getSessionUser.mockResolvedValue(null);
+	const response = await handle({ event: makeEvent(), resolve: async () => new Response('ok', { headers: { 'x-frame-options': 'ALLOWALL', 'referrer-policy': 'unsafe-url' } }) } as never);
+	expectSecurityHeaders(response);
+});
