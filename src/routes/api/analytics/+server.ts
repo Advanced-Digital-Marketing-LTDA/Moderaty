@@ -1,6 +1,6 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-import { isAnalyticsHostname, validateAnalyticsConfig } from '$lib/analytics-config';
+import { parseAnalyticsHostnames, validateAnalyticsConfig } from '$lib/analytics-config';
 
 export const prerender = false;
 const headers = { 'cache-control': 'no-store' };
@@ -12,10 +12,7 @@ function runtimeConfiguration() {
 	if (env.ANALYTICS_ENABLED !== 'true') {
 		throw new Error('ANALYTICS_ENABLED must be true or false');
 	}
-	const hostnames = (env.ANALYTICS_ALLOWED_HOSTNAMES ?? '').split(',').map((host) => host.trim().toLowerCase());
-	if (hostnames.some((host) => !isAnalyticsHostname(host))) {
-		throw new Error('ANALYTICS_ALLOWED_HOSTNAMES must contain exact DNS hostnames of at most 100 characters');
-	}
+	const hostnames = parseAnalyticsHostnames(env.ANALYTICS_ALLOWED_HOSTNAMES);
 	const settings = validateAnalyticsConfig({ umamiUrl: env.UMAMI_URL, websiteId: env.UMAMI_WEBSITE_ID, hostname: hostnames[0] });
 	return { ...settings, hostnames };
 }

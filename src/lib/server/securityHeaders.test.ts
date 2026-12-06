@@ -39,6 +39,11 @@ describe('analyticsConnectOrigin', () => {
 		expect(analyticsConnectOrigin()).toBe('https://umami.example');
 	});
 
+	it('rejects the whole hostname list when any entry is invalid, as /api/analytics does (review)', () => {
+		Object.assign(mocks.env, ANALYTICS_ON, { ANALYTICS_ALLOWED_HOSTNAMES: 'moderaty.com,not a host' });
+		expect(() => analyticsConnectOrigin()).toThrow('ANALYTICS_ALLOWED_HOSTNAMES must contain exact DNS hostnames');
+	});
+
 	it('throws on an invalid switch value or a non-HTTPS Umami URL', () => {
 		mocks.env.ANALYTICS_ENABLED = 'yes';
 		expect(() => analyticsConnectOrigin()).toThrow('ANALYTICS_ENABLED must be true or false');

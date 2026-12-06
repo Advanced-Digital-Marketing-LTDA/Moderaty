@@ -1,5 +1,5 @@
 import { env } from '$env/dynamic/private';
-import { validateAnalyticsConfig } from '$lib/analytics-config';
+import { parseAnalyticsHostnames, validateAnalyticsConfig } from '$lib/analytics-config';
 
 /**
  * Response security headers applied to every response that leaves handle()
@@ -41,8 +41,8 @@ export function addConnectSource(policy: string, source: string): string {
 export function analyticsConnectOrigin(): string | null {
 	if ([undefined, '', 'false'].includes(env.ANALYTICS_ENABLED)) return null;
 	if (env.ANALYTICS_ENABLED !== 'true') throw new Error('ANALYTICS_ENABLED must be true or false');
-	const hostname = (env.ANALYTICS_ALLOWED_HOSTNAMES ?? '').split(',')[0].trim().toLowerCase();
-	return validateAnalyticsConfig({ umamiUrl: env.UMAMI_URL, websiteId: env.UMAMI_WEBSITE_ID, hostname }).umamiUrl;
+	const hostnames = parseAnalyticsHostnames(env.ANALYTICS_ALLOWED_HOSTNAMES);
+	return validateAnalyticsConfig({ umamiUrl: env.UMAMI_URL, websiteId: env.UMAMI_WEBSITE_ID, hostname: hostnames[0] }).umamiUrl;
 }
 
 function allowAnalyticsInReportOnlyPolicy(headers: Headers): void {
