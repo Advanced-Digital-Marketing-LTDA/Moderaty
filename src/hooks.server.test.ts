@@ -76,6 +76,16 @@ test('analytics configuration remains available without the database or session 
 	expect(mocks.getSessionUser).not.toHaveBeenCalled();
 });
 
+test.each(['/api/csp-report', '/.well-known/mta-sts.txt'])('%s remains available without the database or session', async (routeId) => {
+	mocks.assertMigrationsCurrent.mockRejectedValue(new Error('database unavailable'));
+	mocks.getSessionUser.mockRejectedValue(new Error('database unavailable'));
+	const event = { ...makeEvent(), route: { id: routeId } };
+	const response = await handle({ event, resolve: async () => new Response(null, { status: 204 }) } as never);
+	expect(response.status).toBe(204);
+	expect(mocks.assertMigrationsCurrent).not.toHaveBeenCalled();
+	expect(mocks.getSessionUser).not.toHaveBeenCalled();
+});
+
 test('the locale is read from the exported LOCALE_COOKIE and applied to the html lang', async () => {
 	// The cookie name must come from $lib/i18n/locale's LOCALE_COOKIE, not a
 	// hardcoded string that can drift from the writer in /api/locale (cubic).

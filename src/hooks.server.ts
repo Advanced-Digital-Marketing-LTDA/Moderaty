@@ -171,10 +171,11 @@ const handleRequest: Handle = async ({ event, resolve }) => {
 	if (PUBLIC_BLOG_ROUTE_IDS.includes(event.route.id ?? '')) {
 		return resolveLocalized();
 	}
-	// The health probe reports database health itself; public metadata and
-	// analytics configuration are independent of the schema and session.
-	// Bypassing the guard keeps them available during database outages.
-	if (['/api/health', '/api/analytics', '/robots.txt', '/sitemap.xml', '/llms.txt'].includes(event.route.id ?? '')) {
+	// The health probe reports database health itself; public metadata,
+	// analytics configuration, the MTA-STS policy and CSP violation reports
+	// are independent of the schema and session. Bypassing the guard keeps
+	// them available during database outages.
+	if (['/api/health', '/api/analytics', '/api/csp-report', '/.well-known/mta-sts.txt', '/robots.txt', '/sitemap.xml', '/llms.txt'].includes(event.route.id ?? '')) {
 		return resolve(event);
 	}
 	// Deploy-ordering boundary (issue #81): if the database is behind the
