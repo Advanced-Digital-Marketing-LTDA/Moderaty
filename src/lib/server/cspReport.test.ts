@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { blockedSource, createReportLogger, CspReportError, parseCspReports, readBodyWithin } from './cspReport';
+import { blockedSource, createReportLogger, createRouteMatcher, CspReportError, parseCspReports, readBodyWithin, reportedRoute } from './cspReport';
 
 const legacy = (report: Record<string, unknown>) => JSON.stringify({ 'csp-report': report });
 const legacyReport = {
@@ -13,7 +13,7 @@ const legacyReport = {
 describe('parseCspReports (report-uri format)', () => {
 	it('keeps only directive, blocked origin, document path and disposition', () => {
 		expect(parseCspReports('application/csp-report', legacy(legacyReport))).toEqual({
-			violations: [{ directive: 'script-src-elem', blocked: 'https://evil.example', documentPath: '/pricing', disposition: 'report' }],
+			violations: [{ directive: 'script-src-elem', blocked: 'https://evil.example', route: '/pricing', disposition: 'report' }],
 			skipped: 0
 		});
 	});
@@ -47,7 +47,7 @@ describe('parseCspReports (Reporting API format)', () => {
 	it('reads csp-violation items and counts malformed ones as skipped', () => {
 		const body = JSON.stringify([item, { type: 'deprecation', body: {} }, { type: 'csp-violation', body: { ...item.body, documentURL: 7 } }, null]);
 		expect(parseCspReports('application/reports+json', body)).toEqual({
-			violations: [{ directive: 'connect-src', blocked: 'https://umami.example', documentPath: '/blogs/a', disposition: 'report' }],
+			violations: [{ directive: 'connect-src', blocked: 'https://umami.example', route: 'unmatched', disposition: 'report' }],
 			skipped: 3
 		});
 	});
@@ -94,5 +94,35 @@ describe('createReportLogger', () => {
 		time += 1;
 		record({ n: 6 });
 		expect(log.mock.calls.slice(2).map(([line]) => JSON.parse(line))).toEqual([{ type: 'csp_report_dropped', count: 3 }, { n: 6 }]);
+	});
+});
+
+describe('reportedRoute (review: never log path parameters such as invite tokens)', () => {
+	it.each([
+		['/invite/9f2c1d0b8e7a6f5c4d3b2a1908f7e6d5', '/invite/[token]'],
+		['/invite/9f2c1d0b8e7a6f5c4d3b2a1908f7e6d5/', '/invite/[token]'],
+		['/channels/UCsecretChannel123/queue', '/channels/[id]/queue'],
+		['/channels/UCsecretChannel123', '/channels/[id]'],
+		['/pricing/', '/pricing'],
+		['/', '/'],
+		['/blogs/not-a-post', 'unmatched'],
+		['/invite/a/b', 'unmatched']
+	])('reports %s as %s', (path, expected) => {
+		expect(reportedRoute(path)).toBe(expected);
+	});
+
+	it('keeps an invite token out of the parsed report', () => {
+		const token = 'tok_9f2c1d0b8e7a6f5c4d3b2a1908f7e6d5';
+		const parsed = parseCspReports('application/csp-report', legacy({ ...legacyReport, 'document-uri': `https://moderaty.com/invite/${token}` }));
+		expect(parsed.violations[0].route).toBe('/invite/[token]');
+		expect(JSON.stringify(parsed)).not.toContain(token);
+	});
+
+	it('builds matchers from route ids, dropping (group) segments and preferring static segments', () => {
+		const match = createRouteMatcher(['/(app)/channels/[id]', '/channels/new', '/']);
+		expect(match('/channels/new')).toBe('/channels/new');
+		expect(match('/channels/abc')).toBe('/channels/[id]');
+		expect(match('/')).toBe('/');
+		expect(match('/other')).toBe('unmatched');
 	});
 });
