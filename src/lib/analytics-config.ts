@@ -8,6 +8,15 @@ export function isAnalyticsHostname(value: string): boolean {
 	return value.length > 0 && value.length <= 100 && value.split('.').every((part) => label.test(part));
 }
 
+/** Parses ANALYTICS_ALLOWED_HOSTNAMES; one invalid entry rejects the whole list. */
+export function parseAnalyticsHostnames(value: string | undefined): string[] {
+	const hostnames = (value ?? '').split(',').map((host) => host.trim().toLowerCase());
+	if (hostnames.some((host) => !isAnalyticsHostname(host))) {
+		throw new Error('ANALYTICS_ALLOWED_HOSTNAMES must contain exact DNS hostnames of at most 100 characters');
+	}
+	return hostnames;
+}
+
 /** Validates the same public settings at both server and browser boundaries. */
 export function validateAnalyticsConfig(value: unknown): AnalyticsConfig {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid analytics configuration');

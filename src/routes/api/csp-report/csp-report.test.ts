@@ -23,9 +23,19 @@ describe('POST /api/csp-report', () => {
 		expect(response.status).toBe(204);
 		expect(warn).toHaveBeenCalledTimes(1);
 		const line = warn.mock.calls[0][0] as string;
-		expect(JSON.parse(line)).toEqual({ type: 'csp_violation', directive: 'script-src-elem', blocked: 'https://evil.example', documentPath: '/login', disposition: 'report' });
+		expect(JSON.parse(line)).toEqual({ type: 'csp_violation', directive: 'script-src-elem', blocked: 'https://evil.example', route: '/login', disposition: 'report' });
 		expect(line).not.toContain('token');
 		expect(line).not.toContain('next=');
+	});
+
+	it('logs an invite page violation without the invite token (review)', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const token = 'tok_5d4c3b2a19f8e7d6c5b4a3928170f6e5';
+		const body = JSON.stringify({ 'csp-report': { 'document-uri': `https://moderaty.com/invite/${token}`, 'effective-directive': 'img-src', 'blocked-uri': 'https://img.example/a.png', disposition: 'report' } });
+		expect((await post(body, { 'content-type': 'application/csp-report' })).status).toBe(204);
+		const line = warn.mock.calls[0][0] as string;
+		expect(line).not.toContain(token);
+		expect(JSON.parse(line).route).toBe('/invite/[token]');
 	});
 
 	it('rejects other content types with 415', async () => {

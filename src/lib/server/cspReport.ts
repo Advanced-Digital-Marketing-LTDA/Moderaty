@@ -1,8 +1,9 @@
 /**
  * Parses Content-Security-Policy violation reports from browsers. Report
  * bodies are untrusted: only the directive, the blocked source reduced to an
- * origin or keyword, the document path (no query or fragment) and the
- * disposition survive. A malformed report body is rejected; a malformed item
+ * origin or keyword, the page's route template (never its path parameters,
+ * which can be bearer tokens such as /invite/[token]) and the disposition
+ * survive. A malformed report body is rejected; a malformed item
  * inside a valid batch is skipped and counted.
  */
 export const CSP_REPORT_MAX_BYTES = 8_192;
@@ -14,11 +15,38 @@ const BLOCKED_KEYWORDS = new Set(['inline', 'eval', 'wasm-eval', 'self', 'truste
 export type CspViolation = {
 	directive: string;
 	blocked: string;
-	documentPath: string;
+	route: string;
 	disposition: 'enforce' | 'report';
 };
 
 export class CspReportError extends Error {}
+
+const UNMATCHED_ROUTE = 'unmatched';
+
+type RouteMatcher = { route: string; pattern: RegExp; dynamicSegments: number };
+
+/**
+ * Matches a pathname to the route id it renders, so a report names
+ * `/invite/[token]` and never the token itself. `(group)` segments are not part
+ * of the URL; static segments win over parameters, as in SvelteKit's router.
+ * Anything that matches no route is reported as `unmatched`, never verbatim.
+ */
+export function createRouteMatcher(routeIds: readonly string[]): (pathname: string) => string {
+	const matchers: RouteMatcher[] = routeIds.map((id) => {
+		const segments = id.split('/').filter((segment) => segment !== '' && !/^\(.+\)$/.test(segment));
+		const route = '/' + segments.join('/');
+		const source = segments.map((segment) => (/^\[[^\]]+\]$/.test(segment) ? '/[^/]+' : '/' + segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).join('');
+		return { route, pattern: new RegExp(`^${source}/?$`), dynamicSegments: segments.filter((segment) => segment.startsWith('[')).length };
+	}).sort((a, b) => a.dynamicSegments - b.dynamicSegments);
+	return (pathname) => matchers.find((matcher) => matcher.pattern.test(pathname))?.route ?? UNMATCHED_ROUTE;
+}
+
+// Only the keys (route file paths) are used; the lazy loaders are never called.
+const PAGE_ROUTE_IDS = Object.keys(import.meta.glob('/src/routes/**/+page.svelte', { query: '?raw', import: 'default' })).map((file) =>
+	file.slice('/src/routes'.length, -'/+page.svelte'.length) || '/'
+);
+
+export const reportedRoute = createRouteMatcher(PAGE_ROUTE_IDS);
 
 function field(value: unknown): string | null {
 	return typeof value === 'string' && value.length > 0 && value.length <= MAX_FIELD_LENGTH ? value : null;
@@ -41,13 +69,13 @@ function toViolation(directive: unknown, blocked: unknown, documentUrl: unknown,
 	const page = field(documentUrl);
 	if (name === null || !/^[a-z-]+$/.test(name.split(' ')[0]) || source === null || page === null) return null;
 	if (disposition !== 'enforce' && disposition !== 'report') return null;
-	let documentPath: string;
+	let pathname: string;
 	try {
-		documentPath = new URL(page).pathname;
+		pathname = new URL(page).pathname;
 	} catch {
 		return null;
 	}
-	return { directive: name.split(' ')[0], blocked: blockedSource(source), documentPath, disposition };
+	return { directive: name.split(' ')[0], blocked: blockedSource(source), route: reportedRoute(pathname), disposition };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
