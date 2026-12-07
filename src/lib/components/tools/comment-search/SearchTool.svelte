@@ -65,7 +65,7 @@
 		return pendingUrl.searchParams.has('v') ? 'video' : null;
 	});
 	const resultCount = $derived((search?.results?.comments.length ?? 0) + paging.more.length);
-	const signedIn = $derived(allowance.ok && allowance.allowance.signedIn);
+	const signedIn = $derived(allowance.ok && allowance.allowance.tier !== 'visitor');
 	// The day's videos are used up: the link box gives way to the sign-up prompt. An unread allowance shows its failure instead.
 	const atVideoLimit = $derived(allowance.ok && (search?.failure?.kind === 'video_limit' || allowance.allowance.used >= allowance.allowance.limit));
 
@@ -222,8 +222,8 @@
 				{copied ? SEARCH_BOX_COPY.linkCopied : SEARCH_BOX_COPY.copyLink}
 			</button>
 		</form>
-	{:else if atVideoLimit}
-		<VideoLimitCta {signedIn} />
+	{:else if atVideoLimit && allowance.ok}
+		<VideoLimitCta tier={allowance.allowance.tier} />
 	{:else}
 		<form class="link-form" method="GET" action={basePath} onsubmit={submitLink}>
 			<GlowFrame radius={24} glow>

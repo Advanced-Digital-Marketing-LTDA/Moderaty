@@ -58,11 +58,14 @@ export interface SearchState {
 	failure: SearchFailure | null;
 }
 
+/** Who the allowance belongs to: a visitor with no account, a free account, or an account on a funded team. */
+export type AllowanceTier = 'visitor' | 'free' | 'paid';
+
 /** Videos loaded today against the daily allowance (COMMENT_SEARCH_VIDEO_ALLOWANCE). */
 export interface VideoAllowance {
 	used: number;
 	limit: number;
-	signedIn: boolean;
+	tier: AllowanceTier;
 }
 
 /** The page's view of the requester's allowance; a failed read is shown like any other failure. */

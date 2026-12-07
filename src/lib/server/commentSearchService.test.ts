@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { setupTestDb } from '$lib/server/testdb';
+import { setupTestDb, testDb } from '$lib/server/testdb';
 
-const env = vi.hoisted(() => ({ YOUTUBE_API_KEY: 'test-key' as string | undefined, ENCRYPTION_KEY: 'test-encryption-key' }));
+const env = vi.hoisted(() => ({ YOUTUBE_API_KEY: 'test-key' as string | undefined, ENCRYPTION_KEY: 'test-encryption-key', MODERATY_DEPLOYMENT: 'official-hosted', UNLIMITED_ACCESS_EMAILS: '' }));
 vi.mock('$env/dynamic/private', () => ({ env }));
 const youtube = vi.hoisted(() => ({ fetchSearchVideo: vi.fn(), searchVideoComments: vi.fn() }));
 vi.mock('$lib/server/commentSearch', async (importOriginal) => ({
@@ -11,11 +11,12 @@ vi.mock('$lib/server/commentSearch', async (importOriginal) => ({
 }));
 
 import { CommentSearchError } from '$lib/server/commentSearch';
+import { memberships, organizations, users } from '$lib/server/db/schema';
 import { COMMENT_SEARCH_LIMIT } from '$lib/tools/commentSearchLimits';
 import type { SearchVideo } from '$lib/tools/commentSearchTypes';
 import { loadCommentPage, loadVideo, unsearchable, videoAllowance, type FinderRequester } from './commentSearchService';
 
-setupTestDb(['public_tool_rate_limits', 'public_tool_video_uses']);
+setupTestDb(['memberships', 'organizations', 'public_tool_rate_limits', 'public_tool_video_uses', 'stripe_subscription_periods', 'users']);
 
 const visitor = (clientAddress: string): FinderRequester => ({ clientAddress, userId: null });
 const VISITOR = visitor('203.0.113.7');
@@ -85,25 +86,25 @@ describe('daily video allowance', () => {
 		expect(youtube.fetchSearchVideo).not.toHaveBeenCalled();
 		expect(youtube.searchVideoComments).not.toHaveBeenCalled();
 		expect((await loadCommentPage(VISITOR, { videoId: OTHER[1], query: 'q', pageToken: null })).ok).toBe(true);
-		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 3, limit: 3, signedIn: false } });
+		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 3, limit: 3, tier: 'visitor' } });
 	});
 
 	test('a video YouTube does not know gives its slot back', async () => {
 		youtube.fetchSearchVideo.mockRejectedValue(new CommentSearchError('video_unavailable', 'gone'));
 		expect(await loadVideo(VISITOR, OTHER[0])).toEqual({ ok: false, failure: { kind: 'video_unavailable' } });
-		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, signedIn: false } });
+		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, tier: 'visitor' } });
 	});
 
 	test('a comment page for a video YouTube does not know gives its slot back', async () => {
 		youtube.searchVideoComments.mockRejectedValue(new CommentSearchError('video_unavailable', 'gone'));
 		expect(await loadCommentPage(VISITOR, { videoId: OTHER[0], query: 'q', pageToken: 'P2' })).toEqual({ ok: false, failure: { kind: 'video_unavailable' } });
-		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, signedIn: false } });
+		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, tier: 'visitor' } });
 	});
 
 	test('a comment page that fails for another reason keeps its slot', async () => {
 		youtube.searchVideoComments.mockRejectedValue(new CommentSearchError('youtube_refused', 'nope'));
 		expect(await loadCommentPage(VISITOR, { videoId: OTHER[0], query: 'q', pageToken: 'P2' })).toEqual({ ok: false, failure: { kind: 'youtube_refused' } });
-		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 1, limit: 3, signedIn: false } });
+		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 1, limit: 3, tier: 'visitor' } });
 	});
 
 	test.each([
@@ -113,20 +114,49 @@ describe('daily video allowance', () => {
 	] as const)('a comment request with %s is refused before it takes a slot', async (_label, request, kind) => {
 		expect(await loadCommentPage(VISITOR, request)).toEqual({ ok: false, failure: { kind } });
 		expect(youtube.searchVideoComments).not.toHaveBeenCalled();
-		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, signedIn: false } });
+		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, tier: 'visitor' } });
 	});
 
 	test('a malformed video link is refused before it takes a slot', async () => {
 		expect(await loadVideo(VISITOR, 'too-short')).toEqual({ ok: false, failure: { kind: 'invalid_link' } });
 		expect(youtube.fetchSearchVideo).not.toHaveBeenCalled();
-		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, signedIn: false } });
+		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, tier: 'visitor' } });
 	});
 
-	test('a signed-in account counts against its own allowance of 25', async () => {
-		const account: FinderRequester = { clientAddress: '203.0.113.7', userId: 'user-1' };
-		for (const id of OTHER) expect((await loadVideo(account, id)).ok).toBe(true);
-		expect(await videoAllowance(account)).toEqual({ ok: true, value: { used: 4, limit: 25, signedIn: true } });
-		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, signedIn: false } });
+	const ACCOUNT: FinderRequester = { clientAddress: '203.0.113.7', userId: 'user-1' };
+
+	async function seedAccount(credits: number | null): Promise<void> {
+		await testDb().db.insert(users).values({ id: 'user-1', googleSub: 'sub-user-1', email: 'user-1@example.test', displayName: 'User 1' });
+		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Team', plan: 'free', creditsRemaining: credits });
+		await testDb().db.insert(memberships).values({ userId: 'user-1', orgId: 'org-1', role: 'owner' });
+	}
+
+	test('a free account gets 3 more videos a day on its own count; a 4th is refused', async () => {
+		await seedAccount(null);
+		for (const id of OTHER.slice(0, 3)) expect((await loadVideo(VISITOR, id)).ok).toBe(true);
+		for (const id of OTHER.slice(0, 3)) expect((await loadVideo(ACCOUNT, id)).ok).toBe(true);
+		expect(await loadVideo(ACCOUNT, OTHER[3])).toEqual({ ok: false, failure: { kind: 'video_limit' } });
+		expect(await videoAllowance(ACCOUNT)).toEqual({ ok: true, value: { used: 3, limit: 3, tier: 'free' } });
+	});
+
+	test('a paid account gets 25 videos a day', async () => {
+		await seedAccount(10);
+		for (const id of OTHER) expect((await loadVideo(ACCOUNT, id)).ok).toBe(true);
+		expect(await videoAllowance(ACCOUNT)).toEqual({ ok: true, value: { used: 4, limit: 25, tier: 'paid' } });
+		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, tier: 'visitor' } });
+	});
+
+	test('a billing read that fails is a logged failure, not a guessed allowance', async () => {
+		await testDb().db.insert(users).values({ id: 'user-1', googleSub: 'sub-user-1', email: 'user-1@example.test', displayName: 'User 1' });
+		env.MODERATY_DEPLOYMENT = '';
+		try {
+			expect(await loadVideo(ACCOUNT, OTHER[0])).toEqual({ ok: false, failure: { kind: 'failed' } });
+			expect(await videoAllowance(ACCOUNT)).toEqual({ ok: false, failure: { kind: 'failed' } });
+			expect(console.error).toHaveBeenCalled();
+			expect(youtube.fetchSearchVideo).not.toHaveBeenCalled();
+		} finally {
+			env.MODERATY_DEPLOYMENT = 'official-hosted';
+		}
 	});
 });
 

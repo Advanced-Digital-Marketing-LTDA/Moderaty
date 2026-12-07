@@ -94,7 +94,7 @@ const UTILITY_PAGES = [
 	{ name: 'contact', path: '/contact', requireDescription: true, render: () => render(ContactPage, { props: { data: { canonical: null, locale: 'en' as const, optInText: 'I agree to be contacted.', sent: false }, form: null } }) },
 	{ name: 'sign in', path: '/login', requireDescription: false, render: () => render(LoginPage, { props: { data: { canonical: null, locale: 'en' as const } } }) },
 	{ name: 'income estimator', path: YOUTUBE_MONEY_CALCULATOR.path, requireDescription: true, render: () => render(EstimatorPage, { props: { data: articleData } }) },
-	{ name: 'comment finder', path: YOUTUBE_COMMENT_SEARCHER.path, requireDescription: true, render: () => render(SearcherPage, { props: { data: { ...articleData, search: null, allowance: { ok: true as const, allowance: { used: 0, limit: 3, signedIn: false } } } } }) }
+	{ name: 'comment finder', path: YOUTUBE_COMMENT_SEARCHER.path, requireDescription: true, render: () => render(SearcherPage, { props: { data: { ...articleData, search: null, allowance: { ok: true as const, allowance: { used: 0, limit: 3, tier: 'visitor' as const } } } } }) }
 ] as const;
 
 // Search results cut a longer title or snippet off mid-phrase.

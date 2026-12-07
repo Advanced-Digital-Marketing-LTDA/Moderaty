@@ -4,7 +4,7 @@ import { isRedirect } from '@sveltejs/kit';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { setupTestDb } from '$lib/server/testdb';
 
-const env = vi.hoisted(() => ({ APP_URL: 'https://preview.example', YOUTUBE_API_KEY: 'test-key', ENCRYPTION_KEY: 'test-encryption-key' }));
+const env = vi.hoisted(() => ({ APP_URL: 'https://preview.example', YOUTUBE_API_KEY: 'test-key', ENCRYPTION_KEY: 'test-encryption-key', MODERATY_DEPLOYMENT: 'official-hosted', UNLIMITED_ACCESS_EMAILS: '' }));
 vi.mock('$env/dynamic/private', () => ({ env }));
 const fetchWithRetry = vi.hoisted(() => vi.fn<(input: URL, init?: RequestInit, deadline?: number) => Promise<Response>>());
 vi.mock('$lib/server/http', () => ({ fetchWithRetry }));
@@ -12,7 +12,7 @@ vi.mock('$lib/server/http', () => ({ fetchWithRetry }));
 import { TEST_VIDEO_ID as ID, threadItem, threadList, videoList, youtubeError } from '$lib/server/testyoutube';
 import { load } from './+page.server';
 
-setupTestDb(['public_tool_rate_limits', 'public_tool_video_uses']);
+setupTestDb(['memberships', 'organizations', 'public_tool_rate_limits', 'public_tool_video_uses', 'stripe_subscription_periods', 'users']);
 
 const VIDEO = {
 	id: ID,
@@ -50,7 +50,7 @@ afterEach(() => {
 describe('the comment searcher load', () => {
 	test('the bare page calls nothing and stays indexable', async () => {
 		const { result, setHeaders } = run('');
-		expect(await result).toEqual({ siteOrigin: 'https://preview.example', search: null, allowance: { ok: true, allowance: { used: 0, limit: 3, signedIn: false } } });
+		expect(await result).toEqual({ siteOrigin: 'https://preview.example', search: null, allowance: { ok: true, allowance: { used: 0, limit: 3, tier: 'visitor' } } });
 		expect(setHeaders).not.toHaveBeenCalled();
 		expect(fetchWithRetry).not.toHaveBeenCalled();
 	});
@@ -126,12 +126,12 @@ describe('the daily video allowance', () => {
 		for (const id of OTHER.slice(0, 2)) await run(`?v=${id}`).result;
 		const third = await run(`?v=${OTHER[2]}`).result;
 		expect(third.search).toMatchObject({ failure: null, video: { id: OTHER[2] } });
-		expect(third.allowance).toEqual({ ok: true, allowance: { used: 3, limit: 3, signedIn: false } });
+		expect(third.allowance).toEqual({ ok: true, allowance: { used: 3, limit: 3, tier: 'visitor' } });
 		fetchWithRetry.mockClear();
 		const fourth = await run(`?v=${OTHER[3]}`).result;
 		expect(fourth.search).toMatchObject({ video: null, failure: { kind: 'video_limit' } });
 		expect(fetchWithRetry).not.toHaveBeenCalled();
-		expect((await run('').result).allowance).toEqual({ ok: true, allowance: { used: 3, limit: 3, signedIn: false } });
+		expect((await run('').result).allowance).toEqual({ ok: true, allowance: { used: 3, limit: 3, tier: 'visitor' } });
 	});
 
 	test('a search on a video already loaded today still runs at the limit', async () => {
@@ -140,10 +140,10 @@ describe('the daily video allowance', () => {
 		expect(again.search).toMatchObject({ failure: null, results: { nextPageToken: 'P2' } });
 	});
 
-	test('a signed-in visitor searches on their account allowance of 25', async () => {
+	test('signing up after the visitor limit unlocks 3 more videos on the free account', async () => {
 		for (const id of OTHER.slice(0, 3)) await run(`?v=${id}`).result;
 		const signedIn = await run(`?v=${OTHER[3]}`, { id: 'user-1' }).result;
 		expect(signedIn.search).toMatchObject({ failure: null, video: { id: OTHER[3] } });
-		expect(signedIn.allowance).toEqual({ ok: true, allowance: { used: 1, limit: 25, signedIn: true } });
+		expect(signedIn.allowance).toEqual({ ok: true, allowance: { used: 1, limit: 3, tier: 'free' } });
 	});
 });
