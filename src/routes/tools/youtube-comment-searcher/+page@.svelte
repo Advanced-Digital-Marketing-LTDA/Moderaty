@@ -7,6 +7,7 @@
 	import Footer from '$lib/components/landing/Footer.svelte';
 	import SkipLink from '$lib/components/landing/SkipLink.svelte';
 	import SearchTool from '$lib/components/tools/comment-search/SearchTool.svelte';
+	import { copyText } from '$lib/tools/commentSearchClient';
 	import {
 		PROMO_COPY,
 		SEARCHER_FAQ,
@@ -44,7 +45,7 @@
 
 	const { explainer, howToFind, keyword, tools, why, signup } = SEARCHER_SECTIONS;
 
-	let copiedQuestion = $state<string | null>(null);
+	let copiedQuestion = $state<{ id: string; ok: boolean } | null>(null);
 
 	function faqId(question: string): string {
 		return question
@@ -56,13 +57,8 @@
 	async function copyQuestionLink(event: MouseEvent, id: string) {
 		// The button sits inside <summary>; copying must not also open or close the question.
 		event.preventDefault();
-		try {
-			await navigator.clipboard.writeText(new URL(`#${id}`, window.location.href).href);
-			copiedQuestion = id;
-		} catch (error) {
-			console.error('[comment-search] copying the question link failed:', error);
-			copiedQuestion = null;
-		}
+		const ok = await copyText(new URL(`#${id}`, window.location.href).href, navigator.clipboard, 'the question link');
+		copiedQuestion = { id, ok };
 	}
 </script>
 
@@ -127,7 +123,7 @@
 							aria-label="Copy link to the question: {entry.q}"
 							onclick={(event) => copyQuestionLink(event, id)}
 						>
-							{copiedQuestion === id ? 'Copied' : '#'}
+							{copiedQuestion?.id === id ? (copiedQuestion.ok ? 'Copied' : 'Copy failed') : '#'}
 						</button>
 					</summary>
 					<p>{entry.a}</p>

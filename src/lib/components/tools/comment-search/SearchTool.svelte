@@ -9,7 +9,7 @@
 	import { onMount } from 'svelte';
 	import EmptyState from '$lib/EmptyState.svelte';
 	import type { SearchComment, SearchFailure, SearchState } from '$lib/tools/commentSearchTypes';
-	import { fetchNextPage, rawLinkHref } from '$lib/tools/commentSearchClient';
+	import { copyText, fetchNextPage, rawLinkHref } from '$lib/tools/commentSearchClient';
 	import { parseYoutubeVideoId } from '$lib/tools/youtubeVideoId';
 	import {
 		FAILURE_COPY,
@@ -160,10 +160,7 @@
 	}
 
 	async function copyLink() {
-		try {
-			await navigator.clipboard.writeText(window.location.href);
-		} catch (error) {
-			console.error('[comment-search] copying the link failed:', error);
+		if (!(await copyText(window.location.href, navigator.clipboard, 'the link'))) {
 			toast(TOAST_COPY.copyFailed);
 			return;
 		}

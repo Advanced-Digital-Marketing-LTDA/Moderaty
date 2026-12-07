@@ -82,3 +82,18 @@ export async function fetchNextPage(
 export function rawLinkHref(text: string): string {
 	return `${YOUTUBE_COMMENT_SEARCHER.path}?${new URLSearchParams({ v: text })}`;
 }
+
+/**
+ * Copies text to the clipboard. A failure is logged with what was being copied and returned as false, so the
+ * caller shows the visitor that the copy didn't happen.
+ */
+export async function copyText(text: string, clipboard: Pick<Clipboard, 'writeText'> | undefined, what: string): Promise<boolean> {
+	try {
+		if (!clipboard) throw new Error('This browser has no clipboard access.');
+		await clipboard.writeText(text);
+		return true;
+	} catch (error) {
+		console.error(`[comment-search] copying ${what} failed:`, error);
+		return false;
+	}
+}

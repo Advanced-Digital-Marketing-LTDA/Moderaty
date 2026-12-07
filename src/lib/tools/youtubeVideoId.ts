@@ -13,12 +13,9 @@ export function isVideoId(value: string): boolean {
 
 function parseLink(input: string): URL | null {
 	const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(input) ? input : `https://${input}`;
-	try {
-		const url = new URL(withScheme);
-		return url.protocol === 'https:' || url.protocol === 'http:' ? url : null;
-	} catch {
-		return null;
-	}
+	if (!URL.canParse(withScheme)) return null;
+	const url = new URL(withScheme);
+	return url.protocol === 'https:' || url.protocol === 'http:' ? url : null;
 }
 
 function idFromLink(url: URL): string | null {
