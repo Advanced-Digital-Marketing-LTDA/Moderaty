@@ -164,7 +164,7 @@ export const SEARCHER_SECTIONS = {
 	tools: {
 		title: 'Need more free YouTube tools?',
 		lead: 'Try the',
-		link: { label: 'YouTube income estimator', href: '/tools/youtube-income-estimator/' },
+		link: { label: 'YouTube money calculator', href: '/tools/youtube-money-calculator/' },
 		tail: 'to turn your monthly views and RPM into daily, monthly and yearly earnings.'
 	},
 	why: {
