@@ -13,10 +13,12 @@ vi.mock('$lib/server/commentSearch', async (importOriginal) => ({
 import { CommentSearchError } from '$lib/server/commentSearch';
 import { COMMENT_SEARCH_LIMIT } from '$lib/tools/commentSearchLimits';
 import type { SearchVideo } from '$lib/tools/commentSearchTypes';
-import { loadCommentPage, loadVideo, unsearchable } from './commentSearchService';
+import { loadCommentPage, loadVideo, unsearchable, videoAllowance, type FinderRequester } from './commentSearchService';
 
-setupTestDb(['public_tool_rate_limits']);
+setupTestDb(['public_tool_rate_limits', 'public_tool_video_uses']);
 
+const visitor = (clientAddress: string): FinderRequester => ({ clientAddress, userId: null });
+const VISITOR = visitor('203.0.113.7');
 const VIDEO: SearchVideo = { id: 'jNQXAC9IVRw', title: 't', channelTitle: 'c', thumbnailUrl: null, viewCount: 1, commentCount: 5, commentsDisabled: false };
 
 beforeEach(() => {
@@ -34,7 +36,7 @@ afterEach(() => {
 describe('guarded YouTube requests', () => {
 	test('passes the API key and a deadline about 15 seconds out', async () => {
 		const before = Date.now();
-		expect(await loadVideo('203.0.113.7', VIDEO.id)).toEqual({ ok: true, value: VIDEO });
+		expect(await loadVideo(VISITOR, VIDEO.id)).toEqual({ ok: true, value: VIDEO });
 		const [id, key, deadline] = youtube.fetchSearchVideo.mock.calls[0];
 		expect([id, key]).toEqual([VIDEO.id, 'test-key']);
 		expect(deadline).toBeGreaterThanOrEqual(before + 15_000);
@@ -43,32 +45,60 @@ describe('guarded YouTube requests', () => {
 
 	test('every request counts toward one limit per visitor; past it YouTube is not called', async () => {
 		for (let i = 0; i < COMMENT_SEARCH_LIMIT.requests; i++) {
-			const outcome = i % 2 ? await loadVideo('203.0.113.7', VIDEO.id) : await loadCommentPage('203.0.113.7', { videoId: VIDEO.id, query: 'q', pageToken: null });
+			const outcome = i % 2 ? await loadVideo(VISITOR, VIDEO.id) : await loadCommentPage(VISITOR, { videoId: VIDEO.id, query: 'q', pageToken: null });
 			expect(outcome.ok).toBe(true);
 		}
 		youtube.fetchSearchVideo.mockClear();
-		const refused = await loadVideo('203.0.113.7', VIDEO.id);
+		const refused = await loadVideo(VISITOR, VIDEO.id);
 		expect(refused).toMatchObject({ ok: false, failure: { kind: 'rate_limited' } });
 		expect(refused.ok === false && refused.failure.retryAfterSeconds).toBeGreaterThan(0);
 		expect(youtube.fetchSearchVideo).not.toHaveBeenCalled();
-		expect((await loadVideo('198.51.100.2', VIDEO.id)).ok).toBe(true);
+		expect((await loadVideo(visitor('198.51.100.2'), VIDEO.id)).ok).toBe(true);
 	});
 
 	test('a missing API key fails before anything is counted or fetched', async () => {
 		env.YOUTUBE_API_KEY = undefined;
-		expect(await loadVideo('203.0.113.7', VIDEO.id)).toEqual({ ok: false, failure: { kind: 'not_configured' } });
+		expect(await loadVideo(VISITOR, VIDEO.id)).toEqual({ ok: false, failure: { kind: 'not_configured' } });
 		expect(youtube.fetchSearchVideo).not.toHaveBeenCalled();
 	});
 
 	test('a search failure comes back as its kind', async () => {
 		youtube.searchVideoComments.mockRejectedValue(new CommentSearchError('quota_exhausted', 'quota'));
-		expect(await loadCommentPage('203.0.113.7', { videoId: VIDEO.id, query: 'q', pageToken: null })).toEqual({ ok: false, failure: { kind: 'quota_exhausted' } });
+		expect(await loadCommentPage(VISITOR, { videoId: VIDEO.id, query: 'q', pageToken: null })).toEqual({ ok: false, failure: { kind: 'quota_exhausted' } });
 	});
 
 	test('an unexpected error is logged and shown as a generic failure', async () => {
 		youtube.fetchSearchVideo.mockRejectedValue(new TypeError('boom'));
-		expect(await loadVideo('203.0.113.7', VIDEO.id)).toEqual({ ok: false, failure: { kind: 'failed' } });
+		expect(await loadVideo(VISITOR, VIDEO.id)).toEqual({ ok: false, failure: { kind: 'failed' } });
 		expect(console.error).toHaveBeenCalledWith('[comment-search] request failed unexpectedly:', expect.any(TypeError));
+	});
+});
+
+describe('daily video allowance', () => {
+	const OTHER = ['aaaaaaaaaa1', 'aaaaaaaaaa2', 'aaaaaaaaaa3', 'aaaaaaaaaa4'];
+
+	test('a 4th video is refused without calling YouTube; searches on the first 3 still run', async () => {
+		for (const id of OTHER.slice(0, 3)) expect((await loadVideo(VISITOR, id)).ok).toBe(true);
+		youtube.fetchSearchVideo.mockClear();
+		expect(await loadVideo(VISITOR, OTHER[3])).toEqual({ ok: false, failure: { kind: 'video_limit' } });
+		expect(await loadCommentPage(VISITOR, { videoId: OTHER[3], query: 'q', pageToken: 'P2' })).toEqual({ ok: false, failure: { kind: 'video_limit' } });
+		expect(youtube.fetchSearchVideo).not.toHaveBeenCalled();
+		expect(youtube.searchVideoComments).not.toHaveBeenCalled();
+		expect((await loadCommentPage(VISITOR, { videoId: OTHER[1], query: 'q', pageToken: null })).ok).toBe(true);
+		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 3, limit: 3, signedIn: false } });
+	});
+
+	test('a video YouTube does not know gives its slot back', async () => {
+		youtube.fetchSearchVideo.mockRejectedValue(new CommentSearchError('video_unavailable', 'gone'));
+		expect(await loadVideo(VISITOR, OTHER[0])).toEqual({ ok: false, failure: { kind: 'video_unavailable' } });
+		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, signedIn: false } });
+	});
+
+	test('a signed-in account counts against its own allowance of 25', async () => {
+		const account: FinderRequester = { clientAddress: '203.0.113.7', userId: 'user-1' };
+		for (const id of OTHER) expect((await loadVideo(account, id)).ok).toBe(true);
+		expect(await videoAllowance(account)).toEqual({ ok: true, value: { used: 4, limit: 25, signedIn: true } });
+		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, signedIn: false } });
 	});
 });
 

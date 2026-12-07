@@ -12,10 +12,10 @@ import { COMMENT_SEARCH_LIMIT } from '$lib/tools/commentSearchLimits';
 import { TEST_VIDEO_ID, threadItem, threadList, youtubeError } from '$lib/server/testyoutube';
 import { GET } from './+server';
 
-setupTestDb(['public_tool_rate_limits']);
+setupTestDb(['public_tool_rate_limits', 'public_tool_video_uses']);
 
-function get(search: string, ip = '203.0.113.7') {
-	const event = { url: new URL(`https://preview.example/api/tools/comment-search${search}`), getClientAddress: () => ip };
+function get(search: string, ip = '203.0.113.7', user: { id: string } | null = null) {
+	const event = { url: new URL(`https://preview.example/api/tools/comment-search${search}`), getClientAddress: () => ip, locals: { user } };
 	return GET(event as Parameters<typeof GET>[0]);
 }
 
@@ -96,5 +96,19 @@ describe('GET /api/tools/comment-search', () => {
 		expect(await refused.json()).toEqual({ failure: { kind: 'rate_limited', retryAfterSeconds: retryAfter } });
 		expect(fetchWithRetry).toHaveBeenCalledTimes(COMMENT_SEARCH_LIMIT.requests);
 		expect((await nextPage('198.51.100.9')).status).toBe(200);
+	});
+});
+
+describe('the daily video allowance on further pages', () => {
+	const OTHER = ['aaaaaaaaaa1', 'aaaaaaaaaa2', 'aaaaaaaaaa3', 'aaaaaaaaaa4'];
+
+	test('a page of a 4th video is refused with HTTP 403 video_limit and never reaches YouTube', async () => {
+		for (const id of OTHER.slice(0, 3)) expect((await get(`?v=${id}&q=zoo&pageToken=P2`)).status).toBe(200);
+		fetchWithRetry.mockClear();
+		const refused = await get(`?v=${OTHER[3]}&q=zoo&pageToken=P2`);
+		expect(refused.status).toBe(403);
+		expect(await refused.json()).toEqual({ failure: { kind: 'video_limit' } });
+		expect(fetchWithRetry).not.toHaveBeenCalled();
+		expect((await get(`?v=${OTHER[3]}&q=zoo&pageToken=P2`, '203.0.113.7', { id: 'user-1' })).status).toBe(200);
 	});
 });
