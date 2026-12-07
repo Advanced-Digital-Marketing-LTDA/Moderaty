@@ -52,6 +52,7 @@ export const PUBLIC_BLOG_ROUTE_IDS = [
 	YOUTUBE_MONEY_CALCULATOR.path.slice(0, -1),
 	// Retired slug: its redirect must keep working while the database is down.
 	'/tools/youtube-money-calculator',
+	'/tools/youtube-comment-searcher',
 	COMMENTSHARK_COMPARISON.path.slice(0, -1),
 	'/privacy',
 	'/terms',
