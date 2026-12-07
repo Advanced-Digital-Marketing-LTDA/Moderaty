@@ -36,6 +36,10 @@ export const SEARCH_BOX_COPY = {
 	loadingMore: 'Loading more comments...',
 	reply: 'Reply',
 	seeOnYoutube: 'See on YouTube',
+	showMore: 'Show more',
+	showLess: 'Show less',
+	showMoreLabel: (author: string) => `Show all of the comment by ${author}`,
+	showLessLabel: (author: string) => `Show less of the comment by ${author}`,
 	clearVideo: (title: string) => `Clear video ${title}`,
 	resultsFor: (count: number, query: string) => `${count} ${count === 1 ? 'comment' : 'comments'} matching "${query}" so far`
 } as const;

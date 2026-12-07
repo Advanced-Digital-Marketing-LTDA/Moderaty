@@ -1,10 +1,28 @@
 <script lang="ts">
 	import type { SearchComment } from '$lib/tools/commentSearchTypes';
-	import { avatarInitial, formatCount, relativeTime, revealDelaySeconds } from '$lib/tools/commentSearchFormat';
+	import { avatarInitial, formatCount, isTruncated, relativeTime, revealDelaySeconds } from '$lib/tools/commentSearchFormat';
 	import { SEARCH_BOX_COPY } from '$lib/tools/youtube-comment-search-content';
 	import VisuallyHidden from './VisuallyHidden.svelte';
 
 	let { comment, indexInBatch, nowMs }: { comment: SearchComment; indexInBatch: number; nowMs: number } = $props();
+
+	let textEl: HTMLParagraphElement | undefined = $state();
+	let truncated = $state(false);
+	let expanded = $state(false);
+	const textId = $derived(`comment-text-${comment.id}`);
+
+	// Measured in the browser: only a comment the four-line clamp actually cuts off gets the toggle.
+	$effect(() => {
+		const el = textEl;
+		if (!el) return;
+		const measure = () => {
+			if (!expanded) truncated = isTruncated(el);
+		};
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(el);
+		return () => observer.disconnect();
+	});
 </script>
 
 <article class="comment-card" class:reply={comment.isReply} style:animation-delay="{revealDelaySeconds(indexInBatch)}s">
@@ -22,7 +40,19 @@
 			<p class="when"><time datetime={comment.publishedAt}>{relativeTime(comment.publishedAt, nowMs)}</time></p>
 		</div>
 	</header>
-	<p class="text">{comment.text}</p>
+	<p class="text" class:expanded id={textId} bind:this={textEl}>{comment.text}</p>
+	{#if truncated}
+		<button
+			type="button"
+			class="toggle"
+			aria-expanded={expanded}
+			aria-controls={textId}
+			aria-label={expanded ? SEARCH_BOX_COPY.showLessLabel(comment.author) : SEARCH_BOX_COPY.showMoreLabel(comment.author)}
+			onclick={() => (expanded = !expanded)}
+		>
+			{expanded ? SEARCH_BOX_COPY.showLess : SEARCH_BOX_COPY.showMore}
+		</button>
+	{/if}
 	<footer class="comment-foot">
 		{#if comment.likeCount !== null}
 			<span class="stat">
@@ -99,6 +129,25 @@
 		line-clamp: 4;
 		-webkit-box-orient: vertical;
 		overflow: hidden;
+	}
+	.text.expanded {
+		display: block;
+		-webkit-line-clamp: unset;
+		line-clamp: unset;
+		overflow: visible;
+	}
+	.toggle {
+		margin: -4px 0 12px;
+		padding: 0;
+		background: none;
+		border: 0;
+		color: var(--text);
+		font: inherit;
+		font-size: 14px;
+		font-weight: 600;
+		text-decoration: underline;
+		text-underline-offset: 3px;
+		cursor: pointer;
 	}
 	.comment-foot {
 		display: flex;

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { avatarInitial, formatCount, minutesLabel, relativeTime, revealDelaySeconds } from './commentSearchFormat';
+import { avatarInitial, formatCount, isTruncated, minutesLabel, relativeTime, revealDelaySeconds } from './commentSearchFormat';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
 const ago = (seconds: number) => new Date(NOW - seconds * 1000).toISOString();
@@ -43,13 +43,21 @@ describe('avatarInitial', () => {
 });
 
 describe('revealDelaySeconds', () => {
-	test('steps 0.05s for the first ten cards, then holds at 0.2s', () => {
-		expect([0, 1, 9, 10, 25].map(revealDelaySeconds)).toEqual([0, 0.05, 0.45, 0.2, 0.2]);
+	test('steps 0.05s for the first ten cards, then holds at the tenth card\'s delay so cards never appear out of order', () => {
+		expect([0, 1, 9, 10, 25].map(revealDelaySeconds)).toEqual([0, 0.05, 0.45, 0.45, 0.45]);
 	});
 });
 
 describe('minutesLabel', () => {
 	test('rounds up to whole minutes and never shows zero', () => {
 		expect([1, 59, 60, 61, 599].map(minutesLabel)).toEqual(['1 minute', '1 minute', '1 minute', '2 minutes', '10 minutes']);
+	});
+});
+
+describe('isTruncated', () => {
+	test('a clamped text taller than its box is truncated; one that fits, or rounds up by a pixel, is not', () => {
+		expect(isTruncated({ scrollHeight: 160, clientHeight: 96 })).toBe(true);
+		expect(isTruncated({ scrollHeight: 96, clientHeight: 96 })).toBe(false);
+		expect(isTruncated({ scrollHeight: 97, clientHeight: 96 })).toBe(false);
 	});
 });

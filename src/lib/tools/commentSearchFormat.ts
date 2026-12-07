@@ -29,9 +29,14 @@ export function avatarInitial(author: string): string {
 	return match ? match[0].toUpperCase() : '?';
 }
 
-/** Cards fade in 0.05s apart within each batch; from the tenth card on, every card waits 0.2s. */
+/** Cards fade in 0.05s apart within each batch; from the tenth card on, every card shares the tenth card's delay. */
 export function revealDelaySeconds(indexInBatch: number): number {
-	return indexInBatch < 10 ? indexInBatch * 0.05 : 0.2;
+	return Math.min(indexInBatch, 9) * 0.05;
+}
+
+/** Whether a line-clamped box hides part of its text. One pixel of slack absorbs sub-pixel rounding. */
+export function isTruncated(box: { scrollHeight: number; clientHeight: number }): boolean {
+	return box.scrollHeight > box.clientHeight + 1;
 }
 
 /** "1 minute", "7 minutes": whole minutes, rounded up, never below one. */
