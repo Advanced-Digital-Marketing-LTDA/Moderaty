@@ -28,8 +28,8 @@ function failureOf(error: unknown): SearchOutcome<never> {
 /**
  * Runs one YouTube request about a video: checks the API key and the request's shape (`validate` throws on a
  * malformed one, before anything is counted), counts the request against the visitor's rate limit, counts the video
- * against the requester's daily allowance, then calls YouTube. Every failure comes back as a value the page can show;
- * unexpected ones are logged first.
+ * against the requester's daily allowance (refunded when YouTube doesn't know the video), then calls YouTube. Every
+ * failure comes back as a value the page can show; unexpected ones are logged first.
  */
 async function guarded<T>(
 	requester: FinderRequester,
@@ -44,27 +44,33 @@ async function guarded<T>(
 		if (!limit.allowed) return { ok: false, failure: { kind: 'rate_limited', retryAfterSeconds: limit.retryAfterSeconds } };
 		const claim = await claimVideo(db, requester, videoId, Date.now());
 		if (!claim.allowed) return { ok: false, failure: { kind: 'video_limit' } };
-		return { ok: true, value: await work(apiKey, Date.now() + REQUEST_BUDGET_MS) };
+		return { ok: true, value: await refundUnavailable(requester, videoId, work(apiKey, Date.now() + REQUEST_BUDGET_MS)) };
 	} catch (error) {
 		return failureOf(error);
 	}
 }
 
-/** Loads a video. A video YouTube doesn't know gives its slot back, so a mistyped link costs nothing. */
-export async function loadVideo(requester: FinderRequester, videoId: string): Promise<SearchOutcome<SearchVideo>> {
-	const outcome = await guarded(
+/**
+ * A video YouTube doesn't know gives its slot back, so a mistyped link or a since-deleted video costs nothing. The
+ * YouTube error is rethrown; a failed release throws its own error instead, which the caller logs.
+ */
+async function refundUnavailable<T>(requester: FinderRequester, videoId: string, request: Promise<T>): Promise<T> {
+	try {
+		return await request;
+	} catch (error) {
+		if (error instanceof CommentSearchError && error.kind === 'video_unavailable') await releaseVideo(db, requester, videoId, Date.now());
+		throw error;
+	}
+}
+
+/** Loads a video's title, channel and counts. */
+export function loadVideo(requester: FinderRequester, videoId: string): Promise<SearchOutcome<SearchVideo>> {
+	return guarded(
 		requester,
 		videoId,
 		() => assertVideoId(videoId),
 		(apiKey, deadline) => fetchSearchVideo(videoId, apiKey, deadline)
 	);
-	if (outcome.ok || outcome.failure.kind !== 'video_unavailable') return outcome;
-	try {
-		await releaseVideo(db, requester, videoId, Date.now());
-	} catch (error) {
-		return failureOf(error);
-	}
-	return outcome;
 }
 
 export function loadCommentPage(

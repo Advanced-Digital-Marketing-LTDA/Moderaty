@@ -94,6 +94,18 @@ describe('daily video allowance', () => {
 		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, signedIn: false } });
 	});
 
+	test('a comment page for a video YouTube does not know gives its slot back', async () => {
+		youtube.searchVideoComments.mockRejectedValue(new CommentSearchError('video_unavailable', 'gone'));
+		expect(await loadCommentPage(VISITOR, { videoId: OTHER[0], query: 'q', pageToken: 'P2' })).toEqual({ ok: false, failure: { kind: 'video_unavailable' } });
+		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, signedIn: false } });
+	});
+
+	test('a comment page that fails for another reason keeps its slot', async () => {
+		youtube.searchVideoComments.mockRejectedValue(new CommentSearchError('youtube_refused', 'nope'));
+		expect(await loadCommentPage(VISITOR, { videoId: OTHER[0], query: 'q', pageToken: 'P2' })).toEqual({ ok: false, failure: { kind: 'youtube_refused' } });
+		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 1, limit: 3, signedIn: false } });
+	});
+
 	test.each([
 		['a malformed video ID', { videoId: 'too-short', query: 'q', pageToken: 'P2' }, 'invalid_link'],
 		['empty search text', { videoId: OTHER[0], query: '   ', pageToken: 'P2' }, 'invalid_query'],
