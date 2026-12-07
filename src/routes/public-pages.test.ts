@@ -18,6 +18,7 @@ import PrivacyPage from './privacy/+page.svelte';
 import ContactPage from './contact/+page.svelte';
 import LoginPage from './login/+page.svelte';
 import EstimatorPage from './tools/youtube-income-estimator/+page.svelte';
+import SearcherPage from './tools/youtube-comment-searcher/+page@.svelte';
 import Terms from '$lib/components/landing/legal/Terms.svelte';
 import { HOMEPAGE_FAQ_ENTRIES } from '$lib/landing/faq';
 import { PRICING_FAQ_ENTRIES } from '$lib/landing/pricing-faq';
@@ -30,6 +31,7 @@ import { COMMENTSHARK_COMPARISON, COMMENTSHARK_COMPARISON_EDITION } from '$lib/b
 import { GUIDES_INDEX } from '$lib/blogs/guides-index';
 import { BLOG_AUTHOR } from '$lib/blogs/author';
 import { YOUTUBE_MONEY_CALCULATOR } from '$lib/tools/youtube-money-content';
+import { YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
 import { PUBLIC_BLOG_ROUTE_IDS, PUBLIC_PAGES, llmsTxt, sitemapXml } from '$lib/server/siteIndex';
 import { createRawSnippet } from 'svelte';
 import Layout from './+layout.svelte';
@@ -42,7 +44,8 @@ const PRICING_CANONICAL = `${ORIGIN}/pricing`;
 
 const mocks = vi.hoisted(() => ({ canonical: 'https://moderaty.example/pricing' as string | null }));
 vi.mock('$app/state', () => ({
-	page: { get data() { return { locale: 'en', canonical: mocks.canonical }; }, url: new URL('https://moderaty.example/') }
+	page: { get data() { return { locale: 'en', canonical: mocks.canonical }; }, url: new URL('https://moderaty.example/') },
+	navigating: { to: null }
 }));
 vi.mock('$env/dynamic/private', () => ({ env: { APP_URL: 'https://moderaty.example' } }));
 
@@ -90,7 +93,8 @@ const LEGAL_PAGES = [
 const UTILITY_PAGES = [
 	{ name: 'contact', path: '/contact', requireDescription: true, render: () => render(ContactPage, { props: { data: { canonical: null, locale: 'en' as const, optInText: 'I agree to be contacted.', sent: false }, form: null } }) },
 	{ name: 'sign in', path: '/login', requireDescription: false, render: () => render(LoginPage, { props: { data: { canonical: null, locale: 'en' as const } } }) },
-	{ name: 'income estimator', path: YOUTUBE_MONEY_CALCULATOR.path, requireDescription: true, render: () => render(EstimatorPage, { props: { data: articleData } }) }
+	{ name: 'income estimator', path: YOUTUBE_MONEY_CALCULATOR.path, requireDescription: true, render: () => render(EstimatorPage, { props: { data: articleData } }) },
+	{ name: 'comment finder', path: YOUTUBE_COMMENT_SEARCHER.path, requireDescription: true, render: () => render(SearcherPage, { props: { data: { ...articleData, search: null } } }) }
 ] as const;
 
 // Search results cut a longer title or snippet off mid-phrase.
