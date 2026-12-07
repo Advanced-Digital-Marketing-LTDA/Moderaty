@@ -82,7 +82,11 @@
 		color: var(--text-2);
 		font-size: 15px;
 	}
-	.meta span + span::before {
+	.meta span {
+		white-space: nowrap;
+	}
+	/* The separator trails its item, as on the reference: a wrapped line starts with the next item, not a dot. */
+	.meta span:not(:last-child)::after {
 		content: '•';
 		margin: 0 8px;
 	}

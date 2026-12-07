@@ -391,9 +391,16 @@
 		font-weight: 700;
 		cursor: pointer;
 	}
+	/* Looks the same as enabled, as on the reference; never translucent, or the rainbow border's fill shows through. */
 	.search-button:disabled {
 		cursor: not-allowed;
-		opacity: 0.6;
+	}
+	/* A filled pill like the reference's grey Copy link button, in the dark palette. */
+	.copy-link {
+		height: 44px;
+		padding: 0 24px;
+		background: var(--surface-2);
+		border-color: transparent;
 	}
 	.result-count {
 		align-self: flex-start;

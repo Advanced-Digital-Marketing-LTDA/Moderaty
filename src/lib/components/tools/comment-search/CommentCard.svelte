@@ -11,7 +11,7 @@
 	let expanded = $state(false);
 	const textId = $derived(`comment-text-${comment.id}`);
 
-	// Measured in the browser: only a comment the four-line clamp actually cuts off gets the toggle.
+	// Measured in the browser: only a comment the five-line clamp actually cuts off gets the toggle.
 	$effect(() => {
 		const el = textEl;
 		if (!el) return;
@@ -125,8 +125,8 @@
 		white-space: pre-line;
 		overflow-wrap: anywhere;
 		display: -webkit-box;
-		-webkit-line-clamp: 4;
-		line-clamp: 4;
+		-webkit-line-clamp: 5;
+		line-clamp: 5;
 		-webkit-box-orient: vertical;
 		overflow: hidden;
 	}
