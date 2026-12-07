@@ -18,7 +18,7 @@ const COMMENT: SearchComment = { id: 'c1', isReply: false, author: '@zookeeper',
 
 const searchState = (overrides: Partial<SearchState>): SearchState => ({ input: VIDEO.id, video: VIDEO, query: null, results: null, failure: null, ...overrides });
 type PageSearch = Parameters<typeof Page>[1]['data']['search'];
-const FRESH: AllowanceState = { ok: true, allowance: { used: 0, limit: 3, signedIn: false } };
+const FRESH: AllowanceState = { ok: true, allowance: { used: 0, limit: 3, tier: 'visitor' } };
 const rendered = (search: SearchState | null, allowance: AllowanceState = FRESH) =>
 	render(Page, { props: { data: { siteOrigin: ORIGIN, canonical: null, locale: 'en' as const, search: search as PageSearch, allowance } } });
 
@@ -159,21 +159,30 @@ test('the rate-limit box says when the visitor can search again', () => {
 });
 
 test('once the day’s videos are used up, the link box becomes a sign-up prompt to the pricing page', () => {
-	const { body } = rendered(null, { ok: true, allowance: { used: 3, limit: 3, signedIn: false } });
+	const { body } = rendered(null, { ok: true, allowance: { used: 3, limit: 3, tier: 'visitor' } });
 	expect(body).not.toContain('id="comment-search-link"');
 	expect(body).toContain(VIDEO_LIMIT_COPY.visitorTitle);
 	expect(body).toMatch(/<a class="btn[^"]*" href="\/pricing">Sign up to Moderaty to search more<\/a>/);
 });
 
 test('a refused fourth video shows the sign-up prompt, not an error box', () => {
-	const { body } = rendered({ input: 'aaaaaaaaaa4', video: null, query: null, results: null, failure: { kind: 'video_limit' } }, { ok: true, allowance: { used: 3, limit: 3, signedIn: false } });
+	const { body } = rendered({ input: 'aaaaaaaaaa4', video: null, query: null, results: null, failure: { kind: 'video_limit' } }, { ok: true, allowance: { used: 3, limit: 3, tier: 'visitor' } });
 	expect(body).not.toContain('id="comment-search-link"');
 	expect(body).toContain(VIDEO_LIMIT_COPY.visitorTitle);
 	expect(body).not.toContain('role="alert"');
 });
 
-test('a signed-in account at its limit is told when it resets, with no sign-up link', () => {
-	const { body } = rendered(null, { ok: true, allowance: { used: 25, limit: 25, signedIn: true } });
+test('a free account at its limit is offered a paid plan on the pricing page', () => {
+	const { body } = rendered(null, { ok: true, allowance: { used: 3, limit: 3, tier: 'free' } });
+	expect(body).not.toContain('id="comment-search-link"');
+	const prompt = body.match(/<section class="limit-cta[\s\S]*?<\/section>/)?.[0] ?? '';
+	expect(prompt).toContain(VIDEO_LIMIT_COPY.freeTitle);
+	expect(prompt).toMatch(/<a class="btn[^"]*" href="\/pricing">Buy Moderaty to search more<\/a>/);
+	expect(prompt).not.toContain(VIDEO_LIMIT_COPY.signUp);
+});
+
+test('a paid account at its limit is told when it resets, with no buy or sign-up link', () => {
+	const { body } = rendered(null, { ok: true, allowance: { used: 25, limit: 25, tier: 'paid' } });
 	expect(body).not.toContain('id="comment-search-link"');
 	const prompt = body.match(/<section class="limit-cta[\s\S]*?<\/section>/)?.[0] ?? '';
 	expect(prompt).toContain(VIDEO_LIMIT_COPY.accountTitle);
@@ -181,7 +190,7 @@ test('a signed-in account at its limit is told when it resets, with no sign-up l
 });
 
 test('a loaded video stays searchable at the limit', () => {
-	const { body } = rendered(searchState({}), { ok: true, allowance: { used: 3, limit: 3, signedIn: false } });
+	const { body } = rendered(searchState({}), { ok: true, allowance: { used: 3, limit: 3, tier: 'visitor' } });
 	expect(body).toContain('id="comment-search-query"');
 	expect(body).not.toContain(VIDEO_LIMIT_COPY.visitorTitle);
 });

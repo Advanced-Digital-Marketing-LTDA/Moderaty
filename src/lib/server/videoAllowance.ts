@@ -4,7 +4,7 @@ import type * as schema from '$lib/server/db/schema';
 import { publicToolVideoUses } from '$lib/server/db/schema';
 import { visitorHash } from '$lib/server/rateLimit';
 import { COMMENT_SEARCH_DAY_TIME_ZONE, COMMENT_SEARCH_VIDEO_ALLOWANCE } from '$lib/tools/commentSearchLimits';
-import type { VideoAllowance } from '$lib/tools/commentSearchTypes';
+import type { AllowanceTier, VideoAllowance } from '$lib/tools/commentSearchTypes';
 
 /**
  * The comment finder's daily video allowance. A visitor is an HMAC of the client IP and an account an HMAC of its
@@ -16,6 +16,12 @@ import type { VideoAllowance } from '$lib/tools/commentSearchTypes';
 export interface FinderRequester {
 	clientAddress: string;
 	userId: string | null;
+}
+
+/** A requester whose account's billing is known: `paid` when one of its teams is funded (billing/ingestion.ts). */
+export interface AllowanceRequester {
+	clientAddress: string;
+	account: { userId: string; paid: boolean } | null;
 }
 
 type AllowanceDb = LibSQLDatabase<typeof schema>;
@@ -30,11 +36,13 @@ export function pacificDay(nowMs: number): string {
 	return PACIFIC_DAY.format(new Date(nowMs));
 }
 
-function subject(requester: FinderRequester): { scope: string; subjectHash: string; limit: number; signedIn: boolean } {
-	if (requester.userId) {
-		return { scope: 'comment-search-account', subjectHash: visitorHash(`account:${requester.userId}`), limit: COMMENT_SEARCH_VIDEO_ALLOWANCE.account, signedIn: true };
+/** Free and paid accounts share one count, so upgrading during the day keeps the videos already used. */
+function subject(requester: AllowanceRequester): { scope: string; subjectHash: string; limit: number; tier: AllowanceTier } {
+	if (requester.account) {
+		const tier = requester.account.paid ? 'paid' : 'free';
+		return { scope: 'comment-search-account', subjectHash: visitorHash(`account:${requester.account.userId}`), limit: COMMENT_SEARCH_VIDEO_ALLOWANCE[tier], tier };
 	}
-	return { scope: 'comment-search-visitor', subjectHash: visitorHash(requester.clientAddress), limit: COMMENT_SEARCH_VIDEO_ALLOWANCE.visitor, signedIn: false };
+	return { scope: 'comment-search-visitor', subjectHash: visitorHash(requester.clientAddress), limit: COMMENT_SEARCH_VIDEO_ALLOWANCE.visitor, tier: 'visitor' };
 }
 
 async function usedToday(db: AllowanceDb, scope: string, subjectHash: string, day: string): Promise<number> {
@@ -48,9 +56,9 @@ async function usedToday(db: AllowanceDb, scope: string, subjectHash: string, da
 }
 
 /** How many videos the requester has loaded today, and how many they get. */
-export async function readVideoAllowance(db: AllowanceDb, requester: FinderRequester, nowMs: number): Promise<VideoAllowance> {
+export async function readVideoAllowance(db: AllowanceDb, requester: AllowanceRequester, nowMs: number): Promise<VideoAllowance> {
 	const who = subject(requester);
-	return { used: await usedToday(db, who.scope, who.subjectHash, pacificDay(nowMs)), limit: who.limit, signedIn: who.signedIn };
+	return { used: await usedToday(db, who.scope, who.subjectHash, pacificDay(nowMs)), limit: who.limit, tier: who.tier };
 }
 
 /**
@@ -58,7 +66,7 @@ export async function readVideoAllowance(db: AllowanceDb, requester: FinderReque
  * a new one only while the allowance has room. The insert checks the count in the same statement, so two parallel
  * claims can't both take the last slot.
  */
-export async function claimVideo(db: AllowanceDb, requester: FinderRequester, videoId: string, nowMs: number): Promise<{ allowed: boolean; allowance: VideoAllowance }> {
+export async function claimVideo(db: AllowanceDb, requester: AllowanceRequester, videoId: string, nowMs: number): Promise<{ allowed: boolean; allowance: VideoAllowance }> {
 	const who = subject(requester);
 	const day = pacificDay(nowMs);
 	await db.run(sql`DELETE FROM public_tool_video_uses WHERE rowid IN (SELECT rowid FROM public_tool_video_uses WHERE day < ${day} LIMIT ${SWEEP_BATCH})`);
@@ -72,12 +80,12 @@ export async function claimVideo(db: AllowanceDb, requester: FinderRequester, vi
 		.from(publicToolVideoUses)
 		.where(and(eq(publicToolVideoUses.scope, who.scope), eq(publicToolVideoUses.subjectHash, who.subjectHash), eq(publicToolVideoUses.day, day), eq(publicToolVideoUses.videoId, videoId)))
 		.get();
-	const allowance = { used: await usedToday(db, who.scope, who.subjectHash, day), limit: who.limit, signedIn: who.signedIn };
+	const allowance = { used: await usedToday(db, who.scope, who.subjectHash, day), limit: who.limit, tier: who.tier };
 	return { allowed: claimed !== undefined, allowance };
 }
 
 /** Gives back a claim for a video YouTube said doesn't exist, so a mistyped link doesn't use up a slot. */
-export async function releaseVideo(db: AllowanceDb, requester: FinderRequester, videoId: string, nowMs: number): Promise<void> {
+export async function releaseVideo(db: AllowanceDb, requester: AllowanceRequester, videoId: string, nowMs: number): Promise<void> {
 	const who = subject(requester);
 	await db
 		.delete(publicToolVideoUses)

@@ -15,7 +15,7 @@ import { channels, memberships, organizations, stripeSubscriptionPeriods, users 
 import { countDbStatements, freeDryRunStampOf, setupTestDb, statementSql, testDb } from '$lib/server/testdb';
 // After testdb: its db mock must be registered before dryRun.ts loads the db.
 import { claimDryRun } from '$lib/server/dryRun';
-import { claimDryRunForOrg, ingestionBlock, releaseFreeDryRun, unpaidOrgIds } from './ingestion';
+import { claimDryRunForOrg, ingestionBlock, releaseFreeDryRun, unpaidOrgIds, userIsFunded } from './ingestion';
 import { eq } from 'drizzle-orm';
 
 setupTestDb(['channels', 'memberships', 'organizations', 'stripe_subscription_periods', 'users']);
@@ -295,6 +295,48 @@ describe('a free run that cannot be given back is loud', () => {
 			updateSpy.mockRestore();
 			errorSpy.mockRestore();
 		}
+	});
+});
+
+describe('userIsFunded', () => {
+	async function seedUser(userId: string, email = `${userId}@example.test`): Promise<void> {
+		await testDb().db.insert(users).values({ id: userId, googleSub: `sub-${userId}`, email, displayName: userId });
+	}
+
+	test('a user with no team, or only unpaid teams, is not funded', async () => {
+		await seedUser('user-1');
+		expect(await userIsFunded('user-1')).toBe(false);
+		await seedOrg('org-free');
+		await testDb().db.insert(memberships).values({ userId: 'user-1', orgId: 'org-free', role: 'owner' });
+		expect(await userIsFunded('user-1')).toBe(false);
+	});
+
+	test('one funded team funds the user, whatever their role', async () => {
+		await seedUser('user-1');
+		await seedOrg('org-free');
+		await seedOrg('org-paid', { credits: 5 });
+		await testDb().db.insert(memberships).values([
+			{ userId: 'user-1', orgId: 'org-free', role: 'owner' },
+			{ userId: 'user-1', orgId: 'org-paid', role: 'member' }
+		]);
+		expect(await userIsFunded('user-1')).toBe(true);
+	});
+
+	test('a complimentary owner is funded', async () => {
+		mocks.env.UNLIMITED_ACCESS_EMAILS = 'owner@example.test';
+		await seedOrg('org-1');
+		await seedOwner('org-1', 'owner@example.test');
+		expect(await userIsFunded('user-org-1')).toBe(true);
+	});
+
+	test('everyone is funded on a self-hosted deployment', async () => {
+		mocks.env.MODERATY_DEPLOYMENT = 'self-hosted';
+		expect(await userIsFunded('no-such-user')).toBe(true);
+	});
+
+	test('an unset deployment mode throws instead of guessing', async () => {
+		mocks.env.MODERATY_DEPLOYMENT = undefined;
+		await expect(userIsFunded('user-1')).rejects.toThrow('MODERATY_DEPLOYMENT must be set to official-hosted or self-hosted');
 	});
 });
 

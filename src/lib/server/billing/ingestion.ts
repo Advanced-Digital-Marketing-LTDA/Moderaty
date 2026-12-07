@@ -36,6 +36,19 @@ export async function ingestionBlock(orgId: string): Promise<IngestionBlock> {
 	return (await orgHasUnlimitedAccess(db, orgId)) ? null : 'unpaid';
 }
 
+/**
+ * True when any team the user belongs to may ingest: funded, complimentary, or on a self-hosted deployment. The
+ * comment finder uses it to pick a signed-in user's daily video allowance. Read failures throw.
+ */
+export async function userIsFunded(userId: string): Promise<boolean> {
+	if (requireDeploymentMode() === 'self-hosted') return true;
+	const teams = await db.select({ orgId: memberships.orgId }).from(memberships).where(eq(memberships.userId, userId)).all();
+	for (const { orgId } of teams) {
+		if ((await ingestionBlock(orgId)) === null) return true;
+	}
+	return false;
+}
+
 export const FREE_DRY_RUN_USED = 'This organization has used its one free dry run. Buy credits or subscribe on the Usage page to run more.';
 
 /** Shown after a refusal when its reserved free run could not be given back. */

@@ -100,9 +100,12 @@ export const FAILURE_COPY: Record<SearchFailureKind | 'no_match', { title: strin
 /** Replaces the link box once the day's videos are used up. */
 export const VIDEO_LIMIT_COPY = {
 	visitorTitle: `That’s your ${COMMENT_SEARCH_VIDEO_ALLOWANCE.visitor} free videos for today`,
-	visitorBody: `Without an account you get ${COMMENT_SEARCH_VIDEO_ALLOWANCE.visitor} videos a day. With one you get ${COMMENT_SEARCH_VIDEO_ALLOWANCE.account}, and the count resets at midnight Pacific.`,
+	visitorBody: `Without an account you get ${COMMENT_SEARCH_VIDEO_ALLOWANCE.visitor} videos a day. Sign up and you get ${COMMENT_SEARCH_VIDEO_ALLOWANCE.free} more each day, and the count resets at midnight Pacific.`,
 	signUp: 'Sign up to Moderaty to search more',
-	accountTitle: `That’s your ${COMMENT_SEARCH_VIDEO_ALLOWANCE.account} videos for today`,
+	freeTitle: `That’s your ${COMMENT_SEARCH_VIDEO_ALLOWANCE.free} account videos for today`,
+	freeBody: `A paid plan gets you ${COMMENT_SEARCH_VIDEO_ALLOWANCE.paid} videos a day. The free count resets at midnight Pacific.`,
+	buy: 'Buy Moderaty to search more',
+	accountTitle: `That’s your ${COMMENT_SEARCH_VIDEO_ALLOWANCE.paid} videos for today`,
 	accountBody: 'The count resets at midnight Pacific. Searches on the videos you already loaded still work.'
 } as const;
 
@@ -183,7 +186,7 @@ export const SEARCHER_FAQ: FaqEntry[] = [
 	},
 	{
 		q: 'Is the YouTube comment finder free?',
-		a: `Yes. No card, and no account for your first ${COMMENT_SEARCH_VIDEO_ALLOWANCE.visitor} videos a day. Sign in to Moderaty and you get ${COMMENT_SEARCH_VIDEO_ALLOWANCE.account} a day. The count resets at midnight Pacific, and searching again on a video you already loaded doesn’t count. ${COMMENT_SEARCH_LIMIT_COPY}, counting each video you load and each page of results.`
+		a: `Yes. No card, and no account for your first ${COMMENT_SEARCH_VIDEO_ALLOWANCE.visitor} videos a day. Sign up for a free Moderaty account and you get ${COMMENT_SEARCH_VIDEO_ALLOWANCE.free} more a day, or ${COMMENT_SEARCH_VIDEO_ALLOWANCE.paid} a day on a paid plan. The count resets at midnight Pacific, and searching again on a video you already loaded doesn’t count. ${COMMENT_SEARCH_LIMIT_COPY}, counting each video you load and each page of results.`
 	},
 	{
 		q: 'Can I search YouTube comments by keyword?',

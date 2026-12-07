@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { setupTestDb } from '$lib/server/testdb';
 
-const env = vi.hoisted(() => ({ YOUTUBE_API_KEY: 'test-key' as string | undefined, ENCRYPTION_KEY: 'test-encryption-key' }));
+const env = vi.hoisted(() => ({ YOUTUBE_API_KEY: 'test-key' as string | undefined, ENCRYPTION_KEY: 'test-encryption-key', MODERATY_DEPLOYMENT: 'official-hosted', UNLIMITED_ACCESS_EMAILS: '' }));
 vi.mock('$env/dynamic/private', () => ({ env }));
 const fetchWithRetry = vi.hoisted(() => vi.fn<(input: URL, init?: RequestInit, deadline?: number) => Promise<Response>>());
 vi.mock('$lib/server/http', () => ({ fetchWithRetry }));
@@ -12,7 +12,7 @@ import { COMMENT_SEARCH_LIMIT } from '$lib/tools/commentSearchLimits';
 import { TEST_VIDEO_ID, threadItem, threadList, youtubeError } from '$lib/server/testyoutube';
 import { GET } from './+server';
 
-setupTestDb(['public_tool_rate_limits', 'public_tool_video_uses']);
+setupTestDb(['memberships', 'organizations', 'public_tool_rate_limits', 'public_tool_video_uses', 'stripe_subscription_periods', 'users']);
 
 function get(search: string, ip = '203.0.113.7', user: { id: string } | null = null) {
 	const event = { url: new URL(`https://preview.example/api/tools/comment-search${search}`), getClientAddress: () => ip, locals: { user } };

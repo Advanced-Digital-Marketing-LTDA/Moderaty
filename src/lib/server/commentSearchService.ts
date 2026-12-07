@@ -8,8 +8,9 @@ import {
 	youtubeApiKey,
 	type CommentSearchPage
 } from '$lib/server/commentSearch';
+import { userIsFunded } from '$lib/server/billing/ingestion';
 import { COMMENT_SEARCH_RATE_LIMIT, consumeRateLimit } from '$lib/server/rateLimit';
-import { claimVideo, readVideoAllowance, releaseVideo, type FinderRequester } from '$lib/server/videoAllowance';
+import { claimVideo, readVideoAllowance, releaseVideo, type AllowanceRequester, type FinderRequester } from '$lib/server/videoAllowance';
 import type { SearchFailure, SearchVideo, VideoAllowance } from '$lib/tools/commentSearchTypes';
 
 export type { FinderRequester } from '$lib/server/videoAllowance';
@@ -18,6 +19,12 @@ export type { FinderRequester } from '$lib/server/videoAllowance';
 const REQUEST_BUDGET_MS = 15_000;
 
 export type SearchOutcome<T> = { ok: true; value: T } | { ok: false; failure: SearchFailure };
+
+/** Looks up whether a signed-in requester's account is on a funded team, which sets its daily allowance. */
+async function allowanceRequester(requester: FinderRequester): Promise<AllowanceRequester> {
+	if (!requester.userId) return { clientAddress: requester.clientAddress, account: null };
+	return { clientAddress: requester.clientAddress, account: { userId: requester.userId, paid: await userIsFunded(requester.userId) } };
+}
 
 function failureOf(error: unknown): SearchOutcome<never> {
 	if (error instanceof CommentSearchError) return { ok: false, failure: { kind: error.kind } };
@@ -28,8 +35,9 @@ function failureOf(error: unknown): SearchOutcome<never> {
 /**
  * Runs one YouTube request about a video: checks the API key and the request's shape (`validate` throws on a
  * malformed one, before anything is counted), counts the request against the visitor's rate limit, counts the video
- * against the requester's daily allowance (refunded when YouTube doesn't know the video), then calls YouTube. Every
- * failure comes back as a value the page can show; unexpected ones are logged first.
+ * against the requester's daily allowance (set by their account's billing; refunded when YouTube doesn't know the
+ * video), then calls YouTube. Every failure comes back as a value the page can show; unexpected ones are logged
+ * first.
  */
 async function guarded<T>(
 	requester: FinderRequester,
@@ -42,9 +50,10 @@ async function guarded<T>(
 		validate();
 		const limit = await consumeRateLimit(db, COMMENT_SEARCH_RATE_LIMIT, requester.clientAddress, Date.now());
 		if (!limit.allowed) return { ok: false, failure: { kind: 'rate_limited', retryAfterSeconds: limit.retryAfterSeconds } };
-		const claim = await claimVideo(db, requester, videoId, Date.now());
+		const who = await allowanceRequester(requester);
+		const claim = await claimVideo(db, who, videoId, Date.now());
 		if (!claim.allowed) return { ok: false, failure: { kind: 'video_limit' } };
-		return { ok: true, value: await refundUnavailable(requester, videoId, work(apiKey, Date.now() + REQUEST_BUDGET_MS)) };
+		return { ok: true, value: await refundUnavailable(who, videoId, work(apiKey, Date.now() + REQUEST_BUDGET_MS)) };
 	} catch (error) {
 		return failureOf(error);
 	}
@@ -54,7 +63,7 @@ async function guarded<T>(
  * A video YouTube doesn't know gives its slot back, so a mistyped link or a since-deleted video costs nothing. The
  * YouTube error is rethrown; a failed release throws its own error instead, which the caller logs.
  */
-async function refundUnavailable<T>(requester: FinderRequester, videoId: string, request: Promise<T>): Promise<T> {
+async function refundUnavailable<T>(requester: AllowanceRequester, videoId: string, request: Promise<T>): Promise<T> {
 	try {
 		return await request;
 	} catch (error) {
@@ -85,10 +94,10 @@ export function loadCommentPage(
 	);
 }
 
-/** Videos the requester has loaded today, for the page to show the sign-up prompt once they are used up. */
+/** Videos the requester has loaded today, for the page to show the sign-up or buy prompt once they are used up. */
 export async function videoAllowance(requester: FinderRequester): Promise<SearchOutcome<VideoAllowance>> {
 	try {
-		return { ok: true, value: await readVideoAllowance(db, requester, Date.now()) };
+		return { ok: true, value: await readVideoAllowance(db, await allowanceRequester(requester), Date.now()) };
 	} catch (error) {
 		return failureOf(error);
 	}
