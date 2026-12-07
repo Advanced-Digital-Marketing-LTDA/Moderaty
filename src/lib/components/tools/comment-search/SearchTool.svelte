@@ -66,8 +66,8 @@
 	});
 	const resultCount = $derived((search?.results?.comments.length ?? 0) + paging.more.length);
 	const signedIn = $derived(allowance.ok && allowance.allowance.signedIn);
-	// The day's videos are used up: the link box gives way to the sign-up prompt.
-	const atVideoLimit = $derived(search?.failure?.kind === 'video_limit' || (allowance.ok && allowance.allowance.used >= allowance.allowance.limit));
+	// The day's videos are used up: the link box gives way to the sign-up prompt. An unread allowance shows its failure instead.
+	const atVideoLimit = $derived(allowance.ok && (search?.failure?.kind === 'video_limit' || allowance.allowance.used >= allowance.allowance.limit));
 
 	onMount(() => {
 		mounted = true;
@@ -253,7 +253,7 @@
 		<span class="spinner" role="status" aria-label="Searching comments"></span>
 	{:else if search?.failure && search.failure.kind !== 'video_limit'}
 		<FailureBox failure={search.failure} />
-	{:else if !allowance.ok && !search?.failure}
+	{:else if !allowance.ok}
 		<FailureBox failure={allowance.failure} />
 	{:else if search?.results}
 		<!-- An empty first page is no answer yet while YouTube has more pages: matches can still come. -->

@@ -192,3 +192,10 @@ test('an allowance that could not be read keeps the link box and shows the failu
 	expect(body).toContain('role="alert"');
 	expect(body).toContain(FAILURE_COPY.failed.title);
 });
+
+test('a refused video whose allowance could not be read shows the failure, not a guessed sign-up prompt', () => {
+	const { body } = rendered({ input: 'aaaaaaaaaa4', video: null, query: null, results: null, failure: { kind: 'video_limit' } }, { ok: false, failure: { kind: 'failed' } });
+	expect(body).not.toContain('class="limit-cta');
+	expect(body).toContain('role="alert"');
+	expect(body).toContain(FAILURE_COPY.failed.title);
+});
