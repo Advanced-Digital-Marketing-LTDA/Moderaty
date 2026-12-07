@@ -30,9 +30,12 @@
 // emailing once a minute until the owner acts.
 //
 // Dead-man's switch: set HEALTHCHECK_PING_URL (healthchecks.io, Uptime Kuma
-// push monitor, …): healthy and suppressed owner-actionable ticks attempt the
-// ping. A tick that threw does NOT ping, so the monitor alerts on silence —
-// which also covers a failure an exit code cannot report: the task never ran.
+// push monitor, …): every tick the app answered with a valid payload attempts
+// the ping, including ticks that report operator problems — those POST the
+// error summary as the ping body and still exit 1, so the scheduler emails the
+// report. Only an unanswered tick (unreachable app, invalid or non-JSON body,
+// missing CRON_SECRET) skips the ping, so the monitor alerts on silence: the
+// app or the task is down, which an exit code cannot report.
 
 import { describeCronFailure, formatCronFailure, sanitizeCronFailure } from './lib/cron-diagnostics.mjs';
 
@@ -239,6 +242,14 @@ export function evaluateTick(resOk, payload) {
 	return { ownerActionableOnly: false, problems };
 }
 
+/** An answered tick (valid payload) that reported operator problems: the app is alive. */
+export class CronTickProblemsError extends Error {
+	constructor(message) {
+		super(message);
+		this.name = 'CronTickProblemsError';
+	}
+}
+
 /**
  * Calls the app's cron endpoint once, loudly.
  *
@@ -283,27 +294,31 @@ export async function tickOnce(fetchImpl = fetch) {
 			);
 			return payload;
 		}
-		throw new Error(`cron endpoint answered ${res.status}: ${formatTickFailure(payload, problems, 'no safe diagnostic')}`);
+		const message = `cron endpoint answered ${res.status}: ${formatTickFailure(payload, problems, 'no safe diagnostic')}`;
+		throw validTickPayload(payload) ? new CronTickProblemsError(message) : new Error(message);
 	}
 	if (!validTickPayload(payload)) {
 		throw new Error('cron endpoint returned a non-JSON or invalid body');
 	}
 	if (problems.length) {
-		throw new Error(`cron tick reported failure(s): ${formatTickFailure(payload, problems)}`);
+		throw new CronTickProblemsError(`cron tick reported failure(s): ${formatTickFailure(payload, problems)}`);
 	}
 	return payload;
 }
 
 /**
- * Dead-man's switch ping: GETs HEALTHCHECK_PING_URL after a healthy or suppressed
- * owner-actionable tick. Never throws — a monitor hiccup must not turn a healthy
- * tick into a failed scheduled task.
+ * Dead-man's switch ping: GETs HEALTHCHECK_PING_URL after an answered tick, or
+ * POSTs `report` (the sanitized problem summary) as the body when that answered
+ * tick had problems, so the monitor's event log shows the error. Never throws —
+ * a monitor hiccup must not turn a tick into a failed scheduled task.
+ * @param {string} [report] @param {typeof fetch} [fetchImpl]
  */
-export async function pingHealthcheck(fetchImpl = fetch) {
+export async function pingHealthcheck(report, fetchImpl = fetch) {
 	const url = process.env.HEALTHCHECK_PING_URL;
 	if (!url) return;
+	const request = report === undefined ? {} : { method: 'POST', body: report };
 	try {
-		const res = await fetchImpl(url, { signal: AbortSignal.timeout(10_000) });
+		const res = await fetchImpl(url, { ...request, signal: AbortSignal.timeout(10_000) });
 		if (!res.ok) {
 			console.error(`healthcheck ping answered ${res.status}`);
 		}
@@ -359,11 +374,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 	const tick = async () => {
 		try {
 			await tickOnce();
-			// Only answered ticks ping: a thrown tick stays silent so the
-			// dead-man's switch fires — that silence IS the alert.
 			await pingHealthcheck();
 		} catch (cause) {
 			console.error('cron tick failed:', cause instanceof Error ? cause.message : 'unknown failure');
+			// The app answered, so it is alive: ping with the error report and
+			// keep the non-zero exit for the scheduler's email. An unanswered
+			// tick stays silent so the dead-man's switch fires.
+			if (cause instanceof CronTickProblemsError) await pingHealthcheck(cause.message);
 			return false;
 		}
 		return true;
