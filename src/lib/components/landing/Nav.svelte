@@ -16,7 +16,7 @@
 	const TOOLS_AFTER = '/pricing';
 	const TOOLS = [
 		{ label: 'YouTube income estimator', href: '/tools/youtube-income-estimator/' },
-		{ label: 'YouTube comment finder', href: '/tools/youtube-comment-searcher/' }
+		{ label: 'YouTube comment finder', href: '/tools/youtube-comment-finder/' }
 	];
 
 	// `mark` puts the Moderaty mark before the wordmark; pages opt in.

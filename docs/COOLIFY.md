@@ -83,7 +83,7 @@ One-time setup (human, in the Coolify dashboard):
    | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | production client | dev client | keep the existing clients — grants survive |
    | `OPENAI_API_KEY` | production | dev | |
    | `OPENAI_JAILBREAK_MODEL` | optional | optional | prompt-injection detector model; defaults to `gpt-6-luna` |
-   | `YOUTUBE_API_KEY` | production key | dev key | YouTube Data API v3 key for the public comment finder (`/tools/youtube-comment-searcher/`); restrict it to the YouTube Data API. Put it in its own Google Cloud project so finder searches never spend the moderation project's quota. Unset makes every search fail loudly |
+   | `YOUTUBE_API_KEY` | production key | dev key | YouTube Data API v3 key for the public comment finder (`/tools/youtube-comment-finder/`); restrict it to the YouTube Data API. Put it in its own Google Cloud project so finder searches never spend the moderation project's quota. Unset makes every search fail loudly |
    | `ADDRESS_HEADER` / `XFF_DEPTH` | `X-Forwarded-For` / `1` | `X-Forwarded-For` / `1` | lets adapter-node read the visitor's IP from the header the Coolify proxy adds. Without it every visitor shares the proxy's address, so the comment finder's per-visitor limit becomes one limit for everyone |
    | `ENCRYPTION_KEY` | production value | dev value | `crypto.randomBytes(32).toString('hex')` per env |
    | `CRON_SECRET` | production value | dev value | any long random string |

@@ -3,7 +3,7 @@ import type { SearchFailureKind } from '$lib/tools/commentSearchTypes';
 import { COMMENT_SEARCH_LIMIT_COPY, COMMENT_SEARCH_VIDEO_ALLOWANCE } from '$lib/tools/commentSearchLimits';
 
 export const YOUTUBE_COMMENT_SEARCHER = {
-	path: '/tools/youtube-comment-searcher/',
+	path: '/tools/youtube-comment-finder/',
 	title: 'YouTube Comment Finder & Viewer',
 	metaTitle: 'YouTube Comment Finder & Viewer, Free',
 	description:

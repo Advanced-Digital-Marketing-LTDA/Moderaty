@@ -64,7 +64,7 @@ describe('readFailure', () => {
 
 describe('rawLinkHref', () => {
 	test('puts the raw text in the v parameter', () => {
-		expect(rawLinkHref('hello world')).toBe('/tools/youtube-comment-searcher/?v=hello+world');
+		expect(rawLinkHref('hello world')).toBe('/tools/youtube-comment-finder/?v=hello+world');
 	});
 });
 

@@ -3,7 +3,7 @@ import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
 
-vi.mock('$app/state', () => ({ navigating: { to: null }, page: { url: new URL('https://preview.example/tools/youtube-comment-searcher/') } }));
+vi.mock('$app/state', () => ({ navigating: { to: null }, page: { url: new URL('https://preview.example/tools/youtube-comment-finder/') } }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$env/dynamic/private', () => ({ env: { APP_URL: 'https://preview.example' } }));
 
