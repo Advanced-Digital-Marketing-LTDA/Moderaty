@@ -26,7 +26,10 @@ export function relativeTime(iso: string, nowMs: number): string {
 /** The letter shown when a commenter has no avatar: the first letter or digit of the name, ignoring a leading @. */
 export function avatarInitial(author: string): string {
 	const match = author.replace(/^@/, '').match(/[\p{L}\p{N}]/u);
-	return match ? match[0].toUpperCase() : '?';
+	if (!match) return '?';
+	const upper = match[0].toUpperCase();
+	// Some letters uppercase to two (ß becomes SS); the avatar shows one letter, so those keep their own form.
+	return [...upper].length === 1 ? upper : match[0];
 }
 
 /** Cards fade in 0.05s apart within each batch; from the tenth card on, every card shares the tenth card's delay. */

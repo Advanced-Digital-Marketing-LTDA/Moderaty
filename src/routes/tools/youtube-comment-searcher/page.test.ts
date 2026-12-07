@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
 
@@ -113,6 +114,30 @@ test('a search with no match shows the empty state, not an error', () => {
 	const { body } = rendered(searchState({ query: 'giraffes', results: { comments: [], nextPageToken: null } }));
 	expect(body).toContain(FAILURE_COPY.no_match.title);
 	expect(body).not.toContain('role="alert"');
+});
+
+test('a first page with no match but more pages to come keeps the load-more button, not the empty state', () => {
+	const { body } = rendered(searchState({ query: 'giraffes', results: { comments: [], nextPageToken: 'P2' } }));
+	expect(body).toContain(`aria-label="${SEARCH_BOX_COPY.loadMore}"`);
+	expect(body).not.toContain(FAILURE_COPY.no_match.title);
+});
+
+test('comments render unclamped on the server, so a reader without JavaScript sees the whole text', () => {
+	const { body } = rendered(searchState({ query: 'elephants', results: { comments: [COMMENT], nextPageToken: null } }));
+	const textTag = body.match(/<p class="text[^"]*"[^>]*>/)?.[0];
+	expect(textTag).toBeDefined();
+	expect(textTag).not.toContain('clamped');
+	const css = compile(readFileSync(new URL('../../../lib/components/tools/comment-search/CommentCard.svelte', import.meta.url), 'utf8'), { filename: 'CommentCard.svelte' }).css?.code ?? '';
+	const clampRule = css.split('}').find((rule) => /(?<!-webkit-)line-clamp:\s*5/.test(rule));
+	expect(clampRule).toBeDefined();
+	expect(clampRule?.split('{')[0]).toContain('.clamped');
+});
+
+test('the FAQ never promises a fixed number of results per load, since matching replies come with their thread', () => {
+	const answer = SEARCHER_FAQ.find((item) => item.q === 'How many comments can I search?')?.a ?? '';
+	expect(answer).not.toBe('');
+	expect(answer).not.toMatch(/\d+ at a time/);
+	expect(answer).toMatch(/repl/);
 });
 
 const FAILURES: SearchFailureKind[] = ['video_unavailable', 'comments_disabled', 'no_comments', 'youtube_refused', 'quota_exhausted', 'not_configured', 'failed', 'invalid_query'];

@@ -183,6 +183,6 @@ export const SEARCHER_FAQ: FaqEntry[] = [
 	},
 	{
 		q: 'How many comments can I search?',
-		a: `There is no cap per video. Results load 20 at a time as you scroll, until YouTube has no more matches. ${COMMENT_SEARCH_LIMIT_COPY}.`
+		a: `There is no cap per video. Results load as you scroll, 20 comment threads at a time plus the matching replies inside them, until YouTube has no more matches. ${COMMENT_SEARCH_LIMIT_COPY}.`
 	}
 ];

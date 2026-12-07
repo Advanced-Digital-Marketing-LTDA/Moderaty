@@ -36,7 +36,8 @@ describe('avatarInitial', () => {
 		['ricky', 'R'],
 		['@ñandu', 'Ñ'],
 		['@__42x', '4'],
-		['@!!!', '?']
+		['@!!!', '?'],
+		['ßeta', 'ß']
 	])('%s shows %s', (author, initial) => {
 		expect(avatarInitial(author)).toBe(initial);
 	});

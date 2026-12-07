@@ -241,12 +241,13 @@
 	{:else if search?.failure}
 		<FailureBox failure={search.failure} />
 	{:else if search?.results}
-		{#if resultCount === 0}
+		<!-- An empty first page is no answer yet while YouTube has more pages: matches can still come. -->
+		{#if resultCount === 0 && !paging.nextToken}
 			<div class="no-match" role="status">
 				<EmptyState title={FAILURE_COPY.no_match.title} hint={FAILURE_COPY.no_match.body} />
 			</div>
 		{:else}
-			<p class="result-count" role="status">{SEARCH_BOX_COPY.resultsFor(resultCount, search.query ?? '')}</p>
+			{#if resultCount > 0}<p class="result-count" role="status">{SEARCH_BOX_COPY.resultsFor(resultCount, search.query ?? '')}</p>{/if}
 			<div class="results">
 				{#each search.results.comments as comment, index (comment.id)}
 					<CommentCard {comment} indexInBatch={index} {nowMs} />
