@@ -1,0 +1,184 @@
+import type { FaqEntry } from '$lib/landing/faq';
+import type { SearchFailureKind } from '$lib/tools/commentSearchTypes';
+import { COMMENT_SEARCH_LIMIT_COPY } from '$lib/tools/commentSearchLimits';
+
+export const YOUTUBE_COMMENT_SEARCHER = {
+	path: '/tools/youtube-comment-searcher/',
+	title: 'YouTube Comment Finder & Viewer',
+	metaTitle: 'YouTube Comment Finder & Viewer, Free',
+	description:
+		'Free YouTube comment finder. Paste a public video or Short link and search its comments by keyword, phrase or @mention. No sign-in, no extension.',
+	subtitle: 'Search the comments on any public YouTube video, from the gems to the Edge Lord.'
+} as const;
+
+/** The address that loads a video, and a search when there is one. */
+export function searchHref(videoId: string | null, query: string | null = null): string {
+	const params = new URLSearchParams();
+	if (videoId) params.set('v', videoId);
+	if (videoId && query) params.set('q', query);
+	const search = params.toString();
+	return search ? `${YOUTUBE_COMMENT_SEARCHER.path}?${search}` : YOUTUBE_COMMENT_SEARCHER.path;
+}
+
+export const SEARCH_BOX_COPY = {
+	urlLabel: 'YouTube video link',
+	urlPlaceholder: 'Paste a YouTube video link...',
+	pasteLabel: 'Paste video link from clipboard',
+	loadLabel: 'Load video',
+	scrollHint: 'Scroll down for more',
+	searchLabel: 'Search the comments',
+	searchPlaceholder: (title: string) => `Search comments in "${title}"...`,
+	searchButton: 'Search YouTube comments',
+	searching: 'Searching...',
+	copyLink: 'Copy link',
+	linkCopied: 'Link copied',
+	loadMore: 'Load more comments',
+	loadingMore: 'Loading more comments...',
+	reply: 'Reply',
+	seeOnYoutube: 'See on YouTube',
+	clearVideo: (title: string) => `Clear video ${title}`,
+	resultsFor: (count: number, query: string) => `${count} ${count === 1 ? 'comment' : 'comments'} matching "${query}" so far`
+} as const;
+
+export const TOAST_COPY = {
+	pasted: 'Pasted from clipboard',
+	pastedNotUrl: 'Pasted, but that isn’t a YouTube link',
+	clipboardEmpty: 'Your clipboard is empty',
+	clipboardUnsupported: 'This browser can’t read the clipboard. Paste with Ctrl+V or Cmd+V.',
+	clipboardFailed: 'Couldn’t read the clipboard. Paste with Ctrl+V or Cmd+V.',
+	copyFailed: 'Couldn’t copy the link. Copy it from the address bar.',
+	dismiss: 'Dismiss message'
+} as const;
+
+/** The box each failure shows. `{minutes}` is filled in for the rate limit. */
+export const FAILURE_COPY: Record<SearchFailureKind | 'no_match', { title: string; body: string }> = {
+	invalid_link: {
+		title: 'That isn’t a YouTube video link',
+		body: 'Paste a link from YouTube’s address bar or Share menu, or an 11-character video ID.'
+	},
+	invalid_query: { title: 'Check your search', body: 'Type between 1 and 200 characters.' },
+	video_unavailable: {
+		title: 'Video unavailable',
+		body: 'It’s deleted or private. Unlisted videos work, so double-check the link.'
+	},
+	comments_disabled: {
+		title: 'Comments are turned off',
+		body: 'The creator turned off comments on this video, so there’s nothing to search.'
+	},
+	no_comments: { title: 'No comments yet', body: 'This video has no comments. Not even a “first”.' },
+	no_match: { title: 'No comments found', body: 'No comments on this video match your search.' },
+	youtube_refused: {
+		title: 'Couldn’t load comments',
+		body: 'YouTube wouldn’t return comments for this video. Try a different one.'
+	},
+	quota_exhausted: {
+		title: 'Out of YouTube quota for today',
+		body: 'The finder used up its daily YouTube allowance. It resets at midnight Pacific time.'
+	},
+	rate_limited: {
+		title: 'Too many searches',
+		body: `${COMMENT_SEARCH_LIMIT_COPY}. You can search again in {minutes}.`
+	},
+	not_configured: {
+		title: 'The finder isn’t set up',
+		body: 'This server has no YouTube API key, so searches can’t run.'
+	},
+	failed: { title: 'Something went wrong', body: 'The search didn’t finish. Try again in a moment.' }
+};
+
+export const RATE_LIMIT_MODAL = {
+	title: 'Too many requests',
+	body: 'Give it a minute. You can search again in {minutes}. If this looks wrong, tell us.',
+	contact: 'Contact us',
+	dismiss: 'Not now'
+} as const;
+
+/** Shown once per browser session, after the first results on a busy video. */
+export const UPSELL_MODAL = {
+	minViews: 10_000,
+	minComments: 20,
+	sessionKey: 'moderaty-comment-search-upsell-shown',
+	title: 'Trolls in your own comments?',
+	body: 'Moderaty checks new comments on your channel against your rules first and AI scoring second, then holds, hides or deletes what you choose.',
+	bullets: ['Your rules swing first, AI second', 'Held comments wait in your review queue', 'Every action lands in your activity log'],
+	cta: 'Run a free moderation preview',
+	trust: 'The preview is a dry run. It changes nothing on YouTube.',
+	dismiss: 'Not now'
+} as const;
+
+export const PROMO_COPY = {
+	title: 'Is your own comment section a mess?',
+	body: 'If it’s your channel, a free moderation preview shows what your rules would hold, hide or bonk among recent top-level comments.',
+	primary: { label: 'Run a free moderation preview', href: '/login' },
+	secondary: { label: 'See how Moderaty works', href: '/how-it-works/' },
+	meta: 'The preview is a dry run: nothing changes on YouTube. Each hosted account gets one free preview.'
+} as const;
+
+export const SEARCHER_SECTIONS = {
+	explainer: {
+		title: 'YouTube comment finder and comment viewer',
+		paragraphs: [
+			'Paste a link to any public YouTube video or Short, type a word, a phrase or an @mention, and you get the matching comments with who wrote them and when.',
+			'It works as a comment viewer too. Each result shows the comment, its author, when it was posted, its likes and replies, and a link to it on YouTube. That works on videos you don’t own, which YouTube Studio can’t do. It’s free, with no sign-in, no API key of your own and no browser extension, and it works the same on a video or a Short.'
+		]
+	},
+	howToFind: {
+		id: 'how-to-find',
+		title: 'How do I find a YouTube comment?',
+		intro: 'Paste the video link and search by keyword. The author and time sit on every result, so you can scan who said what.',
+		steps: [
+			'Copy the video link from YouTube’s address bar or Share menu',
+			'Paste it into the comment finder',
+			'Type a keyword, phrase or @mention to find the matching comments on that video'
+		]
+	},
+	keyword: {
+		title: 'How to search YouTube comments by keyword',
+		paragraphs: [
+			'YouTube has no search box for the comments on someone else’s video. YouTube Studio searches comments on your own channel and videos only.',
+			'This finder works on any public video or Short. Search a keyword, a phrase or an @mention to see who tagged whom. Results come from YouTube’s own comment search, newest first.'
+		]
+	},
+	tools: {
+		title: 'Need more free YouTube tools?',
+		lead: 'Try the',
+		link: { label: 'YouTube income estimator', href: '/tools/youtube-income-estimator/' },
+		tail: 'to turn your monthly views and RPM into daily, monthly and yearly earnings.'
+	},
+	why: {
+		title: 'Why use this YouTube comment finder?',
+		body: 'It does one job: finding the comment you’re after on any public video, not only your own. Creators tracking down feedback, marketers checking brand mentions and anyone hunting the Ackchyually Guy who corrected the thumbnail get there faster than scrolling.'
+	},
+	signup: {
+		title: 'Want this on your own channel?',
+		body: 'Moderaty moderates your own comments: your rules swing first, AI scoring second, and you decide what gets held for review, hidden or deleted. Every action is logged.',
+		cta: { label: 'Sign up', href: '/login' }
+	}
+} as const;
+
+export const SEARCHER_FAQ: FaqEntry[] = [
+	{
+		q: 'How do I find a specific comment on a YouTube video?',
+		a: 'Paste the video link into the finder at the top of this page, then type a word, phrase, @mention, hashtag or emoji you remember from the comment. You get the matching comments, newest first. It works on any public video or Short, with no sign-in.'
+	},
+	{
+		q: 'Is the YouTube comment finder free?',
+		a: `Yes. No account and no card. ${COMMENT_SEARCH_LIMIT_COPY}, counting each video you load and each page of results.`
+	},
+	{
+		q: 'Can I search YouTube comments by keyword?',
+		a: 'Yes. The finder sends your keyword to YouTube’s own comment search, so results match what is public on the video. YouTube decides what counts as a match.'
+	},
+	{
+		q: 'Can I find comments left by a specific user?',
+		a: 'Not by author. You can search an @handle or a name as text, which finds comments that mention it. There is no filter for who wrote a comment.'
+	},
+	{
+		q: 'Does the YouTube comment finder support Shorts?',
+		a: 'Yes. Paste the Shorts link, or any youtube.com or youtu.be link to the video.'
+	},
+	{
+		q: 'How many comments can I search?',
+		a: `There is no cap per video. Results load 20 at a time as you scroll, until YouTube has no more matches. ${COMMENT_SEARCH_LIMIT_COPY}.`
+	}
+];

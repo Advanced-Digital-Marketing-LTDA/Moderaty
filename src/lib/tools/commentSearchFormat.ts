@@ -1,0 +1,41 @@
+const COUNT = new Intl.NumberFormat('en-US');
+const RELATIVE = new Intl.RelativeTimeFormat('en', { numeric: 'always' });
+
+const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
+	['year', 365 * 24 * 3600],
+	['month', 30 * 24 * 3600],
+	['week', 7 * 24 * 3600],
+	['day', 24 * 3600],
+	['hour', 3600],
+	['minute', 60]
+];
+
+export function formatCount(value: number): string {
+	return COUNT.format(value);
+}
+
+/** "9 hours ago", "2 days ago". Anything under a minute old, or dated ahead of the clock, is "just now". */
+export function relativeTime(iso: string, nowMs: number): string {
+	const seconds = Math.floor((nowMs - Date.parse(iso)) / 1000);
+	for (const [unit, size] of UNITS) {
+		if (seconds >= size) return RELATIVE.format(-Math.floor(seconds / size), unit);
+	}
+	return 'just now';
+}
+
+/** The letter shown when a commenter has no avatar: the first letter or digit of the name, ignoring a leading @. */
+export function avatarInitial(author: string): string {
+	const match = author.replace(/^@/, '').match(/[\p{L}\p{N}]/u);
+	return match ? match[0].toUpperCase() : '?';
+}
+
+/** Cards fade in 0.05s apart within each batch; from the tenth card on, every card waits 0.2s. */
+export function revealDelaySeconds(indexInBatch: number): number {
+	return indexInBatch < 10 ? indexInBatch * 0.05 : 0.2;
+}
+
+/** "1 minute", "7 minutes": whole minutes, rounded up, never below one. */
+export function minutesLabel(seconds: number): string {
+	const minutes = Math.max(1, Math.ceil(seconds / 60));
+	return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
+}
