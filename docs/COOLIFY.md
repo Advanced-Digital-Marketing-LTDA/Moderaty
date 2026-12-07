@@ -280,10 +280,13 @@ One-time setup (human, in the Coolify dashboard):
    failed job and withhold their raw details. These diagnostics do not change
    alert decisions, add retries, or resolve the underlying network failure.
    Optionally set **`HEALTHCHECK_PING_URL`** (Runtime Variable; healthchecks.io
-   or a Uptime Kuma push monitor) — healthy and suppressed owner-actionable
-   ticks attempt the ping; ticks that throw stay silent, so the monitor alerts
-   on silence and also catches the task never running at all, which an exit
-   code can't report.
+   or a Uptime Kuma push monitor) — every tick the app answers with a valid
+   payload attempts the ping. A tick that reports operator problems POSTs the
+   sanitized error summary as the ping body (visible in the monitor's event
+   log) and still exits non-zero, so Coolify emails the report. Only an
+   unanswered tick (unreachable app, invalid or non-JSON body) stays silent,
+   so the monitor alerts on silence when the app or the task is down, which an
+   exit code can't report.
 6. **Domain**: add the public domain to the app's Domains in Coolify and
    point its DNS at the Coolify server.
 

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { cronTransportError, formatTickFailure, parseDriverArgs, pingHealthcheck, scheduleTicks, tickOnce } from './dev-cron.mjs';
+import { CronTickProblemsError, cronTransportError, formatTickFailure, parseDriverArgs, pingHealthcheck, scheduleTicks, tickOnce } from './dev-cron.mjs';
 
 // 'test-secret' is a synthetic credential fixture — maintainer-approved
 // documented exception per AGENTS.md (approved 2026-07-30, PR #13 review).
@@ -57,9 +57,14 @@ describe('dev cron tick', () => {
 		[pausedRecoveryPayload, 200, 0, 2],
 		[suppressedRecoveryPayload, 500, 0, 2],
 		[{ ok: false, results: { channel: { error: 'credits' } } }, 500, 0, 2],
-		[{ ok: false, results: {}, autoTopupSweepError: 'test-secret' }, 200, 1, 1],
-		[{ ok: false, results: { channel: { error: 'token' } }, autoTopupSweepError: 'test-secret' }, 500, 1, 1],
-		[{ ok: true }, 200, 1, 1]
+		// An answered tick with operator problems still pings (the app is alive)
+		// and still exits 1 so the scheduler emails the error report.
+		[{ ok: false, results: {}, autoTopupSweepError: 'test-secret' }, 200, 1, 2],
+		[{ ok: false, results: { channel: { error: 'token' } }, autoTopupSweepError: 'test-secret' }, 500, 1, 2],
+		[{ ok: false, results: {}, welcomeEmailAmbiguous: 1 }, 200, 1, 2],
+		// No valid answer (invalid body, proxy error page): silence is the alert.
+		[{ ok: true }, 200, 1, 1],
+		[null, 502, 1, 1]
 	])('--once keeps alert exit and health-ping behavior for fixture %j', (payload, status, exit, requests) => {
 		// The child has a complete fetch stub before loading the driver. No
 		// app, provider, monitor, database or mail transport is contacted.
@@ -67,7 +72,7 @@ describe('dev cron tick', () => {
 		expect(child.status).toBe(exit);
 		expect(child.stderr).toContain(`fixture-requests=${requests}`);
 		expect(child.stderr + child.stdout).not.toContain('test-secret');
-		if (payload.failureDiagnostics) expect(child.stdout).toContain('auto_topup.paused_recovery');
+		if (payload?.failureDiagnostics) expect(child.stdout).toContain('auto_topup.paused_recovery');
 	});
 
 	it.each([
@@ -108,7 +113,8 @@ describe('dev cron tick', () => {
 		const hostile = '"` ${console.error("fixture-code-executed")}\r\n\u2028\u2029';
 		const child = runFixtureTick({ ok: false, results: {}, autoTopupSweepError: hostile }, 200);
 		expect(child.status).toBe(1);
-		expect(child.stderr).toContain('fixture-requests=1');
+		// One cron request plus the error-report ping: the app answered.
+		expect(child.stderr).toContain('fixture-requests=2');
 		expect(child.stderr + child.stdout).not.toContain('fixture-code-executed');
 	});
 
@@ -508,6 +514,32 @@ describe('healthcheck ping', () => {
 		await pingHealthcheck();
 
 		expect(fetch).toHaveBeenCalledWith('https://hc.example.com/ping/abc', expect.objectContaining({ signal: expect.any(AbortSignal) }));
+	});
+
+	it('POSTs the error report as the ping body when an answered tick had problems', async () => {
+		process.env.HEALTHCHECK_PING_URL = 'https://hc.example.com/ping/abc';
+		vi.stubGlobal('fetch', vi.fn(async () => new Response('ok', { status: 200 })));
+
+		await pingHealthcheck(fetch, 'welcomeEmailAmbiguous: reconciliation required');
+
+		expect(fetch).toHaveBeenCalledWith('https://hc.example.com/ping/abc', expect.objectContaining({
+			method: 'POST', body: 'welcomeEmailAmbiguous: reconciliation required', signal: expect.any(AbortSignal)
+		}));
+	});
+
+	it('marks answered ticks with problems apart from unanswered ones, so only the former ping', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => cronResponse({ ok: false, results: {}, welcomeEmailAmbiguous: 1 })));
+		const answered = await tickOnce().catch((e) => e);
+		expect(answered).toBeInstanceOf(CronTickProblemsError);
+		expect(answered.message).toContain('welcomeEmailAmbiguous: reconciliation required');
+
+		fetch.mockResolvedValueOnce(new Response('<html>bad gateway</html>', { status: 502 }));
+		const unanswered = await tickOnce().catch((e) => e);
+		expect(unanswered).toBeInstanceOf(Error);
+		expect(unanswered).not.toBeInstanceOf(CronTickProblemsError);
+
+		fetch.mockRejectedValueOnce(new Error('connect ECONNREFUSED'));
+		expect(await tickOnce().catch((e) => e)).not.toBeInstanceOf(CronTickProblemsError);
 	});
 
 	it('logs but never throws when the monitor is down — a ping failure must not fail a healthy tick', async () => {
