@@ -3,7 +3,6 @@
 	import AnalyticsPreference from '$lib/components/AnalyticsPreference.svelte';
 	import { LEGAL_DOCS } from '$lib/landing/legal';
 	import { COMMENTSHARK_COMPARISON } from '$lib/blogs/commentshark-comparison';
-	import { YOUTUBE_MONEY_CALCULATOR } from '$lib/tools/youtube-money-content';
 	import { YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
 
 </script>
@@ -34,7 +33,6 @@
 				<a href="/#faq" class="footer-link">FAQ</a>
 				<a href="/blogs/" class="footer-link">Blogs</a>
 				<a href="/guides/" class="footer-link">Guides</a>
-				<a href={YOUTUBE_MONEY_CALCULATOR.path} class="footer-link">{YOUTUBE_MONEY_CALCULATOR.title}</a>
 				<a href={YOUTUBE_COMMENT_SEARCHER.path} class="footer-link">YouTube Comment Searcher</a>
 				<a href={COMMENTSHARK_COMPARISON.path} class="footer-link">{COMMENTSHARK_COMPARISON.title}</a>
 				{#each LEGAL_DOCS as doc (doc.slug)}

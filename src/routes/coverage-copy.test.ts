@@ -9,7 +9,7 @@ import SpamArticle from './blogs/how-to-stop-spam-and-scam-comments-on-youtube/+
 import RoutineGuide from './guides/comment-review-routine/+page.svelte';
 import ModerationGuide from './guides/youtube-comment-moderation/+page.svelte';
 import CommentSharkComparison from './moderaty-vs-commentshark/+page.svelte';
-import EstimatorPage from './tools/youtube-income-estimator/+page.svelte';
+import CalculatorPage from './tools/youtube-money-calculator/+page.svelte';
 import { HOMEPAGE_FAQ_ENTRIES } from '$lib/landing/faq';
 import { SPAM_COMMENTS } from '$lib/blogs/spam-comments';
 import { llmsTxt } from '$lib/server/siteIndex';
@@ -39,7 +39,7 @@ const SOURCES: Array<[string, () => string]> = [
 	['comment review routine guide', () => text(render(RoutineGuide, { props: { data: pageData() } }))],
 	['moderation guide', () => text(render(ModerationGuide, { props: { data: pageData() } }))],
 	['CommentShark comparison', () => COMPARISON()],
-	['income estimator', () => text(render(EstimatorPage, { props: { data: pageData() } }))],
+	['money calculator', () => text(render(CalculatorPage, { props: { data: pageData() } }))],
 	['homepage FAQ', () => flat(HOMEPAGE_FAQ_ENTRIES.map((entry) => `${entry.q} ${entry.a}`).join(' '))],
 	['spam article description', () => SPAM_COMMENTS.description],
 	['llms.txt', () => LLMS]

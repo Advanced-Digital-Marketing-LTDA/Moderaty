@@ -17,7 +17,7 @@ import DpaPage from './dpa/+page.svelte';
 import PrivacyPage from './privacy/+page.svelte';
 import ContactPage from './contact/+page.svelte';
 import LoginPage from './login/+page.svelte';
-import EstimatorPage from './tools/youtube-income-estimator/+page.svelte';
+import CalculatorPage from './tools/youtube-money-calculator/+page.svelte';
 import SearcherPage from './tools/youtube-comment-searcher/+page@.svelte';
 import Terms from '$lib/components/landing/legal/Terms.svelte';
 import { HOMEPAGE_FAQ_ENTRIES } from '$lib/landing/faq';
@@ -93,7 +93,7 @@ const LEGAL_PAGES = [
 const UTILITY_PAGES = [
 	{ name: 'contact', path: '/contact', requireDescription: true, render: () => render(ContactPage, { props: { data: { canonical: null, locale: 'en' as const, optInText: 'I agree to be contacted.', sent: false }, form: null } }) },
 	{ name: 'sign in', path: '/login', requireDescription: false, render: () => render(LoginPage, { props: { data: { canonical: null, locale: 'en' as const } } }) },
-	{ name: 'income estimator', path: YOUTUBE_MONEY_CALCULATOR.path, requireDescription: true, render: () => render(EstimatorPage, { props: { data: articleData } }) },
+	{ name: 'money calculator', path: YOUTUBE_MONEY_CALCULATOR.path, requireDescription: true, render: () => render(CalculatorPage, { props: { data: articleData } }) },
 	{ name: 'comment finder', path: YOUTUBE_COMMENT_SEARCHER.path, requireDescription: true, render: () => render(SearcherPage, { props: { data: { ...articleData, search: null, allowance: { ok: true as const, allowance: { used: 0, limit: 3, tier: 'visitor' as const } } } } }) }
 ] as const;
 
