@@ -612,5 +612,6 @@ export async function createTestDb(): Promise<TestDb> {
 	await client.executeMultiple(readFileSync(new URL('../../../drizzle/0067_welcome_discovery.sql', import.meta.url), 'utf8'));
 	await client.executeMultiple(readFileSync(new URL('../../../drizzle/0069_recovery_pagination.sql', import.meta.url), 'utf8'));
 	await client.executeMultiple(readFileSync(new URL('../../../drizzle/0078_public_tool_rate_limits.sql', import.meta.url), 'utf8'));
+	await client.executeMultiple(readFileSync(new URL('../../../drizzle/0079_public_tool_video_uses.sql', import.meta.url), 'utf8'));
 	return { db: drizzle(client, { schema }), client };
 }
