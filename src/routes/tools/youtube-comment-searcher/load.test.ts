@@ -12,7 +12,7 @@ vi.mock('$lib/server/http', () => ({ fetchWithRetry }));
 import { TEST_VIDEO_ID as ID, threadItem, threadList, videoList, youtubeError } from '$lib/server/testyoutube';
 import { load } from './+page.server';
 
-setupTestDb(['public_tool_rate_limits']);
+setupTestDb(['public_tool_rate_limits', 'public_tool_video_uses']);
 
 const VIDEO = {
 	id: ID,
@@ -28,9 +28,9 @@ type Route = (url: URL) => Response;
 let videos: Route;
 let threads: Route;
 
-function run(search: string) {
+function run(search: string, user: { id: string } | null = null) {
 	const setHeaders = vi.fn<(headers: Record<string, string>) => void>();
-	const event = { url: new URL(`https://preview.example/tools/youtube-comment-searcher/${search}`), getClientAddress: () => '203.0.113.7', setHeaders };
+	const event = { url: new URL(`https://preview.example/tools/youtube-comment-searcher/${search}`), getClientAddress: () => '203.0.113.7', setHeaders, locals: { user } };
 	return { result: load(event as never) as Promise<Record<string, unknown>>, setHeaders };
 }
 
@@ -50,7 +50,7 @@ afterEach(() => {
 describe('the comment searcher load', () => {
 	test('the bare page calls nothing and stays indexable', async () => {
 		const { result, setHeaders } = run('');
-		expect(await result).toEqual({ siteOrigin: 'https://preview.example', search: null });
+		expect(await result).toEqual({ siteOrigin: 'https://preview.example', search: null, allowance: { ok: true, allowance: { used: 0, limit: 3, signedIn: false } } });
 		expect(setHeaders).not.toHaveBeenCalled();
 		expect(fetchWithRetry).not.toHaveBeenCalled();
 	});
@@ -113,5 +113,37 @@ describe('the comment searcher load', () => {
 		threads = () => youtubeError(403, 'forbidden');
 		const { result } = run(`?v=${ID}&q=zoo`);
 		expect((await result).search).toMatchObject({ video: VIDEO, results: null, failure: { kind: 'youtube_refused' } });
+	});
+});
+
+describe('the daily video allowance', () => {
+	const OTHER = ['aaaaaaaaaa1', 'aaaaaaaaaa2', 'aaaaaaaaaa3', 'aaaaaaaaaa4'];
+	beforeEach(() => {
+		videos = (url) => videoList({ id: url.searchParams.get('id') });
+	});
+
+	test('the third video uses up the allowance; a fourth is refused without calling YouTube', async () => {
+		for (const id of OTHER.slice(0, 2)) await run(`?v=${id}`).result;
+		const third = await run(`?v=${OTHER[2]}`).result;
+		expect(third.search).toMatchObject({ failure: null, video: { id: OTHER[2] } });
+		expect(third.allowance).toEqual({ ok: true, allowance: { used: 3, limit: 3, signedIn: false } });
+		fetchWithRetry.mockClear();
+		const fourth = await run(`?v=${OTHER[3]}`).result;
+		expect(fourth.search).toMatchObject({ video: null, failure: { kind: 'video_limit' } });
+		expect(fetchWithRetry).not.toHaveBeenCalled();
+		expect((await run('').result).allowance).toEqual({ ok: true, allowance: { used: 3, limit: 3, signedIn: false } });
+	});
+
+	test('a search on a video already loaded today still runs at the limit', async () => {
+		for (const id of OTHER.slice(0, 3)) await run(`?v=${id}`).result;
+		const again = await run(`?v=${OTHER[1]}&q=zoo`).result;
+		expect(again.search).toMatchObject({ failure: null, results: { nextPageToken: 'P2' } });
+	});
+
+	test('a signed-in visitor searches on their account allowance of 25', async () => {
+		for (const id of OTHER.slice(0, 3)) await run(`?v=${id}`).result;
+		const signedIn = await run(`?v=${OTHER[3]}`, { id: 'user-1' }).result;
+		expect(signedIn.search).toMatchObject({ failure: null, video: { id: OTHER[3] } });
+		expect(signedIn.allowance).toEqual({ ok: true, allowance: { used: 1, limit: 25, signedIn: true } });
 	});
 });

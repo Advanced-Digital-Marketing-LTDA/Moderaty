@@ -8,8 +8,8 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$env/dynamic/private', () => ({ env: { APP_URL: 'https://preview.example' } }));
 
 import Page from './+page@.svelte';
-import type { SearchComment, SearchFailureKind, SearchState, SearchVideo } from '$lib/tools/commentSearchTypes';
-import { FAILURE_COPY, SEARCH_BOX_COPY, SEARCHER_FAQ, YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
+import type { AllowanceState, SearchComment, SearchFailureKind, SearchState, SearchVideo } from '$lib/tools/commentSearchTypes';
+import { FAILURE_COPY, SEARCH_BOX_COPY, SEARCHER_FAQ, VIDEO_LIMIT_COPY, YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
 
 const ORIGIN = 'https://preview.example';
 const PAGE_URL = `${ORIGIN}${YOUTUBE_COMMENT_SEARCHER.path}`;
@@ -18,7 +18,9 @@ const COMMENT: SearchComment = { id: 'c1', isReply: false, author: '@zookeeper',
 
 const searchState = (overrides: Partial<SearchState>): SearchState => ({ input: VIDEO.id, video: VIDEO, query: null, results: null, failure: null, ...overrides });
 type PageSearch = Parameters<typeof Page>[1]['data']['search'];
-const rendered = (search: SearchState | null) => render(Page, { props: { data: { siteOrigin: ORIGIN, canonical: null, locale: 'en' as const, search: search as PageSearch } } });
+const FRESH: AllowanceState = { ok: true, allowance: { used: 0, limit: 3, signedIn: false } };
+const rendered = (search: SearchState | null, allowance: AllowanceState = FRESH) =>
+	render(Page, { props: { data: { siteOrigin: ORIGIN, canonical: null, locale: 'en' as const, search: search as PageSearch, allowance } } });
 
 function jsonLd(head: string): { '@graph': Record<string, unknown>[] } {
 	const raw = head.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)?.[1];
@@ -154,4 +156,39 @@ test('the rate-limit box says when the visitor can search again', () => {
 	expect(body).toContain(FAILURE_COPY.rate_limited.title);
 	expect(body).toContain('You can search again in 4 minutes.');
 	expect(body).not.toContain('{minutes}');
+});
+
+test('once the day’s videos are used up, the link box becomes a sign-up prompt to /login', () => {
+	const { body } = rendered(null, { ok: true, allowance: { used: 3, limit: 3, signedIn: false } });
+	expect(body).not.toContain('id="comment-search-link"');
+	expect(body).toContain(VIDEO_LIMIT_COPY.visitorTitle);
+	expect(body).toMatch(/<a class="btn[^"]*" href="\/login">Sign up to Moderaty to search more<\/a>/);
+});
+
+test('a refused fourth video shows the sign-up prompt, not an error box', () => {
+	const { body } = rendered({ input: 'aaaaaaaaaa4', video: null, query: null, results: null, failure: { kind: 'video_limit' } }, { ok: true, allowance: { used: 3, limit: 3, signedIn: false } });
+	expect(body).not.toContain('id="comment-search-link"');
+	expect(body).toContain(VIDEO_LIMIT_COPY.visitorTitle);
+	expect(body).not.toContain('role="alert"');
+});
+
+test('a signed-in account at its limit is told when it resets, with no sign-up link', () => {
+	const { body } = rendered(null, { ok: true, allowance: { used: 25, limit: 25, signedIn: true } });
+	expect(body).not.toContain('id="comment-search-link"');
+	const prompt = body.match(/<section class="limit-cta[\s\S]*?<\/section>/)?.[0] ?? '';
+	expect(prompt).toContain(VIDEO_LIMIT_COPY.accountTitle);
+	expect(prompt).not.toContain('href="/login"');
+});
+
+test('a loaded video stays searchable at the limit', () => {
+	const { body } = rendered(searchState({}), { ok: true, allowance: { used: 3, limit: 3, signedIn: false } });
+	expect(body).toContain('id="comment-search-query"');
+	expect(body).not.toContain(VIDEO_LIMIT_COPY.visitorTitle);
+});
+
+test('an allowance that could not be read keeps the link box and shows the failure', () => {
+	const { body } = rendered(null, { ok: false, failure: { kind: 'failed' } });
+	expect(body).toContain('id="comment-search-link"');
+	expect(body).toContain('role="alert"');
+	expect(body).toContain(FAILURE_COPY.failed.title);
 });

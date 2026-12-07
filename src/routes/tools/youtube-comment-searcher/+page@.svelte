@@ -76,7 +76,7 @@
 
 <main id="searcher-main" class="page" tabindex="-1">
 	<section class="hero" aria-label="Comment finder">
-		<SearchTool search={data.search} />
+		<SearchTool search={data.search} allowance={data.allowance} />
 	</section>
 
 	<div id="searcher-content" class="content">

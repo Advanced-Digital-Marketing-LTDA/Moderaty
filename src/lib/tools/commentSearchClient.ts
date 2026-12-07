@@ -79,8 +79,8 @@ export async function fetchNextPage(
 }
 
 /** The address for raw text in the link box: the server answers with the video, or says it isn't a link. */
-export function rawLinkHref(text: string): string {
-	return `${YOUTUBE_COMMENT_SEARCHER.path}?${new URLSearchParams({ v: text })}`;
+export function rawLinkHref(text: string, basePath: string = YOUTUBE_COMMENT_SEARCHER.path): string {
+	return `${basePath}?${new URLSearchParams({ v: text })}`;
 }
 
 /**
