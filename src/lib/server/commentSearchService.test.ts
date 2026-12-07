@@ -133,9 +133,11 @@ describe('daily video allowance', () => {
 
 	test('a free account gets 3 more videos a day on its own count; a 4th is refused', async () => {
 		await seedAccount(null);
-		for (const id of OTHER.slice(0, 3)) expect((await loadVideo(VISITOR, id)).ok).toBe(true);
-		for (const id of OTHER.slice(0, 3)) expect((await loadVideo(ACCOUNT, id)).ok).toBe(true);
-		expect(await loadVideo(ACCOUNT, OTHER[3])).toEqual({ ok: false, failure: { kind: 'video_limit' } });
+		const [first, second, third, fourth] = OTHER;
+		const allowedToday = [first, second, third];
+		for (const id of allowedToday) expect((await loadVideo(VISITOR, id)).ok).toBe(true);
+		for (const id of allowedToday) expect((await loadVideo(ACCOUNT, id)).ok).toBe(true);
+		expect(await loadVideo(ACCOUNT, fourth)).toEqual({ ok: false, failure: { kind: 'video_limit' } });
 		expect(await videoAllowance(ACCOUNT)).toEqual({ ok: true, value: { used: 3, limit: 3, tier: 'free' } });
 	});
 
