@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
 
@@ -38,6 +39,20 @@ test('the JSON-LD carries a free WebApplication and an FAQPage matching the visi
 	const faq = graph.find((node) => node['@type'] === 'FAQPage') as { mainEntity: { name: string }[] };
 	expect(faq.mainEntity.map((entry) => entry.name)).toEqual(SEARCHER_FAQ.map((entry) => entry.q));
 	for (const entry of SEARCHER_FAQ) expect(body).toContain(`aria-label="Copy link to the question: ${entry.q}"`);
+});
+
+test('each FAQ copy-link button sits beside its question, never inside the summary toggle', () => {
+	const { body } = rendered(null);
+	const summaries = [...body.matchAll(/<summary[^>]*>([\s\S]*?)<\/summary>/g)].map((match) => match[1]);
+	expect(summaries).toHaveLength(SEARCHER_FAQ.length);
+	for (const summary of summaries) expect(summary).not.toContain('<button');
+	for (const entry of SEARCHER_FAQ) expect(body).toContain(`aria-label="Copy link to the question: ${entry.q}"`);
+});
+
+test('each FAQ question shows a plus when closed and a minus when open', () => {
+	const source = readFileSync(new URL('./+page@.svelte', import.meta.url), 'utf8');
+	expect(source).toMatch(/summary::after\s*\{[^}]*content:\s*'\+'/);
+	expect(source).toMatch(/\[open\]\s*summary::after\s*\{[^}]*content:\s*'\\2212'/);
 });
 
 test('before a link the hero shows only the labeled link box, the paste button and the scroll hint', () => {

@@ -54,9 +54,7 @@
 			.replace(/^-|-$/g, '');
 	}
 
-	async function copyQuestionLink(event: MouseEvent, id: string) {
-		// The button sits inside <summary>; copying must not also open or close the question.
-		event.preventDefault();
+	async function copyQuestionLink(id: string) {
 		const ok = await copyText(new URL(`#${id}`, window.location.href).href, navigator.clipboard, 'the question link');
 		copiedQuestion = { id, ok };
 	}
@@ -114,20 +112,20 @@
 			<h2>Frequently asked questions</h2>
 			{#each SEARCHER_FAQ as entry (entry.q)}
 				{@const id = faqId(entry.q)}
-				<details {id} class="faq-item">
-					<summary>
-						<span class="question">{entry.q}</span>
-						<button
-							type="button"
-							class="copy-question"
-							aria-label="Copy link to the question: {entry.q}"
-							onclick={(event) => copyQuestionLink(event, id)}
-						>
-							{copiedQuestion?.id === id ? (copiedQuestion.ok ? 'Copied' : 'Copy failed') : '#'}
-						</button>
-					</summary>
-					<p>{entry.a}</p>
-				</details>
+				<div class="faq-item">
+					<details {id}>
+						<summary><span class="question">{entry.q}</span></summary>
+						<p>{entry.a}</p>
+					</details>
+					<button
+						type="button"
+						class="copy-question"
+						aria-label="Copy link to the question: {entry.q}"
+						onclick={() => copyQuestionLink(id)}
+					>
+						{copiedQuestion?.id === id ? (copiedQuestion.ok ? 'Copied' : 'Copy failed') : '#'}
+					</button>
+				</div>
 			{/each}
 		</section>
 
@@ -227,6 +225,10 @@
 		padding-left: 24px;
 	}
 	.faq-item {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		column-gap: 16px;
+		align-items: start;
 		border-bottom: 1px solid var(--line);
 	}
 	.faq-item summary {
@@ -242,8 +244,16 @@
 	.faq-item summary::-webkit-details-marker {
 		display: none;
 	}
-	.copy-question {
+	.faq-item summary::after {
+		content: '+';
 		flex: none;
+		color: var(--text-2);
+	}
+	.faq-item details[open] summary::after {
+		content: '\2212';
+	}
+	.copy-question {
+		margin-top: 12px;
 		min-width: 36px;
 		height: 32px;
 		padding: 0 8px;
