@@ -26,9 +26,9 @@ function jsonLd(head: string): { '@graph': Record<string, unknown>[] } {
 
 test('the page has its own short title, canonical URL and the finder as its H1', () => {
 	const { head, body } = rendered(null);
-	expect(head).toContain(`<title>${YOUTUBE_COMMENT_SEARCHER.metaTitle.replace('&', '&amp;')} | Moderaty</title>`);
+	expect(head).toContain(`<title>${YOUTUBE_COMMENT_SEARCHER.metaTitle.replaceAll('&', '&amp;')} | Moderaty</title>`);
 	expect(head).toContain(`<link rel="canonical" href="${PAGE_URL}"`);
-	expect(body).toMatch(new RegExp(`<h1[^>]*>${YOUTUBE_COMMENT_SEARCHER.title.replace('&', '&amp;')}</h1>`));
+	expect(body).toMatch(new RegExp(`<h1[^>]*>${YOUTUBE_COMMENT_SEARCHER.title.replaceAll('&', '&amp;')}</h1>`));
 });
 
 test('the JSON-LD carries a free WebApplication and an FAQPage matching the visible questions', () => {
