@@ -2,11 +2,12 @@
 	import Nav from '$lib/components/landing/Nav.svelte';
 	import SkipLink from '$lib/components/landing/SkipLink.svelte';
 	import Footer from '$lib/components/landing/Footer.svelte';
-	let { children } = $props();
+	import type { Snippet } from 'svelte';
+	let { children, mark = false }: { children: Snippet; mark?: boolean } = $props();
 </script>
 
 <SkipLink target="blog-content" />
-<Nav />
+<Nav {mark} />
 <main id="blog-content" class="blog-content" tabindex="-1">
 	{@render children()}
 </main>

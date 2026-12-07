@@ -25,10 +25,7 @@
 		margin: 0 0 12px;
 		font-size: 26px;
 		line-height: 1.2;
-		background: linear-gradient(90deg, var(--accent), #ffbf00);
-		background-clip: text;
-		-webkit-background-clip: text;
-		color: transparent;
+		color: var(--text);
 	}
 	.pitch {
 		margin: 0 0 20px;

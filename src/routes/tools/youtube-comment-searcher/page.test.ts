@@ -33,6 +33,14 @@ test('the page has its own short title, canonical URL and the finder as its H1',
 	expect(head).toContain(`<title>${YOUTUBE_COMMENT_SEARCHER.metaTitle.replaceAll('&', '&amp;')} | Moderaty</title>`);
 	expect(head).toContain(`<link rel="canonical" href="${PAGE_URL}"`);
 	expect(body).toMatch(new RegExp(`<h1[^>]*>${YOUTUBE_COMMENT_SEARCHER.title.replaceAll('&', '&amp;')}</h1>`));
+	expect(body.match(/<h1[\s>]/g)).toHaveLength(1);
+});
+
+test('the page sits in the site layout, with the Moderaty mark before the wordmark at the top left', () => {
+	const { body } = rendered(null);
+	const nav = body.match(/<header class="nav[\s\S]*?<\/header>/)?.[0] ?? '';
+	expect(nav).toMatch(/<a href="\/#top" class="wordmark[^"]*with-mark[^"]*"[^>]*>(?:<!--[^>]*-->)?<svg class="logo-mark[^"]*"[\s\S]*?<\/svg>(?:<!--[^>]*-->)?Moderaty<\/a>/);
+	expect(body).toContain('id="blog-content"');
 });
 
 test('the JSON-LD carries a free WebApplication and an FAQPage matching the visible questions', () => {
@@ -44,27 +52,26 @@ test('the JSON-LD carries a free WebApplication and an FAQPage matching the visi
 	for (const entry of SEARCHER_FAQ) expect(body).toContain(`aria-label="Copy link to the question: ${entry.q}"`);
 });
 
-test('each FAQ copy-link button sits beside its question, never inside the summary toggle', () => {
+test('the FAQ is always open: every question is a heading with its answer under it, and no toggle', () => {
 	const { body } = rendered(null);
-	const summaries = [...body.matchAll(/<summary[^>]*>([\s\S]*?)<\/summary>/g)].map((match) => match[1]);
-	expect(summaries).toHaveLength(SEARCHER_FAQ.length);
-	for (const summary of summaries) expect(summary).not.toContain('<button');
-	for (const entry of SEARCHER_FAQ) expect(body).toContain(`aria-label="Copy link to the question: ${entry.q}"`);
+	const faq = body.match(/<section class="faq[^"]*" id="faq">([\s\S]*?)<\/section>/)?.[1] ?? '';
+	expect(faq).not.toBe('');
+	expect(faq).not.toMatch(/<details|<summary/);
+	for (const entry of SEARCHER_FAQ) {
+		const at = faq.indexOf(`>${entry.q}</h3>`);
+		expect(at).toBeGreaterThan(-1);
+		expect(faq.indexOf(`>${entry.a}</p>`, at)).toBeGreaterThan(at);
+		expect(faq).toContain(`aria-label="Copy link to the question: ${entry.q}"`);
+	}
 });
 
-test('each FAQ question shows a plus when closed and a minus when open', () => {
-	const source = readFileSync(new URL('./+page@.svelte', import.meta.url), 'utf8');
-	expect(source).toMatch(/summary::after\s*\{[^}]*content:\s*'\+'/);
-	expect(source).toMatch(/\[open\]\s*summary::after\s*\{[^}]*content:\s*'\\2212'/);
-});
-
-test('before a link the hero shows only the labeled link box, the paste button and the scroll hint', () => {
+test('before a link the hero shows only the labeled link box and the paste button, with no scroll hint', () => {
 	const { body } = rendered(null);
 	expect(body).toContain('id="comment-search-link"');
 	expect(body).toMatch(/<label for="comment-search-link"[^>]*>/);
 	expect(body).toContain(SEARCH_BOX_COPY.urlLabel);
 	expect(body).toContain(`aria-label="${SEARCH_BOX_COPY.pasteLabel}"`);
-	expect(body).toContain(SEARCH_BOX_COPY.scrollHint);
+	expect(body).not.toContain('scroll-hint');
 	expect(body).toContain(YOUTUBE_COMMENT_SEARCHER.subtitle);
 	expect(body).not.toContain('id="comment-search-query"');
 	expect(body).not.toContain('role="alert"');
@@ -94,7 +101,6 @@ test('a loaded video swaps the link box for the video card and a labeled search 
 	expect(body).toContain('value=""');
 	expect(body).not.toContain('id="comment-search-link"');
 	expect(body).not.toContain(YOUTUBE_COMMENT_SEARCHER.subtitle);
-	expect(body).not.toContain(SEARCH_BOX_COPY.scrollHint);
 });
 
 test('results list each comment with the count, and a load-more button while YouTube has more', () => {

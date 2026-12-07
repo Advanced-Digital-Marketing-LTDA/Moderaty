@@ -38,7 +38,7 @@
 		padding: 24px;
 		background: var(--surface);
 		border: 1px solid var(--line);
-		border-radius: 24px;
+		border-radius: var(--radius);
 		text-align: left;
 	}
 	.thumb {
@@ -47,7 +47,7 @@
 		height: auto;
 		aspect-ratio: 16 / 9;
 		object-fit: cover;
-		border-radius: 16px;
+		border-radius: var(--radius-sm);
 	}
 	.title-row {
 		display: flex;

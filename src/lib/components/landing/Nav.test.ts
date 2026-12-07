@@ -6,6 +6,7 @@ import { ModuleKind, transpileModule } from 'typescript';
 import { describe, expect, it } from 'vitest';
 import Nav from './Nav.svelte';
 import Icon from './Icon.svelte';
+import LogoMark from './LogoMark.svelte';
 import * as links from '$lib/landing/links';
 import { FEEDBACK_URL, GITHUB_URL, LOGIN_URL } from '$lib/landing/links';
 
@@ -47,7 +48,7 @@ function menuInteraction(templateSource = source) {
 	});
 	const dependencies: Record<string, unknown> = {
 		'svelte/internal/server': createRequire(import.meta.url)('svelte/internal/server'),
-		'./Icon.svelte': { default: Icon }, '$lib/landing/links': links
+		'./Icon.svelte': { default: Icon }, './LogoMark.svelte': { default: LogoMark }, '$lib/landing/links': links
 	};
 	const load = (id: string) => {
 		if (!(id in dependencies)) throw new Error(`Unexpected navigation import: ${id}`);
@@ -87,6 +88,16 @@ function declarations(selector: string) {
 }
 
 describe('landing navigation', () => {
+	it('shows the Moderaty mark before the wordmark only on pages that ask for it', () => {
+		const wordmark = (body: string) => body.match(/<a href="\/#top"[^>]*>[\s\S]*?<\/a>/)?.[0] ?? '';
+		const plain = wordmark(render(Nav).body);
+		expect(plain).toContain('Moderaty');
+		expect(plain).not.toContain('logo-mark');
+		const marked = wordmark(render(Nav, { props: { mark: true } }).body);
+		expect(marked).toMatch(/class="wordmark[^"]*with-mark/);
+		expect(marked.indexOf('logo-mark')).toBeGreaterThan(-1);
+		expect(marked.indexOf('logo-mark')).toBeLessThan(marked.indexOf('Moderaty</a>'));
+	});
 	it('marks desktop and expanded mobile CTAs with distinct reviewed placements', () => {
 		const menu = menuInteraction();
 		menu.clickButton();

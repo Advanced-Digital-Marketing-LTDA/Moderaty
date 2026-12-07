@@ -28,7 +28,6 @@ export const SEARCH_BOX_COPY = {
 	urlPlaceholder: 'Paste a YouTube video link...',
 	pasteLabel: 'Paste video link from clipboard',
 	loadLabel: 'Load video',
-	scrollHint: 'Scroll down for more',
 	searchLabel: 'Search the comments',
 	searchPlaceholder: (title: string) => `Search comments in "${title}"...`,
 	searchButton: 'Search YouTube comments',
@@ -182,19 +181,19 @@ export const SEARCHER_SECTIONS = {
 export const SEARCHER_FAQ: FaqEntry[] = [
 	{
 		q: 'How do I find a specific comment on a YouTube video?',
-		a: 'Paste the video link into the finder at the top of this page, then type a word, phrase, @mention, hashtag or emoji you remember from the comment. You get the matching comments, newest first. It works on any public video or Short, with no sign-in.'
+		a: 'Paste the video link in the box at the top, then type a word, phrase, @handle, hashtag or emoji you remember from it. You get the matching comments newest first, on any public video or Short, yours or not.'
 	},
 	{
 		q: 'Is the YouTube comment finder free?',
-		a: `Yes. No card, and no account for your first ${COMMENT_SEARCH_VIDEO_ALLOWANCE.visitor} videos a day. Sign up for a free Moderaty account and you get ${COMMENT_SEARCH_VIDEO_ALLOWANCE.free} more a day, or ${COMMENT_SEARCH_VIDEO_ALLOWANCE.paid} a day on a paid plan. The count resets at midnight Pacific, and searching again on a video you already loaded doesn’t count. ${COMMENT_SEARCH_LIMIT_COPY}, counting each video you load and each page of results.`
+		a: `Yes, and you don’t need an account. Without one you get ${COMMENT_SEARCH_VIDEO_ALLOWANCE.visitor} videos a day. A free Moderaty account adds ${COMMENT_SEARCH_VIDEO_ALLOWANCE.free} more a day, and a paid plan gets ${COMMENT_SEARCH_VIDEO_ALLOWANCE.paid}. The count resets at midnight Pacific, and searching a video you already loaded again doesn’t use up another one. ${COMMENT_SEARCH_LIMIT_COPY}, counting each video you load and each page of results.`
 	},
 	{
 		q: 'Can I search YouTube comments by keyword?',
-		a: 'Yes. The finder sends your keyword to YouTube’s own comment search, so results match what is public on the video. YouTube decides what counts as a match.'
+		a: 'Yes. Your keyword goes to YouTube’s own comment search, so YouTube decides what counts as a match, and only public comments show up. If a long phrase finds nothing, try one distinctive word from it.'
 	},
 	{
 		q: 'Can I find comments left by a specific user?',
-		a: 'Not by author. You can search an @handle or a name as text, which finds comments that mention it. There is no filter for who wrote a comment.'
+		a: 'Not by author. Searching an @handle or a name finds comments that mention it as text, so you’ll catch the Brigadier tagging his friends, not a list of everything he wrote.'
 	},
 	{
 		q: 'Does the YouTube comment finder support Shorts?',
@@ -202,6 +201,6 @@ export const SEARCHER_FAQ: FaqEntry[] = [
 	},
 	{
 		q: 'How many comments can I search?',
-		a: `There is no cap per video. Results load as you scroll, 20 comment threads at a time plus the matching replies inside them, until YouTube has no more matches. ${COMMENT_SEARCH_LIMIT_COPY}.`
+		a: `All of them. There’s no cap per video: results load as you scroll, 20 comment threads at a time plus the matching replies inside them, until YouTube runs out of matches. ${COMMENT_SEARCH_LIMIT_COPY}.`
 	}
 ];

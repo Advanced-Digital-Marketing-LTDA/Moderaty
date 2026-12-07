@@ -26,7 +26,7 @@
 		padding: 24px;
 		background: var(--surface);
 		border: 1px solid var(--line);
-		border-radius: 24px;
+		border-radius: var(--radius);
 		text-align: center;
 	}
 	h2 {

@@ -23,7 +23,7 @@
 		background: var(--surface);
 		color: var(--text);
 		border: 1px solid var(--line-strong);
-		border-radius: 24px;
+		border-radius: var(--radius);
 		text-align: center;
 	}
 	.dialog::backdrop {
