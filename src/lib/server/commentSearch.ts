@@ -20,8 +20,8 @@ export const MAX_QUERY_LENGTH = 200;
 const PAGE_TOKEN = /^[\w=-]{1,1024}$/;
 
 /** Image hosts allowed by the content security policy (sveltekit.options.js). Other hosts are not rendered. */
-const THUMBNAIL_HOST = 'i.ytimg.com';
-const AVATAR_HOST = 'yt3.ggpht.com';
+export const THUMBNAIL_HOST = 'i.ytimg.com';
+export const AVATAR_HOST = 'yt3.ggpht.com';
 
 export class CommentSearchError extends Error {
 	readonly kind: SearchFailureKind;

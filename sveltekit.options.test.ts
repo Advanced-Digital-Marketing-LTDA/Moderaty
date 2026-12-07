@@ -110,3 +110,12 @@ describe('sveltekit.options.js Content-Security-Policy', () => {
 		expect(readFileSync('src/routes/api/csp-report/+server.ts', 'utf8')).toContain('export const POST');
 	});
 });
+
+describe('sveltekit.options.js content security policy', () => {
+	it('lets the comment finder show every YouTube image host it accepts', async () => {
+		const { AVATAR_HOST, THUMBNAIL_HOST } = await import('./src/lib/server/commentSearch');
+		const config = await loadConfig('csp-images');
+		const imgSrc: string[] = config.csp.reportOnly['img-src'];
+		for (const host of [THUMBNAIL_HOST, AVATAR_HOST]) expect(imgSrc).toContain(`https://${host}`);
+	});
+});

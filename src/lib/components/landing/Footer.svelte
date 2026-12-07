@@ -4,23 +4,8 @@
 	import { LEGAL_DOCS } from '$lib/landing/legal';
 	import { COMMENTSHARK_COMPARISON } from '$lib/blogs/commentshark-comparison';
 	import { YOUTUBE_MONEY_CALCULATOR } from '$lib/tools/youtube-money-content';
+	import { YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
 
-	// Illustrative "quiet night": 24 hourly bars, comments handled while the
-	// creator slept. Height = comments handled that hour. Pink = actioned,
-	// dim = approved quietly.
-	const HOURS = [2, 3, 5, 4, 7, 9, 6, 4, 3, 2, 2, 1, 1, 2, 1, 1, 0, 1, 0, 0, 1, 0, 0, 1];
-	const ACTIONED = [1, 2, 3, 2, 4, 5, 3, 2, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-
-	const W = 480;
-	const H = 96;
-	const GAP = 6;
-	const max = Math.max(...HOURS);
-	const bw = (W - GAP * (HOURS.length - 1)) / HOURS.length;
-	const bars = HOURS.map((h, i) => ({
-		x: i * (bw + GAP),
-		total: (h / max) * (H - 8),
-		acted: (ACTIONED[i] / max) * (H - 8)
-	}));
 </script>
 
 <footer class="footer">
@@ -50,6 +35,7 @@
 				<a href="/blogs/" class="footer-link">Blogs</a>
 				<a href="/guides/" class="footer-link">Guides</a>
 				<a href={YOUTUBE_MONEY_CALCULATOR.path} class="footer-link">{YOUTUBE_MONEY_CALCULATOR.title}</a>
+				<a href={YOUTUBE_COMMENT_SEARCHER.path} class="footer-link">YouTube Comment Searcher</a>
 				<a href={COMMENTSHARK_COMPARISON.path} class="footer-link">{COMMENTSHARK_COMPARISON.title}</a>
 				{#each LEGAL_DOCS as doc (doc.slug)}
 					<a href="/{doc.slug}" class="footer-link">{doc.label}</a>
@@ -57,27 +43,6 @@
 				<a href={CONTACT_URL} data-moderaty-event="contact_click" data-moderaty-placement="footer" class="footer-link">Contact</a>
 			</nav>
 			<AnalyticsPreference />
-		</div>
-		<div class="chart-col">
-			<figure class="chart">
-				<svg
-					viewBox="0 0 {W} {H}"
-					class="chart-svg"
-					role="img"
-					aria-label="Bar chart of comments handled hour by hour overnight, illustrative data"
-				>
-					{#each bars as b}
-						<rect x={b.x} y={H - b.total} width={bw} height={b.total} rx={2} fill="#F4F4F8" opacity={0.18} />
-						{#if b.acted > 0}
-							<rect x={b.x} y={H - b.acted} width={bw} height={b.acted} rx={2} fill="#EF2D5E" opacity={0.9} />
-						{/if}
-					{/each}
-				</svg>
-				<figcaption class="chart-caption">
-					A quiet night, visualized: comments handled hour by hour while you slept. Illustrative
-					data.
-				</figcaption>
-			</figure>
 		</div>
 	</div>
 </footer>
@@ -147,28 +112,9 @@
 	.footer-link:hover {
 		color: var(--paper);
 	}
-	.chart {
-		margin: 0;
-	}
-	.chart-svg {
-		height: 96px;
-		width: 100%;
-		max-width: 480px;
-	}
-	.chart-caption {
-		margin-top: 12px;
-		font-family: var(--font-mono);
-		font-size: 12px;
-		line-height: 1.6;
-		letter-spacing: 0.01em;
-		color: var(--text-muted);
-	}
 	@media (min-width: 1024px) {
 		.footer-grid {
 			grid-template-columns: 1fr 1fr;
-		}
-		.chart-col {
-			justify-self: end;
 		}
 	}
 </style>
