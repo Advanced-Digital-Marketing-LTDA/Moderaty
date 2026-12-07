@@ -94,6 +94,22 @@ describe('daily video allowance', () => {
 		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, signedIn: false } });
 	});
 
+	test.each([
+		['a malformed video ID', { videoId: 'too-short', query: 'q', pageToken: 'P2' }, 'invalid_link'],
+		['empty search text', { videoId: OTHER[0], query: '   ', pageToken: 'P2' }, 'invalid_query'],
+		['a malformed page token', { videoId: OTHER[0], query: 'q', pageToken: 'bad token!' }, 'invalid_query']
+	] as const)('a comment request with %s is refused before it takes a slot', async (_label, request, kind) => {
+		expect(await loadCommentPage(VISITOR, request)).toEqual({ ok: false, failure: { kind } });
+		expect(youtube.searchVideoComments).not.toHaveBeenCalled();
+		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, signedIn: false } });
+	});
+
+	test('a malformed video link is refused before it takes a slot', async () => {
+		expect(await loadVideo(VISITOR, 'too-short')).toEqual({ ok: false, failure: { kind: 'invalid_link' } });
+		expect(youtube.fetchSearchVideo).not.toHaveBeenCalled();
+		expect(await videoAllowance(VISITOR)).toEqual({ ok: true, value: { used: 0, limit: 3, signedIn: false } });
+	});
+
 	test('a signed-in account counts against its own allowance of 25', async () => {
 		const account: FinderRequester = { clientAddress: '203.0.113.7', userId: 'user-1' };
 		for (const id of OTHER) expect((await loadVideo(account, id)).ok).toBe(true);

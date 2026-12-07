@@ -1,5 +1,13 @@
 import { db } from '$lib/server/db';
-import { CommentSearchError, fetchSearchVideo, searchVideoComments, youtubeApiKey, type CommentSearchPage } from '$lib/server/commentSearch';
+import {
+	assertVideoId,
+	CommentSearchError,
+	fetchSearchVideo,
+	searchVideoComments,
+	validateSearchRequest,
+	youtubeApiKey,
+	type CommentSearchPage
+} from '$lib/server/commentSearch';
 import { COMMENT_SEARCH_RATE_LIMIT, consumeRateLimit } from '$lib/server/rateLimit';
 import { claimVideo, readVideoAllowance, releaseVideo, type FinderRequester } from '$lib/server/videoAllowance';
 import type { SearchFailure, SearchVideo, VideoAllowance } from '$lib/tools/commentSearchTypes';
@@ -18,13 +26,20 @@ function failureOf(error: unknown): SearchOutcome<never> {
 }
 
 /**
- * Runs one YouTube request about a video: checks the API key, counts the request against the visitor's rate limit,
- * counts the video against the requester's daily allowance, then calls YouTube. Every failure comes back as a
- * value the page can show; unexpected ones are logged first.
+ * Runs one YouTube request about a video: checks the API key and the request's shape (`validate` throws on a
+ * malformed one, before anything is counted), counts the request against the visitor's rate limit, counts the video
+ * against the requester's daily allowance, then calls YouTube. Every failure comes back as a value the page can show;
+ * unexpected ones are logged first.
  */
-async function guarded<T>(requester: FinderRequester, videoId: string, work: (apiKey: string, deadline: number) => Promise<T>): Promise<SearchOutcome<T>> {
+async function guarded<T>(
+	requester: FinderRequester,
+	videoId: string,
+	validate: () => void,
+	work: (apiKey: string, deadline: number) => Promise<T>
+): Promise<SearchOutcome<T>> {
 	try {
 		const apiKey = youtubeApiKey();
+		validate();
 		const limit = await consumeRateLimit(db, COMMENT_SEARCH_RATE_LIMIT, requester.clientAddress, Date.now());
 		if (!limit.allowed) return { ok: false, failure: { kind: 'rate_limited', retryAfterSeconds: limit.retryAfterSeconds } };
 		const claim = await claimVideo(db, requester, videoId, Date.now());
@@ -37,7 +52,12 @@ async function guarded<T>(requester: FinderRequester, videoId: string, work: (ap
 
 /** Loads a video. A video YouTube doesn't know gives its slot back, so a mistyped link costs nothing. */
 export async function loadVideo(requester: FinderRequester, videoId: string): Promise<SearchOutcome<SearchVideo>> {
-	const outcome = await guarded(requester, videoId, (apiKey, deadline) => fetchSearchVideo(videoId, apiKey, deadline));
+	const outcome = await guarded(
+		requester,
+		videoId,
+		() => assertVideoId(videoId),
+		(apiKey, deadline) => fetchSearchVideo(videoId, apiKey, deadline)
+	);
 	if (outcome.ok || outcome.failure.kind !== 'video_unavailable') return outcome;
 	try {
 		await releaseVideo(db, requester, videoId, Date.now());
@@ -51,7 +71,12 @@ export function loadCommentPage(
 	requester: FinderRequester,
 	request: { videoId: string; query: string; pageToken: string | null }
 ): Promise<SearchOutcome<CommentSearchPage>> {
-	return guarded(requester, request.videoId, (apiKey, deadline) => searchVideoComments(request, apiKey, deadline));
+	return guarded(
+		requester,
+		request.videoId,
+		() => validateSearchRequest(request),
+		(apiKey, deadline) => searchVideoComments(request, apiKey, deadline)
+	);
 }
 
 /** Videos the requester has loaded today, for the page to show the sign-up prompt once they are used up. */
