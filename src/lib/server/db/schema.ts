@@ -793,3 +793,17 @@ export const youtubeQuotaUsage = sqliteTable('youtube_quota_usage', {
 	units: integer('units').notNull().default(0),
 	exhaustedAt: text('exhausted_at') // ISO instant of the first quota refusal that day; null = none
 });
+
+// Per-visitor request counts for the public tools (the YouTube comment searcher). One row per tool and visitor:
+// visitor_hash is an HMAC of the client IP, never the IP itself, and rows past their window are swept on use.
+export const publicToolRateLimits = sqliteTable('public_tool_rate_limits', {
+	// Stryker disable next-line StringLiteral: "" equivalent (drizzle falls back to property key)
+	scope: text('scope').notNull(), // which tool counts the request, e.g. 'comment-search'
+	visitorHash: text('visitor_hash').notNull(), // hex HMAC-SHA256 of the client IP
+	windowStart: text('window_start').notNull(), // ISO instant the current fixed window opened
+	// Stryker disable next-line StringLiteral: "" equivalent (drizzle falls back to property key)
+	count: integer('count').notNull() // requests counted in the current window
+}, (table) => [
+	primaryKey({ columns: [table.scope, table.visitorHash] }),
+	index('public_tool_rate_limits_window_idx').on(table.windowStart)
+]);
