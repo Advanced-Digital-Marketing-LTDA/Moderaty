@@ -140,7 +140,7 @@ describe('the daily video allowance', () => {
 		expect(again.search).toMatchObject({ failure: null, results: { nextPageToken: 'P2' } });
 	});
 
-	test('signing up after the visitor limit unlocks 3 more videos on the free account', async () => {
+	test('signing up after the visitor limit loads the next video on a free account allowance of 3', async () => {
 		for (const id of OTHER.slice(0, 3)) await run(`?v=${id}`).result;
 		const signedIn = await run(`?v=${OTHER[3]}`, { id: 'user-1' }).result;
 		expect(signedIn.search).toMatchObject({ failure: null, video: { id: OTHER[3] } });
