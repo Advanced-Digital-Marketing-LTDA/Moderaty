@@ -1659,8 +1659,10 @@ test('welcome sweep is authenticated, skipped in dry-run and reports uncertain s
 	mocks.sweepWelcomeEmails.mockResolvedValueOnce({ scanned: 25, queued: 24, enrollmentErrors: 0, accepted: 0, errors: 0, ambiguous: 1, suppressed: 0 });
 	const started = Date.now();
 	const response = await call({ bearer: 'test-secret' });
+	const finished = Date.now();
 	expect(mocks.sweepWelcomeEmails).toHaveBeenCalledTimes(1);
-	expect(mocks.sweepWelcomeEmails.mock.calls[0][0]).toBeLessThanOrEqual(started + 13_000);
+	expect(mocks.sweepWelcomeEmails.mock.calls[0][0]).toBeGreaterThanOrEqual(started + 12_000);
+	expect(mocks.sweepWelcomeEmails.mock.calls[0][0]).toBeLessThanOrEqual(finished + 12_000);
 	expect(await response.json()).toMatchObject({ ok: false, welcomeEmailCandidatesScanned: 25, welcomeEmailsQueued: 24, welcomeEmailsAccepted: 0, welcomeEmailAmbiguous: 1 });
 });
 
