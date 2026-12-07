@@ -18,7 +18,7 @@ import PrivacyPage from './privacy/+page.svelte';
 import ContactPage from './contact/+page.svelte';
 import LoginPage from './login/+page.svelte';
 import EstimatorPage from './tools/youtube-income-estimator/+page.svelte';
-import SearcherPage from './tools/youtube-comment-finder/+page@.svelte';
+import SearcherPage from './tools/youtube-comment-searcher/+page@.svelte';
 import Terms from '$lib/components/landing/legal/Terms.svelte';
 import { HOMEPAGE_FAQ_ENTRIES } from '$lib/landing/faq';
 import { PRICING_FAQ_ENTRIES } from '$lib/landing/pricing-faq';
