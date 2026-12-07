@@ -174,7 +174,7 @@ describe('refusals and failures', () => {
 	test('a request that never completes is a failure, logged without the key', async () => {
 		fetchWithRetry.mockRejectedValue(new Error('socket hang up'));
 		expect(await failureKind(fetchSearchVideo(VIDEO, 'secret-key', DEADLINE))).toBe('failed');
-		const logged = JSON.stringify((console.error as unknown as { mock: { calls: unknown[][] } }).mock.calls);
+		const logged = JSON.stringify(vi.mocked(console.error).mock.calls);
 		expect(logged).not.toContain('secret-key');
 	});
 });

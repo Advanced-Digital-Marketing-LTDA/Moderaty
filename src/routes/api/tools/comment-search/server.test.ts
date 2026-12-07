@@ -9,7 +9,7 @@ const COMMENT = { id: 'c9', isReply: false, author: '@a', avatarUrl: null, publi
 
 function get(search: string) {
 	const event = { url: new URL(`https://preview.example/api/tools/comment-search${search}`), getClientAddress: () => '203.0.113.7' };
-	return (GET as unknown as (e: typeof event) => Promise<Response>)(event);
+	return GET(event as Parameters<typeof GET>[0]);
 }
 
 beforeEach(() => {

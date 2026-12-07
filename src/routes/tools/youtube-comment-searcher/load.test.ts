@@ -17,9 +17,9 @@ const VIDEO: SearchVideo = { id: ID, title: 'Me at the zoo', channelTitle: 'jawe
 const COMMENT = { id: 'c1', isReply: false, author: '@a', avatarUrl: null, publishedAt: '2026-12-06T10:00:00Z', text: 'zoo', likeCount: 1, replyCount: 0, url: 'u' };
 
 function run(search: string) {
-	const setHeaders = vi.fn();
+	const setHeaders = vi.fn<(headers: Record<string, string>) => void>();
 	const event = { url: new URL(`https://preview.example/tools/youtube-comment-searcher/${search}`), getClientAddress: () => '203.0.113.7', setHeaders };
-	return { result: (load as unknown as (e: typeof event) => Promise<Record<string, unknown>>)(event), setHeaders };
+	return { result: load(event as never) as Promise<Record<string, unknown>>, setHeaders };
 }
 
 beforeEach(() => {
