@@ -520,7 +520,7 @@ describe('healthcheck ping', () => {
 		process.env.HEALTHCHECK_PING_URL = 'https://hc.example.com/ping/abc';
 		vi.stubGlobal('fetch', vi.fn(async () => new Response('ok', { status: 200 })));
 
-		await pingHealthcheck(fetch, 'welcomeEmailAmbiguous: reconciliation required');
+		await pingHealthcheck('welcomeEmailAmbiguous: reconciliation required');
 
 		expect(fetch).toHaveBeenCalledWith('https://hc.example.com/ping/abc', expect.objectContaining({
 			method: 'POST', body: 'welcomeEmailAmbiguous: reconciliation required', signal: expect.any(AbortSignal)

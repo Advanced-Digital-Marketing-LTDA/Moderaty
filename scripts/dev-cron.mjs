@@ -311,9 +311,9 @@ export async function tickOnce(fetchImpl = fetch) {
  * POSTs `report` (the sanitized problem summary) as the body when that answered
  * tick had problems, so the monitor's event log shows the error. Never throws —
  * a monitor hiccup must not turn a tick into a failed scheduled task.
- * @param {typeof fetch} [fetchImpl] @param {string} [report]
+ * @param {string} [report] @param {typeof fetch} [fetchImpl]
  */
-export async function pingHealthcheck(fetchImpl = fetch, report) {
+export async function pingHealthcheck(report, fetchImpl = fetch) {
 	const url = process.env.HEALTHCHECK_PING_URL;
 	if (!url) return;
 	const request = report === undefined ? {} : { method: 'POST', body: report };
@@ -380,7 +380,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 			// The app answered, so it is alive: ping with the error report and
 			// keep the non-zero exit for the scheduler's email. An unanswered
 			// tick stays silent so the dead-man's switch fires.
-			if (cause instanceof CronTickProblemsError) await pingHealthcheck(fetch, cause.message);
+			if (cause instanceof CronTickProblemsError) await pingHealthcheck(cause.message);
 			return false;
 		}
 		return true;
