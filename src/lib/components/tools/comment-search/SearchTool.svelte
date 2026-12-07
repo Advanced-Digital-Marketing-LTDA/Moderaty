@@ -22,7 +22,7 @@
 	} from '$lib/tools/youtube-comment-search-content';
 	import CommentCard from './CommentCard.svelte';
 	import FailureBox from './FailureBox.svelte';
-	import GlowFrame from './GlowFrame.svelte';
+	import DriftGlow from './DriftGlow.svelte';
 	import RateLimitModal from './RateLimitModal.svelte';
 	import Toasts, { type Toast } from './Toasts.svelte';
 	import UpsellModal from './UpsellModal.svelte';
@@ -212,11 +212,9 @@
 				placeholder={SEARCH_BOX_COPY.searchPlaceholder(video.title)}
 				bind:value={queryText}
 			/>
-			<GlowFrame radius={12}>
-				<button type="submit" class="search-button" disabled={mounted && (!queryText.trim() || pending === 'search')}>
-					{pending === 'search' ? SEARCH_BOX_COPY.searching : SEARCH_BOX_COPY.searchButton}
-				</button>
-			</GlowFrame>
+			<button type="submit" class="search-button" disabled={mounted && (!queryText.trim() || pending === 'search')}>
+				{pending === 'search' ? SEARCH_BOX_COPY.searching : SEARCH_BOX_COPY.searchButton}
+			</button>
 			<button type="button" class="btn secondary copy-link" onclick={copyLink}>
 				<svg viewBox="0 0 256 256" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M240,88.23a54.43,54.43,0,0,1-16,37L189.25,160a54.27,54.27,0,0,1-38.63,16h-.05A54.63,54.63,0,0,1,96,119.84a8,8,0,0,1,16,.45A38.62,38.62,0,0,0,150.58,160h0a38.39,38.39,0,0,0,27.31-11.31l34.75-34.75a38.63,38.63,0,0,0-54.63-54.63l-11,11A8,8,0,0,1,135.7,59l11-11A54.65,54.65,0,0,1,224,48,54.86,54.86,0,0,1,240,88.23ZM109,185.66l-11,11A38.41,38.41,0,0,1,70.6,208h0a38.63,38.63,0,0,1-27.29-65.94L78,107.31A38.63,38.63,0,0,1,144,135.71a8,8,0,0,0,16,.45A54.86,54.86,0,0,0,144,96a54.65,54.65,0,0,0-77.27,0L32,130.75A54.62,54.62,0,0,0,70.56,224h0a54.28,54.28,0,0,0,38.64-16l11-11A8,8,0,0,0,109,185.66Z" /></svg>
 				{copied ? SEARCH_BOX_COPY.linkCopied : SEARCH_BOX_COPY.copyLink}
@@ -226,7 +224,7 @@
 		<VideoLimitCta tier={allowance.allowance.tier} />
 	{:else}
 		<form class="link-form" method="GET" action={basePath} onsubmit={submitLink}>
-			<GlowFrame radius={24} glow>
+			<DriftGlow>
 				<div class="link-field">
 					<label for="comment-search-link"><VisuallyHidden>{SEARCH_BOX_COPY.urlLabel}</VisuallyHidden></label>
 					<input
@@ -245,7 +243,7 @@
 						<svg viewBox="0 0 256 256" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M200,32H163.74a47.92,47.92,0,0,0-71.48,0H56A16,16,0,0,0,40,48V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V48A16,16,0,0,0,200,32Zm-72,0a32,32,0,0,1,32,32H96A32,32,0,0,1,128,32Zm72,184H56V48H82.75A47.93,47.93,0,0,0,80,64v8a8,8,0,0,0,8,8h80a8,8,0,0,0,8-8V64a47.93,47.93,0,0,0-2.75-16H200Z" /></svg>
 					</button>
 				</div>
-			</GlowFrame>
+			</DriftGlow>
 		</form>
 	{/if}
 
@@ -288,12 +286,6 @@
 		{/if}
 	{/if}
 
-	{#if variant === 'public' && !video && !pending}
-		<a class="scroll-hint" href="#searcher-content">
-			{SEARCH_BOX_COPY.scrollHint}
-			<svg class="bob" viewBox="0 0 256 256" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M205.66,149.66l-72,72a8,8,0,0,1-11.32,0l-72-72a8,8,0,0,1,11.32-11.32L120,196.69V40a8,8,0,0,1,16,0V196.69l58.34-58.35a8,8,0,0,1,11.32,11.32Z" /></svg>
-		</a>
-	{/if}
 </div>
 
 <RateLimitModal open={rateModal.open} retryAfterSeconds={rateModal.seconds} onClose={() => (rateModal = { ...rateModal, open: false })} />
@@ -315,29 +307,39 @@
 	}
 	h1 {
 		margin: 0;
-		font-size: clamp(28px, 5vw, 40px);
+		font-family: var(--font-display);
+		font-size: clamp(28px, 5vw, 44px);
+		font-weight: 600;
 		line-height: 1.15;
 		letter-spacing: -0.02em;
-		background: linear-gradient(90deg, #ff8fa3, #b8f5c8);
-		background-clip: text;
-		-webkit-background-clip: text;
-		color: transparent;
+		color: var(--text);
 	}
 	.subtitle {
 		margin: 16px 0 0;
 		color: var(--text-2);
 		font-size: 17px;
 	}
-	.link-form {
+	/* The link form's drift glow spreads past the form; every other part of the tool stacks above it, so the
+	   glow shows behind text instead of tinting it. */
+	.tool {
+		isolation: isolate;
+	}
+	.tool > :global(*) {
+		position: relative;
+		z-index: 1;
+	}
+	.tool > .link-form {
+		z-index: 0;
 		width: 100%;
 	}
 	.link-field {
 		display: flex;
 		align-items: center;
-		height: 68px;
-		padding: 0 12px 0 24px;
-		background: var(--bg);
-		border-radius: 23px;
+		height: 64px;
+		padding: 0 12px 0 20px;
+		background: var(--surface);
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius);
 		transition: box-shadow 150ms var(--ease-out);
 	}
 	.link-field:hover {
@@ -385,11 +387,11 @@
 	}
 	.query {
 		width: 100%;
-		height: 68px;
-		padding: 0 24px;
+		height: 64px;
+		padding: 0 20px;
 		background: var(--surface);
 		border: 1px solid var(--line-strong);
-		border-radius: 24px;
+		border-radius: var(--radius);
 		color: var(--text);
 		font: inherit;
 		font-size: 16px;
@@ -400,18 +402,20 @@
 		padding: 0 40px;
 		background: var(--accent);
 		border: 0;
-		border-radius: 11px;
+		border-radius: var(--radius-sm);
 		color: var(--bg);
 		font: inherit;
 		font-size: 16px;
 		font-weight: 700;
 		cursor: pointer;
 	}
-	/* Looks the same as enabled, as on the reference; never translucent, or the rainbow border's fill shows through. */
+	.search-button:hover:not(:disabled) {
+		background: var(--accent-press);
+	}
 	.search-button:disabled {
+		opacity: 0.55;
 		cursor: not-allowed;
 	}
-	/* A filled pill like the reference's grey Copy link button, in the dark palette. */
 	.copy-link {
 		height: 44px;
 		padding: 0 24px;
@@ -441,37 +445,10 @@
 		border-radius: 50%;
 		animation: spin 0.8s linear infinite;
 	}
-	.scroll-hint {
-		position: fixed;
-		bottom: 24px;
-		left: 50%;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 4px;
-		color: var(--text-2);
-		font-size: 15px;
-		text-decoration: none;
-		transform: translateX(-50%);
-		animation: fade-in 0.4s var(--ease-out) 2s both;
-	}
-	.bob {
-		animation: bob 2s ease-in-out infinite;
-	}
 	@keyframes head-in {
 		from {
 			opacity: 0;
 			transform: translateY(-20px);
-		}
-	}
-	@keyframes fade-in {
-		from {
-			opacity: 0;
-		}
-	}
-	@keyframes bob {
-		50% {
-			transform: translateY(10px);
 		}
 	}
 	@keyframes spin {
@@ -481,8 +458,6 @@
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.tool-head,
-		.scroll-hint,
-		.bob,
 		.spinner {
 			animation: none;
 		}

@@ -1,11 +1,10 @@
 <!--
-	Resets to the root layout: like the reference tool, the page has a bare header bar with only the wordmark, a
-	full-height hero for the searcher, then the content sections and the site footer.
+	Resets past the tools layout to render the editorial layout itself with the Moderaty mark in the nav. The finder
+	sits at the top of the article, then the promo, the content sections, the FAQ (always open) and the sign-up pitch.
 -->
 <script lang="ts">
 	import BlogMeta from '$lib/components/blogs/BlogMeta.svelte';
-	import Footer from '$lib/components/landing/Footer.svelte';
-	import SkipLink from '$lib/components/landing/SkipLink.svelte';
+	import EditorialLayout from '$lib/components/blogs/EditorialLayout.svelte';
 	import SearchTool from '$lib/components/tools/comment-search/SearchTool.svelte';
 	import { copyText } from '$lib/tools/commentSearchClient';
 	import {
@@ -69,17 +68,12 @@
 	{schema}
 />
 
-<SkipLink target="searcher-main" />
-<header class="bar">
-	<a href="/" class="wordmark" aria-label="Moderaty home">Moderaty</a>
-</header>
-
-<main id="searcher-main" class="page" tabindex="-1">
+<EditorialLayout mark>
 	<section class="hero" aria-label="Comment finder">
 		<SearchTool search={data.search} allowance={data.allowance} />
 	</section>
 
-	<div id="searcher-content" class="content">
+	<div class="content">
 		<section class="promo">
 			<h2>{PROMO_COPY.title}</h2>
 			<p>{PROMO_COPY.body}</p>
@@ -90,12 +84,12 @@
 			<p class="promo-meta">{PROMO_COPY.meta}</p>
 		</section>
 
-		<section class="section">
+		<section>
 			<h2>{explainer.title}</h2>
 			{#each explainer.paragraphs as paragraph (paragraph)}<p>{paragraph}</p>{/each}
 		</section>
 
-		<section class="section reverse" id={howToFind.id}>
+		<section id={howToFind.id}>
 			<h2>{howToFind.title}</h2>
 			<p>{howToFind.intro}</p>
 			<ul>
@@ -103,157 +97,108 @@
 			</ul>
 		</section>
 
-		<section class="section">
+		<section>
 			<h2>{keyword.title}</h2>
 			{#each keyword.paragraphs as paragraph (paragraph)}<p>{paragraph}</p>{/each}
 		</section>
 
-		<section class="section reverse faq" id="faq">
+		<section class="faq" id="faq">
 			<h2>Frequently asked questions</h2>
 			{#each SEARCHER_FAQ as entry (entry.q)}
 				{@const id = faqId(entry.q)}
 				<div class="faq-item">
-					<details {id}>
-						<summary><span class="question">{entry.q}</span></summary>
-						<p>{entry.a}</p>
-					</details>
-					<button
-						type="button"
-						class="copy-question"
-						aria-label="Copy link to the question: {entry.q}"
-						onclick={() => copyQuestionLink(id)}
-					>
-						{copiedQuestion?.id === id ? (copiedQuestion.ok ? 'Copied' : 'Copy failed') : '#'}
-					</button>
+					<div class="faq-head">
+						<h3 {id}>{entry.q}</h3>
+						<button
+							type="button"
+							class="copy-question"
+							aria-label="Copy link to the question: {entry.q}"
+							onclick={() => copyQuestionLink(id)}
+						>
+							{copiedQuestion?.id === id ? (copiedQuestion.ok ? 'Copied' : 'Copy failed') : '#'}
+						</button>
+					</div>
+					<p>{entry.a}</p>
 				</div>
 			{/each}
 		</section>
 
-		<section class="section">
+		<section>
 			<h2>{tools.title}</h2>
 			<p>{tools.lead} <a href={tools.link.href}>{tools.link.label}</a> {tools.tail}</p>
 		</section>
 
-		<section class="section reverse">
+		<section>
 			<h2>{why.title}</h2>
 			<p>{why.body}</p>
 		</section>
 
-		<section class="section">
+		<section>
 			<h2>{signup.title}</h2>
 			<p>{signup.body}</p>
 			<a class="btn" href={signup.cta.href}>{signup.cta.label}</a>
 		</section>
 	</div>
-</main>
-
-<Footer />
+</EditorialLayout>
 
 <style>
-	.bar {
-		display: flex;
-		align-items: center;
-		height: 48px;
-		padding: 0 24px;
-	}
-	.wordmark {
-		font-family: var(--font-mono);
-		font-size: 14px;
-		font-weight: 600;
-		letter-spacing: 0.01em;
-		color: var(--paper);
-		text-decoration: none;
-	}
-	.page {
-		animation: page-in 0.2s ease-out both;
-	}
 	.hero {
-		display: flex;
-		align-items: center;
-		min-height: calc(100vh - 48px);
-		min-height: calc(100svh - 48px);
-		padding: 48px 24px 120px;
+		padding: 16px 0 48px;
 	}
+	/* Above the finder's drift glow, which spreads down from the link box. */
 	.content {
-		max-width: 1040px;
-		margin: 0 auto;
-		padding: 0 24px 96px;
-		font-size: 18px;
-		line-height: 1.7;
-	}
-	.content h2 {
-		margin: 0 0 16px;
-		font-size: clamp(24px, 4vw, 32px);
-		line-height: 1.25;
-	}
-	.content p {
-		margin: 0 0 16px;
-	}
-	.content a:not(.btn) {
-		color: var(--paper);
-		text-decoration: underline;
-		text-underline-offset: 4px;
+		position: relative;
+		z-index: 1;
 	}
 	.promo {
-		margin-bottom: 64px;
-		padding: 40px;
+		margin: 16px 0 24px;
+		padding: 32px;
 		background: var(--surface);
 		border: 1px solid var(--line);
 		border-radius: var(--radius);
-		text-align: center;
+	}
+	.promo h2 {
+		margin-top: 0;
 	}
 	.promo-actions {
 		display: flex;
 		flex-wrap: wrap;
-		justify-content: center;
 		gap: 12px;
-		margin: 24px 0 16px;
+		margin: 8px 0 16px;
 	}
 	.promo-meta {
+		margin: 0;
 		color: var(--text-2);
 		font-size: 15px;
 	}
-	.section {
-		max-width: 720px;
-		margin: 0 0 64px;
-	}
-	.section.reverse {
-		margin-left: auto;
-	}
-	.section ul {
-		margin: 0;
+	.content ul {
+		margin: 0 0 24px;
 		padding-left: 24px;
 	}
 	.faq-item {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto;
-		column-gap: 16px;
-		align-items: start;
+		padding: 20px 0;
+		border-top: 1px solid var(--line);
+	}
+	.faq-item:last-child {
 		border-bottom: 1px solid var(--line);
 	}
-	.faq-item summary {
+	.faq-head {
 		display: flex;
-		align-items: center;
+		align-items: flex-start;
 		justify-content: space-between;
 		gap: 16px;
-		padding: 16px 0;
-		font-weight: 700;
-		cursor: pointer;
-		list-style: none;
 	}
-	.faq-item summary::-webkit-details-marker {
-		display: none;
+	.faq-head h3 {
+		margin: 0 0 8px;
+		font-size: 20px;
+		line-height: 1.35;
 	}
-	.faq-item summary::after {
-		content: '+';
-		flex: none;
+	.faq-item p {
+		margin: 0;
 		color: var(--text-2);
 	}
-	.faq-item details[open] summary::after {
-		content: '\2212';
-	}
 	.copy-question {
-		margin-top: 12px;
+		flex: none;
 		min-width: 36px;
 		height: 32px;
 		padding: 0 8px;
@@ -265,18 +210,8 @@
 		font-size: 13px;
 		cursor: pointer;
 	}
-	.faq-item p {
-		color: var(--text-2);
-	}
-	@keyframes page-in {
-		from {
-			opacity: 0;
-		}
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.page {
-			animation: none;
-		}
+	.copy-question:hover {
+		color: var(--text);
 	}
 	@media (max-width: 640px) {
 		.promo {

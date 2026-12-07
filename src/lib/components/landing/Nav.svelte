@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Icon from './Icon.svelte';
+	import LogoMark from './LogoMark.svelte';
 	import { FEEDBACK_URL, GITHUB_URL, LOGIN_URL } from '$lib/landing/links';
 
 	const LINKS = [
@@ -18,6 +19,9 @@
 		{ label: 'YouTube comment finder', href: '/tools/youtube-comment-searcher/' }
 	];
 
+	// `mark` puts the Moderaty mark before the wordmark; pages opt in.
+	let { mark = false }: { mark?: boolean } = $props();
+
 	let open = $state(false);
 	let toolsOpen = $state(false);
 	let mobileToolsOpen = $state(false);
@@ -35,7 +39,7 @@
 
 <header class="nav">
 	<div class="nav-inner">
-		<a href="/#top" class="wordmark">Moderaty</a>
+		<a href="/#top" class="wordmark" class:with-mark={mark}>{#if mark}<LogoMark size={24} />{/if}Moderaty</a>
 		<nav class="links" aria-label="Primary">
 			{#each LINKS as l}
 				<a href={l.href} data-moderaty-event={l.href === '/pricing' ? 'pricing_click' : undefined} data-moderaty-placement={l.href === '/pricing' ? 'nav' : undefined} class="link">{l.label}</a>
@@ -122,6 +126,11 @@
 		letter-spacing: 0.01em;
 		color: var(--paper);
 		text-decoration: none;
+	}
+	.wordmark.with-mark {
+		display: inline-flex;
+		align-items: center;
+		gap: 10px;
 	}
 	.links {
 		flex-shrink: 0;
