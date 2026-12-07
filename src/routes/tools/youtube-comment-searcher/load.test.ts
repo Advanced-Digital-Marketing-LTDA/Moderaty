@@ -30,7 +30,7 @@ let threads: Route;
 
 function run(search: string, user: { id: string } | null = null) {
 	const setHeaders = vi.fn<(headers: Record<string, string>) => void>();
-	const event = { url: new URL(`https://preview.example/tools/youtube-comment-finder/${search}`), getClientAddress: () => '203.0.113.7', setHeaders, locals: { user } };
+	const event = { url: new URL(`https://preview.example/tools/youtube-comment-searcher/${search}`), getClientAddress: () => '203.0.113.7', setHeaders, locals: { user } };
 	return { result: load(event as never) as Promise<Record<string, unknown>>, setHeaders };
 }
 
@@ -66,7 +66,7 @@ describe('the comment searcher load', () => {
 		const { result } = run(`?v=${encodeURIComponent(`https://youtu.be/${ID}`)}&q=zoo`);
 		const thrown = await result.then(() => null, (error: unknown) => error);
 		expect(isRedirect(thrown)).toBe(true);
-		expect(thrown).toMatchObject({ status: 303, location: `/tools/youtube-comment-finder/?v=${ID}&q=zoo` });
+		expect(thrown).toMatchObject({ status: 303, location: `/tools/youtube-comment-searcher/?v=${ID}&q=zoo` });
 		expect(fetchWithRetry).not.toHaveBeenCalled();
 	});
 
