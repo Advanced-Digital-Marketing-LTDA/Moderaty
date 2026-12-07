@@ -34,7 +34,7 @@ describe('autoLoadTarget', () => {
 		expect(autoLoadTarget(`https://youtu.be/${ID}`, null)).toBe(ID);
 	});
 
-	test('the same video loads again after it was cleared, when nothing is loading', () => {
+	test('the same link loads its video again on every call while nothing is loading (no memory of earlier loads)', () => {
 		expect(autoLoadTarget(ID, null)).toBe(ID);
 		expect(autoLoadTarget(ID, null)).toBe(ID);
 	});
