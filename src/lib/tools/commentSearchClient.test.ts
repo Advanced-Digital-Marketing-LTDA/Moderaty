@@ -24,6 +24,12 @@ describe('fetchNextPage', () => {
 		expect(await fetchNextPage(request, fetcher)).toEqual({ ok: false, failure: { kind: 'rate_limited', retryAfterSeconds: 120 } });
 	});
 
+	test('passes the daily video limit through instead of a generic failure', async () => {
+		const fetcher = respond({ failure: { kind: 'video_limit' } }, 403);
+		expect(await fetchNextPage(request, fetcher)).toEqual({ ok: false, failure: { kind: 'video_limit' } });
+		expect(console.error).not.toHaveBeenCalled();
+	});
+
 	test.each([
 		['an unknown failure kind', { failure: { kind: 'boom' } }, 500],
 		['a body with no failure', { error: 'x' }, 502],

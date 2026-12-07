@@ -4,6 +4,7 @@ import { YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-cont
 const KINDS: readonly SearchFailureKind[] = [
 	'invalid_link',
 	'invalid_query',
+	'video_limit',
 	'video_unavailable',
 	'comments_disabled',
 	'no_comments',

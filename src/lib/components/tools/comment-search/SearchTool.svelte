@@ -198,7 +198,7 @@
 		<VideoCard video={null} />
 		<span class="spinner" role="status" aria-label="Loading video"></span>
 	{:else if video}
-		<VideoCard {video} />
+		<VideoCard {video} {basePath} />
 		<form class="search-form" method="GET" action={basePath} onsubmit={submitSearch}>
 			<input type="hidden" name="v" value={video.id} />
 			<label for="comment-search-query"><VisuallyHidden>{SEARCH_BOX_COPY.searchLabel}</VisuallyHidden></label>
