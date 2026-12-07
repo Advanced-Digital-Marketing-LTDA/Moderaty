@@ -16,9 +16,10 @@ describe('applyPageResult', () => {
 	});
 
 	test('a failure keeps the comments and token, shows the failure and pauses auto-loading', () => {
-		const started = freshPaging('P2');
-		const next = applyPageResult(started, started, [], { ok: false, failure: { kind: 'youtube_refused' } });
-		expect(next).toEqual({ more: [], nextToken: 'P2', failure: { kind: 'youtube_refused' }, autoLoadPaused: true });
+		const loaded = [{ comment: comment('b'), index: 0 }];
+		const started: Paging = { ...freshPaging('P2'), more: loaded };
+		const next = applyPageResult(started, started, [comment('a')], { ok: false, failure: { kind: 'youtube_refused' } });
+		expect(next).toEqual({ more: loaded, nextToken: 'P2', failure: { kind: 'youtube_refused' }, autoLoadPaused: true });
 	});
 
 	test('an answer for a search that has since changed is dropped', () => {
