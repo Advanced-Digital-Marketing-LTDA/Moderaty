@@ -1,20 +1,32 @@
+// Runs the whole chain: page load, search service, rate limit on a test database and the YouTube client.
+// Only the network call to YouTube is faked.
 import { isRedirect } from '@sveltejs/kit';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { setupTestDb } from '$lib/server/testdb';
 
-vi.mock('$env/dynamic/private', () => ({ env: { APP_URL: 'https://preview.example' } }));
-const service = vi.hoisted(() => ({ loadVideo: vi.fn(), loadCommentPage: vi.fn() }));
-vi.mock('$lib/server/commentSearchService', async (importOriginal) => ({
-	...(await importOriginal<typeof import('$lib/server/commentSearchService')>()),
-	loadVideo: service.loadVideo,
-	loadCommentPage: service.loadCommentPage
-}));
+const env = vi.hoisted(() => ({ APP_URL: 'https://preview.example', YOUTUBE_API_KEY: 'test-key', ENCRYPTION_KEY: 'test-encryption-key' }));
+vi.mock('$env/dynamic/private', () => ({ env }));
+const fetchWithRetry = vi.hoisted(() => vi.fn<(input: URL, init?: RequestInit, deadline?: number) => Promise<Response>>());
+vi.mock('$lib/server/http', () => ({ fetchWithRetry }));
 
-import type { SearchVideo } from '$lib/tools/commentSearchTypes';
+import { TEST_VIDEO_ID as ID, threadItem, threadList, videoList, youtubeError } from '$lib/server/testyoutube';
 import { load } from './+page.server';
 
-const ID = 'jNQXAC9IVRw';
-const VIDEO: SearchVideo = { id: ID, title: 'Me at the zoo', channelTitle: 'jawed', thumbnailUrl: null, viewCount: 9, commentCount: 3, commentsDisabled: false };
-const COMMENT = { id: 'c1', isReply: false, author: '@a', avatarUrl: null, publishedAt: '2026-12-06T10:00:00Z', text: 'zoo', likeCount: 1, replyCount: 0, url: 'u' };
+setupTestDb(['public_tool_rate_limits']);
+
+const VIDEO = {
+	id: ID,
+	title: 'Me at the zoo',
+	channelTitle: 'jawed',
+	thumbnailUrl: 'https://i.ytimg.com/vi/jNQXAC9IVRw/mqdefault.jpg',
+	viewCount: 450409076,
+	commentCount: 10642830,
+	commentsDisabled: false
+};
+
+type Route = (url: URL) => Response;
+let videos: Route;
+let threads: Route;
 
 function run(search: string) {
 	const setHeaders = vi.fn<(headers: Record<string, string>) => void>();
@@ -22,24 +34,32 @@ function run(search: string) {
 	return { result: load(event as never) as Promise<Record<string, unknown>>, setHeaders };
 }
 
+const calledEndpoints = () => fetchWithRetry.mock.calls.map(([url]) => url.pathname);
+
 beforeEach(() => {
-	service.loadVideo.mockReset().mockResolvedValue({ ok: true, value: VIDEO });
-	service.loadCommentPage.mockReset().mockResolvedValue({ ok: true, value: { comments: [COMMENT], nextPageToken: 'P2', skipped: 0 } });
+	videos = () => videoList();
+	threads = () => threadList([threadItem('c1', 'the zoo is great')], 'P2');
+	fetchWithRetry.mockImplementation(async (url) => (url.pathname.endsWith('/videos') ? videos(url) : threads(url)));
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => {
+	vi.restoreAllMocks();
+	fetchWithRetry.mockReset();
 });
 
 describe('the comment searcher load', () => {
-	test('the bare page loads nothing from YouTube and stays indexable', async () => {
+	test('the bare page calls nothing and stays indexable', async () => {
 		const { result, setHeaders } = run('');
 		expect(await result).toEqual({ siteOrigin: 'https://preview.example', search: null });
 		expect(setHeaders).not.toHaveBeenCalled();
-		expect(service.loadVideo).not.toHaveBeenCalled();
+		expect(fetchWithRetry).not.toHaveBeenCalled();
 	});
 
 	test('text that is not a link fails at once, without calling YouTube, and is shown back', async () => {
 		const { result, setHeaders } = run('?v=hello+world');
 		expect((await result).search).toEqual({ input: 'hello world', video: null, query: null, results: null, failure: { kind: 'invalid_link' } });
 		expect(setHeaders).toHaveBeenCalledWith({ 'X-Robots-Tag': 'noindex' });
-		expect(service.loadVideo).not.toHaveBeenCalled();
+		expect(fetchWithRetry).not.toHaveBeenCalled();
 	});
 
 	test('a full link redirects to the short ?v= address, keeping the search', async () => {
@@ -47,43 +67,50 @@ describe('the comment searcher load', () => {
 		const thrown = await result.then(() => null, (error: unknown) => error);
 		expect(isRedirect(thrown)).toBe(true);
 		expect(thrown).toMatchObject({ status: 303, location: `/tools/youtube-comment-searcher/?v=${ID}&q=zoo` });
+		expect(fetchWithRetry).not.toHaveBeenCalled();
 	});
 
-	test('?v= alone loads the video for this visitor and marks the page noindex', async () => {
+	test('?v= alone loads the parsed video from YouTube and marks the page noindex', async () => {
 		const { result, setHeaders } = run(`?v=${ID}`);
 		expect((await result).search).toEqual({ input: ID, video: VIDEO, query: null, results: null, failure: null });
-		expect(service.loadVideo).toHaveBeenCalledWith('203.0.113.7', ID);
-		expect(service.loadCommentPage).not.toHaveBeenCalled();
+		expect(calledEndpoints()).toEqual(['/youtube/v3/videos']);
+		expect(fetchWithRetry.mock.calls[0][0].searchParams.get('id')).toBe(ID);
 		expect(setHeaders).toHaveBeenCalledWith({ 'X-Robots-Tag': 'noindex' });
 	});
 
-	test('&q= runs the first page of the search', async () => {
+	test('&q= runs the first page of the search with the trimmed text', async () => {
 		const { result } = run(`?v=${ID}&q=%20zoo%20`);
-		expect((await result).search).toEqual({ input: ID, video: VIDEO, query: 'zoo', results: { comments: [COMMENT], nextPageToken: 'P2' }, failure: null });
-		expect(service.loadCommentPage).toHaveBeenCalledWith('203.0.113.7', { videoId: ID, query: 'zoo', pageToken: null });
+		const search = (await result).search as { query: string; results: { comments: { id: string; text: string }[]; nextPageToken: string } };
+		expect(search.query).toBe('zoo');
+		expect(search.results.nextPageToken).toBe('P2');
+		expect(search.results.comments.map(({ id, text }) => ({ id, text }))).toEqual([{ id: 'c1', text: 'the zoo is great' }]);
+		expect(calledEndpoints()).toEqual(['/youtube/v3/videos', '/youtube/v3/commentThreads']);
+		const searchUrl = fetchWithRetry.mock.calls[1][0];
+		expect(searchUrl.searchParams.get('searchTerms')).toBe('zoo');
+		expect(searchUrl.searchParams.has('pageToken')).toBe(false);
 	});
 
 	test('a blank q is no search', async () => {
 		const { result } = run(`?v=${ID}&q=%20%20`);
 		expect((await result).search).toMatchObject({ query: null, results: null });
-		expect(service.loadCommentPage).not.toHaveBeenCalled();
+		expect(calledEndpoints()).toEqual(['/youtube/v3/videos']);
 	});
 
 	test('a video whose comments are off fails without a search call', async () => {
-		service.loadVideo.mockResolvedValue({ ok: true, value: { ...VIDEO, commentCount: null, commentsDisabled: true } });
+		videos = () => videoList({ statistics: { viewCount: '12' } });
 		const { result } = run(`?v=${ID}&q=zoo`);
-		expect((await result).search).toMatchObject({ failure: { kind: 'comments_disabled' }, results: null });
-		expect(service.loadCommentPage).not.toHaveBeenCalled();
+		expect((await result).search).toMatchObject({ video: { commentsDisabled: true }, failure: { kind: 'comments_disabled' }, results: null });
+		expect(calledEndpoints()).toEqual(['/youtube/v3/videos']);
 	});
 
-	test('a failed video load is shown with no video', async () => {
-		service.loadVideo.mockResolvedValue({ ok: false, failure: { kind: 'rate_limited', retryAfterSeconds: 90 } });
+	test('a video YouTube cannot find is shown as unavailable, with no video', async () => {
+		videos = () => youtubeError(404, 'videoNotFound');
 		const { result } = run(`?v=${ID}&q=zoo`);
-		expect((await result).search).toEqual({ input: ID, video: null, query: 'zoo', results: null, failure: { kind: 'rate_limited', retryAfterSeconds: 90 } });
+		expect((await result).search).toEqual({ input: ID, video: null, query: 'zoo', results: null, failure: { kind: 'video_unavailable' } });
 	});
 
-	test('a failed search keeps the video', async () => {
-		service.loadCommentPage.mockResolvedValue({ ok: false, failure: { kind: 'youtube_refused' } });
+	test('a refused search keeps the video and shows the failure', async () => {
+		threads = () => youtubeError(403, 'forbidden');
 		const { result } = run(`?v=${ID}&q=zoo`);
 		expect((await result).search).toMatchObject({ video: VIDEO, results: null, failure: { kind: 'youtube_refused' } });
 	});

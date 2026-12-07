@@ -6,17 +6,10 @@ const fetchWithRetry = vi.hoisted(() => vi.fn<(input: URL, init?: RequestInit, d
 vi.mock('$lib/server/http', () => ({ fetchWithRetry }));
 
 import { CommentSearchError, fetchSearchVideo, searchVideoComments, youtubeApiKey } from './commentSearch';
+import { commentItem as comment, TEST_VIDEO_ID, threadItem as thread, videoItem, youtubeError, youtubeJson as json } from './testyoutube';
 
-const VIDEO = 'jNQXAC9IVRw';
+const VIDEO = TEST_VIDEO_ID;
 const DEADLINE = Date.now() + 60_000;
-
-function json(body: unknown, status = 200): Response {
-	return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-}
-
-function youtubeError(status: number, reason: string): Response {
-	return json({ error: { code: status, message: 'refused', errors: [{ reason }] } }, status);
-}
 
 function requestedUrl(call = 0): URL {
 	return fetchWithRetry.mock.calls[call][0];
@@ -30,35 +23,6 @@ async function failureKind(promise: Promise<unknown>): Promise<string> {
 		throw error;
 	}
 	throw new Error('expected a CommentSearchError');
-}
-
-const videoItem = (overrides: Record<string, unknown> = {}) => ({
-	id: VIDEO,
-	snippet: {
-		title: 'Me at the zoo',
-		channelTitle: 'jawed',
-		thumbnails: { medium: { url: 'https://i.ytimg.com/vi/jNQXAC9IVRw/mqdefault.jpg' } }
-	},
-	statistics: { viewCount: '450409076', commentCount: '10642830' },
-	...overrides
-});
-
-function comment(id: string, text: string, extra: Record<string, unknown> = {}) {
-	return {
-		id,
-		snippet: {
-			textDisplay: text,
-			authorDisplayName: `@author-${id}`,
-			authorProfileImageUrl: `https://yt3.ggpht.com/${id}=s48`,
-			publishedAt: '2026-12-06T10:00:00Z',
-			likeCount: 3,
-			...extra
-		}
-	};
-}
-
-function thread(id: string, text: string, replies: unknown[] = [], totalReplyCount = replies.length) {
-	return { id, snippet: { topLevelComment: comment(id, text), totalReplyCount }, replies: { comments: replies } };
 }
 
 beforeEach(() => {
