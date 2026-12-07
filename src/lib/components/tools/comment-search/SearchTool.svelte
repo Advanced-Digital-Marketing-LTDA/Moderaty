@@ -8,7 +8,7 @@
 	import { navigating } from '$app/state';
 	import { onMount } from 'svelte';
 	import EmptyState from '$lib/EmptyState.svelte';
-	import type { SearchFailure, SearchState } from '$lib/tools/commentSearchTypes';
+	import type { AllowanceState, SearchFailure, SearchState } from '$lib/tools/commentSearchTypes';
 	import { copyText, fetchNextPage, rawLinkHref } from '$lib/tools/commentSearchClient';
 	import { applyPageResult, autoLoadTarget, freshPaging } from '$lib/tools/commentSearchPaging';
 	import { parseYoutubeVideoId } from '$lib/tools/youtubeVideoId';
@@ -27,9 +27,17 @@
 	import Toasts, { type Toast } from './Toasts.svelte';
 	import UpsellModal from './UpsellModal.svelte';
 	import VideoCard from './VideoCard.svelte';
+	import VideoLimitCta from './VideoLimitCta.svelte';
 	import VisuallyHidden from './VisuallyHidden.svelte';
 
-	let { search }: { search: SearchState | null } = $props();
+	// basePath is the page the finder lives on: the public page, or the dashboard's (variant 'app', which has no
+	// content below the tool to scroll to and no sign-up pitch).
+	let {
+		search,
+		allowance,
+		basePath = YOUTUBE_COMMENT_SEARCHER.path,
+		variant = 'public'
+	}: { search: SearchState | null; allowance: AllowanceState; basePath?: string; variant?: 'public' | 'app' } = $props();
 
 	const TOAST_MS = 5_000;
 	const COPIED_MS = 2_000;
@@ -50,13 +58,16 @@
 	let toastSeq = 0;
 
 	const video = $derived(search?.video ?? null);
-	const pendingUrl = $derived(navigating.to?.url.pathname === YOUTUBE_COMMENT_SEARCHER.path ? navigating.to.url : null);
+	const pendingUrl = $derived(navigating.to?.url.pathname === basePath ? navigating.to.url : null);
 	const pending = $derived.by(() => {
 		if (!pendingUrl) return null;
 		if (pendingUrl.searchParams.get('q')) return 'search';
 		return pendingUrl.searchParams.has('v') ? 'video' : null;
 	});
 	const resultCount = $derived((search?.results?.comments.length ?? 0) + paging.more.length);
+	const signedIn = $derived(allowance.ok && allowance.allowance.signedIn);
+	// The day's videos are used up: the link box gives way to the sign-up prompt. An unread allowance shows its failure instead.
+	const atVideoLimit = $derived(allowance.ok && (search?.failure?.kind === 'video_limit' || allowance.allowance.used >= allowance.allowance.limit));
 
 	onMount(() => {
 		mounted = true;
@@ -66,7 +77,7 @@
 	$effect.pre(() => {
 		const state = search;
 		if (state?.failure?.kind === 'rate_limited') openRateModal(state.failure);
-		else if (state?.results && state.video && isBusy(state.video)) showUpsellOncePerSession();
+		else if (variant === 'public' && !signedIn && state?.results && state.video && isBusy(state.video)) showUpsellOncePerSession();
 	});
 
 	$effect(() => {
@@ -111,13 +122,13 @@
 	/** Loads the video as soon as the box holds a link YouTube would recognize. */
 	function autoLoad() {
 		const id = autoLoadTarget(linkText, pendingUrl?.searchParams.get('v') ?? null);
-		if (id) void goto(searchHref(id));
+		if (id) void goto(searchHref(id, null, basePath));
 	}
 
 	function submitLink(event: SubmitEvent) {
 		event.preventDefault();
 		const id = parseYoutubeVideoId(linkText);
-		void goto(id ? searchHref(id) : rawLinkHref(linkText));
+		void goto(id ? searchHref(id, null, basePath) : rawLinkHref(linkText, basePath));
 	}
 
 	async function paste() {
@@ -149,7 +160,7 @@
 	function submitSearch(event: SubmitEvent) {
 		event.preventDefault();
 		if (!video || !queryText.trim()) return;
-		void goto(searchHref(video.id, queryText.trim()));
+		void goto(searchHref(video.id, queryText.trim(), basePath));
 	}
 
 	async function copyLink() {
@@ -187,8 +198,8 @@
 		<VideoCard video={null} />
 		<span class="spinner" role="status" aria-label="Loading video"></span>
 	{:else if video}
-		<VideoCard {video} />
-		<form class="search-form" method="GET" action={YOUTUBE_COMMENT_SEARCHER.path} onsubmit={submitSearch}>
+		<VideoCard {video} {basePath} />
+		<form class="search-form" method="GET" action={basePath} onsubmit={submitSearch}>
 			<input type="hidden" name="v" value={video.id} />
 			<label for="comment-search-query"><VisuallyHidden>{SEARCH_BOX_COPY.searchLabel}</VisuallyHidden></label>
 			<input
@@ -211,8 +222,10 @@
 				{copied ? SEARCH_BOX_COPY.linkCopied : SEARCH_BOX_COPY.copyLink}
 			</button>
 		</form>
+	{:else if atVideoLimit}
+		<VideoLimitCta {signedIn} />
 	{:else}
-		<form class="link-form" method="GET" action={YOUTUBE_COMMENT_SEARCHER.path} onsubmit={submitLink}>
+		<form class="link-form" method="GET" action={basePath} onsubmit={submitLink}>
 			<GlowFrame radius={24} glow>
 				<div class="link-field">
 					<label for="comment-search-link"><VisuallyHidden>{SEARCH_BOX_COPY.urlLabel}</VisuallyHidden></label>
@@ -238,8 +251,10 @@
 
 	{#if pending === 'search'}
 		<span class="spinner" role="status" aria-label="Searching comments"></span>
-	{:else if search?.failure}
+	{:else if search?.failure && search.failure.kind !== 'video_limit'}
 		<FailureBox failure={search.failure} />
+	{:else if !allowance.ok}
+		<FailureBox failure={allowance.failure} />
 	{:else if search?.results}
 		<!-- An empty first page is no answer yet while YouTube has more pages: matches can still come. -->
 		{#if resultCount === 0 && !paging.nextToken}
@@ -273,7 +288,7 @@
 		{/if}
 	{/if}
 
-	{#if !video && !pending}
+	{#if variant === 'public' && !video && !pending}
 		<a class="scroll-hint" href="#searcher-content">
 			{SEARCH_BOX_COPY.scrollHint}
 			<svg class="bob" viewBox="0 0 256 256" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M205.66,149.66l-72,72a8,8,0,0,1-11.32,0l-72-72a8,8,0,0,1,11.32-11.32L120,196.69V40a8,8,0,0,1,16,0V196.69l58.34-58.35a8,8,0,0,1,11.32,11.32Z" /></svg>

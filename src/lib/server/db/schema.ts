@@ -807,3 +807,17 @@ export const publicToolRateLimits = sqliteTable('public_tool_rate_limits', {
 	primaryKey({ columns: [table.scope, table.visitorHash] }),
 	index('public_tool_rate_limits_window_idx').on(table.windowStart)
 ]);
+
+// The comment finder's daily video allowance: which videos each visitor (or signed-in account) loaded on one
+// Pacific calendar day. Rows from past days are swept in batches on each use.
+export const publicToolVideoUses = sqliteTable('public_tool_video_uses', {
+	// Stryker disable next-line StringLiteral: "" equivalent (drizzle falls back to property key)
+	scope: text('scope').notNull(), // 'comment-search-visitor' or 'comment-search-account'
+	subjectHash: text('subject_hash').notNull(), // hex HMAC-SHA256 of the client IP, or of the account id
+	day: text('day').notNull(), // Pacific calendar day, YYYY-MM-DD
+	// Stryker disable next-line StringLiteral: "" equivalent (drizzle falls back to property key)
+	videoId: text('video_id').notNull() // public YouTube video id
+}, (table) => [
+	primaryKey({ columns: [table.scope, table.subjectHash, table.day, table.videoId] }),
+	index('public_tool_video_uses_day_idx').on(table.day)
+]);

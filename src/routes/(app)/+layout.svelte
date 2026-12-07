@@ -24,6 +24,7 @@
 <nav class="app-nav" aria-label={t(locale, 'app')}>
 	<a class="brand" href="/dashboard">Moderaty</a>
 	<a href="/dashboard" class:active={path === '/dashboard'} aria-current={path === '/dashboard' ? 'page' : undefined}>{t(locale, 'dashboard')}</a>
+	<a href="/comment-finder" class:active={path === '/comment-finder'} aria-current={path === '/comment-finder' ? 'page' : undefined}>{t(locale, 'commentFinder')}</a>
 	<a
 		href="/usage"
 		class:active={path === '/usage' || path.startsWith('/usage/')}

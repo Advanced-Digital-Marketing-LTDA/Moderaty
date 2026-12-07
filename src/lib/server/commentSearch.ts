@@ -140,12 +140,28 @@ function thumbnailUrl(snippet: JsonObject): string | null {
 	return null;
 }
 
+/** Throws `invalid_link` unless `videoId` has the shape of a YouTube video ID. */
+export function assertVideoId(videoId: string): void {
+	if (!isVideoId(videoId)) throw new CommentSearchError('invalid_link', 'not a video ID');
+}
+
+type CommentSearchRequest = { videoId: string; query: string; pageToken: string | null };
+
+/** Checks a comment search request and returns it with the search text trimmed; throws `invalid_link` or `invalid_query`. */
+export function validateSearchRequest(request: CommentSearchRequest): CommentSearchRequest {
+	const query = request.query.trim();
+	assertVideoId(request.videoId);
+	if (!query || query.length > MAX_QUERY_LENGTH) throw new CommentSearchError('invalid_query', 'search text is empty or too long');
+	if (request.pageToken !== null && !PAGE_TOKEN.test(request.pageToken)) throw new CommentSearchError('invalid_query', 'page token is malformed');
+	return { videoId: request.videoId, query, pageToken: request.pageToken };
+}
+
 /**
  * Loads a public video's title, channel and counts (videos.list, 1 unit). An empty result means the video is
  * deleted or private. A video without a comment count has its comments turned off.
  */
 export async function fetchSearchVideo(videoId: string, apiKey: string, deadline: number): Promise<SearchVideo> {
-	if (!isVideoId(videoId)) throw new CommentSearchError('invalid_link', 'not a video ID');
+	assertVideoId(videoId);
 	const data = await getJson('videos.list', apiUrl('videos', { part: 'snippet,statistics', id: videoId }, apiKey), videoId, deadline);
 	const item: unknown = (data.items as unknown[])[0];
 	if (item === undefined) throw new CommentSearchError('video_unavailable', 'videos.list returned no video');
@@ -240,15 +256,11 @@ export interface CommentSearchPage {
  * SEARCH_PAGE_SIZE threads a page. Included replies that contain the search text follow their thread as reply cards.
  */
 export async function searchVideoComments(
-	request: { videoId: string; query: string; pageToken: string | null },
+	request: CommentSearchRequest,
 	apiKey: string,
 	deadline: number
 ): Promise<CommentSearchPage> {
-	const { videoId, pageToken } = request;
-	const query = request.query.trim();
-	if (!isVideoId(videoId)) throw new CommentSearchError('invalid_link', 'not a video ID');
-	if (!query || query.length > MAX_QUERY_LENGTH) throw new CommentSearchError('invalid_query', 'search text is empty or too long');
-	if (pageToken !== null && !PAGE_TOKEN.test(pageToken)) throw new CommentSearchError('invalid_query', 'page token is malformed');
+	const { videoId, query, pageToken } = validateSearchRequest(request);
 	const params: Record<string, string> = {
 		part: 'snippet,replies',
 		videoId,

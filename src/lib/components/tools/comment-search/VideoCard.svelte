@@ -3,8 +3,8 @@
 	import { formatCount } from '$lib/tools/commentSearchFormat';
 	import { SEARCH_BOX_COPY, YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
 
-	/** `video` null draws the loading skeleton. */
-	let { video }: { video: SearchVideo | null } = $props();
+	/** `video` null draws the loading skeleton; `basePath` is the finder page the clear link returns to. */
+	let { video, basePath = YOUTUBE_COMMENT_SEARCHER.path }: { video: SearchVideo | null; basePath?: string } = $props();
 </script>
 
 {#if video}
@@ -14,7 +14,7 @@
 		{/if}
 		<div class="title-row">
 			<h2 class="title">{video.title}</h2>
-			<a class="clear" href={YOUTUBE_COMMENT_SEARCHER.path} aria-label={SEARCH_BOX_COPY.clearVideo(video.title)}>
+			<a class="clear" href={basePath} aria-label={SEARCH_BOX_COPY.clearVideo(video.title)}>
 				<svg viewBox="0 0 256 256" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z" /></svg>
 			</a>
 		</div>

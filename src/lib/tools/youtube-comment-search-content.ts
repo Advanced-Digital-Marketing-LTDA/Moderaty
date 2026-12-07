@@ -1,6 +1,6 @@
 import type { FaqEntry } from '$lib/landing/faq';
 import type { SearchFailureKind } from '$lib/tools/commentSearchTypes';
-import { COMMENT_SEARCH_LIMIT_COPY } from '$lib/tools/commentSearchLimits';
+import { COMMENT_SEARCH_LIMIT_COPY, COMMENT_SEARCH_VIDEO_ALLOWANCE } from '$lib/tools/commentSearchLimits';
 
 export const YOUTUBE_COMMENT_SEARCHER = {
 	path: '/tools/youtube-comment-searcher/',
@@ -11,13 +11,16 @@ export const YOUTUBE_COMMENT_SEARCHER = {
 	subtitle: 'Search the comments on any public YouTube video, from the gems to the Edge Lord.'
 } as const;
 
-/** The address that loads a video, and a search when there is one. */
-export function searchHref(videoId: string | null, query: string | null = null): string {
+/** The signed-in dashboard's copy of the finder. */
+export const APP_COMMENT_FINDER_PATH = '/comment-finder';
+
+/** The address that loads a video, and a search when there is one, on the public page or the dashboard's. */
+export function searchHref(videoId: string | null, query: string | null = null, basePath: string = YOUTUBE_COMMENT_SEARCHER.path): string {
 	const params = new URLSearchParams();
 	if (videoId) params.set('v', videoId);
 	if (videoId && query) params.set('q', query);
 	const search = params.toString();
-	return search ? `${YOUTUBE_COMMENT_SEARCHER.path}?${search}` : YOUTUBE_COMMENT_SEARCHER.path;
+	return search ? `${basePath}?${search}` : basePath;
 }
 
 export const SEARCH_BOX_COPY = {
@@ -87,8 +90,21 @@ export const FAILURE_COPY: Record<SearchFailureKind | 'no_match', { title: strin
 		title: 'The finder isn’t set up',
 		body: 'This server has no YouTube API key, so searches can’t run.'
 	},
+	video_limit: {
+		title: 'That’s today’s videos',
+		body: 'You’ve searched all the videos you get today. Searches on those videos still work, and the count resets at midnight Pacific.'
+	},
 	failed: { title: 'Something went wrong', body: 'The search didn’t finish. Try again in a moment.' }
 };
+
+/** Replaces the link box once the day's videos are used up. */
+export const VIDEO_LIMIT_COPY = {
+	visitorTitle: `That’s your ${COMMENT_SEARCH_VIDEO_ALLOWANCE.visitor} free videos for today`,
+	visitorBody: `Without an account you get ${COMMENT_SEARCH_VIDEO_ALLOWANCE.visitor} videos a day. With one you get ${COMMENT_SEARCH_VIDEO_ALLOWANCE.account}, and the count resets at midnight Pacific.`,
+	signUp: 'Sign up to Moderaty to search more',
+	accountTitle: `That’s your ${COMMENT_SEARCH_VIDEO_ALLOWANCE.account} videos for today`,
+	accountBody: 'The count resets at midnight Pacific. Searches on the videos you already loaded still work.'
+} as const;
 
 export const RATE_LIMIT_MODAL = {
 	title: 'Too many requests',
@@ -167,7 +183,7 @@ export const SEARCHER_FAQ: FaqEntry[] = [
 	},
 	{
 		q: 'Is the YouTube comment finder free?',
-		a: `Yes. No account and no card. ${COMMENT_SEARCH_LIMIT_COPY}, counting each video you load and each page of results.`
+		a: `Yes. No card, and no account for your first ${COMMENT_SEARCH_VIDEO_ALLOWANCE.visitor} videos a day. Sign in to Moderaty and you get ${COMMENT_SEARCH_VIDEO_ALLOWANCE.account} a day. The count resets at midnight Pacific, and searching again on a video you already loaded doesn’t count. ${COMMENT_SEARCH_LIMIT_COPY}, counting each video you load and each page of results.`
 	},
 	{
 		q: 'Can I search YouTube comments by keyword?',

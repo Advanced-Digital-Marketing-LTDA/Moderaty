@@ -33,6 +33,7 @@ export type SearchFailureKind =
 	| 'youtube_refused'
 	| 'quota_exhausted'
 	| 'rate_limited'
+	| 'video_limit'
 	| 'not_configured'
 	| 'failed';
 
@@ -56,3 +57,13 @@ export interface SearchState {
 	results: CommentPageResponse | null;
 	failure: SearchFailure | null;
 }
+
+/** Videos loaded today against the daily allowance (COMMENT_SEARCH_VIDEO_ALLOWANCE). */
+export interface VideoAllowance {
+	used: number;
+	limit: number;
+	signedIn: boolean;
+}
+
+/** The page's view of the requester's allowance; a failed read is shown like any other failure. */
+export type AllowanceState = { ok: true; allowance: VideoAllowance } | { ok: false; failure: SearchFailure };

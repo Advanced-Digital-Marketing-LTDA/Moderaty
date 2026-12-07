@@ -12,6 +12,7 @@ const FAILURE_STATUS: Record<SearchFailureKind, number> = {
 	youtube_refused: 502,
 	quota_exhausted: 503,
 	rate_limited: 429,
+	video_limit: 403,
 	not_configured: 500,
 	failed: 502
 };
@@ -22,13 +23,16 @@ function failureResponse(failure: SearchFailure): Response {
 	return json({ failure }, { status: FAILURE_STATUS[failure.kind], headers });
 }
 
-/** The next page of a comment search: `?v=<videoId>&q=<text>&pageToken=<token>`. Counts against the visitor's rate limit. */
-export const GET: RequestHandler = async ({ url, getClientAddress }) => {
+/**
+ * The next page of a comment search: `?v=<videoId>&q=<text>&pageToken=<token>`. Counts against the visitor's rate
+ * limit, and the video against the requester's daily allowance (the account's when signed in).
+ */
+export const GET: RequestHandler = async ({ url, getClientAddress, locals }) => {
 	const videoId = url.searchParams.get('v') ?? '';
 	const query = url.searchParams.get('q') ?? '';
 	const pageToken = url.searchParams.get('pageToken');
 	if (!pageToken) return failureResponse({ kind: 'invalid_query' });
-	const page = await loadCommentPage(getClientAddress(), { videoId, query, pageToken });
+	const page = await loadCommentPage({ clientAddress: getClientAddress(), userId: locals.user?.id ?? null }, { videoId, query, pageToken });
 	if (!page.ok) return failureResponse(page.failure);
 	return json({ comments: page.value.comments, nextPageToken: page.value.nextPageToken } satisfies CommentPageResponse, {
 		headers: { 'Cache-Control': 'no-store' }

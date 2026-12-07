@@ -4,6 +4,7 @@ import { YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-cont
 const KINDS: readonly SearchFailureKind[] = [
 	'invalid_link',
 	'invalid_query',
+	'video_limit',
 	'video_unavailable',
 	'comments_disabled',
 	'no_comments',
@@ -79,8 +80,8 @@ export async function fetchNextPage(
 }
 
 /** The address for raw text in the link box: the server answers with the video, or says it isn't a link. */
-export function rawLinkHref(text: string): string {
-	return `${YOUTUBE_COMMENT_SEARCHER.path}?${new URLSearchParams({ v: text })}`;
+export function rawLinkHref(text: string, basePath: string = YOUTUBE_COMMENT_SEARCHER.path): string {
+	return `${basePath}?${new URLSearchParams({ v: text })}`;
 }
 
 /**
