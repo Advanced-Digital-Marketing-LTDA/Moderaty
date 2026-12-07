@@ -20,6 +20,13 @@ function readComponent(slug: string): string {
 }
 
 describe('legal copy', () => {
+	it('describes the comment finder count cleanup as batched, never as a delete on the very next use', () => {
+		// consumeRateLimit sweeps at most SWEEP_BATCH expired rows per request, so a count can outlive the next use.
+		const privacy = readComponent('privacy');
+		expect(privacy).not.toContain('deleted the next time the finder is used');
+		expect(privacy).toContain('in small batches, each time the finder is used');
+	});
+
 	it('spells the statutory Portuguese names with diacritics', () => {
 		for (const doc of LEGAL_DOCS) {
 			expect(readComponent(doc.slug)).not.toMatch(/Protecao|Politica/);

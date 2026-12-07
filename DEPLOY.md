@@ -144,6 +144,7 @@ drizzle-kit progress renderer hid these errors behind an exit code. Keep
   | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google Cloud OAuth client (Web) |
   | `OPENAI_API_KEY` | for AI scoring |
   | `OPENAI_JAILBREAK_MODEL` | optional prompt-injection detector model; defaults to `gpt-6-luna` |
+  | `YOUTUBE_API_KEY` | YouTube Data API v3 key for the public comment finder (`/tools/youtube-comment-searcher/`), restricted to the YouTube Data API. Use a separate Google Cloud project so finder searches never spend the moderation quota. Unset makes every search fail loudly |
   | `STRIPE_SECRET_KEY` | Stripe API secret key (live mode) |
   | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing secret |
   | `STRIPE_PRICE_CREDITS_100` / `STRIPE_PRICE_CREDITS_500` / `STRIPE_PRICE_CREDITS_2000` | Stripe Price IDs (active, one-time, USD); 500/2,000 are offered for purchases and owner-selected auto top-ups; 100 is retained for historical fulfillment |

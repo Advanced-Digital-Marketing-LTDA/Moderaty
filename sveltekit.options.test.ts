@@ -97,7 +97,7 @@ describe('sveltekit.options.js Content-Security-Policy', () => {
 			'default-src': ['self'],
 			'script-src': ['self'],
 			'style-src': ['self', 'unsafe-inline'],
-			'img-src': ['self', 'data:'],
+			'img-src': ['self', 'data:', 'https://i.ytimg.com', 'https://yt3.ggpht.com'],
 			'font-src': ['self'],
 			'connect-src': ['self'],
 			'form-action': ['self', 'https://accounts.google.com', 'https://checkout.stripe.com', 'https://billing.stripe.com'],
@@ -108,5 +108,14 @@ describe('sveltekit.options.js Content-Security-Policy', () => {
 		});
 		expect(mod.CSP_REPORT_PATH).toBe('/api/csp-report');
 		expect(readFileSync('src/routes/api/csp-report/+server.ts', 'utf8')).toContain('export const POST');
+	});
+});
+
+describe('sveltekit.options.js content security policy', () => {
+	it('lets the comment finder show every YouTube image host it accepts', async () => {
+		const { AVATAR_HOST, THUMBNAIL_HOST } = await import('./src/lib/server/commentSearch');
+		const config = await loadConfig('csp-images');
+		const imgSrc: string[] = config.csp.reportOnly['img-src'];
+		for (const host of [THUMBNAIL_HOST, AVATAR_HOST]) expect(imgSrc).toContain(`https://${host}`);
 	});
 });

@@ -32,7 +32,8 @@ const cspReportOnly = {
 	'default-src': ['self'],
 	'script-src': ['self'],
 	'style-src': ['self', 'unsafe-inline'],
-	'img-src': ['self', 'data:'],
+	// YouTube thumbnails and commenter avatars on the comment finder (/tools/youtube-comment-searcher/).
+	'img-src': ['self', 'data:', 'https://i.ytimg.com', 'https://yt3.ggpht.com'],
 	'font-src': ['self'],
 	'connect-src': ['self'],
 	'form-action': ['self', 'https://accounts.google.com', 'https://checkout.stripe.com', 'https://billing.stripe.com'],

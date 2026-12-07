@@ -42,5 +42,6 @@ export const variables = defineEnvVars({
 	UMAMI_URL: optional,
 	UMAMI_WEBSITE_ID: optional,
 	UNLIMITED_ACCESS_EMAILS: optional,
-	WELCOME_EMAIL_ENABLED: optional
+	WELCOME_EMAIL_ENABLED: optional,
+	YOUTUBE_API_KEY: optional
 });
