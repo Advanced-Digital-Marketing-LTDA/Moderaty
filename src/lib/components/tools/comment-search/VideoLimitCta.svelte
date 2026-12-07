@@ -8,7 +8,7 @@
 <section class="limit-cta" aria-labelledby="video-limit-title">
 	<h2 id="video-limit-title">{signedIn ? VIDEO_LIMIT_COPY.accountTitle : VIDEO_LIMIT_COPY.visitorTitle}</h2>
 	<p>{signedIn ? VIDEO_LIMIT_COPY.accountBody : VIDEO_LIMIT_COPY.visitorBody}</p>
-	{#if !signedIn}<a class="btn" href="/login">{VIDEO_LIMIT_COPY.signUp}</a>{/if}
+	{#if !signedIn}<a class="btn" href="/pricing">{VIDEO_LIMIT_COPY.signUp}</a>{/if}
 </section>
 
 <style>

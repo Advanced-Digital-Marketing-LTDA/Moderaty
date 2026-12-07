@@ -158,11 +158,11 @@ test('the rate-limit box says when the visitor can search again', () => {
 	expect(body).not.toContain('{minutes}');
 });
 
-test('once the day’s videos are used up, the link box becomes a sign-up prompt to /login', () => {
+test('once the day’s videos are used up, the link box becomes a sign-up prompt to the pricing page', () => {
 	const { body } = rendered(null, { ok: true, allowance: { used: 3, limit: 3, signedIn: false } });
 	expect(body).not.toContain('id="comment-search-link"');
 	expect(body).toContain(VIDEO_LIMIT_COPY.visitorTitle);
-	expect(body).toMatch(/<a class="btn[^"]*" href="\/login">Sign up to Moderaty to search more<\/a>/);
+	expect(body).toMatch(/<a class="btn[^"]*" href="\/pricing">Sign up to Moderaty to search more<\/a>/);
 });
 
 test('a refused fourth video shows the sign-up prompt, not an error box', () => {
@@ -177,7 +177,7 @@ test('a signed-in account at its limit is told when it resets, with no sign-up l
 	expect(body).not.toContain('id="comment-search-link"');
 	const prompt = body.match(/<section class="limit-cta[\s\S]*?<\/section>/)?.[0] ?? '';
 	expect(prompt).toContain(VIDEO_LIMIT_COPY.accountTitle);
-	expect(prompt).not.toContain('href="/login"');
+	expect(prompt).not.toContain('href="/pricing"');
 });
 
 test('a loaded video stays searchable at the limit', () => {
