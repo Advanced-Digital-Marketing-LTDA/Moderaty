@@ -12,6 +12,7 @@ import { DeadlineExceededError } from '$lib/server/http';
 import { claimCronWorkload, releaseCronWorkload, PREVIEW_PENDING_STALE_MS, type CronWorkload } from '$lib/server/cronWorkload';
 import { sweepWelcomeEmails } from '$lib/server/welcomeEmail';
 import { retryContactNotifications } from '$lib/server/contactNotification';
+import { sendDueSignupAlert } from '$lib/server/signupAlert';
 import { generateFeedbackDigest, runFeedbackPreview } from '$lib/server/feedbackDigest';
 import { sweepZeroCreditAccounts, ZERO_CREDIT_SWEEP_BATCH } from '$lib/server/zeroCredits';
 import { runChannel, type ChannelRunResult } from '$lib/server/pipeline';
@@ -23,6 +24,7 @@ import { flushYoutubeUnits } from '$lib/server/quota';
 import type { RequestHandler } from './$types';
 
 const CONTACT_NOTIFICATION_BUDGET_MS = 5 * 1000;
+const SIGNUP_ALERT_BUDGET_MS = 5 * 1000;
 // Covers Proton's full 10s SMTP client timeout plus claim/enrollment work, so a
 // slow submission is never cut off mid-DATA and stranded as `ambiguous`.
 const WELCOME_EMAIL_BUDGET_MS = 12 * 1000;
@@ -343,6 +345,7 @@ const orZero = (value: number | null | undefined): number => value ?? 0;
 type CronSweepResults = {
 	contactNotifications: SweepResult<Awaited<ReturnType<typeof retryContactNotifications>>>;
 	welcome: SweepResult<Awaited<ReturnType<typeof sweepWelcomeEmails>>>;
+	signupAlerts: SweepResult<Awaited<ReturnType<typeof sendDueSignupAlert>>>;
 	consent: SweepResult<Awaited<ReturnType<typeof nullExpiredConsentEmails>>>;
 	handles: SweepResult<Awaited<ReturnType<typeof nullExpiredHandles>>>;
 	autoTopup: SweepResult<Awaited<ReturnType<typeof sweepAutoTopUp>>>;
@@ -382,6 +385,8 @@ const SWEEP_COUNTER_FIELDS = {
 	welcomeEmailErrors: ['welcome', 'errors'],
 	welcomeEmailAmbiguous: ['welcome', 'ambiguous'],
 	welcomeEmailSuppressed: ['welcome', 'suppressed'],
+	signupAlertsSent: ['signupAlerts', 'sent'],
+	signupAlertErrors: ['signupAlerts', 'errors'],
 } satisfies Record<string, SweepCounterSource>;
 
 const SWEEP_ERROR_FIELDS: Record<string, keyof CronSweepResults> = {
@@ -395,9 +400,11 @@ const SWEEP_ERROR_FIELDS: Record<string, keyof CronSweepResults> = {
 	zeroCreditSweepError: 'zeroCredit',
 	contactNotificationSweepError: 'contactNotifications',
 	welcomeEmailSweepError: 'welcome',
+	signupAlertSweepError: 'signupAlerts',
 };
 const ITEM_ERROR_FIELDS: Array<keyof typeof SWEEP_COUNTER_FIELDS> = [
-	'welcomeEmailEnrollmentErrors', 'welcomeEmailErrors', 'welcomeEmailAmbiguous', 'zeroCreditItemErrors', 'contactNotificationErrors'
+	'welcomeEmailEnrollmentErrors', 'welcomeEmailErrors', 'welcomeEmailAmbiguous', 'zeroCreditItemErrors', 'contactNotificationErrors',
+	'signupAlertErrors'
 ];
 
 function sweepCounter(sweeps: CronSweepResults, source: SweepCounterSource): number {
@@ -426,6 +433,8 @@ const runCronSweeps = async (dryRun: boolean, deadline: number, startedAt: numbe
 	const contactNotifications = await runSweep(dryRun, 'contact notification retry', () => retryContactNotifications(contactDeadline), diagnostics);
 	const welcomeDeadline = Math.min(deadline, Date.now() + WELCOME_EMAIL_BUDGET_MS);
 	const welcome = await runSweep(dryRun, 'hosted welcome email sweep', () => sweepWelcomeEmails(welcomeDeadline), diagnostics);
+	const signupAlertDeadline = Math.min(deadline, Date.now() + SIGNUP_ALERT_BUDGET_MS);
+	const signupAlerts = await runSweep(dryRun, 'signup alert send', () => sendDueSignupAlert(signupAlertDeadline), diagnostics);
 	// Consent-evidence retention sweep runs first, while the full budget
 	// remains: consent e-mails older than 10 years (CC Art. 205) are erased —
 	// the row stays as anonymized evidence.
@@ -458,7 +467,7 @@ const runCronSweeps = async (dryRun: boolean, deadline: number, startedAt: numbe
 	// Bounded per invocation (I10); under DRY_RUN no account is touched.
 	const zeroCredit = await runSweep(dryRun, 'zero-credit account sweep', () => sweepZeroCreditAccounts(ZERO_CREDIT_SWEEP_BATCH, deadline), diagnostics);
 
-	const base = cronSweepPayload({ contactNotifications, welcome, consent, handles, autoTopup, stripeDeletions, googleRevocations, stripeScrubs, reversals, zeroCredit }, dryRun);
+	const base = cronSweepPayload({ contactNotifications, welcome, signupAlerts, consent, handles, autoTopup, stripeDeletions, googleRevocations, stripeScrubs, reversals, zeroCredit }, dryRun);
 	console.info(`cron: sweeps finished in ${Date.now() - startedAt}ms`);
 	return base;
 };

@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 	generateFeedbackDigest: vi.fn(),
 	sweepWelcomeEmails: vi.fn(async (_deadline: number) => ({ scanned: 0, queued: 0, enrollmentErrors: 0, accepted: 0, errors: 0, ambiguous: 0, suppressed: 0 })),
 	retryContactNotifications: vi.fn(async (_deadline: number) => ({ sent: 0, errors: 0 })),
+	sendDueSignupAlert: vi.fn(async (_deadline: number) => ({ sent: 0, errors: 0 })),
 	runFeedbackPreview: vi.fn(),
 	paymentIntentsRetrieve: vi.fn(),
 	paymentIntentsCancel: vi.fn(),
@@ -24,6 +25,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 vi.mock('$lib/server/welcomeEmail', () => ({ sweepWelcomeEmails: mocks.sweepWelcomeEmails }));
 vi.mock('$lib/server/contactNotification', () => ({ retryContactNotifications: mocks.retryContactNotifications }));
+vi.mock('$lib/server/signupAlert', () => ({ sendDueSignupAlert: mocks.sendDueSignupAlert }));
 vi.mock('$lib/server/pipeline', () => ({ runChannel: mocks.runChannel }));
 vi.mock('$lib/server/stripe/client', () => ({ getStripe: vi.fn().mockReturnValue({ paymentIntents: { retrieve: mocks.paymentIntentsRetrieve, cancel: mocks.paymentIntentsCancel } }) }));
 vi.mock('$lib/server/feedbackDigest', async (importOriginal) => {
@@ -1192,6 +1194,34 @@ test('contact notification retry shares the deadline and reports deliveries and 
 	const [deadline] = mocks.retryContactNotifications.mock.calls[0];
 	expect(deadline).toBeGreaterThan(Date.now() - 30_000);
 	expect(body).toMatchObject({ ok: false, contactNotificationsSent: 1, contactNotificationErrors: 1 });
+});
+
+test('signup alert send reports deliveries and failures, and a failure marks the tick not ok', async () => {
+	mocks.env.DRY_RUN = 'false';
+	mocks.sendDueSignupAlert.mockResolvedValueOnce({ sent: 1, errors: 1 });
+	const response = await call({ query: 'test-secret' });
+	const body = await response.json();
+	expect(mocks.sendDueSignupAlert).toHaveBeenCalledTimes(1);
+	const [deadline] = mocks.sendDueSignupAlert.mock.calls[0];
+	expect(deadline).toBeGreaterThan(Date.now() - 30_000);
+	expect(deadline).toBeLessThanOrEqual(Date.now() + 5_000);
+	expect(body).toMatchObject({ ok: false, signupAlertsSent: 1, signupAlertErrors: 1, signupAlertSweepError: null });
+});
+
+test('signup alert database failure is surfaced without stopping the other sweeps', async () => {
+	mocks.env.DRY_RUN = 'false';
+	mocks.sendDueSignupAlert.mockRejectedValueOnce(new Error('database unavailable'));
+	const response = await call({ query: 'test-secret' });
+	const body = await response.json();
+	expect(body).toMatchObject({ ok: false, signupAlertsSent: 0, signupAlertErrors: 0, signupAlertSweepError: expect.any(String) });
+	expect(mocks.retryContactNotifications).toHaveBeenCalledTimes(1);
+	expect(mocks.sweepZeroCreditAccounts).toHaveBeenCalledTimes(1);
+});
+
+test('dry runs never send signup alerts', async () => {
+	const response = await call({ query: 'test-secret' });
+	expect(mocks.sendDueSignupAlert).not.toHaveBeenCalled();
+	expect(await response.json()).toMatchObject({ signupAlertsSent: 0, signupAlertErrors: 0 });
 });
 
 test('dry runs never send or claim contact notifications', async () => {

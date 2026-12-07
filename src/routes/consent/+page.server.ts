@@ -20,6 +20,7 @@ import {
 import { cookieSecure } from '$lib/server/oauthState';
 import { ensurePersonalOrg } from '$lib/server/org';
 import { enqueueWelcome } from '$lib/server/welcomeEmail';
+import { enqueueSignupAlert } from '$lib/server/signupAlert';
 import { createSession, SESSION_COOKIE, type SessionUser } from '$lib/server/session';
 
 import type { Actions, PageServerLoad } from './$types';
@@ -168,6 +169,7 @@ export const actions: Actions = {
 				// Durable intent commits with signup; only cron contacts SMTP. A
 				// losing concurrent/stale signup must not enroll an existing user.
 				if (inserted.length) await enqueueWelcome(tx, user.id, 'signup');
+				if (inserted.length) await enqueueSignupAlert(tx, user.id);
 				return createSession(user.id, tx, orgId);
 			});
 			session = created;
