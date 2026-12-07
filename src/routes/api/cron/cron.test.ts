@@ -1595,6 +1595,17 @@ test('contact retries get an early bounded slice of the shared cron budget', asy
 });
 
 
+test('the welcome sweep gets a 12-second slice so a slow Proton submission is not cut off mid-send', async () => {
+	mocks.env.DRY_RUN = 'false';
+	const now = 1_900_000_000_000;
+	mockClock(now);
+	await call({ bearer: 'test-secret' });
+	const [welcomeDeadline] = mocks.sweepWelcomeEmails.mock.calls[0];
+	const sharedDeadline = mocks.retryStripeCustomerDeletions.mock.calls[0][1];
+	expect(sharedDeadline).toBe(now + 20_000);
+	expect(welcomeDeadline).toBe(Math.min(sharedDeadline, now + 12_000));
+});
+
 test.each(['live', 'preview'] as const)('a failing %s run with a dry-run boundary cannot starve another channel', async (phase) => {
 	mocks.env.DRY_RUN = 'false';
 	await seedDrainChannel('UC-failing', 'resume-page', { lastRunAt: '2026-01-01T00:00:00.000Z' });
@@ -1649,7 +1660,7 @@ test('welcome sweep is authenticated, skipped in dry-run and reports uncertain s
 	const started = Date.now();
 	const response = await call({ bearer: 'test-secret' });
 	expect(mocks.sweepWelcomeEmails).toHaveBeenCalledTimes(1);
-	expect(mocks.sweepWelcomeEmails.mock.calls[0][0]).toBeLessThanOrEqual(started + 6000);
+	expect(mocks.sweepWelcomeEmails.mock.calls[0][0]).toBeLessThanOrEqual(started + 13_000);
 	expect(await response.json()).toMatchObject({ ok: false, welcomeEmailCandidatesScanned: 25, welcomeEmailsQueued: 24, welcomeEmailsAccepted: 0, welcomeEmailAmbiguous: 1 });
 });
 

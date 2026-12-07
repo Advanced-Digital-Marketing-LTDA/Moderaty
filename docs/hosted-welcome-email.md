@@ -87,7 +87,7 @@ per 60 seconds, including overlapping cron invocations and account deletion
 during submission. Claiming reserves the campaign slot transactionally; the
 pre-send transition refreshes the interval and rejects expired claims. One cron tick attempts at
 most one recipient, examines at most 25 users for enrollment and recovers at most 25 stale
-claims, checking its five-second share of the existing 20-second budget between
+claims, checking its 12-second share of the existing 20-second budget between
 operations. Discovery uses an indexed keyset page capped before eligibility
 checks; deadline checks occur between short transactions. Retry delays for definite failures are
 60s, 120s, 240s, 480s, then terminal after the fifth failed attempt. DNS, explicit transient SMTP rejection and proven pre-DATA errors
