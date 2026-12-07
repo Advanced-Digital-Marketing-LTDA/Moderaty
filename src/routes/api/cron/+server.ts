@@ -23,6 +23,9 @@ import { flushYoutubeUnits } from '$lib/server/quota';
 import type { RequestHandler } from './$types';
 
 const CONTACT_NOTIFICATION_BUDGET_MS = 5 * 1000;
+// Covers Proton's full 10s SMTP client timeout plus claim/enrollment work, so a
+// slow submission is never cut off mid-DATA and stranded as `ambiguous`.
+const WELCOME_EMAIL_BUDGET_MS = 12 * 1000;
 const RUN_BUDGET_MS = 20 * 1000; // below the scheduled trigger's 25s abort, so the server stops first
 const STALE_PREVIEW_BATCH = 25; // an outage backlog finalizes across ticks — never one unbounded sweep (codex)
 
@@ -421,7 +424,7 @@ const runCronSweeps = async (dryRun: boolean, deadline: number, startedAt: numbe
 	// more than five seconds of the shared 20-second maintenance/run budget.
 	const contactDeadline = Math.min(deadline, Date.now() + CONTACT_NOTIFICATION_BUDGET_MS);
 	const contactNotifications = await runSweep(dryRun, 'contact notification retry', () => retryContactNotifications(contactDeadline), diagnostics);
-	const welcomeDeadline = Math.min(deadline, Date.now() + 5_000);
+	const welcomeDeadline = Math.min(deadline, Date.now() + WELCOME_EMAIL_BUDGET_MS);
 	const welcome = await runSweep(dryRun, 'hosted welcome email sweep', () => sweepWelcomeEmails(welcomeDeadline), diagnostics);
 	// Consent-evidence retention sweep runs first, while the full budget
 	// remains: consent e-mails older than 10 years (CC Art. 205) are erased —
