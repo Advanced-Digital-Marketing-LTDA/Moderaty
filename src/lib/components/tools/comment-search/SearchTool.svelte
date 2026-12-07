@@ -8,8 +8,9 @@
 	import { navigating } from '$app/state';
 	import { onMount } from 'svelte';
 	import EmptyState from '$lib/EmptyState.svelte';
-	import type { SearchComment, SearchFailure, SearchState } from '$lib/tools/commentSearchTypes';
+	import type { SearchFailure, SearchState } from '$lib/tools/commentSearchTypes';
 	import { copyText, fetchNextPage, rawLinkHref } from '$lib/tools/commentSearchClient';
+	import { applyPageResult, autoLoadTarget, freshPaging } from '$lib/tools/commentSearchPaging';
 	import { parseYoutubeVideoId } from '$lib/tools/youtubeVideoId';
 	import {
 		FAILURE_COPY,
@@ -39,13 +40,7 @@
 	// from the typed text and a fresh page of results; typing and loading more then overwrite them.
 	let linkText = $derived(search && !search.video ? search.input : '');
 	let queryText = $derived(search?.query ?? '');
-	let lastAutoLoaded: string | null = null;
-	let paging = $derived({
-		more: [] as { comment: SearchComment; index: number }[],
-		nextToken: search?.results?.nextPageToken ?? null,
-		failure: null as SearchFailure | null,
-		autoLoadPaused: false
-	});
+	let paging = $derived(freshPaging(search?.results?.nextPageToken ?? null));
 	let loadingMore = $state(false);
 	let loadMoreButton: HTMLButtonElement | undefined = $state();
 	let rateModal = $state<{ open: boolean; seconds: number }>({ open: false, seconds: 60 });
@@ -55,11 +50,11 @@
 	let toastSeq = 0;
 
 	const video = $derived(search?.video ?? null);
+	const pendingUrl = $derived(navigating.to?.url.pathname === YOUTUBE_COMMENT_SEARCHER.path ? navigating.to.url : null);
 	const pending = $derived.by(() => {
-		const to = navigating.to;
-		if (!to || to.url.pathname !== YOUTUBE_COMMENT_SEARCHER.path) return null;
-		if (to.url.searchParams.get('q')) return 'search';
-		return to.url.searchParams.has('v') ? 'video' : null;
+		if (!pendingUrl) return null;
+		if (pendingUrl.searchParams.get('q')) return 'search';
+		return pendingUrl.searchParams.has('v') ? 'video' : null;
 	});
 	const resultCount = $derived((search?.results?.comments.length ?? 0) + paging.more.length);
 
@@ -115,10 +110,8 @@
 
 	/** Loads the video as soon as the box holds a link YouTube would recognize. */
 	function autoLoad() {
-		const id = parseYoutubeVideoId(linkText);
-		if (!id || id === lastAutoLoaded) return;
-		lastAutoLoaded = id;
-		void goto(searchHref(id));
+		const id = autoLoadTarget(linkText, pendingUrl?.searchParams.get('v') ?? null);
+		if (id) void goto(searchHref(id));
 	}
 
 	function submitLink(event: SubmitEvent) {
@@ -173,16 +166,14 @@
 		if (loadingMore || !pageToken || !video || !search?.query) return;
 		loadingMore = true;
 		paging = { ...paging, failure: null, autoLoadPaused: false };
+		const started = paging;
+		const firstPage = search.results?.comments ?? [];
 		const result = await fetchNextPage({ videoId: video.id, query: search.query, pageToken });
 		loadingMore = false;
-		if (!result.ok) {
-			paging = { ...paging, failure: result.failure, autoLoadPaused: true };
-			if (result.failure.kind === 'rate_limited') openRateModal(result.failure);
-			return;
-		}
-		const seen = new Set([...(search.results?.comments ?? []), ...paging.more.map((item) => item.comment)].map((comment) => comment.id));
-		const fresh = result.page.comments.filter((comment) => !seen.has(comment.id));
-		paging = { ...paging, more: [...paging.more, ...fresh.map((comment, index) => ({ comment, index }))], nextToken: result.page.nextPageToken };
+		// A search submitted while this page loaded replaced `paging`; its answer is dropped, modal included.
+		if (paging !== started) return;
+		paging = applyPageResult(paging, started, firstPage, result);
+		if (!result.ok && result.failure.kind === 'rate_limited') openRateModal(result.failure);
 	}
 </script>
 
