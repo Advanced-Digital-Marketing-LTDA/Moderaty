@@ -27,7 +27,7 @@ test('the endpoint is served on demand with the trailing slash the tools layout 
 	expect(trailingSlash).toBe('always');
 });
 
-test('the redirect is exempt from the database-backed session lookup', async () => {
+test('the retired path is listed in PUBLIC_BLOG_ROUTE_IDS', async () => {
 	const { PUBLIC_BLOG_ROUTE_IDS } = await import('$lib/server/siteIndex');
 	expect(PUBLIC_BLOG_ROUTE_IDS).toContain('/tools/youtube-comment-searcher');
 });
