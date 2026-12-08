@@ -14,8 +14,8 @@ vi.mock('./protonMail', async (importOriginal) => ({
 import { seedUser, setupTestDb, testDb } from './testdb';
 import { signupAlerts, users } from './db/schema';
 import { DeadlineExceededError } from './http';
-import { ProtonMailConfigurationError } from './protonMail';
-import { buildSignupAlert, enqueueSignupAlert, sendDueSignupAlert } from './signupAlert';
+import { ProtonMailConfigurationError, ProtonMailSubmissionError } from './protonMail';
+import { buildSignupAlert, enqueueSignupAlert, MAX_RETRY_DELAY_MS, retryDelayMs, sendDueSignupAlert } from './signupAlert';
 
 setupTestDb(['signup_alerts', 'users']);
 const SIGNED_UP_AT = '2026-12-07T23:50:13.000Z';
@@ -99,7 +99,7 @@ describe('signup alert queue and delivery', () => {
 		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 		mocks.send.mockRejectedValueOnce(new Error('550 provider echoed someone@example.com'));
 		expect(await sendDueSignupAlert(budget())).toEqual({ sent: 0, errors: 1 });
-		expect(log).toHaveBeenCalledWith('[signup-alert] retry remains queued:', 'delivery failed', { userId: id });
+		expect(log).toHaveBeenCalledWith('[signup-alert] retry remains queued:', 'delivery failed', { userId: id, failures: 1, permanent: false });
 		const stored = await alertRow(id);
 		expect(stored).toMatchObject({ sentAt: null, claim: null });
 		expect(Date.parse(stored!.dueAt!)).toBeGreaterThan(Date.now() + 50_000);
@@ -114,7 +114,7 @@ describe('signup alert queue and delivery', () => {
 		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 		mocks.send.mockRejectedValueOnce(new ProtonMailConfigurationError('PROTON_SMTP_TOKEN is not configured'));
 		expect(await sendDueSignupAlert(budget())).toEqual({ sent: 0, errors: 1 });
-		expect(log).toHaveBeenCalledWith('[signup-alert] retry remains queued:', 'PROTON_SMTP_TOKEN is not configured', { userId: id });
+		expect(log).toHaveBeenCalledWith('[signup-alert] retry remains queued:', 'PROTON_SMTP_TOKEN is not configured', { userId: id, failures: 1, permanent: false });
 		expect(await alertRow(id)).toMatchObject({ sentAt: null });
 	});
 	test('a missing APP_URL fails loudly before SMTP and stays queued', async () => {
@@ -123,7 +123,7 @@ describe('signup alert queue and delivery', () => {
 		mocks.env.APP_URL = undefined;
 		expect(await sendDueSignupAlert(budget())).toEqual({ sent: 0, errors: 1 });
 		expect(mocks.send).not.toHaveBeenCalled();
-		expect(log).toHaveBeenCalledWith('[signup-alert] retry remains queued:', 'APP_URL is not configured', { userId: id });
+		expect(log).toHaveBeenCalledWith('[signup-alert] retry remains queued:', 'APP_URL is not configured', { userId: id, failures: 1, permanent: false });
 		expect(await alertRow(id)).toMatchObject({ sentAt: null, claim: null });
 	});
 	test('the shared deadline defers without an error and keeps the alert queued', async () => {
@@ -164,7 +164,50 @@ describe('signup alert queue and delivery', () => {
 			return { messageId: '<accepted@example.com>' };
 		});
 		expect(await sendDueSignupAlert(budget())).toEqual({ sent: 0, errors: 1 });
-		expect(log).toHaveBeenCalledWith('[signup-alert] retry remains queued:', 'signup alert delivery claim was lost', { userId: id });
+		expect(log).toHaveBeenCalledWith('[signup-alert] retry remains queued:', 'signup alert delivery claim was lost', { userId: id, failures: 1, permanent: false });
 		expect(await alertRow(id)).toMatchObject({ sentAt: null, claim: 'newer-worker' });
+	});
+	test('repeated failures back off exponentially up to the cap and count every attempt', async () => {
+		const id = await queuedUser();
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.send.mockRejectedValue(new Error('SMTP unavailable'));
+		const delays: number[] = [];
+		for (let attempt = 1; attempt <= 3; attempt++) {
+			const before = Date.now();
+			expect(await sendDueSignupAlert(budget())).toEqual({ sent: 0, errors: 1 });
+			const stored = await alertRow(id);
+			expect(stored).toMatchObject({ attempts: attempt, sentAt: null, claim: null });
+			delays.push(Date.parse(stored!.dueAt!) - before);
+			await testDb().db.update(signupAlerts).set({ dueAt: new Date(Date.now() - 1).toISOString() }).where(eq(signupAlerts.userId, id));
+		}
+		expect(delays[0]).toBeGreaterThanOrEqual(60_000);
+		expect(delays[0]).toBeLessThan(61_000);
+		expect(delays[1]).toBeGreaterThanOrEqual(120_000);
+		expect(delays[1]).toBeLessThan(121_000);
+		expect(delays[2]).toBeGreaterThanOrEqual(240_000);
+		expect(delays[2]).toBeLessThan(241_000);
+	});
+	test('a permanent provider rejection waits the maximum delay and stays queued', async () => {
+		const id = await queuedUser();
+		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.send.mockRejectedValueOnce(new ProtonMailSubmissionError('permanent', 'rejected', 'e-mail could not be sent (provider rejected the request)'));
+		const before = Date.now();
+		expect(await sendDueSignupAlert(budget())).toEqual({ sent: 0, errors: 1 });
+		const stored = await alertRow(id);
+		expect(stored).toMatchObject({ attempts: 1, sentAt: null });
+		expect(Date.parse(stored!.dueAt!) - before).toBeGreaterThanOrEqual(MAX_RETRY_DELAY_MS);
+		expect(log).toHaveBeenCalledWith('[signup-alert] retry remains queued:', 'delivery failed', { userId: id, failures: 1, permanent: true });
+	});
+	test('a deadline deferral does not count as a failed attempt', async () => {
+		const id = await queuedUser();
+		vi.spyOn(console, 'info').mockImplementation(() => {});
+		mocks.send.mockRejectedValueOnce(new DeadlineExceededError());
+		await sendDueSignupAlert(budget());
+		expect(await alertRow(id)).toMatchObject({ attempts: 0 });
+	});
+	test('retry delay doubles from one minute and is capped at six hours', () => {
+		expect(MAX_RETRY_DELAY_MS).toBe(21_600_000);
+		expect([1, 2, 3, 9, 10, 40].map((n) => retryDelayMs(n, false))).toEqual([60_000, 120_000, 240_000, 15_360_000, 21_600_000, 21_600_000]);
+		expect(retryDelayMs(1, true)).toBe(21_600_000);
 	});
 });

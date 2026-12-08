@@ -11,10 +11,18 @@ import { signupAlerts, users } from './db/schema';
 import { escapeHtml } from './emailText';
 import { DeadlineExceededError } from './http';
 import { isOfficialHosted } from './welcomeEnrollment';
-import { sendProtonMailEmail, ProtonMailConfigurationError, type ProtonMailMessage } from './protonMail';
+import { sendProtonMailEmail, ProtonMailConfigurationError, ProtonMailSubmissionError, type ProtonMailMessage } from './protonMail';
 
-// Longer than the SMTP client's hard 10-second deadline: both a crash lease and a retry delay.
-const RETRY_DELAY_MS = 60_000;
+// Longer than the SMTP client's hard 10-second deadline: the crash lease, and the first retry delay.
+const LEASE_MS = 60_000;
+// Failed sends back off exponentially from LEASE_MS up to this cap; a permanent provider rejection waits the cap.
+export const MAX_RETRY_DELAY_MS = 6 * 60 * 60 * 1000;
+
+/** Delay before the next attempt after `failures` failed sends (1 = first failure). */
+export function retryDelayMs(failures: number, permanent: boolean): number {
+	if (permanent) return MAX_RETRY_DELAY_MS;
+	return Math.min(LEASE_MS * 2 ** (failures - 1), MAX_RETRY_DELAY_MS);
+}
 
 type Handle = Pick<typeof db, 'insert'>;
 
@@ -53,11 +61,11 @@ export function buildSignupAlert(input: { userId: string; signedUpAt: string; ho
 	};
 }
 
-/** Claims one due alert and acknowledges only the same claim. A failure re-queues it and throws. */
+/** Claims one due alert and acknowledges only the same claim. A failure re-queues it with backoff and throws. */
 async function deliverSignupAlert(userId: string, deadline: number): Promise<'sent' | 'deferred'> {
 	const claim = randomBytes(16).toString('hex');
 	const [alert] = await db.update(signupAlerts)
-		.set({ claim, dueAt: new Date(Date.now() + RETRY_DELAY_MS).toISOString() })
+		.set({ claim, dueAt: new Date(Date.now() + LEASE_MS).toISOString() })
 		.where(and(eq(signupAlerts.userId, userId), isNull(signupAlerts.sentAt), lte(signupAlerts.dueAt, new Date().toISOString())))
 		.returning();
 	if (!alert) return 'deferred';
@@ -72,17 +80,20 @@ async function deliverSignupAlert(userId: string, deadline: number): Promise<'se
 		if (acknowledged.length !== 1) throw new Error('signup alert delivery claim was lost');
 		return 'sent';
 	} catch (cause) {
-		await db.update(signupAlerts)
-			.set({ claim: null, dueAt: new Date(Date.now() + RETRY_DELAY_MS).toISOString() })
-			.where(ownedClaim);
 		if (cause instanceof DeadlineExceededError) {
+			await db.update(signupAlerts).set({ claim: null, dueAt: new Date(Date.now() + LEASE_MS).toISOString() }).where(ownedClaim);
 			console.info('[signup-alert] deferred after shared deadline', { userId });
 			return 'deferred';
 		}
+		const failures = alert.attempts + 1;
+		const permanent = cause instanceof ProtonMailSubmissionError && cause.outcome === 'permanent';
+		await db.update(signupAlerts)
+			.set({ claim: null, attempts: failures, dueAt: new Date(Date.now() + retryDelayMs(failures, permanent)).toISOString() })
+			.where(ownedClaim);
 		// Provider replies can echo addresses; only fixed configuration diagnostics are logged verbatim.
 		const diagnostic = cause instanceof ProtonMailConfigurationError || (cause instanceof Error && cause.message.startsWith('signup alert'))
 			? cause.message : 'delivery failed';
-		console.error('[signup-alert] retry remains queued:', diagnostic, { userId });
+		console.error('[signup-alert] retry remains queued:', diagnostic, { userId, failures, permanent });
 		throw new Error('Signup alert delivery failed; retry queued.');
 	}
 }

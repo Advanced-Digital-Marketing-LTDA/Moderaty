@@ -1,7 +1,7 @@
 import { beforeEach, expect, onTestFinished, test, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { DAY_MS, seedConsent as seedConsentRecord, seedUser, setupTestDb, statementSql, testDb } from '$lib/server/testdb';
-import { auditLog, channels, consents, feedbackDigests, moderationActions, organizations, stripeAutoTopupRecoveries } from '$lib/server/db/schema';
+import { auditLog, channels, consents, feedbackDigests, moderationActions, organizations, signupAlerts, stripeAutoTopupRecoveries } from '$lib/server/db/schema';
 import { AUDIT_HANDLE_RETENTION_MS, CONSENT_EMAIL_RETENTION_MS } from '$lib/server/deletion';
 import { DeadlineExceededError } from '$lib/server/http';
 import { seedPendingFeedbackPreview as seedPendingPreview, withTestTrigger } from '$lib/server/cronTestSupport';
@@ -24,8 +24,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 vi.mock('$lib/server/welcomeEmail', () => ({ sweepWelcomeEmails: mocks.sweepWelcomeEmails }));
 vi.mock('$lib/server/contactNotification', () => ({ retryContactNotifications: mocks.retryContactNotifications }));
-const sendDueSignupAlert = vi.hoisted(() => vi.fn(async (_deadline: number) => ({ sent: 0, errors: 0 })));
-vi.mock('$lib/server/signupAlert', () => ({ sendDueSignupAlert }));
+// Only SMTP is mocked for the sign-up alert; the alert queue and delivery run for real.
+const sendProtonMailEmail = vi.hoisted(() => vi.fn(async (_message: unknown, _deadline?: number) => ({ messageId: '<accepted@example.com>' })));
+vi.mock('$lib/server/protonMail', async (importOriginal) => ({ ...(await importOriginal<typeof import('$lib/server/protonMail')>()), sendProtonMailEmail }));
 vi.mock('$lib/server/pipeline', () => ({ runChannel: mocks.runChannel }));
 vi.mock('$lib/server/stripe/client', () => ({ getStripe: vi.fn().mockReturnValue({ paymentIntents: { retrieve: mocks.paymentIntentsRetrieve, cancel: mocks.paymentIntentsCancel } }) }));
 vi.mock('$lib/server/feedbackDigest', async (importOriginal) => {
@@ -47,7 +48,7 @@ vi.mock('$lib/server/zeroCredits', async (importOriginal) => {
 
 import { GET } from './+server';
 
-setupTestDb(['cron_workload_state', 'channels', 'users', 'consents', 'audit_log', 'moderation_actions', 'feedback_digests', 'organizations', 'stripe_auto_topup_recoveries']);
+setupTestDb(['cron_workload_state', 'signup_alerts', 'channels', 'users', 'consents', 'audit_log', 'moderation_actions', 'feedback_digests', 'organizations', 'stripe_auto_topup_recoveries']);
 
 /** Seeds a user with a consent record accepted at `createdAt`, e-mail retained. */
 async function seedConsent(id: string, createdAt: string) {
@@ -1196,32 +1197,55 @@ test('contact notification retry shares the deadline and reports deliveries and 
 	expect(body).toMatchObject({ ok: false, contactNotificationsSent: 1, contactNotificationErrors: 1 });
 });
 
-test('signup alert send reports deliveries and failures, and a failure marks the tick not ok', async () => {
+/** A hosted, live deployment with one due sign-up alert queued for a seeded account. */
+async function queueHostedSignupAlert(): Promise<string> {
 	mocks.env.DRY_RUN = 'false';
-	sendDueSignupAlert.mockResolvedValueOnce({ sent: 1, errors: 1 });
-	const response = await call({ query: 'test-secret' });
-	const body = await response.json();
-	expect(sendDueSignupAlert).toHaveBeenCalledTimes(1);
-	const [deadline] = sendDueSignupAlert.mock.calls[0];
-	expect(deadline).toBeGreaterThan(Date.now() - 30_000);
-	expect(deadline).toBeLessThanOrEqual(Date.now() + 5_000);
-	expect(body).toMatchObject({ ok: false, signupAlertsSent: 1, signupAlertErrors: 1, signupAlertSweepError: null });
+	mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
+	mocks.env.UNLIMITED_ACCESS_EMAILS = '';
+	mocks.env.APP_URL = 'https://moderaty.com';
+	onTestFinished(() => {
+		delete mocks.env.MODERATY_DEPLOYMENT;
+		delete mocks.env.UNLIMITED_ACCESS_EMAILS;
+		delete mocks.env.APP_URL;
+	});
+	const id = await seedUser('alert-user');
+	await testDb().db.insert(signupAlerts).values({ userId: id, dueAt: new Date(Date.now() - 1).toISOString() });
+	return id;
+}
+const signupAlertRow = (id: string) => testDb().db.select().from(signupAlerts).where(eq(signupAlerts.userId, id)).get();
+
+test('a live hosted tick sends the queued signup alert within the contact notification window', async () => {
+	const id = await queueHostedSignupAlert();
+	// A slow contact sweep: the alert must get what is left of the same window, not a fresh one.
+	mocks.retryContactNotifications.mockImplementationOnce(async () => {
+		await new Promise((resolve) => setTimeout(resolve, 25));
+		return { sent: 0, errors: 0 };
+	});
+	const body = await (await call({ query: 'test-secret' })).json();
+	expect(body).toMatchObject({ signupAlertsSent: 1, signupAlertErrors: 0, signupAlertSweepError: null });
+	expect(sendProtonMailEmail).toHaveBeenCalledTimes(1);
+	const [message, deadline] = sendProtonMailEmail.mock.calls[0];
+	expect(message).toMatchObject({ toEmail: 'contact@moderaty.com', subject: 'New sign-up — Moderaty' });
+	expect(deadline).toBe(mocks.retryContactNotifications.mock.calls[0][0]);
+	expect(await signupAlertRow(id)).toMatchObject({ sentAt: expect.any(String), dueAt: null });
 });
 
-test('signup alert database failure is surfaced without stopping the other sweeps', async () => {
-	mocks.env.DRY_RUN = 'false';
-	sendDueSignupAlert.mockRejectedValueOnce(new Error('database unavailable'));
-	const response = await call({ query: 'test-secret' });
-	const body = await response.json();
-	expect(body).toMatchObject({ ok: false, signupAlertsSent: 0, signupAlertErrors: 0, signupAlertSweepError: expect.any(String) });
-	expect(mocks.retryContactNotifications).toHaveBeenCalledTimes(1);
-	expect(mocks.sweepZeroCreditAccounts).toHaveBeenCalledTimes(1);
+test('a failed signup alert send marks the tick not ok and leaves the alert queued with backoff', async () => {
+	const id = await queueHostedSignupAlert();
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+	sendProtonMailEmail.mockRejectedValueOnce(new Error('SMTP unavailable'));
+	const body = await (await call({ query: 'test-secret' })).json();
+	expect(body).toMatchObject({ ok: false, signupAlertsSent: 0, signupAlertErrors: 1 });
+	expect(await signupAlertRow(id)).toMatchObject({ sentAt: null, claim: null, attempts: 1 });
 });
 
 test('dry runs never send signup alerts', async () => {
-	const response = await call({ query: 'test-secret' });
-	expect(sendDueSignupAlert).not.toHaveBeenCalled();
-	expect(await response.json()).toMatchObject({ signupAlertsSent: 0, signupAlertErrors: 0 });
+	const id = await queueHostedSignupAlert();
+	mocks.env.DRY_RUN = 'true';
+	const body = await (await call({ query: 'test-secret' })).json();
+	expect(sendProtonMailEmail).not.toHaveBeenCalled();
+	expect(body).toMatchObject({ signupAlertsSent: 0, signupAlertErrors: 0 });
+	expect(await signupAlertRow(id)).toMatchObject({ sentAt: null, attempts: 0 });
 });
 
 test('dry runs never send or claim contact notifications', async () => {

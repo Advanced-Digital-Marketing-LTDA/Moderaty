@@ -829,6 +829,7 @@ export const signupAlerts = sqliteTable('signup_alerts', {
 	userId: text('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
 	dueAt: text('due_at'), // due time / expiring delivery lease; null = sent
 	claim: text('claim'), // fences acknowledgments from stale delivery workers
+	attempts: integer('attempts').notNull().default(0), // failed sends so far; sets the retry backoff
 	sentAt: text('sent_at'), // recorded SMTP acceptance
 	createdAt: text('created_at').notNull().default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`)
 }, (table) => [
