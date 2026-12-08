@@ -821,3 +821,17 @@ export const publicToolVideoUses = sqliteTable('public_tool_video_uses', {
 	primaryKey({ columns: [table.scope, table.subjectHash, table.day, table.videoId] }),
 	index('public_tool_video_uses_day_idx').on(table.day)
 ]);
+
+// Operator alert for each new hosted sign-up, sent to the fixed contact inbox. The row commits with the
+// account in the consent transaction; only cron contacts SMTP. It carries no e-mail, name or IP.
+export const signupAlerts = sqliteTable('signup_alerts', {
+	// Stryker disable next-line StringLiteral: "" equivalent (drizzle falls back to property key)
+	userId: text('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+	dueAt: text('due_at'), // due time / expiring delivery lease; null = sent
+	claim: text('claim'), // fences acknowledgments from stale delivery workers
+	attempts: integer('attempts').notNull().default(0), // failed sends so far; sets the retry backoff
+	sentAt: text('sent_at'), // recorded SMTP acceptance
+	createdAt: text('created_at').notNull().default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`)
+}, (table) => [
+	index('signup_alerts_due_idx').on(table.dueAt)
+]);
