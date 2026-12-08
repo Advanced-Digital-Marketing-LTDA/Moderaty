@@ -620,32 +620,33 @@ test('concurrent parked signups and a retry produce one welcome identity', async
 	expect(await testDb().db.select().from(welcomeEmails)).toHaveLength(1);
 });
 
+const alertRows = () => testDb().db.select().from(signupAlerts);
+const submitConsent = (pending: PendingConsent) => captureAction(cookiesWithPending(pending), { consent: 'on' }, { state: 'state-1' });
+
 test('a new hosted signup queues exactly one due operator alert in the same transaction', async () => {
-	const result = await captureAction(cookiesWithPending(NEW_SUB), { consent: 'on' }, { state: 'state-1' });
-	expect(result).toMatchObject({ status: 302, location: '/dashboard' });
-	const [user] = await testDb().db.select().from(users);
-	expect(await testDb().db.select().from(signupAlerts)).toEqual([expect.objectContaining({ userId: user.id, dueAt: expect.any(String), claim: null, sentAt: null })]);
-	await captureAction(cookiesWithPending(NEW_SUB), { consent: 'on' }, { state: 'state-1' });
-	await captureAction(cookiesWithPending({ kind: 'existing', userId: user.id }), { consent: 'on' }, { state: 'state-1' });
-	expect(await testDb().db.select().from(signupAlerts)).toHaveLength(1);
+	expect(await submitConsent(NEW_SUB)).toMatchObject({ status: 302, location: '/dashboard' });
+	const [account] = await testDb().db.select({ id: users.id }).from(users);
+	expect(await alertRows()).toEqual([expect.objectContaining({ userId: account.id, dueAt: expect.any(String), claim: null, sentAt: null })]);
+	// A replayed new-user callback and a later re-consent never queue a second alert.
+	for (const pending of [NEW_SUB, { kind: 'existing', userId: account.id } as const]) await submitConsent(pending);
+	expect(await alertRows()).toHaveLength(1);
 });
 test('a stale new-user callback for an existing account queues no signup alert', async () => {
 	await seedOwner();
-	await captureAction(cookiesWithPending(NEW_SUB), { consent: 'on' }, { state: 'state-1' });
-	expect(await testDb().db.select().from(signupAlerts)).toHaveLength(0);
+	await submitConsent(NEW_SUB);
+	expect(await alertRows()).toHaveLength(0);
 });
 test('failed session creation rolls back the signup alert with the account', async () => {
 	vi.mocked(createSession).mockRejectedValueOnce(new Error('session failed'));
-	await captureAction(cookiesWithPending(NEW_SUB), { consent: 'on' }, { state: 'state-1' });
-	expect(await testDb().db.select().from(signupAlerts)).toHaveLength(0);
+	await submitConsent(NEW_SUB);
+	expect(await alertRows()).toHaveLength(0);
 });
 test('a self-hosted signup succeeds and queues no signup alert', async () => {
 	mocks.env.MODERATY_DEPLOYMENT = 'self-hosted';
 	try {
-		const result = await captureAction(cookiesWithPending(NEW_SUB), { consent: 'on' }, { state: 'state-1' });
-		expect(result).toMatchObject({ status: 302, location: '/dashboard' });
+		expect(await submitConsent(NEW_SUB)).toMatchObject({ status: 302, location: '/dashboard' });
 		expect(await testDb().db.select().from(users)).toHaveLength(1);
-		expect(await testDb().db.select().from(signupAlerts)).toHaveLength(0);
+		expect(await alertRows()).toHaveLength(0);
 	} finally {
 		mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
 	}

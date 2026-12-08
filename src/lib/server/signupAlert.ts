@@ -41,7 +41,7 @@ export function buildSignupAlert(input: { userId: string; signedUpAt: string; ho
 		'Sign-in method: Google',
 		`Deployment: ${input.host}`
 	].join('\n');
-	const htmlPart = ['<p>', escapeHtml(textPart).replace(/\n/g, '<br>'), '</p>'].join('');
+	const htmlPart = ['<p>', escapeHtml(textPart).replaceAll('\n', '<br>'), '</p>'].join('');
 	// Hash the id with the host: the same id in two databases must not share a Message-ID.
 	const identity = createHash('sha256').update(`${input.host}:${input.userId}`).digest('hex');
 	return {

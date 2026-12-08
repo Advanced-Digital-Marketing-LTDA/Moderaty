@@ -142,18 +142,16 @@ describe('signup alert queue and delivery', () => {
 	});
 	test('an alert claimed by another worker is not sent twice', async () => {
 		const id = await queuedUser();
-		let release!: () => void;
-		let started!: () => void;
-		const sending = new Promise<void>((resolve) => { started = resolve; });
-		mocks.send.mockImplementationOnce(async () => {
-			started();
-			await new Promise<void>((resolve) => { release = resolve; });
-			return { messageId: '<accepted@example.com>' };
+		const gate = Promise.withResolvers<void>();
+		const inFlight = Promise.withResolvers<void>();
+		mocks.send.mockImplementationOnce(() => {
+			inFlight.resolve();
+			return gate.promise.then(() => ({ messageId: '<accepted@example.com>' }));
 		});
 		const first = sendDueSignupAlert(budget());
-		await sending;
+		await inFlight.promise;
 		expect(await sendDueSignupAlert(budget())).toEqual({ sent: 0, errors: 0 });
-		release();
+		gate.resolve();
 		expect(await first).toEqual({ sent: 1, errors: 0 });
 		expect(mocks.send).toHaveBeenCalledTimes(1);
 		expect(await alertRow(id)).toMatchObject({ sentAt: expect.any(String) });
