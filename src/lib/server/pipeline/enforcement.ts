@@ -584,45 +584,93 @@ async function applyModerationBatch(
 	return completeActions(applicable.filter((action) => finished.has(action.commentId)), expected);
 }
 
-async function applyProtectionDecision(
-	action: OutstandingAction, channelId: string, handle: string | undefined, transaction: ProtectionTransaction
-): Promise<OutstandingAction | null> {
-	const reason = handle ? 'protected handle' : 'protected identity unresolved';
-	const changed = await transaction.update(moderationActions)
-		.set(handle ? {state:action.state === 'dispatched' ? 'cancelling' : 'superseded'} : {action:'hold', reason, authorHandle:null})
-		.where(and(eq(moderationActions.commentId, action.commentId), eq(moderationActions.channelId, channelId), eq(moderationActions.state,action.state)))
-		.returning({id:moderationActions.commentId});
-	if (!changed.length) return null;
-	await transaction.update(comments).set({status:handle ? 'approved':'pending', decidedBy:handle ? 'allowlist':'none', matchedRuleId:null, aiScore:null})
-		.where(and(eq(comments.id,action.commentId), eq(comments.channelId,channelId)));
-	await transaction.insert(auditLog).values({channelId, commentId:action.commentId, action:handle ? 'approve':'queue', reason, actor:'system', authorHandle:handle ?? null, createdAt:new Date().toISOString()});
-	return handle ? null : {...action, action:'hold', reason, authorHandle:null};
-}
+type ProtectionVerdict = { kind: 'keep' } | { kind: 'unsent' } | { kind: 'decide'; handle: string | undefined };
 
-async function guardPendingAction(
+// Rows per audit insert: 7 bound values each keeps one statement far below SQLite's 32766-variable limit.
+const PROTECTION_AUDIT_ROWS_PER_INSERT = 1000;
+
+/** What the protection guard does with one action. Reads nothing, so the guard's statement count does not grow with the backlog. */
+function protectionVerdict(
 	action: OutstandingAction,
-	channelId: string,
 	authors: Map<string, string>,
 	protection: ProtectedIdentities,
-	transaction: ProtectionTransaction,
-	replyIds: ReadonlySet<string>,
-	unsent: OutstandingAction[]
-): Promise<OutstandingAction | null> {
-	if (action.state === 'cancelling' || action.action === 'hold') return action;
+	replyIds: ReadonlySet<string>
+): ProtectionVerdict {
+	if (action.state === 'cancelling' || action.action === 'hold') return { kind: 'keep' };
 	const author = authors.get(action.commentId);
 	const handle = author ? protection.byChannelId.get(author) : undefined;
 	const uncertain = protection.unresolved || !author;
-	if (!handle && !uncertain) return action;
+	if (!handle && !uncertain) return { kind: 'keep' };
 	if (!handle && uncertain && action.state === 'dispatched') {
 		// A dispatched reply cannot be downgraded and must not be written: it is parked once the guard commits. Top-level rows still throw.
 		if (!replyIds.has(action.commentId)) throw new Error('Protected identity is unavailable for a dispatched action; destructive retry deferred');
-		unsent.push(action);
-		return null;
+		return { kind: 'unsent' };
 	}
-	const current = await transaction.select().from(comments).where(and(eq(comments.id, action.commentId), eq(comments.channelId, channelId))).all();
+	return { kind: 'decide', handle };
+}
+
+type ProtectionDecision = { action: OutstandingAction; handle: string | undefined };
+
+/** One action-row update per (protected or unresolved, state) group; returns the comment ids whose row changed. */
+async function supersedeProtectedRows(decisions: ProtectionDecision[], channelId: string, transaction: ProtectionTransaction): Promise<Set<string>> {
+	const groups = new Map<string, { protectedHandle: boolean; state: OutstandingAction['state']; ids: string[] }>();
+	for (const { action, handle } of decisions) {
+		const key = `${Boolean(handle)}:${action.state}`;
+		const group = groups.get(key) ?? { protectedHandle: Boolean(handle), state: action.state, ids: [] };
+		group.ids.push(action.commentId);
+		groups.set(key, group);
+	}
+	const changed = new Set<string>();
+	// Sequential by design: every statement runs on the one open transaction.
+	for (const { protectedHandle, state, ids } of groups.values()) {
+		const updated = await transaction.update(moderationActions)
+			.set(protectedHandle ? {state:state === 'dispatched' ? 'cancelling' : 'superseded'} : {action:'hold', reason:'protected identity unresolved', authorHandle:null})
+			.where(and(inArray(moderationActions.commentId, ids), eq(moderationActions.channelId, channelId), eq(moderationActions.state, state)))
+			.returning({id:moderationActions.commentId});
+		for (const row of updated) changed.add(row.id);
+	}
+	return changed;
+}
+
+/** Writes the comment statuses and audit rows for the decisions whose action row changed. */
+async function recordProtectionOutcomes(applied: ProtectionDecision[], channelId: string, transaction: ProtectionTransaction): Promise<void> {
+	for (const protectedHandle of [true, false]) {
+		const ids = applied.filter(({ handle }) => Boolean(handle) === protectedHandle).map(({ action }) => action.commentId);
+		if (!ids.length) continue;
+		await transaction.update(comments).set({status:protectedHandle ? 'approved':'pending', decidedBy:protectedHandle ? 'allowlist':'none', matchedRuleId:null, aiScore:null})
+			.where(and(inArray(comments.id, ids), eq(comments.channelId, channelId)));
+	}
+	const createdAt = new Date().toISOString();
+	const audits = applied.map(({ action, handle }) => ({
+		channelId, commentId:action.commentId, action:handle ? 'approve':'queue', reason:handle ? 'protected handle' : 'protected identity unresolved', actor:'system', authorHandle:handle ?? null, createdAt
+	}));
+	for (let index = 0; index < audits.length; index += PROTECTION_AUDIT_ROWS_PER_INSERT) {
+		await transaction.insert(auditLog).values(audits.slice(index, index + PROTECTION_AUDIT_ROWS_PER_INSERT));
+	}
+}
+
+/** Applies every protection decision with one comment read and one write per kind of change.
+ * Returns the downgraded hold for each unresolved action whose row changed; every other decided action is dropped. */
+async function applyProtectionDecisions(
+	decisions: ProtectionDecision[], channelId: string, transaction: ProtectionTransaction
+): Promise<Map<string, OutstandingAction>> {
+	const holds = new Map<string, OutstandingAction>();
+	if (!decisions.length) return holds;
+	const current = await transaction.select().from(comments)
+		.where(and(inArray(comments.id, decisions.map(({ action }) => action.commentId)), eq(comments.channelId, channelId))).all();
+	const rows = new Map(current.map((row) => [row.id, row]));
 	// Human dispatch owns terminalization; retaining its row preserves reconciliation evidence.
-	if (!current[0] || hasHumanClaim(current[0]) || current[0].decidedBy === 'human') return null;
-	return applyProtectionDecision(action, channelId, handle, transaction);
+	const eligible = decisions.filter(({ action }) => {
+		const row = rows.get(action.commentId);
+		return row && !hasHumanClaim(row) && row.decidedBy !== 'human';
+	});
+	const changed = await supersedeProtectedRows(eligible, channelId, transaction);
+	const applied = eligible.filter(({ action }) => changed.has(action.commentId));
+	await recordProtectionOutcomes(applied, channelId, transaction);
+	for (const { action, handle } of applied) {
+		if (!handle) holds.set(action.commentId, {...action, action:'hold', reason:'protected identity unresolved', authorHandle:null});
+	}
+	return holds;
 }
 
 /** Revalidate pending destructive intents against current protection before claiming them.
@@ -642,10 +690,17 @@ async function guardPendingProtection(actions: OutstandingAction[], accessToken:
 		await assertChannelActive(channelId, transaction, expected);
 		const protection = await loadProtectedIdentities(channelId, transaction, undefined, snapshot);
 		if (!protection.configured) return actions;
+		const verdicts = actions.map((action) => ({ action, verdict: protectionVerdict(action, authors, protection, isolation.replyIds) }));
+		const decisions = verdicts.flatMap(({ action, verdict }) => verdict.kind === 'decide' ? [{ action, handle: verdict.handle }] : []);
+		const holds = await applyProtectionDecisions(decisions, channelId, transaction);
 		const kept: OutstandingAction[] = [];
-		for (const action of actions) {
-			const guarded = await guardPendingAction(action, channelId, authors, protection, transaction, isolation.replyIds, unsent);
-			if (guarded) kept.push(guarded);
+		for (const { action, verdict } of verdicts) {
+			if (verdict.kind === 'keep') kept.push(action);
+			else if (verdict.kind === 'unsent') unsent.push(action);
+			else {
+				const hold = holds.get(action.commentId);
+				if (hold) kept.push(hold);
+			}
 		}
 		return kept;
 	});

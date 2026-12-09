@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { TEST_OWNER, postForm, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { TEST_OWNER, countDbStatements, postForm, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { auditLog, channelAllowedHandles, channels, comments, moderationActions, organizations, youtubeQuotaUsage } from '$lib/server/db/schema';
 import { flushYoutubeUnits } from '$lib/server/quota';
 import { DeadlineExceededError } from '$lib/server/http';
@@ -408,6 +408,29 @@ describe('an unresolvable protected identity on a reply', () => {
 		expect(error.message).toBe('Protected identity is unavailable for a dispatched action; destructive retry deferred');
 		expect(await actionOf('top-k')).toMatchObject({ state: 'dispatched' });
 		expect(writesFor('moderation', 'top-k')).toEqual([]);
+	});
+
+	test('the protection guard issues the same number of statements for one action as for twenty', async () => {
+		const enforceBatch = async (prefix: string, size: number) => {
+			const ids = Array.from({ length: size }, (_, index) => `${prefix}-${index}`);
+			for (const id of ids) {
+				await seedComment(id, 'rejected');
+				await seedAction(id, 'reject', 'pending');
+			}
+			const { count } = await countDbStatements(db(), ENFORCE);
+			for (const id of ids) {
+				expect(await actionOf(id)).toMatchObject({ action: 'hold', reason: 'protected identity unresolved', state: 'completed' });
+				expect(await statusOf(id)).toEqual({ status: 'pending', decidedBy: 'none' });
+			}
+			const queued = (await auditRows()).filter((row) => row.action === 'queue' && ids.includes(row.commentId ?? ''));
+			expect(queued.map((row) => row.commentId).sort()).toEqual([...ids].sort());
+			return count;
+		};
+
+		const one = await enforceBatch('single', 1);
+		const twenty = await enforceBatch('batch', 20);
+
+		expect(twenty).toBe(one);
 	});
 });
 
