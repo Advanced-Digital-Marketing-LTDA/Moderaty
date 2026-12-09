@@ -609,29 +609,19 @@ function protectionVerdict(
 	return { kind: 'decide', handle };
 }
 
-/** Applies every protection decision with one comment read and one write per kind of change.
- * Returns the downgraded hold for each unresolved action whose row changed; every other decided action is dropped. */
-async function applyProtectionDecisions(
-	decisions: { action: OutstandingAction; handle: string | undefined }[], channelId: string, transaction: ProtectionTransaction
-): Promise<Map<string, OutstandingAction>> {
-	const holds = new Map<string, OutstandingAction>();
-	if (!decisions.length) return holds;
-	const current = await transaction.select().from(comments)
-		.where(and(inArray(comments.id, decisions.map(({ action }) => action.commentId)), eq(comments.channelId, channelId))).all();
-	const rows = new Map(current.map((row) => [row.id, row]));
-	// Human dispatch owns terminalization; retaining its row preserves reconciliation evidence.
-	const eligible = decisions.filter(({ action }) => {
-		const row = rows.get(action.commentId);
-		return row && !hasHumanClaim(row) && row.decidedBy !== 'human';
-	});
+type ProtectionDecision = { action: OutstandingAction; handle: string | undefined };
+
+/** One action-row update per (protected or unresolved, state) group; returns the comment ids whose row changed. */
+async function supersedeProtectedRows(decisions: ProtectionDecision[], channelId: string, transaction: ProtectionTransaction): Promise<Set<string>> {
 	const groups = new Map<string, { protectedHandle: boolean; state: OutstandingAction['state']; ids: string[] }>();
-	for (const { action, handle } of eligible) {
+	for (const { action, handle } of decisions) {
 		const key = `${Boolean(handle)}:${action.state}`;
 		const group = groups.get(key) ?? { protectedHandle: Boolean(handle), state: action.state, ids: [] };
 		group.ids.push(action.commentId);
 		groups.set(key, group);
 	}
 	const changed = new Set<string>();
+	// Sequential by design: every statement runs on the one open transaction.
 	for (const { protectedHandle, state, ids } of groups.values()) {
 		const updated = await transaction.update(moderationActions)
 			.set(protectedHandle ? {state:state === 'dispatched' ? 'cancelling' : 'superseded'} : {action:'hold', reason:'protected identity unresolved', authorHandle:null})
@@ -639,7 +629,11 @@ async function applyProtectionDecisions(
 			.returning({id:moderationActions.commentId});
 		for (const row of updated) changed.add(row.id);
 	}
-	const applied = eligible.filter(({ action }) => changed.has(action.commentId));
+	return changed;
+}
+
+/** Writes the comment statuses and audit rows for the decisions whose action row changed. */
+async function recordProtectionOutcomes(applied: ProtectionDecision[], channelId: string, transaction: ProtectionTransaction): Promise<void> {
 	for (const protectedHandle of [true, false]) {
 		const ids = applied.filter(({ handle }) => Boolean(handle) === protectedHandle).map(({ action }) => action.commentId);
 		if (!ids.length) continue;
@@ -653,6 +647,26 @@ async function applyProtectionDecisions(
 	for (let index = 0; index < audits.length; index += PROTECTION_AUDIT_ROWS_PER_INSERT) {
 		await transaction.insert(auditLog).values(audits.slice(index, index + PROTECTION_AUDIT_ROWS_PER_INSERT));
 	}
+}
+
+/** Applies every protection decision with one comment read and one write per kind of change.
+ * Returns the downgraded hold for each unresolved action whose row changed; every other decided action is dropped. */
+async function applyProtectionDecisions(
+	decisions: ProtectionDecision[], channelId: string, transaction: ProtectionTransaction
+): Promise<Map<string, OutstandingAction>> {
+	const holds = new Map<string, OutstandingAction>();
+	if (!decisions.length) return holds;
+	const current = await transaction.select().from(comments)
+		.where(and(inArray(comments.id, decisions.map(({ action }) => action.commentId)), eq(comments.channelId, channelId))).all();
+	const rows = new Map(current.map((row) => [row.id, row]));
+	// Human dispatch owns terminalization; retaining its row preserves reconciliation evidence.
+	const eligible = decisions.filter(({ action }) => {
+		const row = rows.get(action.commentId);
+		return row && !hasHumanClaim(row) && row.decidedBy !== 'human';
+	});
+	const changed = await supersedeProtectedRows(eligible, channelId, transaction);
+	const applied = eligible.filter(({ action }) => changed.has(action.commentId));
+	await recordProtectionOutcomes(applied, channelId, transaction);
 	for (const { action, handle } of applied) {
 		if (!handle) holds.set(action.commentId, {...action, action:'hold', reason:'protected identity unresolved', authorHandle:null});
 	}
