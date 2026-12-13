@@ -12,6 +12,8 @@ import RoutineGuide from './guides/comment-review-routine/+page.svelte';
 import ModerationGuide from './guides/youtube-comment-moderation/+page.svelte';
 import SettingsGuide from './guides/youtube-comment-moderation-settings/+page.svelte';
 import CommentSharkComparison from './moderaty-vs-commentshark/+page.svelte';
+import StudioComparison from './compare/youtube-studio-vs-moderaty/+page.svelte';
+import OpenAiKeyGuide from './guides/openai-api-key-for-moderaty/+page.svelte';
 import TermsPage from './terms/+page.svelte';
 import DpaPage from './dpa/+page.svelte';
 import PrivacyPage from './privacy/+page.svelte';
@@ -28,6 +30,8 @@ import { COMMENT_REVIEW_ROUTINE, COMMENT_REVIEW_ROUTINE_EDITION } from '$lib/blo
 import { MODERATION_GUIDE, MODERATION_GUIDE_EDITION } from '$lib/blogs/moderation-guide';
 import { COMMENT_SETTINGS_GUIDE, COMMENT_SETTINGS_GUIDE_EDITION } from '$lib/blogs/comment-settings-guide';
 import { COMMENTSHARK_COMPARISON, COMMENTSHARK_COMPARISON_EDITION } from '$lib/blogs/commentshark-comparison';
+import { YOUTUBE_STUDIO_COMPARISON } from '$lib/blogs/youtube-studio-comparison';
+import { OPENAI_KEY_GUIDE } from '$lib/blogs/openai-key-guide';
 import { GUIDES_INDEX } from '$lib/blogs/guides-index';
 import { BLOG_AUTHOR } from '$lib/blogs/author';
 import { YOUTUBE_MONEY_CALCULATOR } from '$lib/tools/youtube-money-content';
@@ -79,7 +83,9 @@ const PAGES = [
 	{ name: 'comment review routine guide', path: COMMENT_REVIEW_ROUTINE.path, render: () => render(RoutineGuide, { props: { data: articleData } }) },
 	{ name: 'moderation guide', path: MODERATION_GUIDE.path, render: () => render(ModerationGuide, { props: { data: articleData } }) },
 	{ name: 'comment settings guide', path: COMMENT_SETTINGS_GUIDE.path, render: () => render(SettingsGuide, { props: { data: articleData } }) },
-	{ name: 'CommentShark comparison', path: COMMENTSHARK_COMPARISON.path, render: () => render(CommentSharkComparison, { props: { data: articleData } }) }
+	{ name: 'CommentShark comparison', path: COMMENTSHARK_COMPARISON.path, render: () => render(CommentSharkComparison, { props: { data: articleData } }) },
+	{ name: 'YouTube Studio comparison', path: YOUTUBE_STUDIO_COMPARISON.path, render: () => render(StudioComparison, { props: { data: articleData } }) },
+	{ name: 'OpenAI key guide', path: OPENAI_KEY_GUIDE.path, render: () => render(OpenAiKeyGuide, { props: { data: articleData } }) }
 ] as const;
 
 const LEGAL_PAGES = [

@@ -7,6 +7,8 @@ import { GUIDES_INDEX } from '$lib/blogs/guides-index';
 import { COMMENT_SETTINGS_GUIDE } from '$lib/blogs/comment-settings-guide';
 import { COMMENT_REVIEW_ROUTINE } from '$lib/blogs/comment-review-routine';
 import { COMMENTSHARK_COMPARISON } from '$lib/blogs/commentshark-comparison';
+import { YOUTUBE_STUDIO_COMPARISON } from '$lib/blogs/youtube-studio-comparison';
+import { OPENAI_KEY_GUIDE } from '$lib/blogs/openai-key-guide';
 import { YOUTUBE_MONEY_CALCULATOR } from '$lib/tools/youtube-money-content';
 import { YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
 
@@ -30,13 +32,15 @@ export const PUBLIC_PAGES = [
 	MODERATION_GUIDE.path,
 	COMMENT_SETTINGS_GUIDE.path,
 	COMMENT_REVIEW_ROUTINE.path,
+	OPENAI_KEY_GUIDE.path,
 	YOUTUBE_MONEY_CALCULATOR.path,
 	YOUTUBE_COMMENT_SEARCHER.path,
-	COMMENTSHARK_COMPARISON.path
+	COMMENTSHARK_COMPARISON.path,
+	YOUTUBE_STUDIO_COMPARISON.path
 ] as const;
 
 // Pages whose own route renders <link rel="canonical">; the root layout covers the rest.
-const SELF_CANONICAL_PAGES: readonly string[] = ['/', '/blogs/', HATE_COMMENTS.path, SPAM_COMMENTS.path, GUIDES_INDEX.path, MODERATION_GUIDE.path, COMMENT_SETTINGS_GUIDE.path, COMMENT_REVIEW_ROUTINE.path, YOUTUBE_MONEY_CALCULATOR.path, YOUTUBE_COMMENT_SEARCHER.path, COMMENTSHARK_COMPARISON.path];
+const SELF_CANONICAL_PAGES: readonly string[] = ['/', '/blogs/', HATE_COMMENTS.path, SPAM_COMMENTS.path, GUIDES_INDEX.path, MODERATION_GUIDE.path, COMMENT_SETTINGS_GUIDE.path, COMMENT_REVIEW_ROUTINE.path, OPENAI_KEY_GUIDE.path, YOUTUBE_MONEY_CALCULATOR.path, YOUTUBE_COMMENT_SEARCHER.path, COMMENTSHARK_COMPARISON.path, YOUTUBE_STUDIO_COMPARISON.path];
 const LAYOUT_CANONICAL_PAGES = PUBLIC_PAGES.filter((path) => !SELF_CANONICAL_PAGES.includes(path));
 
 // Runtime-rendered editorial and legal pages need the configured origin, not a session or DB.
@@ -49,10 +53,12 @@ export const PUBLIC_BLOG_ROUTE_IDS = [
 	MODERATION_GUIDE.path.slice(0, -1),
 	COMMENT_SETTINGS_GUIDE.path.slice(0, -1),
 	COMMENT_REVIEW_ROUTINE.path.slice(0, -1),
+	OPENAI_KEY_GUIDE.path.slice(0, -1),
 	YOUTUBE_MONEY_CALCULATOR.path.slice(0, -1),
 	// Retired estimator URL: it still serves the calculator while the database is down.
 	'/tools/youtube-income-estimator',
 	COMMENTSHARK_COMPARISON.path.slice(0, -1),
+	YOUTUBE_STUDIO_COMPARISON.path.slice(0, -1),
 	'/privacy',
 	'/terms',
 	'/dpa'
@@ -172,9 +178,11 @@ export function llmsTxt(): string {
 		`- [${MODERATION_GUIDE.title}](${link(MODERATION_GUIDE.path)}) — choosing actions, settings and a review workflow`,
 		`- [${COMMENT_SETTINGS_GUIDE.title}](${link(COMMENT_SETTINGS_GUIDE.path)}) — video comment settings and Community viewer-post controls`,
 		`- [${COMMENT_REVIEW_ROUTINE.title}](${link(COMMENT_REVIEW_ROUTINE.path)}) — a timed routine for held and published comments`,
+		`- [${OPENAI_KEY_GUIDE.title}](${link(OPENAI_KEY_GUIDE.path)}) — set up an OpenAI API key for the Lifetime plan`,
 		`- [${YOUTUBE_MONEY_CALCULATOR.title}](${link(YOUTUBE_MONEY_CALCULATOR.path)}) — free estimate from your views and your own RPM`,
 		`- [${YOUTUBE_COMMENT_SEARCHER.title}](${link(YOUTUBE_COMMENT_SEARCHER.path)}) — free keyword search of the public comments on any YouTube video`,
 		`- [${COMMENTSHARK_COMPARISON.title}](${link(COMMENTSHARK_COMPARISON.path)}) — what each does, how each bills, and which fits your channel`,
+		`- [${YOUTUBE_STUDIO_COMPARISON.title}](${link(YOUTUBE_STUDIO_COMPARISON.path)}) — YouTube's native comment controls next to Moderaty's rules, AI scoring and review`,
 		'',
 		'## Legal',
 		'',
