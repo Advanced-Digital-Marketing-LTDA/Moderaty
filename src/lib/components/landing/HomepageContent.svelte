@@ -116,9 +116,86 @@
 	<p class="eyebrow">Receipts</p>
 	<h2 id="history-title" class="section-title">Every bonk comes with a receipt</h2>
 	<p class="lede">
-		Moderaty records moderation intent before sending changes to YouTube and logs
-		completed actions. You can inspect what was held, rejected, deleted, or banned,
-		and what still needs attention.
+		You set the rules and make the close calls. Moderaty logs each action, yours
+		included, so you can check what happened to any comment later.
+	</p>
+	<p class="lede">
+		Moderaty checks published comments on your connected channels, and replies too
+		once you turn on reply moderation for a channel. It leaves live chat alone, along
+		with comments YouTube already holds for review or marks as spam.
+	</p>
+	<figure class="outcome-trail" aria-labelledby="outcome-figure-label">
+		<p id="outcome-figure-label" class="example-label">Illustrative example. Fictional comments, not a real channel.</p>
+		<ol class="outcome-cards">
+			<li class="panel outcome-card">
+				<h3>Your rule swings first</h3>
+				<p class="outcome-meta"><code>regex: sub4sub</code> → <code>delete</code></p>
+				<div class="outcome-comment">
+					<div class="outcome-author">@sub4sub_andy</div>
+					<div class="outcome-text">“nice video!! check out my channel, sub4sub anyone?”</div>
+				</div>
+				<span class="stamp outcome-stamp outcome-ban">DELETED BY YOUR RULE</span>
+				<p>You choose what each rule does: hold, reject, delete or ban.</p>
+			</li>
+			<li class="panel outcome-card">
+				<h3>You make the close call</h3>
+				<div class="outcome-comment">
+					<div class="outcome-author">@UmAckchyually</div>
+					<div class="outcome-text">“Ackchyually, your point at 4:12 is wrong...”</div>
+				</div>
+				<p class="outcome-meta"><code>ai score 0.68</code> · held on YouTube · in your queue</p>
+				<p class="outcome-buttons" aria-label="Review queue buttons: Approve, Reject, Delete, Ban author. Approve chosen.">
+					<span class="outcome-chip outcome-chip-chosen">Approve</span>
+					<span class="outcome-chip">Reject</span>
+					<span class="outcome-chip">Delete</span>
+					<span class="outcome-chip">Ban author</span>
+				</p>
+				<span class="stamp outcome-stamp outcome-mint">APPROVED BY YOU</span>
+				<p>Anything that scores from 0.51 to 0.75 waits for you. He was right about 4:12. Rare, but it happens.</p>
+			</li>
+			<li class="panel outcome-card">
+				<h3>You get the receipt</h3>
+				<div class="outcome-log">
+					<table>
+						<caption>Example audit log rows</caption>
+						<thead>
+							<tr>
+								<th scope="col">Action</th>
+								<th scope="col">Reason</th>
+								<th scope="col">Actor</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr>
+								<td class="outcome-ban">delete</td>
+								<td>rule #12 (regex: sub4sub)</td>
+								<td>system</td>
+							</tr>
+							<tr>
+								<td class="outcome-amber">queue</td>
+								<td>ai score 0.68</td>
+								<td>system</td>
+							</tr>
+							<tr>
+								<td class="outcome-mint">approve</td>
+								<td>manual review</td>
+								<td>user</td>
+							</tr>
+						</tbody>
+					</table>
+				</div>
+				<p>You can restore held and rejected comments from the log. Deletes and bans are permanent.</p>
+			</li>
+		</ol>
+	</figure>
+	<p class="note">
+		How Moderaty decides: protected handles skip your rules and the AI. Your rules run
+		next and do what you told them to. For everything else, Moderaty acts on the AI
+		score. At 0.95 and above it bans the author, from 0.76 to 0.94 it deletes the
+		comment, from 0.51 to 0.75 it holds the comment on YouTube and puts it in your
+		queue, and below that it leaves the comment published. The optional tone pass can
+		hold or queue a comment, but it never deletes or bans. Possible prompt-injection
+		attempts and comments the AI couldn't score go to your queue as well.
 	</p>
 </section>
 
@@ -314,8 +391,50 @@
 	.access h3 { margin: 0; }
 	.access code { overflow-wrap: anywhere; color: var(--mint); }
 	.trust-links { display: flex; flex-wrap: wrap; gap: 16px 28px; margin-top: 24px; }
+	/* #history receipts: illustrative outcome cards */
+	.outcome-trail { margin: 48px 0 0; }
+	.outcome-trail .example-label { margin: 0; }
+	.outcome-cards { list-style: none; padding: 0; display: grid; grid-template-columns: 1fr; gap: 20px; margin: 16px 0 0; }
+	.outcome-card { position: relative; display: flex; flex-direction: column; align-items: flex-start; }
+	.outcome-card h3 { margin-top: 0; }
+	.outcome-card .outcome-meta { margin: 0; font: 12px var(--font-mono); color: var(--text-muted); }
+	.outcome-meta code { font: inherit; }
+	.outcome-comment { margin: 12px 0 0; }
+	.outcome-author { font: 500 12px var(--font-mono); color: rgb(244 244 248 / 0.6); }
+	.outcome-text { font-size: 14px; line-height: 1.4; color: rgb(244 244 248 / 0.9); }
+	.outcome-comment + .outcome-meta { margin-top: 12px; }
+	.outcome-card .outcome-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+	.outcome-chip {
+		font: 12px var(--font-mono);
+		color: var(--text-muted);
+		border: 1px solid var(--line);
+		border-radius: var(--radius);
+		padding: 4px 8px;
+	}
+	.outcome-chip-chosen { color: var(--mint); border-color: var(--mint); }
+	.outcome-stamp { margin-top: 16px; }
+	.outcome-stamp.outcome-ban { color: var(--ban); border-color: var(--ban); }
+	.outcome-stamp.outcome-mint { color: var(--mint); border-color: var(--mint); }
+	.outcome-log { width: 100%; overflow-x: auto; }
+	.outcome-log table { min-width: 0; background: none; }
+	.outcome-log caption { padding: 0 0 8px; }
+	.outcome-log th, .outcome-log td { padding: 8px 8px 8px 0; font-size: 12px; }
+	.outcome-log td { font-family: var(--font-mono); }
+	.outcome-log td.outcome-ban { color: var(--ban); }
+	.outcome-log td.outcome-amber { color: var(--amber); }
+	.outcome-log td.outcome-mint { color: var(--mint); }
 	@media (min-width: 768px) {
 		.steps, .plans { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 		.two-col { grid-template-columns: 1fr 1fr; gap: 64px; }
+		.outcome-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+		.outcome-card:not(:last-child)::after {
+			content: '→' / '';
+			position: absolute;
+			top: 50%;
+			right: -16px;
+			transform: translateY(-50%);
+			font-family: var(--font-mono);
+			color: var(--text-muted);
+		}
 	}
 </style>
