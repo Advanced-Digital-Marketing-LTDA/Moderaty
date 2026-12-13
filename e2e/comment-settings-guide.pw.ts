@@ -14,9 +14,9 @@ for (const viewport of [
 		const article = page.locator('article.blog-article');
 		await expect(article.locator('h1')).toBeVisible();
 		await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', `https://moderaty.invalid${path}`);
-		await expect(article.locator('time')).toHaveAttribute('datetime', '2026-10-28');
+		await expect(article.locator('time')).toHaveAttribute('datetime', '2026-12-13');
 		const regions = article.getByRole('region');
-		await expect(regions).toHaveCount(2);
+		await expect(regions).toHaveCount(4);
 		for (const region of await regions.all()) {
 			await expect(region).toHaveAttribute('tabindex', '0');
 			await expect(region.locator('table caption')).toBeVisible();
