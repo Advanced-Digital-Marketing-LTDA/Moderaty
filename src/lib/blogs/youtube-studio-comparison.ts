@@ -10,7 +10,7 @@ export const YOUTUBE_STUDIO_COMPARISON = {
 // Every YouTube Studio fact on the page was read from YouTube Help pages on this date.
 export const YOUTUBE_STUDIO_RETRIEVED = '2026-12-12';
 
-export const YOUTUBE_STUDIO_COMPARISON_EDITION = { updated: YOUTUBE_STUDIO_RETRIEVED, readingMinutes: 10 } as const;
+export const YOUTUBE_STUDIO_COMPARISON_EDITION = { updated: YOUTUBE_STUDIO_RETRIEVED, readingMinutes: 12 } as const;
 
 export const YOUTUBE_STUDIO_COMPARISON_SECTIONS = [
 	{ id: 'at-a-glance', title: 'YouTube Studio and Moderaty at a glance' },
