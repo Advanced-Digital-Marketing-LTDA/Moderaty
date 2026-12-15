@@ -838,6 +838,17 @@ test('an unpaid org free preview scores one page, plants no drain state, and a s
 	expect(await drainStateOf('UC1')).toEqual({ boundary: null, pageToken: null });
 });
 
+test('dry run returns its window start so the page can flag comments older than the connect time (MD-109)', async () => {
+	await seedChannel('UC1');
+	mocks.runChannel.mockResolvedValue(dryRunResult({ fetched: 2, windowComplete: true, windowNextPageToken: null }));
+
+	const res = (await dryRun('UC1', OWNER, '6')) as { boundary?: string };
+
+	expect(res).toMatchObject({ ok: true, scope: 'dryRun', months: 6 });
+	expect(res.boundary).toBe(mocks.runChannel.mock.calls[0][1].window.boundary);
+	expectBoundaryMonthsAgo(res.boundary, 6);
+});
+
 // Unpaid hosted orgs get one free dry run for life, shared with feedback previews.
 describe('dry run for an unpaid org on the hosted deployment', () => {
 	const UNPAID_COPY = 'This organization has used its one free dry run. Buy credits or subscribe on the Usage page to run more.';

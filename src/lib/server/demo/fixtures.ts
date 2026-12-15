@@ -122,7 +122,8 @@ export function demoDashboardData(now: number) {
 		stats: STATUSES.map((status) => ({ channelId: DEMO_CHANNEL_ID, status, n: countOf(status) })),
 		bans: [{ channelId: DEMO_CHANNEL_ID, n: banCount() }],
 		maintenance: false,
-		orgRole: DEMO_USER.orgRole
+		orgRole: DEMO_USER.orgRole,
+		dryRunDeployment: false
 	};
 }
 
@@ -148,6 +149,7 @@ export function demoChannelLayoutData(now: number, tab: DemoTab) {
 			scanning: false,
 			dryRunScanning: false,
 			moderationDryRunUsed: false,
+			connectedAt: iso(now - 30 * DAY_MS),
 			moderateRepliesSince: null,
 			replySweepBoundary: null,
 			replySweepPageToken: null,
@@ -159,7 +161,8 @@ export function demoChannelLayoutData(now: number, tab: DemoTab) {
 			replyPause: null,
 		tab,
 		maintenance: false,
-		orgRole: DEMO_USER.orgRole
+		orgRole: DEMO_USER.orgRole,
+		dryRunDeployment: false
 	};
 }
 

@@ -6,6 +6,8 @@
 	import SensitivitySwitch from '$lib/SensitivitySwitch.svelte';
 	import { replyCheckShortfall, replyCheckStatus } from '$lib/replyCheckStatus';
 	import { relativeTime } from '$lib/relative-time';
+	import { historyMonthsForPreview, previewReachesBeforeConnect } from '$lib/dryRunPreview';
+	import { HISTORY_MONTH_PRESETS } from '$lib/historyWindow';
 
 	let { data, form } = $props();
 
@@ -335,6 +337,31 @@
 				{#if form.capped}This free preview scored the newest 100 comments. Buy credits or subscribe on the Usage page to preview the full window. {/if}
 				<a href="/channels/{ch.id}/log">See the audit log</a>.
 			</p>
+			{#if form.months !== undefined && ch.connectedAt && previewReachesBeforeConnect(form.boundary, ch.connectedAt)}
+				{@const historyMonths = historyMonthsForPreview(form.months)}
+				<!-- MD-109: live runs only fetch comments newer than the connect time,
+					so previewed comments older than it are never moderated on their own. -->
+				<p class="muted preview-scope" role="status" data-testid="preview-before-connect">
+					This was only a preview, so nothing on {ch.title} was changed. Live moderation covers comments posted
+					since you connected the channel on {new Date(ch.connectedAt).toLocaleDateString()}. Older comments
+					are never moderated unless you analyze history.
+				</p>
+				{#if !data.dryRunDeployment}
+					<!-- Analyze history is refused under DRY_RUN=true, so the offer is hidden there. -->
+					<form method="POST" action="?/analyzeHistory" class="history-form" data-testid="preview-analyze-history">
+						<input type="hidden" name="channelId" value={ch.id} />
+						<label for="preview-history-months-{ch.id}">Moderate older comments</label>
+						<select id="preview-history-months-{ch.id}" name="months" aria-label="How far back to moderate older comments on {ch.title}">
+							{#each HISTORY_MONTH_PRESETS as option (option)}
+								<option value={String(option)} selected={option === historyMonths}>
+									{option === 1 ? 'last month' : `last ${option} months`}
+								</option>
+							{/each}
+						</select>
+						<button class="btn secondary small" type="submit">Analyze history on {ch.title}</button>
+					</form>
+				{/if}
+			{/if}
 		{/if}
 	{/if}
 {/if}
