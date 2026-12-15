@@ -4,7 +4,7 @@ import { banCountsByChannel, commentCountsByChannel } from '$lib/server/channelS
 import { requireUser } from '$lib/server/session';
 import { eq } from 'drizzle-orm';
 import { isHttpError } from '@sveltejs/kit';
-import { env } from '$env/dynamic/private';
+import { isDryRunDeployment } from '$lib/server/dryRunDeployment';
 
 /**
  * Loads the authenticated user's channels and moderation statistics for the dashboard.
@@ -48,7 +48,7 @@ export async function load({ locals }) {
 		const stats = await commentCountsByChannel(channelIds);
 		const bans = await banCountsByChannel(channelIds);
 		// MD-110: a DRY_RUN=true deployment never moderates, so the dashboard says so.
-		return { chs, stats, bans, maintenance: false, orgRole: user.orgRole, dryRunDeployment: env.DRY_RUN === 'true' };
+		return { chs, stats, bans, maintenance: false, orgRole: user.orgRole, dryRunDeployment: isDryRunDeployment() };
 	} catch (e) {
 		// A deliberate HttpError is NOT an outage — fail loudly, same as hooks.
 		if (isHttpError(e)) throw e;

@@ -9,10 +9,8 @@ import { beforeEach, expect, test, vi } from 'vitest';
 import { TEST_OWNER, setupTestDb, testDb } from '$lib/server/testdb';
 import { channels } from '$lib/server/db/schema';
 
-const mocks = vi.hoisted(() => ({
-	env: { ...process.env } as Record<string, string | undefined>
-}));
-vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
+const mocks = vi.hoisted(() => ({ dryRun: false }));
+vi.mock('$lib/server/dryRunDeployment', () => ({ isDryRunDeployment: () => mocks.dryRun }));
 
 import Layout from './+layout.svelte';
 import Page from './+page.svelte';
@@ -129,11 +127,11 @@ test('a failed preview shows no older-comments notice', () => {
 // ── layout load feeds both ───────────────────────────────────────────────
 
 beforeEach(() => {
-	mocks.env.DRY_RUN = 'false';
+	mocks.dryRun = false;
 });
 
-async function loadWithDryRun(value: string) {
-	mocks.env.DRY_RUN = value;
+async function loadWithDryRun(dryRun: boolean) {
+	mocks.dryRun = dryRun;
 	await testDb().db.insert(channels).values({
 		id: 'UC1',
 		userId: TEST_OWNER.id,
@@ -150,16 +148,12 @@ async function loadWithDryRun(value: string) {
 	} as never)) as { ch: { connectedAt: string | null }; dryRunDeployment: boolean };
 }
 
-test.each([
-	{ value: 'true', expected: true },
-	{ value: 'false', expected: false },
-	{ value: 'TRUE', expected: false }
-])('the layout load flags a dry-run deployment only when DRY_RUN is exactly "true" ($value)', async ({ value, expected }) => {
-	const data = await loadWithDryRun(value);
-	expect(data.dryRunDeployment).toBe(expected);
+test.each([true, false])('the layout load passes the dry-run deployment flag through (%s)', async (dryRun) => {
+	const data = await loadWithDryRun(dryRun);
+	expect(data.dryRunDeployment).toBe(dryRun);
 });
 
 test('the layout load sends the connect time, not the advancing scan cursor', async () => {
-	const data = await loadWithDryRun('false');
+	const data = await loadWithDryRun(false);
 	expect(data.ch.connectedAt).toBe(CONNECTED_AT);
 });

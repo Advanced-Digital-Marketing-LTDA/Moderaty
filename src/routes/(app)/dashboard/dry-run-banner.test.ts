@@ -5,10 +5,8 @@ import { beforeEach, expect, test, vi } from 'vitest';
 import { TEST_OWNER, setupTestDb, testDb } from '$lib/server/testdb';
 import { channels } from '$lib/server/db/schema';
 
-const mocks = vi.hoisted(() => ({
-	env: { ...process.env } as Record<string, string | undefined>
-}));
-vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
+const mocks = vi.hoisted(() => ({ dryRun: false }));
+vi.mock('$lib/server/dryRunDeployment', () => ({ isDryRunDeployment: () => mocks.dryRun }));
 
 import Page from './+page.svelte';
 import { load } from './+page.server';
@@ -19,7 +17,7 @@ const BANNER = 'Dry-run deployment.';
 const DATA = { chs: [], stats: [], bans: [], maintenance: false, orgRole: 'owner' };
 
 beforeEach(() => {
-	mocks.env.DRY_RUN = 'false';
+	mocks.dryRun = false;
 });
 
 test('the dashboard shows the dry-run deployment banner when DRY_RUN is true', () => {
@@ -33,13 +31,9 @@ test('the dashboard has no dry-run banner on a live deployment', () => {
 	expect(body).not.toContain(BANNER);
 });
 
-test.each([
-	{ value: 'true', expected: true },
-	{ value: 'false', expected: false },
-	{ value: '1', expected: false }
-])('the dashboard load flags a dry-run deployment only when DRY_RUN is exactly "true" ($value)', async ({ value, expected }) => {
-	mocks.env.DRY_RUN = value;
+test.each([true, false])('the dashboard load passes the dry-run deployment flag through (%s)', async (dryRun) => {
+	mocks.dryRun = dryRun;
 	await testDb().db.insert(channels).values({ id: 'UC1', userId: TEST_OWNER.id, orgId: 'org-1', title: 'Mine', refreshTokenEnc: 'enc' });
 	const data = (await load({ locals: { user: TEST_OWNER } } as never)) as { dryRunDeployment?: boolean };
-	expect(data.dryRunDeployment).toBe(expected);
+	expect(data.dryRunDeployment).toBe(dryRun);
 });

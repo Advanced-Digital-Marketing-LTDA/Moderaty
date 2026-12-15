@@ -1,5 +1,5 @@
 import { isHttpError } from '@sveltejs/kit';
-import { env } from '$env/dynamic/private';
+import { isDryRunDeployment } from '$lib/server/dryRunDeployment';
 
 import type { ReplyPause } from '$lib/replyCheckStatus';
 import { banCountsByChannel, commentCountsByChannel } from '$lib/server/channelStats';
@@ -111,7 +111,7 @@ export async function load({ params, locals, url }) {
 			replySweepShortfall: row.replySweepShortfall
 		};
 		// MD-110: a DRY_RUN=true deployment never moderates, so every channel tab says so.
-		const dryRunDeployment = env.DRY_RUN === 'true';
+		const dryRunDeployment = isDryRunDeployment();
 		return { ch, pending, banned, tab, maintenance: false, orgRole: user.orgRole, replyPause, dryRunDeployment };
 	} catch (e) {
 		// A deliberate HttpError (401 signed out, 404 cross-tenant) is NOT an
