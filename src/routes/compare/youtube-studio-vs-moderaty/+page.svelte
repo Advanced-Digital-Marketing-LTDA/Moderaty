@@ -104,7 +104,7 @@
 		</table>
 	</TableScroll>
 	<p>The log keeps up to 500 characters of each comment. Moderaty erases commenter handles after 30 days, and you can erase them sooner.</p>
-	<p>A dry run replays 1, 3, 6, 12 or 24 months of past comments, or all of them, and changes nothing on YouTube. A history scan can then moderate older comments for real.</p>
+	<p>A dry run replays 1, 3, 6, 12 or 24 months of past comments, or all of them, and changes nothing on YouTube. On the hosted service, an unpaid account gets one free dry run in total, which scores the newest 100 comments. A history scan can then moderate older comments for real.</p>
 
 	<h2 id="feedback-digests" tabindex="-1">{heading['feedback-digests']}</h2>
 	<p>Studio gives you AI comment summaries through Get Summary, and comment topics that group comments on videos with large comment sections.</p>
