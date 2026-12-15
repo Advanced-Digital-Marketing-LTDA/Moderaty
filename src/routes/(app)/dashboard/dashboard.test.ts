@@ -5,6 +5,10 @@ import { auditLog, channels, comments, memberships, organizations, sessions, use
 
 import { load } from './+page.server';
 
+// MD-110: the dashboard banner flag comes from isDryRunDeployment(), stubbed so tests can set it.
+const dryRunMock = vi.hoisted(() => ({ dryRun: false }));
+vi.mock('$lib/server/dryRunDeployment', () => ({ isDryRunDeployment: () => dryRunMock.dryRun }));
+
 setupTestDb([
 	'moderation_actions',
 	'comments',
@@ -205,4 +209,15 @@ test('a deliberate HttpError mid-load propagates instead of degrading to mainten
 	}
 	// Not swallowed, not logged as an outage.
 	expect(errorSpy).not.toHaveBeenCalled();
+});
+
+test.each([true, false])('dashboard load passes the dry-run deployment flag through (%s) (MD-110)', async (dryRun) => {
+	dryRunMock.dryRun = dryRun;
+	try {
+		await seedActiveUser();
+		const data = await loadDashboard();
+		expect('dryRunDeployment' in data && data.dryRunDeployment).toBe(dryRun);
+	} finally {
+		dryRunMock.dryRun = false;
+	}
 });
