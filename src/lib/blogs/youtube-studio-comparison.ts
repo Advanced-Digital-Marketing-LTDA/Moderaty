@@ -1,4 +1,5 @@
 import { INCLUDED_COMMENTS, MONTHLY_PLAN_USD } from '$lib/landing/cost';
+import { TOP_UP_BUNDLES_COPY } from '$lib/landing/plans';
 
 export const YOUTUBE_STUDIO_COMPARISON = {
 	path: '/compare/youtube-studio-vs-moderaty/',
@@ -128,7 +129,7 @@ export const MODERATY_OPTIONS = [
 	},
 	{
 		name: 'Top-up credits',
-		price: '500 credits for $20.40, or 2,000 for $64.65',
+		price: TOP_UP_BUNDLES_COPY,
 		alsoPay: '',
 		get: 'Purchased credits stay on your balance until you use them.'
 	},
