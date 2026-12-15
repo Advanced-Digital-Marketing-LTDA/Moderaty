@@ -12,6 +12,23 @@ import { OPENAI_KEY_GUIDE } from '$lib/blogs/openai-key-guide';
 import { YOUTUBE_MONEY_CALCULATOR } from '$lib/tools/youtube-money-content';
 import { YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
 
+// Editorial and tool pages, in sitemap order. Each one renders its own
+// <link rel="canonical">, so the sitemap, canonical and route lists below
+// all build from this one list.
+const EDITORIAL_PATHS: readonly string[] = [
+	HATE_COMMENTS.path,
+	SPAM_COMMENTS.path,
+	GUIDES_INDEX.path,
+	MODERATION_GUIDE.path,
+	COMMENT_SETTINGS_GUIDE.path,
+	COMMENT_REVIEW_ROUTINE.path,
+	OPENAI_KEY_GUIDE.path,
+	YOUTUBE_MONEY_CALCULATOR.path,
+	YOUTUBE_COMMENT_SEARCHER.path,
+	COMMENTSHARK_COMPARISON.path,
+	YOUTUBE_STUDIO_COMPARISON.path
+];
+
 // The crawlable surface: marketing, legal, public utility and editorial
 // pages. Everything else — the (app) console, OAuth/consent/invite/verify
 // flow pages, and /api — is authenticated or single-use and stays out of
@@ -26,39 +43,21 @@ export const PUBLIC_PAGES = [
 	'/terms',
 	'/dpa',
 	'/blogs/',
-	HATE_COMMENTS.path,
-	SPAM_COMMENTS.path,
-	GUIDES_INDEX.path,
-	MODERATION_GUIDE.path,
-	COMMENT_SETTINGS_GUIDE.path,
-	COMMENT_REVIEW_ROUTINE.path,
-	OPENAI_KEY_GUIDE.path,
-	YOUTUBE_MONEY_CALCULATOR.path,
-	YOUTUBE_COMMENT_SEARCHER.path,
-	COMMENTSHARK_COMPARISON.path,
-	YOUTUBE_STUDIO_COMPARISON.path
+	...EDITORIAL_PATHS
 ] as const;
 
 // Pages whose own route renders <link rel="canonical">; the root layout covers the rest.
-const SELF_CANONICAL_PAGES: readonly string[] = ['/', '/blogs/', HATE_COMMENTS.path, SPAM_COMMENTS.path, GUIDES_INDEX.path, MODERATION_GUIDE.path, COMMENT_SETTINGS_GUIDE.path, COMMENT_REVIEW_ROUTINE.path, OPENAI_KEY_GUIDE.path, YOUTUBE_MONEY_CALCULATOR.path, YOUTUBE_COMMENT_SEARCHER.path, COMMENTSHARK_COMPARISON.path, YOUTUBE_STUDIO_COMPARISON.path];
+const SELF_CANONICAL_PAGES: readonly string[] = ['/', '/blogs/', ...EDITORIAL_PATHS];
 const LAYOUT_CANONICAL_PAGES = PUBLIC_PAGES.filter((path) => !SELF_CANONICAL_PAGES.includes(path));
 
 // Runtime-rendered editorial and legal pages need the configured origin, not a session or DB.
+// The comment searcher is left off this list.
 export const PUBLIC_BLOG_ROUTE_IDS = [
 	'/how-it-works',
 	'/blogs',
-	HATE_COMMENTS.path.slice(0, -1),
-	SPAM_COMMENTS.path.slice(0, -1),
-	GUIDES_INDEX.path.slice(0, -1),
-	MODERATION_GUIDE.path.slice(0, -1),
-	COMMENT_SETTINGS_GUIDE.path.slice(0, -1),
-	COMMENT_REVIEW_ROUTINE.path.slice(0, -1),
-	OPENAI_KEY_GUIDE.path.slice(0, -1),
-	YOUTUBE_MONEY_CALCULATOR.path.slice(0, -1),
+	...EDITORIAL_PATHS.filter((path) => path !== YOUTUBE_COMMENT_SEARCHER.path).map((path) => path.slice(0, -1)),
 	// Retired estimator URL: it still serves the calculator while the database is down.
 	'/tools/youtube-income-estimator',
-	COMMENTSHARK_COMPARISON.path.slice(0, -1),
-	YOUTUBE_STUDIO_COMPARISON.path.slice(0, -1),
 	'/privacy',
 	'/terms',
 	'/dpa'
