@@ -12,6 +12,8 @@ import RoutineGuide from './guides/comment-review-routine/+page.svelte';
 import ModerationGuide from './guides/youtube-comment-moderation/+page.svelte';
 import SettingsGuide from './guides/youtube-comment-moderation-settings/+page.svelte';
 import CommentSharkComparison from './moderaty-vs-commentshark/+page.svelte';
+import StudioComparison from './compare/youtube-studio-vs-moderaty/+page.svelte';
+import OpenAiKeyGuide from './guides/openai-api-key-for-moderaty/+page.svelte';
 import TermsPage from './terms/+page.svelte';
 import DpaPage from './dpa/+page.svelte';
 import PrivacyPage from './privacy/+page.svelte';
@@ -28,6 +30,8 @@ import { COMMENT_REVIEW_ROUTINE, COMMENT_REVIEW_ROUTINE_EDITION } from '$lib/blo
 import { MODERATION_GUIDE, MODERATION_GUIDE_EDITION } from '$lib/blogs/moderation-guide';
 import { COMMENT_SETTINGS_GUIDE, COMMENT_SETTINGS_GUIDE_EDITION } from '$lib/blogs/comment-settings-guide';
 import { COMMENTSHARK_COMPARISON, COMMENTSHARK_COMPARISON_EDITION } from '$lib/blogs/commentshark-comparison';
+import { YOUTUBE_STUDIO_COMPARISON, YOUTUBE_STUDIO_COMPARISON_EDITION } from '$lib/blogs/youtube-studio-comparison';
+import { OPENAI_KEY_GUIDE, OPENAI_KEY_GUIDE_EDITION } from '$lib/blogs/openai-key-guide';
 import { GUIDES_INDEX } from '$lib/blogs/guides-index';
 import { BLOG_AUTHOR } from '$lib/blogs/author';
 import { YOUTUBE_MONEY_CALCULATOR } from '$lib/tools/youtube-money-content';
@@ -79,7 +83,9 @@ const PAGES = [
 	{ name: 'comment review routine guide', path: COMMENT_REVIEW_ROUTINE.path, render: () => render(RoutineGuide, { props: { data: articleData } }) },
 	{ name: 'moderation guide', path: MODERATION_GUIDE.path, render: () => render(ModerationGuide, { props: { data: articleData } }) },
 	{ name: 'comment settings guide', path: COMMENT_SETTINGS_GUIDE.path, render: () => render(SettingsGuide, { props: { data: articleData } }) },
-	{ name: 'CommentShark comparison', path: COMMENTSHARK_COMPARISON.path, render: () => render(CommentSharkComparison, { props: { data: articleData } }) }
+	{ name: 'CommentShark comparison', path: COMMENTSHARK_COMPARISON.path, render: () => render(CommentSharkComparison, { props: { data: articleData } }) },
+	{ name: 'YouTube Studio comparison', path: YOUTUBE_STUDIO_COMPARISON.path, render: () => render(StudioComparison, { props: { data: articleData } }) },
+	{ name: 'OpenAI key guide', path: OPENAI_KEY_GUIDE.path, render: () => render(OpenAiKeyGuide, { props: { data: articleData } }) }
 ] as const;
 
 const LEGAL_PAGES = [
@@ -254,7 +260,9 @@ const ARTICLES = [
 	{ name: 'comment review routine', body: () => render(RoutineGuide, { props: { data: articleData } }).body, path: COMMENT_REVIEW_ROUTINE.path, edition: COMMENT_REVIEW_ROUTINE_EDITION },
 	{ name: 'moderation guide', body: () => render(ModerationGuide, { props: { data: articleData } }).body, path: MODERATION_GUIDE.path, edition: MODERATION_GUIDE_EDITION },
 	{ name: 'comment settings guide', body: () => render(SettingsGuide, { props: { data: articleData } }).body, path: COMMENT_SETTINGS_GUIDE.path, edition: COMMENT_SETTINGS_GUIDE_EDITION },
-	{ name: 'CommentShark comparison', body: () => render(CommentSharkComparison, { props: { data: articleData } }).body, path: COMMENTSHARK_COMPARISON.path, edition: COMMENTSHARK_COMPARISON_EDITION }
+	{ name: 'CommentShark comparison', body: () => render(CommentSharkComparison, { props: { data: articleData } }).body, path: COMMENTSHARK_COMPARISON.path, edition: COMMENTSHARK_COMPARISON_EDITION },
+	{ name: 'YouTube Studio comparison', body: () => render(StudioComparison, { props: { data: articleData } }).body, path: YOUTUBE_STUDIO_COMPARISON.path, edition: YOUTUBE_STUDIO_COMPARISON_EDITION },
+	{ name: 'OpenAI key guide', body: () => render(OpenAiKeyGuide, { props: { data: articleData } }).body, path: OPENAI_KEY_GUIDE.path, edition: OPENAI_KEY_GUIDE_EDITION }
 ] as const;
 
 const ARTICLE_RENDERS = [
@@ -263,7 +271,9 @@ const ARTICLE_RENDERS = [
 	{ title: COMMENT_REVIEW_ROUTINE.title, path: COMMENT_REVIEW_ROUTINE.path, render: () => render(RoutineGuide, { props: { data: articleData } }) },
 	{ title: MODERATION_GUIDE.title, path: MODERATION_GUIDE.path, render: () => render(ModerationGuide, { props: { data: articleData } }) },
 	{ title: COMMENT_SETTINGS_GUIDE.title, path: COMMENT_SETTINGS_GUIDE.path, render: () => render(SettingsGuide, { props: { data: articleData } }) },
-	{ title: COMMENTSHARK_COMPARISON.title, path: COMMENTSHARK_COMPARISON.path, render: () => render(CommentSharkComparison, { props: { data: articleData } }) }
+	{ title: COMMENTSHARK_COMPARISON.title, path: COMMENTSHARK_COMPARISON.path, render: () => render(CommentSharkComparison, { props: { data: articleData } }) },
+	{ title: YOUTUBE_STUDIO_COMPARISON.title, path: YOUTUBE_STUDIO_COMPARISON.path, render: () => render(StudioComparison, { props: { data: articleData } }) },
+	{ title: OPENAI_KEY_GUIDE.title, path: OPENAI_KEY_GUIDE.path, render: () => render(OpenAiKeyGuide, { props: { data: articleData } }) }
 ] as const;
 
 const jsonLdBlocks = (head: string) =>
