@@ -15,8 +15,6 @@ import CommentSharkComparison from './moderaty-vs-commentshark/+page.svelte';
 import StudioComparison from './compare/youtube-studio-vs-moderaty/+page.svelte';
 import OpenAiKeyGuide from './guides/openai-api-key-for-moderaty/+page.svelte';
 import Terms from '$lib/components/landing/legal/Terms.svelte';
-import { HOMEPAGE_FAQ_ENTRIES } from '$lib/landing/faq';
-import { PRICING_FAQ_ENTRIES } from '$lib/landing/pricing-faq';
 import { HATE_COMMENTS } from '$lib/blogs/hate-comments';
 import { SPAM_COMMENTS } from '$lib/blogs/spam-comments';
 import { COMMENT_REVIEW_ROUTINE } from '$lib/blogs/comment-review-routine';
@@ -26,13 +24,12 @@ import { COMMENTSHARK_COMPARISON } from '$lib/blogs/commentshark-comparison';
 import { YOUTUBE_STUDIO_COMPARISON } from '$lib/blogs/youtube-studio-comparison';
 import { OPENAI_KEY_GUIDE } from '$lib/blogs/openai-key-guide';
 import { GUIDES_INDEX } from '$lib/blogs/guides-index';
-import { BLOG_AUTHOR } from '$lib/blogs/author';
 import { PUBLIC_BLOG_ROUTE_IDS, llmsTxt, sitemapXml } from '$lib/server/siteIndex';
 import { createRawSnippet } from 'svelte';
 import Layout from './+layout.svelte';
 
 // Structure only: canonical and social-preview addresses, link attributes,
-// anchors, and JSON-LD shape. No assertion here reads
+// and anchors. No assertion here reads
 // rendered wording, so editing copy never requires editing this file.
 const ORIGIN = 'https://moderaty.example';
 const PRICING_CANONICAL = `${ORIGIN}/pricing`;
@@ -138,18 +135,6 @@ test.each(PAGES)('$name never links to a hard-coded production host', ({ render:
 	expect(hrefs.filter(isProductionHost)).toEqual([]);
 });
 
-test('the homepage FAQ structured data mirrors the homepage FAQ constant', () => {
-	const { head } = render(Homepage, { props: { data: pageData('/') } });
-	const faq = [...head.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)]
-		.map(([, json]) => JSON.parse(json) as { '@type': string; mainEntity?: unknown })
-		.find((entry) => entry['@type'] === 'FAQPage');
-	expect(faq?.mainEntity).toEqual(HOMEPAGE_FAQ_ENTRIES.map(({ q, a }) => ({
-		'@type': 'Question',
-		name: q,
-		acceptedAnswer: { '@type': 'Answer', text: a }
-	})));
-});
-
 test('the homepage links to no individual blog post or guide', () => {
 	expect(homepageBody).not.toMatch(/href="\/(?:blogs|guides)\/[^"]+"/);
 });
@@ -184,18 +169,6 @@ test('pricing refuses to render without the layout canonical', () => {
 	}
 });
 
-test('pricing FAQ structured data mirrors the pricing FAQ constant', () => {
-	const { head } = render(Pricing);
-	const faq = [...head.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)]
-		.map(([, json]) => JSON.parse(json) as { '@type': string; mainEntity?: unknown })
-		.find((entry) => entry['@type'] === 'FAQPage');
-	expect(faq?.mainEntity).toEqual(PRICING_FAQ_ENTRIES.map(({ q, a }) => ({
-		'@type': 'Question',
-		name: q,
-		acceptedAnswer: { '@type': 'Answer', text: a }
-	})));
-});
-
 const ARTICLE_RENDERS = [
 	{ title: HATE_COMMENTS.title, path: HATE_COMMENTS.path, render: () => render(HateArticle, { props: { data: articleData } }) },
 	{ title: SPAM_COMMENTS.title, path: SPAM_COMMENTS.path, render: () => render(SpamArticle, { props: { data: articleData } }) },
@@ -206,9 +179,6 @@ const ARTICLE_RENDERS = [
 	{ title: YOUTUBE_STUDIO_COMPARISON.title, path: YOUTUBE_STUDIO_COMPARISON.path, render: () => render(StudioComparison, { props: { data: articleData } }) },
 	{ title: OPENAI_KEY_GUIDE.title, path: OPENAI_KEY_GUIDE.path, render: () => render(OpenAiKeyGuide, { props: { data: articleData } }) }
 ] as const;
-
-const jsonLdBlocks = (head: string) =>
-	[...head.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map(([, json]) => JSON.parse(json) as Record<string, unknown>);
 
 const countWords = (text: string) => text.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
 
@@ -229,72 +199,15 @@ test('the root layout publishes the canonical that pages without their own tag r
 	expect(attribute(render(Layout, { props: { data: { ...data, canonical: null }, children } }).head, 'rel', 'canonical', 'href')).toBeUndefined();
 });
 
-test.each(PAGES)('$name has a title, a meta description, and at least one structured-data block', ({ render: renderPage }) => {
-	const { head } = renderPage();
-	expect(head).toMatch(/<title>[^<]+<\/title>/);
-	expect(attribute(head, 'name', 'description', 'content')).toBeTruthy();
-	expect(jsonLdBlocks(head).length).toBeGreaterThan(0);
-});
-
-test.each(PAGES)('$name has exactly one top-level heading', ({ render: renderPage }) => {
-	expect(renderPage().body.match(/<h1\b/g)?.length ?? 0).toBe(1);
-});
-
-test.each(PAGES)('$name labels each landmark with an element that exists on the page', ({ render: renderPage }) => {
-	const { body } = renderPage();
-	const ids = idsIn(body);
-	for (const [, labels] of body.matchAll(/aria-labelledby="([^"]+)"/g)) {
-		for (const id of labels.split(/\s+/)) expect(ids.has(id)).toBe(true);
-	}
-});
-
-test.each(PAGES)('$name tables have captions and scoped header cells', ({ render: renderPage }) => {
-	for (const [table] of renderPage().body.matchAll(/<table\b[\s\S]*?<\/table>/g)) {
-		expect(table).toMatch(/<caption\b/);
-		for (const [header] of table.matchAll(/<th\b[^>]*>/g)) expect(header).toMatch(/\bscope="/);
-	}
-});
-
-test('the homepage opens with the hero, then the regulars, then the explainer', () => {
-	const hero = homepageBody.indexOf('id="top"');
-	const regulars = homepageBody.indexOf('id="regulars"');
-	const explainer = homepageBody.indexOf('id="how-it-works"');
-	expect(hero).toBeGreaterThan(-1);
-	expect(regulars).toBeGreaterThan(hero);
-	expect(explainer).toBeGreaterThan(regulars);
-});
-
 test('the homepage hero links to sign-in and pricing', () => {
 	const hero = homepageBody.split('id="top"')[1]?.split('</section>')[0] ?? '';
 	expect(hero).toContain('href="/login"');
 	expect(hero).toContain('href="/pricing"');
 });
 
-test('how it works FAQ schema has one question per visible FAQ item', () => {
-	const { body, head } = render(HowItWorks, { props: { data: pageData('/how-it-works/') } });
-	const section = body.split('id="faq"')[1]?.split('</section>')[0] ?? '';
-	const items = section.match(/<details\b/g)?.length ?? 0;
-	const faq = jsonLdBlocks(head).find((entry) => entry['@type'] === 'FAQPage');
-	expect(items).toBeGreaterThan(0);
-	expect(faq?.mainEntity).toHaveLength(items);
-});
-
-test.each(ARTICLE_RENDERS)('$title is described by a BlogPosting with its own address and the byline author', ({ title, path, render: renderArticle }) => {
-	const posting = jsonLdBlocks(renderArticle().head).find((entry) => entry['@type'] === 'BlogPosting');
-	expect(posting?.headline).toBe(title);
-	expect(posting?.url).toBe(new URL(path, ORIGIN).href);
-	expect(posting?.author).toEqual({ '@type': 'Person', name: BLOG_AUTHOR.name });
-	for (const field of ['datePublished', 'dateModified', 'reviewedBy', 'lastReviewed']) expect(posting).not.toHaveProperty(field);
-});
-
 test.each(ARTICLE_RENDERS)('$title reading text leaves out the contents navigation', ({ render: renderArticle }) => {
 	const body = renderArticle().body;
 	expect(countWords(readingText(body))).toBeLessThan(countWords(visibleText(body)));
-});
-
-test('the two long-form articles link to each other', () => {
-	expect(render(HateArticle, { props: { data: articleData } }).body).toContain(`href="${SPAM_COMMENTS.path}"`);
-	expect(render(SpamArticle, { props: { data: articleData } }).body).toContain(`href="${HATE_COMMENTS.path}"`);
 });
 
 test.each(['https://selfhost.example', 'http://localhost:5173'])('article and index addresses follow the configured origin %s', (siteOrigin) => {

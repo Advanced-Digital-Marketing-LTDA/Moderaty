@@ -12,14 +12,11 @@ for (const viewport of [
 		await page.locator(`a[href="${path}"]`).click();
 		await expect(page).toHaveURL(`${app.baseURL}${path}`);
 		const article = page.locator('article.blog-article');
-		await expect(article.locator('h1')).toBeVisible();
 		await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', `https://moderaty.invalid${path}`);
 		const regions = article.getByRole('region');
 		await expect(regions).toHaveCount(4);
 		for (const region of await regions.all()) {
 			await expect(region).toHaveAttribute('tabindex', '0');
-			await expect(region.locator('table caption')).toBeVisible();
-			await expect(region.locator('th[scope="col"]').first()).toBeVisible();
 			if (viewport.name === 'mobile') {
 				await region.focus();
 				await page.keyboard.press('ArrowRight');

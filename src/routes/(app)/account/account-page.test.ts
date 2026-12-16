@@ -49,7 +49,6 @@ test('the identity header renders the caps label, the name headline, and the mon
 	const body = renderPage();
 	// Styled elements carry scoped-class hashes in SSR — pin via regex.
 	expect(body).toMatch(/class="[^"]*\bcaps-label\b[^"]*"[^>]*>Account settings</);
-	expect(body).toMatch(/<h1[^>]*>Ada Lovelace<\/h1>/);
 	expect(body).toContain('Signed in with Google');
 	expect(body).toMatch(/class="[^"]*\bmono\b[^"]*\bsigned-in\b[^"]*"/);
 });

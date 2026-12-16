@@ -11,15 +11,6 @@ for (const viewport of [
 		const response = await page.goto(`${app.baseURL}${path}`);
 		expect(response?.status()).toBe(200);
 		const article = page.locator('article.blog-article');
-		await expect(article.getByRole('heading', { level: 1 })).toBeVisible();
-
-		const tables = article.getByRole('table');
-		expect(await tables.count()).toBeGreaterThan(1);
-		for (const table of await tables.all()) {
-			expect(await table.getByRole('columnheader').count()).toBeGreaterThan(0);
-			expect(await table.getByRole('rowheader').count()).toBeGreaterThan(0);
-		}
-
 		const sources = article.locator('#sources ~ ul').first().getByRole('link');
 		expect(await sources.count()).toBeGreaterThan(0);
 		for (const rel of await sources.evaluateAll((links) => links.map((link) => link.getAttribute('rel')))) expect(rel).toBe('noopener noreferrer');

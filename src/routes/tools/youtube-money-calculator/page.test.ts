@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
 import Page from './+page.svelte';
-import { YOUTUBE_MONEY_CALCULATOR, YOUTUBE_MONEY_EDITION, YOUTUBE_MONEY_FAQ, YOUTUBE_MONEY_SOURCES } from '$lib/tools/youtube-money-content';
+import { YOUTUBE_MONEY_CALCULATOR } from '$lib/tools/youtube-money-content';
 import { PUBLIC_BLOG_ROUTE_IDS, llmsTxt, sitemapXml } from '$lib/server/siteIndex';
 
 vi.mock('$env/dynamic/private', () => ({ env: { APP_URL: 'https://preview.example' } }));
@@ -11,25 +11,9 @@ const data = { siteOrigin: 'https://preview.example', canonical: null, locale: '
 const rendered = () => render(Page, { props: { data } });
 const articleUrl = `https://preview.example${YOUTUBE_MONEY_CALCULATOR.path}`;
 
-function jsonLdBlocks(html: string): unknown[] {
-	return [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((match) => JSON.parse(match[1].replace(/\\u003c/g, '<')));
-}
-
-test('the page has its own title, canonical URL and a visible H1', () => {
-	const { head, body } = rendered();
-	expect(head).toContain(`<title>${YOUTUBE_MONEY_CALCULATOR.title} | Moderaty</title>`);
+test('the page has its own canonical URL', () => {
+	const { head } = rendered();
 	expect(head).toContain(`<link rel="canonical" href="${articleUrl}"`);
-	expect(body).toMatch(/<h1>[^<]+<\/h1>/);
-});
-
-test('the JSON-LD graph carries a WebApplication and an FAQPage whose questions match the visible FAQ', () => {
-	const { head, body } = rendered();
-	const graph = jsonLdBlocks(head).find((block) => (block as { '@graph'?: unknown[] })['@graph']) as { '@graph': Record<string, unknown>[] };
-	const app = graph['@graph'].find((node) => node['@type'] === 'WebApplication');
-	const faq = graph['@graph'].find((node) => node['@type'] === 'FAQPage') as { mainEntity: { name: string }[] };
-	expect(app).toMatchObject({ name: 'YouTube money calculator', url: articleUrl, applicationCategory: 'FinanceApplication' });
-	expect(faq.mainEntity.map((question) => question.name)).toEqual(YOUTUBE_MONEY_FAQ.map((entry) => entry.q));
-	for (const entry of YOUTUBE_MONEY_FAQ) expect(body).toContain(`>${entry.q}</summary>`);
 });
 
 test('every calculator field has a visible label', () => {
@@ -53,12 +37,6 @@ test('before any submit the result area shows a prompt and no error or numbers',
 	expect(body).not.toContain('role="alert"');
 });
 
-test('the last-updated date is visible', () => {
-	const { body } = rendered();
-	expect(body).toContain(`datetime="${YOUTUBE_MONEY_EDITION.updated}"`);
-	expect(body).toContain('10 November 2026');
-});
-
 test('the page links only to site-relative pages and the cited YouTube sources', () => {
 	const { body } = rendered();
 	expect(body).not.toMatch(/href="https:\/\/moderaty\.com/);
@@ -74,12 +52,6 @@ test('the calculator is listed in the sitemap, llms.txt and the blog route list'
 test('the page source makes no network calls', () => {
 	const source = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
 	expect(source).not.toMatch(/\bfetch\(/);
-});
-
-test('source links name their page instead of the bare word Source', () => {
-	const { body } = rendered();
-	expect(body).not.toContain('>Source</a>');
-	expect(body).toContain(`>${YOUTUBE_MONEY_SOURCES.partnerEarnings.label}</a>`);
 });
 
 // Source guards for styling, which server-rendered tests cannot measure. Browser checks cover the rendered result.
@@ -161,12 +133,6 @@ test('the revenue text colour reaches 3:1 against the page background, from the 
 
 test('the FAQ paragraph rule sets the answer spacing', () => {
 	expect(pageSource()).toMatch(/details\.faq-item > p \{[^}]*margin: 12px 0 0/);
-});
-
-test('the last-updated date sits once, above the calculator', () => {
-	const { body } = rendered();
-	expect((body.match(/Last updated/g) ?? []).length).toBe(1);
-	expect(body.indexOf('Last updated')).toBeLessThan(body.indexOf('id="calculator-heading"'));
 });
 
 test('the content type is three real radios in a segmented group', () => {

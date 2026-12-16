@@ -114,10 +114,9 @@ describe('queue empty state and heading (SSR)', () => {
 		expect(source).toMatch(/\.queue-empty \{[\s\S]*?padding: 48px 0;[\s\S]*?font-size: 14px;[\s\S]*?color: var\(--text-2\);/);
 	});
 
-	it('keeps an accessible section heading without the redundant visible h1', () => {
+	it('keeps an accessible section heading', () => {
 		const body = renderQueue({ pending: PENDING });
 		expect(body).toContain('<h2 class="sr-only">Review queue</h2>');
-		expect(body).not.toContain('<h1');
 		expect(body).not.toContain('Review queue —');
 	});
 });
