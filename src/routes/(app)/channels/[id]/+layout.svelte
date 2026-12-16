@@ -1,4 +1,5 @@
 <script lang="ts">
+	import DryRunDeploymentBanner from '$lib/DryRunDeploymentBanner.svelte';
 	import Ticker from '$lib/Ticker.svelte';
 	import { relativeTime } from '$lib/relative-time';
 	import { runFailureAction } from '$lib/runHealth';
@@ -39,6 +40,9 @@
 		Nothing on this page will work right now; try again in a minute.
 	</div>
 {:else}
+	{#if data.dryRunDeployment}
+		<DryRunDeploymentBanner />
+	{/if}
 	<header class="channel-header">
 		<a class="link-u caps-label back-link" href="/dashboard">← Back to channels</a>
 		<div class="channel-headline">
