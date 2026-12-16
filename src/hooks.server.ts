@@ -11,7 +11,7 @@ import { isNoIndexRoute, PUBLIC_BLOG_ROUTE_IDS } from '$lib/server/siteIndex';
 import { emitOperationalEvent } from '$lib/server/operationalEvents';
 import { escapeHtml } from '$lib/server/emailText';
 import { applySecurityHeaders } from '$lib/server/securityHeaders';
-import { dropShadowedFallbackTitle } from '$lib/server/documentTitle';
+import { assertSingleTitle } from '$lib/server/documentTitle';
 import errorPage from './error.html?raw';
 
 type Event = Parameters<Handle>[0]['event'];
@@ -160,8 +160,12 @@ const handleRequest: Handle = async ({ event, resolve }) => {
 		: 'en';
 	const resolveLocalized = () =>
 		resolve(event, {
-			transformPageChunk: ({ html, done }) =>
-				done ? dropShadowedFallbackTitle(html.replace('<html lang="en">', `<html lang="${locale}">`)) : html
+			// A streamed response arrives in chunks; only the one carrying
+			// </head> can be checked for its single <title>.
+			transformPageChunk: ({ html, done }) => {
+				const page = done ? html.replace('<html lang="en">', `<html lang="${locale}">`) : html;
+				return page.includes('</head>') ? assertSingleTitle(page) : page;
+			}
 		});
 	// Internal surfaces carry X-Robots-Tag: noindex on every response — it
 	// reaches crawlers even on the 302 an anonymous visitor gets from an

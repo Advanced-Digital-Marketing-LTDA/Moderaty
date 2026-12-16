@@ -106,28 +106,44 @@ test('the locale is read from the exported LOCALE_COOKIE and applied to the html
 	expect(await response.text()).toContain('<html lang="pt-BR">');
 });
 
-test('a route title shadows the shell fallback so the served document has exactly one <title>', async () => {
+const renderWith = (html: string, done = true) => {
 	mocks.getSessionUser.mockResolvedValue(null);
 	const event = {
 		cookies: { get: () => undefined, set: vi.fn() },
 		locals: {} as { user: unknown; dbDown?: boolean },
 		url: new URL('http://localhost/login'),
-		route: { id: '/login' }
+		route: { id: '/login' },
+		request: new Request('http://localhost/login')
 	};
 	const resolve = vi.fn(
 		async (_event: unknown, opts?: { transformPageChunk?: (input: { html: string; done: boolean }) => string }) =>
-			new Response(
-				opts?.transformPageChunk?.({
-					html: '<html lang="en"><head><title>Sign in | Moderaty</title><title>Moderaty</title></head><body></body></html>',
-					done: true
-				})
-			)
+			new Response(opts?.transformPageChunk?.({ html, done }))
 	);
+	return handle({ event, resolve } as never);
+};
 
-	const body = await (await handle({ event, resolve } as never)).text();
+test('a document with exactly one <title> is served unchanged (MSG-4)', async () => {
+	const html = '<html lang="en"><head><title>Sign in | Moderaty</title></head><body></body></html>';
+	expect(await (await renderWith(html)).text()).toBe(html);
+});
 
-	expect(body.match(/<title>/g)).toHaveLength(1);
-	expect(body).toContain('<title>Sign in | Moderaty</title>');
+test('a document with two <title> elements fails loudly instead of being served (MSG-4)', async () => {
+	const html = '<html lang="en"><head><title>Sign in | Moderaty</title><title>Moderaty</title></head><body></body></html>';
+	const response = await renderWith(html);
+	expect(response.status).toBe(500);
+	expect(await response.text()).not.toContain('<title>Sign in | Moderaty</title><title>Moderaty</title>');
+});
+
+test('the first streamed chunk is checked for its <title> before the stream completes (MSG-4)', async () => {
+	const response = await renderWith('<html lang="en"><head></head><body>', false);
+	expect(response.status).toBe(500);
+	expect(await response.text()).not.toContain('<head></head>');
+});
+
+test('a later streamed chunk without a head passes through (MSG-4)', async () => {
+	expect(await (await renderWith('<script>later()</script></body></html>')).text()).toBe(
+		'<script>later()</script></body></html>'
+	);
 });
 
 test('a pt-BR cookie cannot mark an English-only surface pt-BR (MOD-11)', async () => {
