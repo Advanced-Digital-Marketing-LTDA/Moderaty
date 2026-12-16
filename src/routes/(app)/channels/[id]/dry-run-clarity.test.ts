@@ -9,8 +9,8 @@ import { beforeEach, expect, test, vi } from 'vitest';
 import { TEST_OWNER, setupTestDb, testDb } from '$lib/server/testdb';
 import { channels } from '$lib/server/db/schema';
 
-const mocks = vi.hoisted(() => ({ dryRun: false }));
-vi.mock('$lib/server/dryRunDeployment', () => ({ isDryRunDeployment: () => mocks.dryRun }));
+const envMock = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
+vi.mock('$env/dynamic/private', () => envMock);
 
 import Layout from './+layout.svelte';
 import Page from './+page.svelte';
@@ -127,11 +127,11 @@ test('a failed preview shows no older-comments notice', () => {
 // ── layout load feeds both ───────────────────────────────────────────────
 
 beforeEach(() => {
-	mocks.dryRun = false;
+	delete envMock.env.DRY_RUN;
 });
 
 async function loadWithDryRun(dryRun: boolean) {
-	mocks.dryRun = dryRun;
+	envMock.env.DRY_RUN = String(dryRun);
 	await testDb().db.insert(channels).values({
 		id: 'UC1',
 		userId: TEST_OWNER.id,

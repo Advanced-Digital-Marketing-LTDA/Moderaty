@@ -2,6 +2,7 @@
 // author is invented, no author identity is stored or shown, and the channel
 // title labels the comments fictional. Shapes mirror the real loads in
 // src/routes/(app)/ so the real components render unchanged.
+import { isDryRunDeployment } from '$lib/server/dryRunDeployment';
 import type { SessionUser } from '$lib/server/session';
 import { TONE_LEVEL_OMNI_AND_TONE } from '$lib/toneLevels';
 
@@ -123,7 +124,7 @@ export function demoDashboardData(now: number) {
 		bans: [{ channelId: DEMO_CHANNEL_ID, n: banCount() }],
 		maintenance: false,
 		orgRole: DEMO_USER.orgRole,
-		dryRunDeployment: false
+		dryRunDeployment: isDryRunDeployment()
 	};
 }
 
@@ -162,7 +163,7 @@ export function demoChannelLayoutData(now: number, tab: DemoTab) {
 		tab,
 		maintenance: false,
 		orgRole: DEMO_USER.orgRole,
-		dryRunDeployment: false
+		dryRunDeployment: isDryRunDeployment()
 	};
 }
 
