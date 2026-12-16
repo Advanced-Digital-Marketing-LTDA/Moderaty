@@ -158,15 +158,20 @@ const handleRequest: Handle = async ({ event, resolve }) => {
 				acceptLanguage: event.request?.headers?.get('accept-language')
 			})
 		: 'en';
-	const resolveLocalized = () =>
-		resolve(event, {
-			// A streamed response arrives in chunks; only the one carrying
-			// </head> can be checked for its single <title>.
+	const resolveLocalized = () => {
+		// SvelteKit sends the whole <head> in the first chunk of a page, streamed
+		// or not: that chunk must carry exactly one <title> (it throws without
+		// </head>); later chunks hold only body content.
+		let headChecked = false;
+		return resolve(event, {
 			transformPageChunk: ({ html, done }) => {
 				const page = done ? html.replace('<html lang="en">', `<html lang="${locale}">`) : html;
-				return page.includes('</head>') ? assertSingleTitle(page) : page;
+				if (headChecked) return page;
+				headChecked = true;
+				return assertSingleTitle(page);
 			}
 		});
+	};
 	// Internal surfaces carry X-Robots-Tag: noindex on every response — it
 	// reaches crawlers even on the 302 an anonymous visitor gets from an
 	// auth-gated page, where a <meta> tag could never exist. robots.txt
