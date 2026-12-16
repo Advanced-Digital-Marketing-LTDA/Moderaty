@@ -14,6 +14,14 @@ describe('app shell', () => {
 		const html = readFileSync(new URL('./app.html', import.meta.url), 'utf8');
 		expect(html.indexOf('%sveltekit.head%')).toBeGreaterThanOrEqual(0);
 		expect(html).not.toMatch(/<title[\s>]/);
+
+		// Every page still gets a document title: the root layout's head
+		// carries the default, which a route's own title replaces.
+		const layout = readFileSync(new URL('./routes/+layout.svelte', import.meta.url), 'utf8');
+		const head = layout.slice(layout.indexOf('<svelte:head>'), layout.indexOf('</svelte:head>'));
+		expect(head.length).toBeGreaterThan(0);
+		expect(head.match(/<title[\s>]/g)).toHaveLength(1);
+		expect(head).toMatch(/<title>[^<{]+<\/title>/);
 	});
 
 	test('.gitignore ignores installed .agents tooling copies', () => {
