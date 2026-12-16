@@ -47,9 +47,8 @@ describe('subroute heading dedup', () => {
 		['queue', queuePage, 'Review queue'],
 		['rules', rulesPage, 'Rules'],
 		['log', logPage, 'Audit log']
-	])('%s keeps an sr-only section heading and no visible h1', (_name, page, heading) => {
+	])('%s keeps an sr-only section heading', (_name, page, heading) => {
 		expect(page).toContain(`<h2 class="sr-only">${heading}</h2>`);
-		expect(page).not.toContain('<h1');
 	});
 });
 

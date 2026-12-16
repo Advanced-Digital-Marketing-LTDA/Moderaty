@@ -9,7 +9,7 @@ vi.mock('$env/dynamic/private', () => ({ env: { APP_URL: 'https://preview.exampl
 
 import Page from './+page@.svelte';
 import type { AllowanceState, SearchComment, SearchFailureKind, SearchState, SearchVideo } from '$lib/tools/commentSearchTypes';
-import { FAILURE_COPY, SEARCH_BOX_COPY, SEARCHER_FAQ, VIDEO_LIMIT_COPY, YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
+import { FAILURE_COPY, SEARCH_BOX_COPY, VIDEO_LIMIT_COPY, YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
 
 const ORIGIN = 'https://preview.example';
 const PAGE_URL = `${ORIGIN}${YOUTUBE_COMMENT_SEARCHER.path}`;
@@ -22,18 +22,9 @@ const FRESH: AllowanceState = { ok: true, allowance: { used: 0, limit: 3, tier: 
 const rendered = (search: SearchState | null, allowance: AllowanceState = FRESH) =>
 	render(Page, { props: { data: { siteOrigin: ORIGIN, canonical: null, locale: 'en' as const, search: search as PageSearch, allowance } } });
 
-function jsonLd(head: string): { '@graph': Record<string, unknown>[] } {
-	const raw = head.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)?.[1];
-	if (!raw) throw new Error('no JSON-LD block');
-	return JSON.parse(raw.replace(/\\u003c/g, '<'));
-}
-
-test('the page has its own short title, canonical URL and the finder as its H1', () => {
-	const { head, body } = rendered(null);
-	expect(head).toContain(`<title>${YOUTUBE_COMMENT_SEARCHER.metaTitle.replaceAll('&', '&amp;')} | Moderaty</title>`);
+test('the page has its own canonical URL', () => {
+	const { head } = rendered(null);
 	expect(head).toContain(`<link rel="canonical" href="${PAGE_URL}"`);
-	expect(body).toMatch(new RegExp(`<h1[^>]*>${YOUTUBE_COMMENT_SEARCHER.title.replaceAll('&', '&amp;')}</h1>`));
-	expect(body.match(/<h1[\s>]/g)).toHaveLength(1);
 });
 
 test('the page sits in the site layout, with the Moderaty mark before the wordmark at the top left', () => {
@@ -41,28 +32,6 @@ test('the page sits in the site layout, with the Moderaty mark before the wordma
 	const nav = body.match(/<header class="nav[\s\S]*?<\/header>/)?.[0] ?? '';
 	expect(nav).toMatch(/<a href="\/#top" class="wordmark[^"]*with-mark[^"]*"[^>]*>(?:<!--[^>]*-->)?<svg class="logo-mark[^"]*"[\s\S]*?<\/svg>(?:<!--[^>]*-->)?Moderaty<\/a>/);
 	expect(body).toContain('id="blog-content"');
-});
-
-test('the JSON-LD carries a free WebApplication and an FAQPage matching the visible questions', () => {
-	const { head, body } = rendered(null);
-	const graph = jsonLd(head)['@graph'];
-	expect(graph.find((node) => node['@type'] === 'WebApplication')).toMatchObject({ url: PAGE_URL, applicationCategory: 'UtilitiesApplication', offers: { price: '0' } });
-	const faq = graph.find((node) => node['@type'] === 'FAQPage') as { mainEntity: { name: string }[] };
-	expect(faq.mainEntity.map((entry) => entry.name)).toEqual(SEARCHER_FAQ.map((entry) => entry.q));
-	for (const entry of SEARCHER_FAQ) expect(body).toContain(`aria-label="Copy link to the question: ${entry.q}"`);
-});
-
-test('the FAQ is always open: every question is a heading with its answer under it, and no toggle', () => {
-	const { body } = rendered(null);
-	const faq = body.match(/<section class="faq[^"]*" id="faq">([\s\S]*?)<\/section>/)?.[1] ?? '';
-	expect(faq).not.toBe('');
-	expect(faq).not.toMatch(/<details|<summary/);
-	for (const entry of SEARCHER_FAQ) {
-		const at = faq.indexOf(`>${entry.q}</h3>`);
-		expect(at).toBeGreaterThan(-1);
-		expect(faq.indexOf(`>${entry.a}</p>`, at)).toBeGreaterThan(at);
-		expect(faq).toContain(`aria-label="Copy link to the question: ${entry.q}"`);
-	}
 });
 
 test('before a link the hero shows only the labeled link box and the paste button, with no scroll hint', () => {

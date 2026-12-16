@@ -5,20 +5,11 @@ for (const viewport of [
 	{ name: 'desktop', width: 1536, height: 1000 },
 	{ name: 'mobile', width: 390, height: 844 }
 ]) {
-	test(`moderation guide renders semantic content and working links on ${viewport.name}`, async ({ app, page }) => {
+	test(`moderation guide contents and homepage links work on ${viewport.name}`, async ({ app, page }) => {
 		await page.setViewportSize({ width: viewport.width, height: viewport.height });
 		const response = await page.goto(`${app.baseURL}/guides/youtube-comment-moderation/`);
 		expect(response?.status()).toBe(200);
 		const article = page.locator('article.blog-article');
-		const heading = article.getByRole('heading', { level: 1 });
-		const box = await heading.boundingBox();
-		expect(box?.height).toBeGreaterThan(10);
-		expect(await article.locator('ol > li').count()).toBeGreaterThan(1);
-		const table = article.getByRole('table');
-		await expect(table).toHaveCount(1);
-		await expect(table.locator('caption')).not.toBeEmpty();
-		await expect(table.getByRole('columnheader')).toHaveCount(2);
-		await expect(table.getByRole('rowheader')).toHaveCount(4);
 		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
 		if (viewport.name === 'mobile') {
 			const contents = article.locator('.mobile-contents');

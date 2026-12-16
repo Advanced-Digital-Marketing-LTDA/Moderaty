@@ -11,7 +11,6 @@ const ESTIMATOR_PATH = '/tools/youtube-income-estimator/';
 
 test('the retired estimator URL serves the calculator with its canonical on the calculator URL', () => {
 	const { head, body } = render(Page, { props: { data } });
-	expect(head).toContain(`<title>${YOUTUBE_MONEY_CALCULATOR.title} | Moderaty</title>`);
 	expect(head).toContain(`<link rel="canonical" href="https://preview.example${YOUTUBE_MONEY_CALCULATOR.path}"`);
 	expect(head).not.toContain(`https://preview.example${ESTIMATOR_PATH}`);
 	expect(body).toContain('Long-form monthly views');

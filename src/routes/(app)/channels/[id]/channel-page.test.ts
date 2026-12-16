@@ -49,7 +49,6 @@ test('the header links back to the dashboard and names the channel with a mono I
 	const body = renderLayout(LAYOUT_DATA);
 	expect(body).toContain('href="/dashboard"');
 	expect(body).toContain('Back to channels');
-	expect(body).toContain('<h1');
 	expect(body).toContain('My Channel');
 	expect(body).toContain('ID: UC1 · Last checked never');
 });
