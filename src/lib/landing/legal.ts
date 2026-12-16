@@ -16,6 +16,13 @@ export type LegalDoc = {
 };
 
 export const LEGAL_EFFECTIVE_DATE = '11 October 2026';
+// 1.23: MODERATION ACTIONS — Terms definitions, §9.1 and §9.3 now name the
+// actions Moderaty takes (holding, rejecting or deleting a comment, banning
+// its author) and state that the creator chooses rules and their actions,
+// moderation level and protections while Moderaty applies fixed AI score
+// thresholds (MC-57). Material change: users without a 1.23 consent row are
+// routed back through /consent. The effective date constant is unchanged
+// pending the owner's publication date.
 // 1.22: HOSTED PRICE — Terms §6.1(b) now offers the hosted subscription at
 // USD 9.00 per month including 900 AI-scored comments per billing month
 // (previously USD 5.00 and 100). Material change: users without a 1.22
@@ -108,7 +115,7 @@ export const LEGAL_EFFECTIVE_DATE = '11 October 2026';
 // previously named only name, e-mail, purchase history, and tax ID.
 // Material change: users without a 1.17 consent row are routed back
 // through /consent.
-export const LEGAL_VERSION = '1.22';
+export const LEGAL_VERSION = '1.23';
 export const LEGAL_KICKER = 'YouTube Comment Moderation Service';
 
 /**

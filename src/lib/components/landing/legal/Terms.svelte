@@ -14,7 +14,7 @@
 
 <p><strong>Credits:</strong> prepaid units entitling you to a defined volume of AI-scored comments — a comment consumes one unit each time the Service scores it with AI, whether for moderation on a live run or for an enabled feedback digest.</p>
 
-<p><strong>Moderation Action:</strong> an automated action configured by you (such as holding, hiding, removing, or reporting comments) executed via the YouTube API Services.</p>
+<p><strong>Moderation Action:</strong> holding, rejecting or deleting a comment, or banning its author, executed via the YouTube API Services.</p>
 
 <p><strong>Moderation Outcome Data:</strong> the minimal record we keep of each action (comment ID reference, comment text truncated to 500 characters, verdict, action, timestamp, and the commenter's public handle — shown in the activity log for up to 30 days, then erased automatically, and erasable on demand at any time). No other author identifiers are included.</p>
 
@@ -83,11 +83,11 @@
 
 <h2 id="s9">9. Moderation Actions and Your Responsibility</h2>
 
-<p><strong>9.1</strong> You choose the classification rules, thresholds, and Moderation Actions. All actions are executed on your channel, under your authority, at your instruction. You are the controller of Comment Data and are responsible for the lawfulness of your moderation decisions, including their effects on comment authors.</p>
+<p><strong>9.1</strong> You choose your rules and the Moderation Action each rule takes, your moderation level, and your protections. Moderaty applies fixed AI score thresholds. All actions are executed on your channel, under your authority, at your instruction. You are the controller of Comment Data and are responsible for the lawfulness of your moderation decisions, including their effects on comment authors.</p>
 
 <p><strong>9.2</strong> Automated classification is probabilistic. We do not warrant that any comment will be correctly identified as hate speech or as lawful content. You should monitor results and adjust your configuration; we provide configuration and review tools for that purpose.</p>
 
-<p><strong>9.3</strong> Actions taken on YouTube (holding, hiding, removing, reporting) are subject to YouTube's own systems, policies, and possible reversals. We do not control and are not responsible for YouTube's treatment of a comment or channel.</p>
+<p><strong>9.3</strong> Actions taken on YouTube (holding, rejecting, deleting, banning) are subject to YouTube's own systems, policies, and possible reversals. We do not control and are not responsible for YouTube's treatment of a comment or channel.</p>
 
 <p><strong>9.4</strong> Every moderation action, automatic or manual, is recorded in the Service's audit log. Hold and reject actions can be reversed from the audit log, restoring the comment on YouTube. Deleted comments cannot be restored or reversed, and author bans cannot be lifted or reversed — YouTube provides no mechanism to undo either — so both are permanent once executed.</p>
 

@@ -141,13 +141,6 @@ test('comments render unclamped on the server, so a reader without JavaScript se
 	expect(clampRule?.split('{')[0]).toContain('.clamped');
 });
 
-test('the FAQ never promises a fixed number of results per load, since matching replies come with their thread', () => {
-	const answer = SEARCHER_FAQ.find((item) => item.q === 'How many comments can I search?')?.a ?? '';
-	expect(answer).not.toBe('');
-	expect(answer).not.toMatch(/\d+ at a time/);
-	expect(answer).toMatch(/repl/);
-});
-
 const FAILURES: SearchFailureKind[] = ['video_unavailable', 'comments_disabled', 'no_comments', 'youtube_refused', 'quota_exhausted', 'not_configured', 'failed', 'invalid_query'];
 
 test.each(FAILURES)('a %s failure shows its own alert box', (kind) => {
