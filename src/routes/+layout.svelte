@@ -14,6 +14,8 @@
 </script>
 
 <svelte:head>
+	<!-- Default title; a route's own title renders later and replaces it (MSG-4). -->
+	<title>Moderaty</title>
 	<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 	<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 	{#if data.canonical}
