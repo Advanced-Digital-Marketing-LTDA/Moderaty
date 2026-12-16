@@ -7,23 +7,21 @@ describe('app shell', () => {
 		expect(html).not.toMatch(/<!--[\s\S]*?-->/);
 	});
 
-	test('app.html declares a default <title> so every page has a document title', () => {
-		// sonarcloud Web:PageWithoutTitleCheck (MAJOR, reliability): the shell
-		// shipped without a <title>, so pages that do not set one via
-		// <svelte:head> render with no document title. Pages override this
-		// default with their own <svelte:head><title>.
+	test('app.html leaves the <title> to the rendered head so pages never get a second one', () => {
+		// MSG-4: a shell title after %sveltekit.head% doubled every route's
+		// title. The default lives in the root layout, where Svelte keeps only
+		// the deepest route's title.
 		const html = readFileSync(new URL('./app.html', import.meta.url), 'utf8');
-		expect(html).toMatch(/<title[^>]*>[^<]+<\/title>/);
-		expect(html).toMatch(/<title[^>]*>Moderaty<\/title>/);
+		expect(html.indexOf('%sveltekit.head%')).toBeGreaterThanOrEqual(0);
+		expect(html).not.toMatch(/<title[\s>]/);
 
-		// The fallback must come AFTER %sveltekit.head%: a page's own
-		// <svelte:head><title> is injected at that placeholder, and the browser
-		// uses the FIRST <title> in the document — a fallback placed before the
-		// placeholder would shadow every route-specific title.
-		const fallbackTitle = html.indexOf('<title>Moderaty</title>');
-		const svelteKitHead = html.indexOf('%sveltekit.head%');
-		expect(svelteKitHead).toBeGreaterThanOrEqual(0); // placeholder must exist (indexOf -1 would silently pass the comparison)
-		expect(fallbackTitle).toBeGreaterThan(svelteKitHead);
+		// Every page still gets a document title: the root layout's head
+		// carries the default, which a route's own title replaces.
+		const layout = readFileSync(new URL('./routes/+layout.svelte', import.meta.url), 'utf8');
+		const head = layout.slice(layout.indexOf('<svelte:head>'), layout.indexOf('</svelte:head>'));
+		expect(head.length).toBeGreaterThan(0);
+		expect(head.match(/<title[\s>]/g)).toHaveLength(1);
+		expect(head).toMatch(/<title>[^<{]+<\/title>/);
 	});
 
 	test('.gitignore ignores installed .agents tooling copies', () => {
