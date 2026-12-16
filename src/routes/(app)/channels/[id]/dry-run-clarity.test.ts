@@ -113,9 +113,11 @@ test('a preview that starts after the connect date shows no older-comments notic
 	expect(body).not.toContain('data-testid="preview-analyze-history"');
 });
 
-test('on a DRY_RUN deployment the notice stays but the Analyze history offer is hidden', () => {
+test('on a DRY_RUN deployment the notice stays without pointing to Analyze history, which is refused there', () => {
 	const body = renderPage({ ...DATA, dryRunDeployment: true }, previewForm('2026-09-02T12:00:00.000Z'));
-	expect(body).toContain(NOTICE);
+	expect(body).toContain('data-testid="preview-before-connect"');
+	expect(body).toContain('Older comments are never moderated.');
+	expect(body).not.toContain('analyze history');
 	expect(body).not.toContain('data-testid="preview-analyze-history"');
 });
 

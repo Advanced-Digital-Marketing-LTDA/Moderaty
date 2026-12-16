@@ -343,8 +343,8 @@
 					so previewed comments older than it are never moderated on their own. -->
 				<p class="muted preview-scope" role="status" data-testid="preview-before-connect">
 					This was only a preview, so nothing on {ch.title} was changed. Live moderation covers comments posted
-					since you connected the channel on {new Date(ch.connectedAt).toLocaleDateString()}. Older comments
-					are never moderated unless you analyze history.
+					since you connected the channel on {new Date(ch.connectedAt).toLocaleDateString()}.
+					{#if data.dryRunDeployment}Older comments are never moderated.{:else}Older comments are never moderated unless you analyze history.{/if}
 				</p>
 				{#if !data.dryRunDeployment}
 					<!-- Analyze history is refused under DRY_RUN=true, so the offer is hidden there. -->

@@ -216,7 +216,7 @@ test.each([true, false])('dashboard load passes the dry-run deployment flag thro
 	try {
 		await seedActiveUser();
 		const data = await loadDashboard();
-		expect('dryRunDeployment' in data && data.dryRunDeployment).toBe(dryRun);
+		expect(data).toHaveProperty('dryRunDeployment', dryRun);
 	} finally {
 		delete testEnv.DRY_RUN;
 	}
