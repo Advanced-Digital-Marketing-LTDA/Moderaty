@@ -312,7 +312,8 @@ export const actions = {
 					.set({ dryRunBoundary: boundary, dryRunPageToken: result.windowNextPageToken ?? null })
 					.where(stillOurs);
 			}
-			return { ok: true as const, scope: 'dryRun', channelId, months, dryRunUsed: true, ...result, background, capped };
+			// boundary lets the page say when the preview reached before the connect time (MD-109).
+			return { ok: true as const, scope: 'dryRun', channelId, months, boundary, dryRunUsed: true, ...result, background, capped };
 		} catch (e) {
 			// Loud server-side, generic client-side — never return raw
 			// YouTube/OpenAI error detail to the browser. attempted:true tells

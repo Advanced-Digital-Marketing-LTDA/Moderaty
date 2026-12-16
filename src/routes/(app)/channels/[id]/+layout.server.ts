@@ -1,4 +1,5 @@
 import { isHttpError } from '@sveltejs/kit';
+import { isDryRunDeployment } from '$lib/server/dryRunDeployment';
 
 import type { ReplyPause } from '$lib/replyCheckStatus';
 import { banCountsByChannel, commentCountsByChannel } from '$lib/server/channelStats';
@@ -43,6 +44,7 @@ function maintenancePayload(channelId: string, tab: ChannelTab) {
 			scanning: false,
 			dryRunScanning: false,
 			moderationDryRunUsed: false,
+			connectedAt: null,
 			// Same shape as the loaded channel, so the overview's reply status type-checks on both arms.
 			moderateRepliesSince: null,
 			replySweepBoundary: null,
@@ -54,7 +56,8 @@ function maintenancePayload(channelId: string, tab: ChannelTab) {
 		tab,
 		maintenance: true,
 		orgRole: null,
-		replyPause: null
+		replyPause: null,
+		dryRunDeployment: false
 	};
 }
 
@@ -97,6 +100,9 @@ export async function load({ params, locals, url }) {
 			scanning: row.nextPageToken !== null,
 			dryRunScanning: row.dryRunBoundary !== null,
 			moderationDryRunUsed: row.moderationDryRunUsedAt !== null,
+			// Connect time (MD-109): live runs only fetch comments newer than it,
+			// so a dry-run preview reaching further back says so.
+			connectedAt: row.createdAt,
 			// The reply recheck's status line: enable time, pass start, last check, shortfall.
 			// The continuation token stays server-side, as the drain tokens above do.
 			moderateRepliesSince: row.moderateRepliesSince,
@@ -104,7 +110,9 @@ export async function load({ params, locals, url }) {
 			replySweepLastAt: row.replySweepLastAt,
 			replySweepShortfall: row.replySweepShortfall
 		};
-		return { ch, pending, banned, tab, maintenance: false, orgRole: user.orgRole, replyPause };
+		// MD-110: a DRY_RUN=true deployment never moderates, so every channel tab says so.
+		const dryRunDeployment = isDryRunDeployment();
+		return { ch, pending, banned, tab, maintenance: false, orgRole: user.orgRole, replyPause, dryRunDeployment };
 	} catch (e) {
 		// A deliberate HttpError (401 signed out, 404 cross-tenant) is NOT an
 		// outage — fail loudly, same as the dashboard load.

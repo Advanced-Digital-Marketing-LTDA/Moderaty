@@ -355,3 +355,10 @@ test('no channels renders the empty state and the quiet zero-count header', () =
 	expect(body).toContain("All clear. Nobody's being weird for once.");
 	expect(body).toContain('0 channels protected. Queue\'s clear. Zero main character behavior detected.');
 });
+
+test('the dry-run deployment banner shows only on a DRY_RUN=true deployment (MD-110)', () => {
+	const body = renderPage({ ...EMPTY_DATA, dryRunDeployment: true });
+	expect(body).toContain('Dry-run deployment.');
+	expect(body).toContain('Set <code>DRY_RUN=false</code> to moderate.');
+	expect(renderPage({ ...EMPTY_DATA, dryRunDeployment: false })).not.toContain('Dry-run deployment.');
+});

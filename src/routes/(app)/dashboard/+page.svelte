@@ -6,6 +6,7 @@
 
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import DryRunDeploymentBanner from '$lib/DryRunDeploymentBanner.svelte';
 	import EmptyState from '$lib/EmptyState.svelte';
 	import Ticker from '$lib/Ticker.svelte';
 	import { autoRefresh } from '$lib/auto-refresh.svelte';
@@ -85,6 +86,9 @@
 		Nothing on this page will work right now; try again in a minute.
 	</div>
 {:else}
+{#if 'dryRunDeployment' in data && data.dryRunDeployment}
+	<DryRunDeploymentBanner />
+{/if}
 <section class="door-status" aria-labelledby="door-status-label">
 	<span class="caps-label" id="door-status-label">Vibe check</span>
 	{#if pendingSum > 0}
