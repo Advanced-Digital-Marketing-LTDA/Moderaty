@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest';
+import { env as testEnv } from '$lib/server/testEnv';
 
 import {
 	DEMO_CHANNEL_ID,
@@ -14,8 +15,7 @@ import {
 } from './fixtures';
 
 // MD-110: the demo renders the real pages, so the DRY_RUN banner follows this server's real DRY_RUN.
-const envMock = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
-vi.mock('$env/dynamic/private', () => envMock);
+vi.mock('$env/dynamic/private', () => import('$lib/server/testEnv'));
 
 const NOW = Date.parse('2026-11-05T12:00:00.000Z');
 const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
@@ -135,11 +135,11 @@ test('demo queue and log rows are top-level comments: isReply is false on every 
 });
 
 test('the demo dashboard and channel shell carry this server\'s real DRY_RUN setting', () => {
-	envMock.env.DRY_RUN = 'true';
+	testEnv.DRY_RUN = 'true';
 	expect(demoDashboardData(NOW).dryRunDeployment).toBe(true);
 	expect(demoChannelLayoutData(NOW, 'queue').dryRunDeployment).toBe(true);
-	envMock.env.DRY_RUN = 'false';
+	testEnv.DRY_RUN = 'false';
 	expect(demoDashboardData(NOW).dryRunDeployment).toBe(false);
 	expect(demoChannelLayoutData(NOW, 'queue').dryRunDeployment).toBe(false);
-	delete envMock.env.DRY_RUN;
+	delete testEnv.DRY_RUN;
 });

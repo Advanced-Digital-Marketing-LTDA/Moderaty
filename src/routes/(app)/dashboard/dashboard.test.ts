@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest';
+import { env as testEnv } from '$lib/server/testEnv';
 import { error } from '@sveltejs/kit';
 import { TEST_OWNER, setupTestDb, testDb } from '$lib/server/testdb';
 import { auditLog, channels, comments, memberships, organizations, sessions, users } from '$lib/server/db/schema';
@@ -6,8 +7,7 @@ import { auditLog, channels, comments, memberships, organizations, sessions, use
 import { load } from './+page.server';
 
 // MD-110: the dashboard banner flag follows DRY_RUN, set through the env mock.
-const envMock = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
-vi.mock('$env/dynamic/private', () => envMock);
+vi.mock('$env/dynamic/private', () => import('$lib/server/testEnv'));
 
 setupTestDb([
 	'moderation_actions',
@@ -212,12 +212,12 @@ test('a deliberate HttpError mid-load propagates instead of degrading to mainten
 });
 
 test.each([true, false])('dashboard load passes the dry-run deployment flag through (%s) (MD-110)', async (dryRun) => {
-	envMock.env.DRY_RUN = String(dryRun);
+	testEnv.DRY_RUN = String(dryRun);
 	try {
 		await seedActiveUser();
 		const data = await loadDashboard();
 		expect('dryRunDeployment' in data && data.dryRunDeployment).toBe(dryRun);
 	} finally {
-		delete envMock.env.DRY_RUN;
+		delete testEnv.DRY_RUN;
 	}
 });

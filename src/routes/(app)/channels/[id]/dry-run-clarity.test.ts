@@ -6,11 +6,11 @@
 import { createRawSnippet } from 'svelte';
 import { render } from 'svelte/server';
 import { beforeEach, expect, test, vi } from 'vitest';
+import { env as testEnv } from '$lib/server/testEnv';
 import { TEST_OWNER, setupTestDb, testDb } from '$lib/server/testdb';
 import { channels } from '$lib/server/db/schema';
 
-const envMock = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
-vi.mock('$env/dynamic/private', () => envMock);
+vi.mock('$env/dynamic/private', () => import('$lib/server/testEnv'));
 
 import Layout from './+layout.svelte';
 import Page from './+page.svelte';
@@ -127,11 +127,11 @@ test('a failed preview shows no older-comments notice', () => {
 // ── layout load feeds both ───────────────────────────────────────────────
 
 beforeEach(() => {
-	delete envMock.env.DRY_RUN;
+	delete testEnv.DRY_RUN;
 });
 
 async function loadWithDryRun(dryRun: boolean) {
-	envMock.env.DRY_RUN = String(dryRun);
+	testEnv.DRY_RUN = String(dryRun);
 	await testDb().db.insert(channels).values({
 		id: 'UC1',
 		userId: TEST_OWNER.id,
