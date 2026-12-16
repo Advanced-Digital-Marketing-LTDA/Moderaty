@@ -29,4 +29,8 @@ test('client-side navigation leaves exactly one <title> in the document', async 
 	await page.waitForURL(/\/pricing$/);
 	await expect(page.locator('head title')).toHaveCount(1);
 	await expect(page).toHaveTitle(/Pricing/);
+	await page.locator('a[href="/contact"]').first().click();
+	await page.waitForURL(/\/contact$/);
+	await expect(page.locator('head title')).toHaveCount(1);
+	await expect(page).toHaveTitle(/Contact/);
 });
