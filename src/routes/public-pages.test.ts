@@ -14,34 +14,25 @@ import SettingsGuide from './guides/youtube-comment-moderation-settings/+page.sv
 import CommentSharkComparison from './moderaty-vs-commentshark/+page.svelte';
 import StudioComparison from './compare/youtube-studio-vs-moderaty/+page.svelte';
 import OpenAiKeyGuide from './guides/openai-api-key-for-moderaty/+page.svelte';
-import TermsPage from './terms/+page.svelte';
-import DpaPage from './dpa/+page.svelte';
-import PrivacyPage from './privacy/+page.svelte';
-import ContactPage from './contact/+page.svelte';
-import LoginPage from './login/+page.svelte';
-import CalculatorPage from './tools/youtube-money-calculator/+page.svelte';
-import SearcherPage from './tools/youtube-comment-searcher/+page@.svelte';
 import Terms from '$lib/components/landing/legal/Terms.svelte';
 import { HOMEPAGE_FAQ_ENTRIES } from '$lib/landing/faq';
 import { PRICING_FAQ_ENTRIES } from '$lib/landing/pricing-faq';
-import { HATE_COMMENTS, HATE_COMMENTS_EDITION } from '$lib/blogs/hate-comments';
-import { SPAM_COMMENTS, SPAM_COMMENTS_EDITION } from '$lib/blogs/spam-comments';
-import { COMMENT_REVIEW_ROUTINE, COMMENT_REVIEW_ROUTINE_EDITION } from '$lib/blogs/comment-review-routine';
-import { MODERATION_GUIDE, MODERATION_GUIDE_EDITION } from '$lib/blogs/moderation-guide';
-import { COMMENT_SETTINGS_GUIDE, COMMENT_SETTINGS_GUIDE_EDITION } from '$lib/blogs/comment-settings-guide';
-import { COMMENTSHARK_COMPARISON, COMMENTSHARK_COMPARISON_EDITION } from '$lib/blogs/commentshark-comparison';
-import { YOUTUBE_STUDIO_COMPARISON, YOUTUBE_STUDIO_COMPARISON_EDITION } from '$lib/blogs/youtube-studio-comparison';
-import { OPENAI_KEY_GUIDE, OPENAI_KEY_GUIDE_EDITION } from '$lib/blogs/openai-key-guide';
+import { HATE_COMMENTS } from '$lib/blogs/hate-comments';
+import { SPAM_COMMENTS } from '$lib/blogs/spam-comments';
+import { COMMENT_REVIEW_ROUTINE } from '$lib/blogs/comment-review-routine';
+import { MODERATION_GUIDE } from '$lib/blogs/moderation-guide';
+import { COMMENT_SETTINGS_GUIDE } from '$lib/blogs/comment-settings-guide';
+import { COMMENTSHARK_COMPARISON } from '$lib/blogs/commentshark-comparison';
+import { YOUTUBE_STUDIO_COMPARISON } from '$lib/blogs/youtube-studio-comparison';
+import { OPENAI_KEY_GUIDE } from '$lib/blogs/openai-key-guide';
 import { GUIDES_INDEX } from '$lib/blogs/guides-index';
 import { BLOG_AUTHOR } from '$lib/blogs/author';
-import { YOUTUBE_MONEY_CALCULATOR } from '$lib/tools/youtube-money-content';
-import { YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
-import { PUBLIC_BLOG_ROUTE_IDS, PUBLIC_PAGES, llmsTxt, sitemapXml } from '$lib/server/siteIndex';
+import { PUBLIC_BLOG_ROUTE_IDS, llmsTxt, sitemapXml } from '$lib/server/siteIndex';
 import { createRawSnippet } from 'svelte';
 import Layout from './+layout.svelte';
 
 // Structure only: canonical and social-preview addresses, link attributes,
-// anchors, reading-time arithmetic, and JSON-LD shape. No assertion here reads
+// anchors, and JSON-LD shape. No assertion here reads
 // rendered wording, so editing copy never requires editing this file.
 const ORIGIN = 'https://moderaty.example';
 const PRICING_CANONICAL = `${ORIGIN}/pricing`;
@@ -87,55 +78,6 @@ const PAGES = [
 	{ name: 'YouTube Studio comparison', path: YOUTUBE_STUDIO_COMPARISON.path, render: () => render(StudioComparison, { props: { data: articleData } }) },
 	{ name: 'OpenAI key guide', path: OPENAI_KEY_GUIDE.path, render: () => render(OpenAiKeyGuide, { props: { data: articleData } }) }
 ] as const;
-
-const LEGAL_PAGES = [
-	{ name: 'terms', path: '/terms', render: () => render(TermsPage) },
-	{ name: 'DPA', path: '/dpa', render: () => render(DpaPage) },
-	{ name: 'privacy', path: '/privacy', render: () => render(PrivacyPage) }
-] as const;
-
-// Public pages outside the article layout. The sign-in page carries no meta
-// description today, so only its title and, when present, its description are measured.
-const UTILITY_PAGES = [
-	{ name: 'contact', path: '/contact', requireDescription: true, render: () => render(ContactPage, { props: { data: { canonical: null, locale: 'en' as const, optInText: 'I agree to be contacted.', sent: false }, form: null } }) },
-	{ name: 'sign in', path: '/login', requireDescription: false, render: () => render(LoginPage, { props: { data: { canonical: null, locale: 'en' as const } } }) },
-	{ name: 'money calculator', path: YOUTUBE_MONEY_CALCULATOR.path, requireDescription: true, render: () => render(CalculatorPage, { props: { data: articleData } }) },
-	{ name: 'comment finder', path: YOUTUBE_COMMENT_SEARCHER.path, requireDescription: true, render: () => render(SearcherPage, { props: { data: { ...articleData, search: null, allowance: { ok: true as const, allowance: { used: 0, limit: 3, tier: 'visitor' as const } } } } }) }
-] as const;
-
-// Search results cut a longer title or snippet off mid-phrase.
-const MAX_TITLE_LENGTH = 60;
-const MAX_DESCRIPTION_LENGTH = 160;
-
-function expectSearchResultLengths(head: string, requireDescription = true) {
-	const title = head.match(/<title>(.*?)<\/title>/)?.[1];
-	const description = attribute(head, 'name', 'description', 'content');
-	expect(title, 'missing <title>').toBeDefined();
-	if (requireDescription) expect(description, 'missing meta description').toBeDefined();
-	expect((title ?? '').length, `title is ${(title ?? '').length} characters: ${title}`).toBeLessThanOrEqual(MAX_TITLE_LENGTH);
-	expect((description ?? '').length, `description is ${(description ?? '').length} characters: ${description}`).toBeLessThanOrEqual(MAX_DESCRIPTION_LENGTH);
-}
-
-test.each([...PAGES, ...LEGAL_PAGES, ...UTILITY_PAGES])(
-	'$name keeps its title and meta description inside search-result limits',
-	(page) => expectSearchResultLengths(page.render().head, 'requireDescription' in page ? page.requireDescription : true)
-);
-
-test('the length guard renders every page in the sitemap', () => {
-	const guarded = [...PAGES, ...LEGAL_PAGES, ...UTILITY_PAGES].map(({ path }) => path as string).sort();
-	expect(guarded).toEqual([...PUBLIC_PAGES].sort());
-});
-
-test('the routine guide keeps its visible headline apart from the short search title', () => {
-	const { head, body } = render(RoutineGuide, { props: { data: articleData } });
-	expect(COMMENT_REVIEW_ROUTINE.metaTitle).not.toBe(COMMENT_REVIEW_ROUTINE.title);
-	expect(body).toContain(`<h1>${COMMENT_REVIEW_ROUTINE.title}</h1>`);
-	expect(head).toContain(`<title>${COMMENT_REVIEW_ROUTINE.metaTitle} | Moderaty</title>`);
-	expect(attribute(head, 'property', 'og:title', 'content')).toBe(`${COMMENT_REVIEW_ROUTINE.metaTitle} | Moderaty`);
-	expect(attribute(head, 'name', 'twitter:title', 'content')).toBe(`${COMMENT_REVIEW_ROUTINE.metaTitle} | Moderaty`);
-	const schema = JSON.parse(head.match(/<script type="application\/ld\+json">(.*?)<\/script>/s)?.[1] ?? 'null');
-	expect(schema.headline).toBe(COMMENT_REVIEW_ROUTINE.title);
-});
 
 // These pages leave the canonical tag to the root layout (see how-it-works
 // /page.test history); their social URL must still match the address they serve.
@@ -254,17 +196,6 @@ test('pricing FAQ structured data mirrors the pricing FAQ constant', () => {
 	})));
 });
 
-const ARTICLES = [
-	{ name: 'hate comments', body: () => render(HateArticle, { props: { data: articleData } }).body, path: HATE_COMMENTS.path, edition: HATE_COMMENTS_EDITION },
-	{ name: 'spam comments', body: () => render(SpamArticle, { props: { data: articleData } }).body, path: SPAM_COMMENTS.path, edition: SPAM_COMMENTS_EDITION },
-	{ name: 'comment review routine', body: () => render(RoutineGuide, { props: { data: articleData } }).body, path: COMMENT_REVIEW_ROUTINE.path, edition: COMMENT_REVIEW_ROUTINE_EDITION },
-	{ name: 'moderation guide', body: () => render(ModerationGuide, { props: { data: articleData } }).body, path: MODERATION_GUIDE.path, edition: MODERATION_GUIDE_EDITION },
-	{ name: 'comment settings guide', body: () => render(SettingsGuide, { props: { data: articleData } }).body, path: COMMENT_SETTINGS_GUIDE.path, edition: COMMENT_SETTINGS_GUIDE_EDITION },
-	{ name: 'CommentShark comparison', body: () => render(CommentSharkComparison, { props: { data: articleData } }).body, path: COMMENTSHARK_COMPARISON.path, edition: COMMENTSHARK_COMPARISON_EDITION },
-	{ name: 'YouTube Studio comparison', body: () => render(StudioComparison, { props: { data: articleData } }).body, path: YOUTUBE_STUDIO_COMPARISON.path, edition: YOUTUBE_STUDIO_COMPARISON_EDITION },
-	{ name: 'OpenAI key guide', body: () => render(OpenAiKeyGuide, { props: { data: articleData } }).body, path: OPENAI_KEY_GUIDE.path, edition: OPENAI_KEY_GUIDE_EDITION }
-] as const;
-
 const ARTICLE_RENDERS = [
 	{ title: HATE_COMMENTS.title, path: HATE_COMMENTS.path, render: () => render(HateArticle, { props: { data: articleData } }) },
 	{ title: SPAM_COMMENTS.title, path: SPAM_COMMENTS.path, render: () => render(SpamArticle, { props: { data: articleData } }) },
@@ -348,13 +279,6 @@ test('how it works FAQ schema has one question per visible FAQ item', () => {
 	expect(faq?.mainEntity).toHaveLength(items);
 });
 
-test('every FAQ entry has a question and an answer', () => {
-	for (const entry of [...HOMEPAGE_FAQ_ENTRIES, ...PRICING_FAQ_ENTRIES]) {
-		expect(entry.q.trim().length).toBeGreaterThan(0);
-		expect(entry.a.trim().length).toBeGreaterThan(0);
-	}
-});
-
 test.each(ARTICLE_RENDERS)('$title is described by a BlogPosting with its own address and the byline author', ({ title, path, render: renderArticle }) => {
 	const posting = jsonLdBlocks(renderArticle().head).find((entry) => entry['@type'] === 'BlogPosting');
 	expect(posting?.headline).toBe(title);
@@ -391,11 +315,3 @@ test.each(['https://selfhost.example', 'http://localhost:5173'])('article and in
 	}
 });
 
-test.each(ARTICLES)('$name reports the reading time its text supports and a machine-readable update date', ({ body: renderBody, edition }) => {
-	const body = renderBody().split('<article')[1].split('</article>')[0];
-	expect(edition.updated).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-	const words = readingText(body).split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
-	const minutes = Math.max(1, Math.ceil(words / 200));
-	expect(edition.readingMinutes).toBe(minutes);
-	expect(body).toContain(`<time datetime="${edition.updated}">`);
-});

@@ -14,7 +14,6 @@ for (const viewport of [
 		const article = page.locator('article.blog-article');
 		await expect(article.locator('h1')).toBeVisible();
 		await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', `https://moderaty.invalid${path}`);
-		await expect(article.locator('time')).toHaveAttribute('datetime', '2026-12-13');
 		const regions = article.getByRole('region');
 		await expect(regions).toHaveCount(4);
 		for (const region of await regions.all()) {

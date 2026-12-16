@@ -66,21 +66,18 @@ Category line: "Comment protection for YouTube creators."
   syntax guards and `recheck` reject unsafe or unproven patterns before
   matching), blocked-user; actions: hold, reject, delete, ban.
 - AI scoring: OpenAI Moderation `omni-moderation-latest`; score = max of the
-  thirteen toxicity categories. **Desired behavior (not fully shipped):**
-  ≥0.95 auto-ban, 0.76–0.94 auto-reject, 0.51–0.75 human queue, ≤0.50
-  approved; scoring failures go to the human queue, never auto-approve or
-  auto-reject. **Current behavior:** ≥0.95 bans, 0.76–0.94 deletes,
+  thirteen toxicity categories. ≥0.95 bans, 0.76–0.94 deletes,
   0.51–0.75 queues, and ≤0.50 approves. Non-deadline AI-scoring failures
-  queue; deadline expiry during scoring aborts the run instead.
-- Tone pass — **desired behavior (not fully shipped):** level 1 ("Edge Lord")
-  runs the omni pass only; level 2 ("Edge lord + Ackchyually…") also runs the
-  tone pass. The configured OpenAI tone model (default `gpt-6-luna`) scores
-  demeaning/condescending/sarcastic tone with the video's title and description
-  as context. When tone is the stronger signal, scores below 0.51 approve;
-  0.51–0.75 queue for human review; ≥0.76 hold for human review.
-  **Current behavior:** tone is enabled at level ≥2 or when either
-  `protectLgbtqia` or `protectWomen` is enabled, so an enabled protection flag
-  can trigger tone below level 2. Tone outcomes are approval, queue, or hold;
+  queue, never auto-approve or auto-reject; deadline expiry during scoring
+  aborts the run instead.
+- Tone pass — level 1 ("Edge Lord") runs the omni pass only; level 2
+  ("Edge lord + Ackchyually…") also runs the tone pass. The configured OpenAI
+  tone model (default `gpt-6-luna`) scores demeaning/condescending/sarcastic
+  tone with the video's title and description as context. When tone is the
+  stronger signal, scores below 0.51 approve; 0.51–0.75 queue for human
+  review; ≥0.76 hold for human review. Tone is enabled at level ≥2 or when
+  either `protectLgbtqia` or `protectWomen` is enabled, so an enabled
+  protection flag turns on tone below level 2. Tone outcomes are approval, queue, or hold;
   tone never deletes or bans, even at ≥0.95. The stronger signal decides; the
   tone call is skipped when omni already rejects. The dashboard shows each
   channel's level slider and completed-ban count ("X told to touch grass").
