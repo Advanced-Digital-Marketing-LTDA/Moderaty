@@ -42,7 +42,7 @@
 </script>
 
 <svelte:head>
-	<title>Pricing | Moderaty</title>
+	<title>YouTube Comment Moderation Pricing | Moderaty</title>
 	<meta
 		name="description"
 		content={`Self-hosted Moderaty costs $0 from us. Hosted is $${MONTHLY_PLAN_USD} a month for ${INCLUDED_COMMENTS} AI classifications, or $49 once for lifetime hosting with your own OpenAI key.`}
