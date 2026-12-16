@@ -458,8 +458,8 @@ neutral corporate copy during SEO, claims, or legal passes.
   chat or YouTube's Held queue; history scans, dry-run previews, and the feedback
   digest read top-level comments only), irreversible
   actions (deletes, bans), dry-run caveats, pricing, OAuth scope, and
-  privacy/retention statements are written plainly, never as a punchline,
-  and the copy guard tests must keep passing.
+  privacy/retention statements are written plainly, never as a punchline.
+- **No tests for page content or copy.**
 - **A joke never overclaims.** The exact phrase "Never read another hate
   comment." is allowed only as the homepage hero tagline approved by the user.
   Elsewhere, do not promise that comments or hate will never be seen, do not
