@@ -6,7 +6,7 @@ for (const viewport of [
 	{ name: 'desktop', width: 1536, height: 1000 },
 	{ name: 'mobile', width: 390, height: 844 }
 ]) {
-	test(`the CommentShark comparison renders its tables and sources on ${viewport.name}`, async ({ app, page }) => {
+	test(`the CommentShark comparison opens its sources safely and fits the screen on ${viewport.name}`, async ({ app, page }) => {
 		await page.setViewportSize({ width: viewport.width, height: viewport.height });
 		const response = await page.goto(`${app.baseURL}${path}`);
 		expect(response?.status()).toBe(200);

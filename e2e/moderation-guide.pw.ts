@@ -5,7 +5,7 @@ for (const viewport of [
 	{ name: 'desktop', width: 1536, height: 1000 },
 	{ name: 'mobile', width: 390, height: 844 }
 ]) {
-	test(`moderation guide renders semantic content and working links on ${viewport.name}`, async ({ app, page }) => {
+	test(`moderation guide contents and homepage links work on ${viewport.name}`, async ({ app, page }) => {
 		await page.setViewportSize({ width: viewport.width, height: viewport.height });
 		const response = await page.goto(`${app.baseURL}/guides/youtube-comment-moderation/`);
 		expect(response?.status()).toBe(200);
