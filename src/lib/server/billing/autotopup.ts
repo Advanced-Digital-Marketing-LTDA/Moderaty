@@ -19,7 +19,7 @@ import { CronDiagnostics, describeCronFailure, formatCronFailure, withDiagnostic
 import { activeAllowanceSql, applyLedgerDelta, pauseForObservedStripeRefund, drainPendingReversals, effectiveBalanceSql, isUnmeteredPlan, UNMETERED_CREDIT_GRANT_ERROR } from '$lib/server/billing/ledger';
 import { creditTransactions, organizations } from '$lib/server/db/schema';
 import { type CreditBundle, autoTopupBundle, bundleById, configuredAutoTopupBundles } from '$lib/server/stripe/bundles';
-import { catalogPrice, loadStripeCatalog } from '$lib/server/stripe/catalog';
+import { catalogPrice, loadStripeCatalog, type StripeCatalog } from '$lib/server/stripe/catalog';
 import { getStripe } from '$lib/server/stripe/client';
 import { refundUngrantablePayment } from '$lib/server/stripe/refunds';
 import { findPausedTopup, recoverPausedTopup, recoveryOptions, sweepPausedTopups, topupAttemptCorrelation } from './autoTopupRecovery';
@@ -268,8 +268,8 @@ function withTopupDiagnosticOperation<T>(diagnostics: CronDiagnostics | undefine
 }
 
 /** Resolve and validate pricing before any claim can be taken. */
-async function resolveTopupPricing(orgId: string, choice: string | null): Promise<{ bundle: CreditBundle; amount: number } | undefined> {
-	const catalog = await loadStripeCatalog();
+async function resolveTopupPricing(orgId: string, choice: string | null, sweepCatalog?: StripeCatalog): Promise<{ bundle: CreditBundle; amount: number } | undefined> {
+	const catalog = sweepCatalog ?? await loadStripeCatalog();
 	const bundle = autoTopupBundle(catalog, choice);
 	if (!bundle) {
 		console.error(`auto top-up paused for org ${orgId}: ${choice === null ? 'no bundle chosen' : 'stored bundle is not a configured option'}`);
@@ -290,7 +290,10 @@ async function resolveTopupPricing(orgId: string, choice: string | null): Promis
 	return { bundle, amount };
 }
 
-export async function maybeTriggerAutoTopUp(orgId: string, diagnostics?: CronDiagnostics): Promise<boolean> {
+/**
+ * @param sweepCatalog - The catalog the cron sweep already read within its deadline; other callers omit it and read their own
+ */
+export async function maybeTriggerAutoTopUp(orgId: string, diagnostics?: CronDiagnostics, sweepCatalog?: StripeCatalog): Promise<boolean> {
 	const org = await readAutoTopupState(orgId);
 	if (!basicEligibility(org)) return false;
 	// A surviving attempt marker means a previous charge may still be live at
@@ -316,7 +319,7 @@ export async function maybeTriggerAutoTopUp(orgId: string, diagnostics?: CronDia
 	// archived prices at session creation, but the auto-charge path copies
 	// unit_amount and charges USD unconditionally — an archived, non-USD, or
 	// recurring Price must never fund a differently denominated charge.
-	const pricing = await withTopupDiagnosticOperation(diagnostics, 'auto_topup.price_lookup', () => resolveTopupPricing(orgId, org.bundle));
+	const pricing = await withTopupDiagnosticOperation(diagnostics, 'auto_topup.price_lookup', () => resolveTopupPricing(orgId, org.bundle, sweepCatalog));
 	if (!pricing) return false;
 	const { bundle, amount } = pricing;
 
@@ -742,7 +745,7 @@ export async function sweepAutoTopUp(limit = 5, deadline?: number, diagnostics =
 	const catalog = await withDiagnosticOperation('auto_topup.price_lookup', () => loadStripeCatalog(...recoveryOptions(deadline)));
 	const offeredBundles = configuredAutoTopupBundles(catalog).map((bundle) => bundle.id);
 	await withDiagnosticOperation('auto_topup.paused_bundles', () => warnPausedTopupOrgs(offeredBundles));
-	return triggerEligibleTopups(limit - reconciled, offeredBundles, reconcileCutoff, deadline, diagnostics);
+	return triggerEligibleTopups(limit - reconciled, catalog, offeredBundles, reconcileCutoff, deadline, diagnostics);
 }
 
 /** Whether any metered org has automatic top-up switched on (lifetime orgs never top up). */
@@ -842,7 +845,7 @@ async function warnPausedTopupOrgs(offeredBundles: string[]): Promise<void> {
  *
  * @returns The number of newly initiated top-ups
  */
-async function triggerEligibleTopups(limit: number, offeredBundles: string[], reconcileCutoff: string, deadline: number | undefined, diagnostics: CronDiagnostics): Promise<number> {
+async function triggerEligibleTopups(limit: number, catalog: StripeCatalog, offeredBundles: string[], reconcileCutoff: string, deadline: number | undefined, diagnostics: CronDiagnostics): Promise<number> {
 	const nowIso = new Date().toISOString();
 	const rows = await withDiagnosticOperation('auto_topup.eligible_candidates', () => db
 		.select({ id: organizations.id, bundle: organizations.autoTopupBundle, lastAttemptAt: organizations.autoTopupLastAttemptAt })
@@ -903,7 +906,7 @@ async function triggerEligibleTopups(limit: number, offeredBundles: string[], re
 			// maybeTriggerAutoTopUp re-checks this itself for non-sweep callers.
 			if (settling) {
 				console.error(`auto top-up deferred for org ${row.id}: a previous payment is still in flight — not charging until it resolves`);
-			} else if (await withDiagnosticOperation('auto_topup.charge_preparation', () => maybeTriggerAutoTopUp(row.id, diagnostics))) triggered += 1;
+			} else if (await withDiagnosticOperation('auto_topup.charge_preparation', () => maybeTriggerAutoTopUp(row.id, diagnostics, catalog))) triggered += 1;
 		} catch (error) {
 			diagnostics.report('eligible auto top-up reconciliation', error);
 		}

@@ -5,7 +5,7 @@
 // fails loudly (never silently picks another bundle).
 
 import { bundleDiscountPercent } from '$lib/credit-pricing';
-import { catalogPrice, notSetUpMessage, type StripeCatalog } from './catalog';
+import { catalogPrice, type StripeCatalog } from './catalog';
 
 export interface CreditBundle {
 	/** Stable id, e.g. 'credits_100'. Used in Stripe metadata + ledger refs, and as the Stripe Price lookup key. */
@@ -43,7 +43,7 @@ export function configuredAutoTopupBundles(catalog: StripeCatalog): CreditBundle
 /** Missing/retired selections pause; missing deployment configuration throws before claiming. */
 export function autoTopupBundle(catalog: StripeCatalog, choice: string | null): CreditBundle | null {
 	const configured = configuredAutoTopupBundles(catalog);
-	if (!configured.length) throw new Error(`no eligible auto top-up bundle is configured — ${notSetUpMessage('credits_500')}, and neither is credits_2000`);
+	if (!configured.length) throw new Error('no eligible auto top-up bundle is configured — credits_500 and credits_2000 need active one-time USD Prices in Stripe');
 	return configured.find((bundle) => bundle.id === choice) ?? null;
 }
 

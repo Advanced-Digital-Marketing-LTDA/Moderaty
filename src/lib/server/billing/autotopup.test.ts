@@ -1123,17 +1123,12 @@ describe('sweepAutoTopUp', () => {
 	test.each([
 		{ plan: 'lifetime', failureMock: 'paymentIntentsList', operation: 'auto_topup.lifetime_reconciliation', expectedCreateCalls: 0 },
 		{ plan: 'free', failureMock: 'paymentIntentsList', operation: 'auto_topup.eligible_reconciliation', expectedCreateCalls: 0 },
-		{ plan: 'free', failureMock: 'pricesList', operation: 'auto_topup.price_lookup', expectedCreateCalls: 0 },
 		{ plan: 'free', failureMock: 'paymentIntentsCreate', operation: 'auto_topup.charge', expectedCreateCalls: 1 }
 	] as const)('caught $failureMock failure retains safe $operation diagnostics without replay', async ({ plan, failureMock, operation, expectedCreateCalls }) => {
 		await seedOrg({ plan });
 		const rejection = Object.assign(new Error('test-secret org-1 cus_1 pm_1 https://private-host.invalid?token=test-secret'), {
 			type: 'StripeAPIError', statusCode: 500, headers: { authorization: 'test-secret' }, raw: { customer: 'cus_1' }
 		});
-		// The sweep reads the Price catalog once before any org; the org's own
-		// price lookup is the second prices.list call.
-		const failureCall = failureMock === 'pricesList' ? 2 : 1;
-		if (failureCall === 2) mocks.pricesList.mockImplementationOnce((params: { lookup_keys?: string[] }) => priceListFrom(catalog)(params));
 		mocks[failureMock].mockRejectedValueOnce(rejection);
 		const log = vi.spyOn(console, 'error').mockImplementation(vi.fn());
 		onTestFinished(log.mockRestore);
@@ -1143,11 +1138,20 @@ describe('sweepAutoTopUp', () => {
 		expect(diagnostics.failures[0]).toMatchObject({ sweep: 'autoTopupSweepError', operation, category: 'http', provider: 'stripe', service: 'payments', httpStatus: 500, cronRunId: diagnostics.cronRunId });
 		expect(log).toHaveBeenCalledWith('cron failure:', JSON.stringify(diagnostics.failures[0]));
 		expect(format(...log.mock.calls.flat())).not.toMatch(/test-secret|org-1|cus_1|pm_1|private-host|authorization|customer/);
-		expect(mocks[failureMock]).toHaveBeenCalledTimes(failureCall);
+		expect(mocks[failureMock]).toHaveBeenCalledTimes(1);
 		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(expectedCreateCalls);
 		expect([mocks.refundsCreate.mock.calls, mocks.paymentIntentsCancel.mock.calls]).toEqual([[], []]);
 		expect(await orgRow()).toMatchObject({ autoTopupState: 'idle', autoTopupFailures: 0, creditsRemaining: 50 });
 		expect(await testDb().db.select().from(creditTransactions)).toHaveLength(0);
+	});
+
+	test('a top-up outside the sweep that cannot read Stripe Prices reports auto_topup.price_lookup without claiming', async () => {
+		await seedOrg();
+		mocks.pricesList.mockRejectedValueOnce({ type: 'StripeAPIError', statusCode: 500, message: 'stripe is down' });
+		const failure = await maybeTriggerAutoTopUp('org-1', new CronDiagnostics()).catch((error: unknown) => error);
+		expect(describeCronFailure(failure, 'auto top-up charge preparation')).toMatchObject({ operation: 'auto_topup.price_lookup', service: 'payments', provider: 'stripe', httpStatus: 500 });
+		expect(await orgRow()).toMatchObject({ autoTopupState: 'idle', autoTopupFailures: 0, creditsRemaining: 50 });
+		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
 	});
 
 	test('a Stripe Price catalog failure fails the sweep as a Stripe price lookup before any claim or charge', async () => {
@@ -1169,7 +1173,10 @@ describe('sweepAutoTopUp', () => {
 	test('the sweep bounds its Stripe Price request by the shared deadline, without retries', async () => {
 		await seedOrg();
 		const deadline = Date.now() + 20_000;
-		await sweepAutoTopUp(5, deadline, new CronDiagnostics());
+		expect(await sweepAutoTopUp(5, deadline, new CronDiagnostics())).toBe(1);
+		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
+		// One catalog read for the whole sweep: the charge reuses it.
+		expect(mocks.pricesList).toHaveBeenCalledTimes(1);
 		const [, options] = mocks.pricesList.mock.calls[0];
 		expect(options).toMatchObject({ maxNetworkRetries: 0 });
 		expect(options.timeout).toBeGreaterThan(0);
@@ -1816,6 +1823,18 @@ test('having only the retired bundle in Stripe throws before claiming', async ()
 	await expect(maybeTriggerAutoTopUp('org-1')).rejects.toThrow('no eligible auto top-up bundle');
 	expect((await orgRow()).autoTopupState).toBe('idle');
 	expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
+});
+
+test('Prices set up with the wrong type or currency are named as such, not as missing', async () => {
+	await seedOrg();
+	catalog.credits_500.type = 'recurring';
+	catalog.credits_2000.currency = 'eur';
+	const log = vi.spyOn(console, 'error').mockImplementation(vi.fn());
+	onTestFinished(log.mockRestore);
+	const failure = await maybeTriggerAutoTopUp('org-1').catch((error: unknown) => error);
+	expect(failure).toBeInstanceOf(Error);
+	expect((failure as Error).message).toBe('no eligible auto top-up bundle is configured — credits_500 and credits_2000 need active one-time USD Prices in Stripe');
+	expect((await orgRow()).autoTopupState).toBe('idle');
 });
 
 test('a deployment without Stripe offers no auto top-up bundle and never claims', async () => {
