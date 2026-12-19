@@ -22,10 +22,6 @@ type PriceLike = {
 	recurring?: { interval?: unknown; interval_count?: unknown } | null;
 };
 
-export function planPriceEnv(plan: PaidPlan): 'STRIPE_PRICE_HOSTED_MONTHLY' | 'STRIPE_PRICE_LIFETIME' {
-	return plan === 'hosted' ? 'STRIPE_PRICE_HOSTED_MONTHLY' : 'STRIPE_PRICE_LIFETIME';
-}
-
 export function validatePlanPrice(plan: PaidPlan, price: PriceLike): void {
 	if (price.active !== true) throw new Error(`${plan} Stripe Price is inactive`);
 	if (price.currency !== 'usd') throw new Error(`${plan} Stripe Price must be USD`);

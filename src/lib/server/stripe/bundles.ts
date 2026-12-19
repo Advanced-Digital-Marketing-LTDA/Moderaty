@@ -1,15 +1,14 @@
-// Credit-bundle catalog. Prices are Stripe-dashboard products referenced by
-// env var (mode-scoped: test prices with test keys, live prices with live
-// keys). A bundle whose price env var is unset is simply not offered — the
-// usage page lists only configured bundles, and any attempt to buy one fails
-// loudly (never silently picks another bundle).
-
-import { env } from '$env/dynamic/private';
+// Credit-bundle catalog. Each bundle's Stripe Price is found in Stripe by a
+// lookup key equal to the bundle id (src/lib/server/stripe/catalog.ts). A
+// bundle with no active Price under its lookup key is simply not offered: the
+// usage page lists only bundles Stripe sells, and any attempt to buy one
+// fails loudly (never silently picks another bundle).
 
 import { bundleDiscountPercent } from '$lib/credit-pricing';
+import { catalogPrice, notSetUpMessage, type StripeCatalog } from './catalog';
 
 export interface CreditBundle {
-	/** Stable id, e.g. 'credits_100'. Used in Stripe metadata + ledger refs. */
+	/** Stable id, e.g. 'credits_100'. Used in Stripe metadata + ledger refs, and as the Stripe Price lookup key. */
 	id: string;
 	/** Number of comment credits in the bundle. */
 	credits: number;
@@ -17,31 +16,25 @@ export interface CreditBundle {
 	label: string;
 	/** Bulk discount vs. the 100-credit base price, advertised on the buy button. */
 	discountPercent?: number;
-	/** Env var holding the Stripe Price id for this bundle. */
-	priceEnv: string;
 	/** Retained for historical grants, excluded from new manual purchases. */
 	hiddenFromPurchase?: boolean;
 	autoTopupEligible?: boolean;
 }
 
 export const CREDIT_BUNDLES: CreditBundle[] = [
-	{ id: 'credits_100', credits: 100, label: '100 comments', discountPercent: bundleDiscountPercent(100), priceEnv: 'STRIPE_PRICE_CREDITS_100', hiddenFromPurchase: true },
-	{ id: 'credits_500', credits: 500, label: '500 comments', discountPercent: bundleDiscountPercent(500), priceEnv: 'STRIPE_PRICE_CREDITS_500', autoTopupEligible: true },
-	{ id: 'credits_2000', credits: 2000, label: '2,000 comments', discountPercent: bundleDiscountPercent(2000), priceEnv: 'STRIPE_PRICE_CREDITS_2000', autoTopupEligible: true }
+	{ id: 'credits_100', credits: 100, label: '100 comments', discountPercent: bundleDiscountPercent(100), hiddenFromPurchase: true },
+	{ id: 'credits_500', credits: 500, label: '500 comments', discountPercent: bundleDiscountPercent(500), autoTopupEligible: true },
+	{ id: 'credits_2000', credits: 2000, label: '2,000 comments', discountPercent: bundleDiscountPercent(2000), autoTopupEligible: true }
 ];
 
-export function configuredAutoTopupBundles(): CreditBundle[] {
-	return CREDIT_BUNDLES.filter((bundle) => {
-		if (!bundle.autoTopupEligible || !env[bundle.priceEnv]) return false;
-		try { priceIdFor(bundle); return true; }
-		catch (cause) { console.error(`auto top-up bundle unavailable: ${bundle.priceEnv} is invalid`, cause); return false; }
-	});
+export function configuredAutoTopupBundles(catalog: StripeCatalog): CreditBundle[] {
+	return CREDIT_BUNDLES.filter((bundle) => bundle.autoTopupEligible && catalog.has(bundle.id));
 }
 
 /** Missing/retired selections pause; missing deployment configuration throws before claiming. */
-export function autoTopupBundle(choice: string | null): CreditBundle | null {
-	const configured = configuredAutoTopupBundles();
-	if (!configured.length) throw new Error('no eligible auto top-up bundle is configured — set a STRIPE_PRICE_CREDITS_500 or STRIPE_PRICE_CREDITS_2000 env var');
+export function autoTopupBundle(catalog: StripeCatalog, choice: string | null): CreditBundle | null {
+	const configured = configuredAutoTopupBundles(catalog);
+	if (!configured.length) throw new Error(`no eligible auto top-up bundle is configured — ${notSetUpMessage('credits_500')}, and neither is credits_2000`);
 	return configured.find((bundle) => bundle.id === choice) ?? null;
 }
 
@@ -75,26 +68,20 @@ export function purchasableBundleById(id: string): CreditBundle {
 }
 
 /**
- * Resolves and validates the Stripe Price ID configured for a credit bundle.
+ * The Stripe Price id for a credit bundle: the active Price carrying the
+ * bundle id as its lookup key.
  *
- * @param bundle - The credit bundle whose configured Stripe Price ID to retrieve
- * @returns The configured Stripe Price ID
- * @throws If the price is not configured or does not start with `price_`
+ * @throws If no active Price carries the lookup key
  */
-export function priceIdFor(bundle: CreditBundle): string {
-	const priceId = env[bundle.priceEnv];
-	if (!priceId) throw new Error(`${bundle.priceEnv} is not configured`);
-	if (!priceId.startsWith('price_')) throw new Error(`${bundle.priceEnv} must be a Stripe Price id (price_...)`);
-	return priceId;
+export function bundlePriceId(catalog: StripeCatalog, bundle: CreditBundle): string {
+	return catalogPrice(catalog, bundle.id).id;
 }
 
 /**
  * Lists credit bundles offered for manual one-time purchase on the usage
- * page — those with configured Stripe Price IDs that are not
+ * page — those Stripe sells under their lookup key that are not
  * hiddenFromPurchase.
- *
- * @returns The bundles whose Stripe Price environment variables are set
  */
-export function configuredBundles(): CreditBundle[] {
-	return CREDIT_BUNDLES.filter((bundle) => env[bundle.priceEnv] && !bundle.hiddenFromPurchase);
+export function configuredBundles(catalog: StripeCatalog): CreditBundle[] {
+	return CREDIT_BUNDLES.filter((bundle) => !bundle.hiddenFromPurchase && catalog.has(bundle.id));
 }

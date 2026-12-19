@@ -18,7 +18,8 @@ import { db } from '$lib/server/db';
 import { CronDiagnostics, describeCronFailure, formatCronFailure, withDiagnosticOperation } from '../../../../scripts/lib/cron-diagnostics.mjs';
 import { activeAllowanceSql, applyLedgerDelta, pauseForObservedStripeRefund, drainPendingReversals, effectiveBalanceSql, isUnmeteredPlan, UNMETERED_CREDIT_GRANT_ERROR } from '$lib/server/billing/ledger';
 import { creditTransactions, organizations } from '$lib/server/db/schema';
-import { type CreditBundle, autoTopupBundle, bundleById, configuredAutoTopupBundles, priceIdFor } from '$lib/server/stripe/bundles';
+import { type CreditBundle, autoTopupBundle, bundleById, configuredAutoTopupBundles } from '$lib/server/stripe/bundles';
+import { catalogPrice, loadStripeCatalog } from '$lib/server/stripe/catalog';
 import { getStripe } from '$lib/server/stripe/client';
 import { refundUngrantablePayment } from '$lib/server/stripe/refunds';
 import { findPausedTopup, recoverPausedTopup, sweepPausedTopups, topupAttemptCorrelation } from './autoTopupRecovery';
@@ -268,12 +269,13 @@ function withTopupDiagnosticOperation<T>(diagnostics: CronDiagnostics | undefine
 
 /** Resolve and validate pricing before any claim can be taken. */
 async function resolveTopupPricing(orgId: string, choice: string | null): Promise<{ bundle: CreditBundle; amount: number } | undefined> {
-	const bundle = autoTopupBundle(choice);
+	const catalog = await loadStripeCatalog();
+	const bundle = autoTopupBundle(catalog, choice);
 	if (!bundle) {
 		console.error(`auto top-up paused for org ${orgId}: ${choice === null ? 'no bundle chosen' : 'stored bundle is not a configured option'}`);
 		return;
 	}
-	const price = await getStripe().prices.retrieve(priceIdFor(bundle));
+	const price = catalogPrice(catalog, bundle.id);
 	if (!price.active || price.currency !== 'usd' || price.type !== 'one_time') {
 		console.error(
 			`auto top-up skipped for org ${orgId}: bundle ${bundle.id} price ${price.id} is not an active one-time USD price (active=${price.active}, currency=${price.currency}, type=${price.type})`
@@ -307,7 +309,7 @@ export async function maybeTriggerAutoTopUp(orgId: string, diagnostics?: CronDia
 	if (rateLimited(dayCount, monthCount)) return false;
 
 	// Resolve the bundle and price BEFORE the atomic claim: a throw here
-	// (missing env config, Stripe network/API error) must never leave the org
+	// (a Price not set up in Stripe, Stripe network/API error) must never leave the org
 	// wedged in in_flight. The claim is taken only once a charge is about to be
 	// attempted, so a failure here leaves the org idle for the next sweep.
 	// Validate the configured Price BEFORE claiming: manual Checkout rejects
@@ -730,7 +732,8 @@ export async function sweepAutoTopUp(limit = 5, deadline?: number, diagnostics =
 	await withDiagnosticOperation('auto_topup.release_claims', () => releaseStaleTopupClaims());
 	const reconcileCutoff = new Date(Date.now() - RECONCILE_WINDOW_MS).toISOString();
 	const reconciled = await reconcileStaleLifetimeRows(limit, reconcileCutoff, deadline, diagnostics);
-	const offeredBundles = configuredAutoTopupBundles().map((bundle) => bundle.id);
+	const catalog = await withDiagnosticOperation('auto_topup.price_catalog', () => loadStripeCatalog());
+	const offeredBundles = configuredAutoTopupBundles(catalog).map((bundle) => bundle.id);
 	await withDiagnosticOperation('auto_topup.paused_bundles', () => warnPausedTopupOrgs(offeredBundles));
 	return triggerEligibleTopups(limit - reconciled, offeredBundles, reconcileCutoff, deadline, diagnostics);
 }

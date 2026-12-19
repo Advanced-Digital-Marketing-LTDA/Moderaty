@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 const mocks = vi.hoisted(() => ({
-	env: { APP_URL: 'https://moderaty.app', ENCRYPTION_KEY: 'zc-test-key', STRIPE_PRICE_CREDITS_500: 'price_test_500', UNLIMITED_ACCESS_EMAILS: '', MODERATY_DEPLOYMENT: 'official-hosted' } as Record<string, string | undefined>,
+	env: { APP_URL: 'https://moderaty.app', ENCRYPTION_KEY: 'zc-test-key', STRIPE_SECRET_KEY: 'sk_test_1', UNLIMITED_ACCESS_EMAILS: '', MODERATY_DEPLOYMENT: 'official-hosted' } as Record<string, string | undefined>,
 	sendProtonMailEmail: vi.fn(),
 	revokeGoogleToken: vi.fn(),
 	sessionsRetrieve: vi.fn(),
@@ -21,11 +21,13 @@ vi.mock('./google', () => ({ revokeGoogleToken: mocks.revokeGoogleToken }));
 vi.mock('./stripe/client', () => ({
 	getStripe: () => ({
 		checkout: { sessions: { retrieve: mocks.sessionsRetrieve } },
-		customers: { update: mocks.customersUpdate }
+		customers: { update: mocks.customersUpdate },
+		prices: { list: priceListFrom(testCatalogPrices()) }
 	})
 }));
 
 import { encrypt } from './crypto';
+import { priceListFrom, testCatalogPrices } from './stripe/testCatalog';
 import { setupTestDb, testDb } from './testdb';
 import { channels, creditTransactions, googleRevocationOutbox, memberships, organizations, stripeCheckoutAttempts, stripeSubscriptionPeriods, users } from './db/schema';
 import { createCreditCheckout } from './billing/checkout';

@@ -103,6 +103,13 @@
 	</div>
 </div>
 
+{#if data.priceCatalogFailed}
+	<p class="error-box" role="alert">
+		Prices could not be loaded from Stripe, so plans and credit bundles are hidden for now.
+		Reload the page to try again.
+	</p>
+{/if}
+
 {#if data.metered && data.summary && data.summary.remaining <= 0}
 	<p class="error-box" role="alert">
 		You are out of credits. AI scoring is paused on your channels (your rules and protected
@@ -205,8 +212,8 @@
 	<div class="card">
 		<h2 style="margin-top:0">Buy credits</h2>
 		{#if data.bundles.length === 0}
-			<p class="muted">No bundles are configured yet — the owner needs to set the
-				STRIPE_PRICE_CREDITS_* environment variables.</p>
+			<p class="muted">No bundles are configured yet — the owner needs to give the bundle
+				Prices in Stripe the lookup keys credits_500 and credits_2000.</p>
 		{:else}
 			<div class="bundle-grid">
 				{#each data.bundles as bundle (bundle.id)}

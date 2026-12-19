@@ -82,7 +82,7 @@ Moderaty keeps billing state in its database; Stripe is the payment evidence and
 - Node **18+ LTS** required per the Language Version Support Policy (https://github.com/stripe/stripe-node#readme).
 - **Netlify**: `@sveltejs/adapter-netlify` default `edge: false` → app runs as **Node-based Netlify Functions** (stripe-node works as-is); `edge: true` = Deno edge functions (https://kit.svelte.dev/docs/adapter-netlify, https://docs.netlify.com/functions/overview/). v17+ warning: lazily instantiate the client if env vars are absent during build (https://github.com/stripe/stripe-node#readme).
 - **SvelteKit env**: `import { env } from '$env/dynamic/private'` — runtime server-only vars, **cannot be imported into client-side code** (build-enforced); `$env/static/private` for build-time (https://kit.svelte.dev/docs/$env-dynamic-private). Never put `sk_` in client code or source control; vault or env vars (https://docs.stripe.com/keys).
-- **Env naming**: `STRIPE_SECRET_KEY` appears in Stripe's own SDK examples (https://github.com/stripe/stripe-node#readme); `STRIPE_WEBHOOK_SECRET`/`STRIPE_PRICE_<BUNDLE>` are conventions — hard rules are only: test vs live values must differ per environment, and never reach the client.
+- **Env naming**: `STRIPE_SECRET_KEY` appears in Stripe's own SDK examples (https://github.com/stripe/stripe-node#readme); `STRIPE_WEBHOOK_SECRET` is a convention — hard rules are only: test vs live values must differ per environment, and never reach the client.
 
 ## 8. Refunds & disputes
 
@@ -124,7 +124,7 @@ CREATE TABLE credit_transactions (
 
 Insert `stripe_events` in the same transaction as the grant; the UNIQUE `event_id` constraint makes repeated deliveries safe. Distinct events for one object remain processable (https://docs.stripe.com/webhooks — "record the event IDs you've processed").
 
-**Env vars** (Netlify, per branch/context): `STRIPE_SECRET_KEY` (`sk_test_`/`sk_live_`), `STRIPE_WEBHOOK_SECRET` (`whsec_...` per mode endpoint), `STRIPE_PRICE_<BUNDLE>` (per bundle, mode-scoped `price_1...`), optional `PUBLIC_STRIPE_PUBLISHABLE_KEY` (`pk_*`, client-safe). Read via `$env/dynamic/private` server-side only.
+**Env vars** (Netlify, per branch/context): `STRIPE_SECRET_KEY` (`sk_test_`/`sk_live_`), `STRIPE_WEBHOOK_SECRET` (`whsec_...` per mode endpoint), optional `PUBLIC_STRIPE_PUBLISHABLE_KEY` (`pk_*`, client-safe). Read via `$env/dynamic/private` server-side only. Prices are never env vars: each is found in Stripe by its lookup key (`credits_100`, `credits_500`, `credits_2000`, `hosted_monthly`, `lifetime`).
 
 **Local loop**: `stripe login` → `stripe listen --forward-to localhost:5173/api/stripe/webhook` (copy `whsec_...` to `.env`) → `npm run dev` → `stripe trigger checkout.session.completed` / `charge.refunded`.
 

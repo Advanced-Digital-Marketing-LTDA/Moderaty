@@ -92,8 +92,6 @@ One-time setup (human, in the Coolify dashboard):
    | `DRY_RUN` | `true` → `false` after verification | `true` | I8 |
    | `DEMO_PAGES_ENABLED` | never set | optional `true` for screenshots | screenshot-only `/demo/*` pages with fictional data; noindex, never in the sitemap; refused on the production domain and the production Google client |
    | `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` | production | dev | Stripe is live on this branch |
-   | `STRIPE_PRICE_CREDITS_100` / `STRIPE_PRICE_CREDITS_500` / `STRIPE_PRICE_CREDITS_2000` | production Prices | dev Prices | one-time USD Price IDs for the 100/500/2,000-credit bundles; auto top-up validates active/currency/type |
-   | `STRIPE_PRICE_HOSTED_MONTHLY` / `STRIPE_PRICE_LIFETIME` | production Prices | dev Prices | hosted USD 9 monthly recurring Price and USD 49 one-time Price; the app validates mode, currency, amount, and interval. Every hosted Price that can still renew must also carry the Stripe Price metadata `included_credits` (`900` on the USD 9 Price; `100` on the retired USD 5 Price while a subscription still bills it) — a renewal on a Price without it is rejected and grants nothing |
    | `STRIPE_TEST_PRODUCT` | optional | optional | a Product (`prod_…`) or Price (`price_…`) id in the app's own Stripe environment — enables the "Test checkout" card that smoke-tests the billing pipeline with a real purchase (grants 1 credit); the card renders only for the operator account hardcoded in `src/lib/server/billing/checkout.ts`, never for other users |
    | `PROTON_SMTP_USERNAME` / `PROTON_SMTP_TOKEN` | production token | dev token | Proton Mail SMTP for transactional e-mail (contact-form verification and service notices, incl. zero-credit account warnings). Username = the custom-domain sender mailbox and doubles as the From address (domain active in Proton, SPF/DKIM/DMARC verified); token from Proton → Settings → All settings → IMAP/SMTP → SMTP tokens — never the mailbox password, and a separate token per environment |
    | `PROTON_FROM_NAME` | `Moderaty` | `Moderaty` | optional sender display name; defaults to `Moderaty` |
@@ -102,6 +100,17 @@ One-time setup (human, in the Coolify dashboard):
    | `ANALYTICS_ALLOWED_HOSTNAMES` | exact production browser hostnames | exact staging browser hostnames | comma-separated DNS names, at most 100 characters each; Runtime Variable only, **Build Variable OFF** |
    | `UNLIMITED_ACCESS_EMAILS` | comma-separated owner e-mails with complimentary access | comma-separated dev test-owner e-mails | never metered or charged, history unlocked, deployment OpenAI key; empty grants nobody; unset makes the billing checks fail loudly on the hosted app |
    | `MODERATY_DEPLOYMENT` | `official-hosted` | `official-hosted` | Runtime Variable only, **Build Variable OFF**. Required on every hosted app: unset or invalid makes the billing gate throw. Self-hosted installs set `self-hosted` |
+
+   No Coolify variable names a Stripe Price: Prices are set up in each
+   Stripe account (live for production, test for dev) and found by lookup
+   key — `credits_500` and `credits_2000` one-time,
+   `credits_100` one-time and never offered, `hosted_monthly` (USD 9 monthly
+   recurring) and `lifetime` (USD 49 one-time). For the plans the app
+   validates mode, currency, amount, and interval; auto top-up validates the
+   bundle Prices' active/currency/type. Every hosted Price that can still renew
+   must also carry the Stripe Price metadata `included_credits` (`900` on the
+   USD 9 Price; `100` on the retired USD 5 Price while a subscription still
+   bills it) — a renewal on a Price without it is rejected and grants nothing.
 
    **Optional audience measurement.** Use a separate Umami service and PostgreSQL
    volume; Moderaty's database is unchanged. Keep production measurement disabled

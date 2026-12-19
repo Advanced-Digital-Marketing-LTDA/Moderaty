@@ -9,18 +9,19 @@ import { applyLedgerDelta, consumeCredit } from '$lib/server/billing/ledger';
 import { claimLifetimeSlot } from '$lib/server/billing/entitlements';
 import { LIFETIME_SLOT_LIMIT } from '$lib/server/billing/plans';
 import { AUTO_TOPUP_CONSENT_TEXT, LEGAL_VERSION } from '$lib/server/legal';
-import { configuredBundles, configuredAutoTopupBundles } from '$lib/server/stripe/bundles';
+import { configuredBundles } from '$lib/server/stripe/bundles';
+import { priceListFrom, testCatalogPrices } from '$lib/server/stripe/testCatalog';
 
 const mocks = vi.hoisted(() => ({
 	sessionsCreate: vi.fn(),
-	customersCreate: vi.fn(), pricesRetrieve: vi.fn(), billingPortalSessionsCreate: vi.fn(),
+	customersCreate: vi.fn(), pricesList: vi.fn(), pricesRetrieve: vi.fn(), billingPortalSessionsCreate: vi.fn(),
 	paymentMethodsRetrieve: vi.fn()
 }));
 
 vi.mock('$lib/server/stripe/client', () => ({
 	getStripe: () => ({
 		checkout: { sessions: { create: mocks.sessionsCreate } },
-		prices: { retrieve: mocks.pricesRetrieve },
+		prices: { list: mocks.pricesList, retrieve: mocks.pricesRetrieve },
 		customers: { create: mocks.customersCreate },
 		billingPortal: { sessions: { create: mocks.billingPortalSessionsCreate } },
 		paymentMethods: { retrieve: mocks.paymentMethodsRetrieve }
@@ -30,18 +31,17 @@ vi.mock('$env/dynamic/private', () => ({
 	env: {
 		APP_URL: 'http://localhost:5173',
 		ENCRYPTION_KEY: 'test-encryption-key',
-		STRIPE_PRICE_CREDITS_100: 'price_100',
 		UNLIMITED_ACCESS_EMAILS: '',
 		MODERATY_DEPLOYMENT: 'self-hosted',
-		STRIPE_PRICE_CREDITS_500: 'price_500',
-		STRIPE_PRICE_CREDITS_2000: 'price_2000',
-		STRIPE_PRICE_HOSTED_MONTHLY: 'price_hosted',
-		STRIPE_PRICE_LIFETIME: 'price_lifetime',
+		STRIPE_SECRET_KEY: 'sk_test_1',
 		STRIPE_TEST_PRODUCT: 'price_test'
 	}
 }));
 
 import { env } from '$env/dynamic/private';
+
+// The active Stripe Prices by lookup key; reset to a fully set-up catalog per test.
+let catalog = testCatalogPrices();
 
 import { render } from 'svelte/server';
 
@@ -90,11 +90,11 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.sessionsCreate.mockResolvedValue({ id: 'cs_new', url: 'https://checkout.stripe.com/pay/test_123' });
 	mocks.customersCreate.mockResolvedValue({ id: 'cus_new' });
-	// Bundle Prices pass through to Checkout unvalidated — the operator owns
-	// the catalog; these fixtures just give every Price a retrievable shape.
-	// price_lifetime stays at its catalog 4900.
-	const bundleCents: Record<string, number> = { price_100: 500, price_500: 2040, price_2000: 6465, price_lifetime: 4900, price_test: 100 };
-	mocks.pricesRetrieve.mockImplementation(async (id: string) => id === 'price_hosted' ? { id, active: true, currency: 'usd', type: 'recurring', unit_amount: 900, recurring: { interval: 'month', interval_count: 1 } } : { id, active: true, currency: 'usd', type: 'one_time', unit_amount: bundleCents[id] ?? 100 });
+	// Prices are found by lookup key: a fully set-up Stripe catalog.
+	catalog = testCatalogPrices();
+	mocks.pricesList.mockImplementation((params: { lookup_keys?: string[] }) => priceListFrom(catalog)(params));
+	// The operator test checkout still names its Price directly (STRIPE_TEST_PRODUCT).
+	mocks.pricesRetrieve.mockImplementation(async (id: string) => ({ id, active: true, currency: 'usd', type: 'one_time', unit_amount: 100 }));
 	mocks.paymentMethodsRetrieve.mockResolvedValue({ id: 'pm_1', type: 'card', card: { brand: 'visa', last4: '4242' } });
 	// The env mock object is shared: a test that unsets STRIPE_TEST_PRODUCT
 	// must not leak that into the next test.
@@ -137,12 +137,29 @@ describe('usage load', () => {
 	});
 	test('an unconfigured selection fails without changing settings', async () => {
 		await seedOrg({ autoTopupBundle: null });
-		const saved = env.STRIPE_PRICE_CREDITS_2000;
-		delete (env as Record<string, unknown>).STRIPE_PRICE_CREDITS_2000;
+		delete (catalog as Record<string, unknown>).credits_2000;
+		expect(await setAutoTopup({ enabled: 'on', threshold: '100', consent: 'on', bundle: 'credits_2000' })).toMatchObject({ status: 400 });
+		expect((await testDb().db.select().from(organizations).get())?.autoTopupBundle).toBeNull();
+	});
+
+	test('enabling while Stripe Prices cannot be read fails loudly without changing settings', async () => {
+		await seedOrg({ autoTopupBundle: null, autoTopupEnabled: 0 });
+		mocks.pricesList.mockRejectedValueOnce(new Error('stripe is down'));
+		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 		try {
-			expect(await setAutoTopup({ enabled: 'on', threshold: '100', consent: 'on', bundle: 'credits_2000' })).toMatchObject({ status: 400 });
-			expect((await testDb().db.select().from(organizations).get())?.autoTopupBundle).toBeNull();
-		} finally { env.STRIPE_PRICE_CREDITS_2000 = saved; }
+			const result = await setAutoTopup({ enabled: 'on', threshold: '100', consent: 'on', bundle: 'credits_2000' });
+			expect(result).toMatchObject({ status: 503, data: { error: 'Prices could not be loaded from Stripe — please try again.' } });
+			expect(log).toHaveBeenCalledWith(expect.stringContaining('loading Stripe Prices failed'), expect.any(Error));
+			expect(await testDb().db.select().from(organizations).get()).toMatchObject({ autoTopupBundle: null, autoTopupEnabled: 0 });
+		} finally { log.mockRestore(); }
+	});
+
+	test('disabling works while Stripe Prices cannot be read', async () => {
+		await seedOrg();
+		mocks.pricesList.mockRejectedValue(new Error('stripe is down'));
+		expect(await setAutoTopup({})).toMatchObject({ ok: true });
+		expect(mocks.pricesList).not.toHaveBeenCalled();
+		expect((await testDb().db.select().from(organizations).get())?.autoTopupEnabled).toBe(0);
 	});
 
 	// The render tests all share one data shape — the full load payload a
@@ -227,7 +244,7 @@ describe('usage load', () => {
 		};
 
 		expect(data.summary).toMatchObject({ remaining: 619, usedLifetime: 1, usedThisMonth: 1 });
-		// credits_100 is configured (STRIPE_PRICE_CREDITS_100 is set) but
+		// credits_100 is sold in Stripe (its lookup key is set) but
 		// hiddenFromPurchase — auto top-up still charges it, the usage page
 		// no longer offers it as a one-time purchase.
 		expect(data.bundles.map((bundle) => bundle.id)).toEqual(['credits_500', 'credits_2000']);
@@ -359,7 +376,7 @@ describe('usage load', () => {
 		// so assert the fragments in order rather than stripping comments
 		// (CodeQL flags comment-stripping regexes as incomplete sanitization).
 		const body = render(Page, {
-			props: { data: { ...usagePageData(), bundles: configuredBundles() }, form: null } as never
+			props: { data: { ...usagePageData(), bundles: configuredBundles(new Map(Object.entries(testCatalogPrices())) as never) }, form: null } as never
 		}).body;
 		expect(body).not.toContain('Buy 100 comments');
 		expect(body).toMatch(/Buy 500 comments[\s\S]*?· 18% off[\s\S]*?<\/button>/);
@@ -680,26 +697,24 @@ describe('usage buy action', () => {
 		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
 	});
 
-	test('a malformed bundle Price env var answers 400 — never "try again"', async () => {
-		// A STRIPE_PRICE_CREDITS_* var that is not a Price id is a permanent
-		// deployment fault; the action must surface the sanitized
-		// non-retryable verdict instead of a generic retry prompt (codex).
+	test('a bundle Stripe stopped selling fails loudly before any checkout state', async () => {
+		// The button rendered while the Price existed; a click after the
+		// lookup key moved away is a server-side fault: generic 500, the
+		// lookup key detail only in the server log, no attempt row planted.
 		await seedOrg();
-		const saved = env.STRIPE_PRICE_CREDITS_500;
-		env.STRIPE_PRICE_CREDITS_500 = 'not_a_price_id';
-		const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+		delete (catalog as Record<string, unknown>).credits_500;
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 		try {
 			const result = await buy('credits_500');
-			expect(result).toMatchObject({ status: 400 });
+			expect(result).toMatchObject({ status: 500 });
 			const serialized = JSON.stringify(result);
-			expect(serialized).toContain('misconfigured');
-			expect(serialized).not.toContain('STRIPE_PRICE_CREDITS_500');
-			expect(serialized).not.toContain('try again');
+			expect(serialized).toContain('Could not start checkout');
+			expect(serialized).not.toContain('lookup key');
+			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Stripe Price with lookup key credits_500 is not set up'));
 			expect(mocks.sessionsCreate).not.toHaveBeenCalled();
 			expect(await testDb().db.select().from(stripeCheckoutAttempts)).toHaveLength(0);
 		} finally {
-			env.STRIPE_PRICE_CREDITS_500 = saved;
-			infoSpy.mockRestore();
+			errorSpy.mockRestore();
 		}
 	});
 
@@ -720,9 +735,9 @@ describe('usage buy action', () => {
 		}
 	});
 
-	test('an unconfigured bundle price fails loudly without leaking env internals', async () => {
-		// A missing STRIPE_PRICE_* env var is a server defect (500) — the env
-		// var name is internal configuration detail, never client copy.
+	test('a checkout failure naming internal configuration never leaks it', async () => {
+		// Internal configuration detail is never client copy: the server log
+		// keeps it, the response stays generic (500).
 		await seedOrg();
 		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 		mocks.sessionsCreate.mockRejectedValue(new Error('STRIPE_PRICE_CREDITS_500 is not configured'));
@@ -1114,7 +1129,7 @@ describe('usage plan checkout action', () => {
 	test('owner can start hosted checkout', async () => {
 		await seedOrg();
 		await expect(buyPlan('hosted')).rejects.toMatchObject({ status: 303, location: 'https://checkout.stripe.com/pay/test_123' });
-		expect(mocks.pricesRetrieve).toHaveBeenCalledWith('price_hosted');
+		expect(mocks.pricesList).toHaveBeenCalledWith(expect.objectContaining({ lookup_keys: expect.arrayContaining(['hosted_monthly']), active: true }));
 		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
 			mode: 'subscription',
 			line_items: [{ price: 'price_hosted', quantity: 1 }],
@@ -1134,7 +1149,7 @@ describe('usage plan checkout action', () => {
 		await seedOrg();
 		const result = await buyPlan('not-a-plan');
 		expect(result).toMatchObject({ status: 400, data: { error: 'Unknown billing plan.' } });
-		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
+		expect(mocks.pricesList).not.toHaveBeenCalled();
 	});
 
 	test('a hosted org re-buying hosted gets a specific 400, never a generic 500', async () => {
@@ -1446,14 +1461,26 @@ test('the saved selection renders with discounts and no retired option', async (
 	expect(body).not.toContain('value="credits_100"');
 });
 
-test('malformed Stripe price configuration is logged and excluded from automatic top-up choices', () => {
-	const previous = env.STRIPE_PRICE_CREDITS_500;
+test('the page offers only the bundles and plans Stripe sells under their lookup keys', async () => {
+	await seedOrg();
+	delete (catalog as Record<string, unknown>).credits_500;
+	delete (catalog as Record<string, unknown>).lifetime;
+	const data = await load({ locals: { user: OWNER } } as never) as { bundles: { id: string }[]; autoTopupBundles: { id: string }[]; plans: unknown; priceCatalogFailed: boolean };
+	expect(data.bundles.map((bundle) => bundle.id)).toEqual(['credits_2000']);
+	expect(data.autoTopupBundles.map((bundle) => bundle.id)).toEqual(['credits_2000']);
+	expect(data.plans).toEqual({ hosted: true, lifetime: false });
+	expect(data.priceCatalogFailed).toBe(false);
+});
+
+test('a Stripe Price read failure shows an error and hides plans and bundles, not the whole page', async () => {
+	await seedOrg();
+	mocks.pricesList.mockRejectedValue(new Error('stripe is down'));
 	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 	try {
-		env.STRIPE_PRICE_CREDITS_500 = 'product_instead_of_price';
-		expect(configuredAutoTopupBundles().map((bundle) => bundle.id)).toEqual(['credits_2000']);
-		expect(log).toHaveBeenCalledWith(expect.stringContaining('STRIPE_PRICE_CREDITS_500'), expect.any(Error));
-	} finally { env.STRIPE_PRICE_CREDITS_500 = previous; log.mockRestore(); }
+		const data = await load({ locals: { user: OWNER } } as never) as { maintenance: boolean; bundles: unknown[]; autoTopupBundles: unknown[]; plans: unknown; priceCatalogFailed: boolean };
+		expect(data).toMatchObject({ maintenance: false, bundles: [], autoTopupBundles: [], plans: { hosted: false, lifetime: false }, priceCatalogFailed: true });
+		expect(log).toHaveBeenCalledWith(expect.stringContaining('loading Stripe Prices failed'), expect.any(Error));
+	} finally { log.mockRestore(); }
 });
 
 test('owner disabling a submitted attempt records recovery before returning', async () => {

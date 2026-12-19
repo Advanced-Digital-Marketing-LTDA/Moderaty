@@ -6,6 +6,7 @@ import { setupTestDb, testDb } from '$lib/server/testdb';
 import { organizations, stripeCheckoutAttempts, stripeLifetimeSlots } from '$lib/server/db/schema';
 import { checkoutRejectionMessage, createCreditCheckout, createPlanCheckout, createTestCheckout, getOrCreateStripeCustomer, TEST_CHECKOUT_OPERATOR_EMAIL } from './checkout';
 import type { SessionUser } from '$lib/server/session';
+import { priceListFrom, testCatalogPrices } from '$lib/server/stripe/testCatalog';
 
 const mocks = vi.hoisted(() => ({
 	customersCreate: vi.fn(),
@@ -13,7 +14,8 @@ const mocks = vi.hoisted(() => ({
 	pricesRetrieve: vi.fn(),
 	pricesList: vi.fn(),
 	productsRetrieve: vi.fn(),
-	sessionsRetrieve: vi.fn()
+	sessionsRetrieve: vi.fn(),
+	catalog: {} as ReturnType<typeof testCatalogPrices>
 }));
 
 vi.mock('$lib/server/stripe/client', () => ({
@@ -25,7 +27,7 @@ vi.mock('$lib/server/stripe/client', () => ({
 	})
 }));
 vi.mock('$env/dynamic/private', () => ({
-	env: { APP_URL: 'https://app.example', STRIPE_PRICE_CREDITS_100: 'price_100', STRIPE_PRICE_CREDITS_500: 'price_500', STRIPE_PRICE_CREDITS_2000: 'price_2000', STRIPE_PRICE_HOSTED_MONTHLY: 'price_hosted', STRIPE_PRICE_LIFETIME: 'price_lifetime', STRIPE_TEST_PRODUCT: 'price_test' }
+	env: { APP_URL: 'https://app.example', STRIPE_SECRET_KEY: 'sk_test_1', STRIPE_TEST_PRODUCT: 'price_test' }
 }));
 
 setupTestDb(['organizations', 'stripe_lifetime_slots', 'stripe_checkout_attempts']);
@@ -57,6 +59,9 @@ beforeEach(() => {
 	// price_lifetime stays at its catalog 4900.
 	const bundleCents: Record<string, number> = { price_100: 500, price_500: 2040, price_2000: 6465, price_lifetime: 4900, price_test: 100 };
 	mocks.pricesRetrieve.mockImplementation(async (id: string) => id === 'price_hosted' ? { id, active: true, currency: 'usd', type: 'recurring', unit_amount: 900, recurring: { interval: 'month', interval_count: 1 } } : { id, active: true, currency: 'usd', type: 'one_time', unit_amount: bundleCents[id] ?? 100 });
+	// Prices are found by lookup key: a fully set-up Stripe catalog.
+	mocks.catalog = testCatalogPrices();
+	mocks.pricesList.mockImplementation((params: { lookup_keys?: string[] }) => priceListFrom(mocks.catalog)(params));
 	// The env mock object is shared: tests that change STRIPE_TEST_PRODUCT
 	// rely on this reset so one override never leaks into the next test.
 	env.STRIPE_TEST_PRODUCT = 'price_test';
@@ -124,7 +129,8 @@ describe('createPlanCheckout', () => {
 		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
 		const url = await createPlanCheckout('org-1', owner(), 'hosted', 'attempt-hosted');
 		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
-		expect(mocks.pricesRetrieve).toHaveBeenCalledWith('price_hosted');
+		expect(mocks.pricesList).toHaveBeenCalledWith({ lookup_keys: ['credits_100', 'credits_500', 'credits_2000', 'hosted_monthly', 'lifetime'], active: true, limit: 5 });
+		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
 		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
 			mode: 'subscription',
 			line_items: [{ price: 'price_hosted', quantity: 1 }],
@@ -195,8 +201,15 @@ describe('createPlanCheckout', () => {
 
 	test('rejects a hosted checkout when the catalog price is not the configured amount', async () => {
 		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.pricesRetrieve.mockResolvedValueOnce({ id: 'price_hosted', active: true, currency: 'usd', type: 'recurring', unit_amount: 500, recurring: { interval: 'month', interval_count: 1 } });
+		mocks.catalog.hosted_monthly.unit_amount = 500;
 		await expect(createPlanCheckout('org-1', owner(), 'hosted')).rejects.toThrow('must be 900 cents');
+		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
+	});
+
+	test.each(['hosted', 'lifetime'] as const)('rejects a %s checkout when no active Stripe Price carries its lookup key', async (plan) => {
+		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
+		delete (mocks.catalog as Record<string, unknown>)[plan === 'hosted' ? 'hosted_monthly' : 'lifetime'];
+		await expect(createPlanCheckout('org-1', owner(), plan)).rejects.toThrow(`Stripe Price with lookup key ${plan === 'hosted' ? 'hosted_monthly' : 'lifetime'} is not set up`);
 		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
 	});
 
@@ -204,14 +217,14 @@ describe('createPlanCheckout', () => {
 		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
 		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1' });
 		await expect(createPlanCheckout('org-1', owner(), 'lifetime')).rejects.toThrow('lifetime plan is sold out');
-		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
+		expect(mocks.pricesList).not.toHaveBeenCalled();
 		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
 	});
 
 	test('creates the lifetime payment with a validated one-time price', async () => {
 		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
 		await createPlanCheckout('org-1', owner(), 'lifetime', 'attempt-lifetime');
-		expect(mocks.pricesRetrieve).toHaveBeenCalledWith('price_lifetime');
+		expect(mocks.pricesList).toHaveBeenCalledWith(expect.objectContaining({ lookup_keys: expect.arrayContaining(['lifetime']), active: true }));
 		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
 			mode: 'payment',
 			line_items: [{ price: 'price_lifetime', quantity: 1 }],
@@ -287,10 +300,11 @@ describe('createCreditCheckout', () => {
 
 	test('creates the session for whatever Price the operator configured — Stripe owns the catalog', async () => {
 		// The operator sets bundle prices in Stripe; checkout must not
-		// second-guess them. An inactive, non-USD, recurring, or oddly-priced
-		// Price is passed straight through — if Stripe cannot bill it, the
-		// session create fails loudly at Stripe, not here.
+		// second-guess them. An oddly-priced, non-USD, or recurring Price is
+		// passed straight through — if Stripe cannot bill it, the session
+		// create fails loudly at Stripe, not here.
 		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
+		mocks.catalog.credits_500 = { ...mocks.catalog.credits_500, currency: 'eur', type: 'recurring', unit_amount: 7 };
 
 		const url = await createCreditCheckout('org-1', owner(), 'credits_500');
 
@@ -596,20 +610,17 @@ describe('checkoutRejectionMessage', () => {
 		expect(checkoutRejectionMessage(new Error('STRIPE_TEST_PRODUCT is not configured'))).toBeNull();
 	});
 
-	test('a malformed bundle Price env is a non-retryable operator rejection', () => {
-		// A STRIPE_PRICE_CREDITS_* env that is not a Price id is a permanent
-		// deployment fault — the buyer-facing button would otherwise fail
-		// forever behind a generic "try again" (codex). The env var name
-		// stays in the server log.
-		const message = checkoutRejectionMessage(new Error('STRIPE_PRICE_CREDITS_500 must be a Stripe Price id (price_...)'));
-		expect(message).toContain('misconfigured');
-		expect(message).not.toContain('STRIPE_PRICE_CREDITS_500');
+	test('a bundle with no Stripe Price under its lookup key fails loudly and opens no session', async () => {
+		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
+		delete (mocks.catalog as Record<string, unknown>).credits_2000;
+		await expect(createCreditCheckout('org-1', owner(), 'credits_2000')).rejects.toThrow('Stripe Price with lookup key credits_2000 is not set up');
+		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
 	});
 
-	test('a missing bundle Price env stays a server defect, not a rejection', () => {
-		// Same rule as the test product: the button only renders for
-		// configured bundles, so an unset env means a crafted POST — generic
+	test('a missing bundle Price stays a server defect, not a rejection', () => {
+		// Same rule as the test product: the button only renders for bundles
+		// Stripe sells, so a missing Price means a crafted POST — generic
 		// 500, never a sanitized rejection.
-		expect(checkoutRejectionMessage(new Error('STRIPE_PRICE_CREDITS_500 is not configured'))).toBeNull();
+		expect(checkoutRejectionMessage(new Error('Stripe Price with lookup key credits_500 is not set up'))).toBeNull();
 	});
 });

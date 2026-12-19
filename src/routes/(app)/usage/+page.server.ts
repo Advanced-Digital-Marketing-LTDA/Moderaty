@@ -16,7 +16,8 @@ import { db } from '$lib/server/db';
 import { resolveOpenAiKey } from '$lib/server/openaiKey';
 import { organizations, stripeAutoTopupRecoveries } from '$lib/server/db/schema';
 import { AUTO_TOPUP_CONSENT_TEXT, LEGAL_VERSION } from '$lib/server/legal';
-import { configuredAutoTopupBundles, configuredBundles } from '$lib/server/stripe/bundles';
+import { configuredAutoTopupBundles, configuredBundles, type CreditBundle } from '$lib/server/stripe/bundles';
+import { loadStripeCatalog, PLAN_LOOKUP_KEYS, type StripeCatalog } from '$lib/server/stripe/catalog';
 import { getStripe } from '$lib/server/stripe/client';
 import { requireOrgRole } from '$lib/server/ownership';
 import { requireUser } from '$lib/server/session';
@@ -53,11 +54,26 @@ function maintenanceData() {
 		autoTopupBundles: [],
 		autoTopupConsentText: AUTO_TOPUP_CONSENT_TEXT,
 		stripeConfigured: Boolean(env.STRIPE_SECRET_KEY),
-		plans: { hosted: Boolean(env.STRIPE_PRICE_HOSTED_MONTHLY), lifetime: Boolean(env.STRIPE_PRICE_LIFETIME) },
+		plans: { hosted: false, lifetime: false },
+		priceCatalogFailed: false,
 		// No user in the maintenance payload — no operator, no test checkout.
 		testProduct: false,
 		hasOpenAiKey: false
 	};
+}
+
+/**
+ * The Stripe Prices for the page. A Stripe failure is loud in the server log
+ * and shows an error on the page with plans and bundles hidden; it never
+ * turns the whole Usage page into the maintenance overlay.
+ */
+async function pageCatalog(orgId: string): Promise<{ catalog: StripeCatalog; failed: boolean }> {
+	try {
+		return { catalog: await loadStripeCatalog(), failed: false };
+	} catch (cause) {
+		console.error(`usage: loading Stripe Prices failed for org ${orgId}:`, cause);
+		return { catalog: new Map(), failed: true };
+	}
 }
 
 /**
@@ -154,7 +170,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 		if (!org) {
 			throw error(500, 'account has no organization — contact support');
 		}
-		const [summary, history, metered, lifetimeSlots, savedCard, usableOpenAiKey] = await Promise.all([
+		const [summary, history, metered, lifetimeSlots, savedCard, usableOpenAiKey, prices] = await Promise.all([
 			usageSummary(user.orgId),
 			listCreditTransactions(user.orgId, 30),
 			orgIsMetered(user.orgId),
@@ -165,7 +181,8 @@ export const load: PageServerLoad = async ({ locals }) => {
 			// scoring runs while every comment queues (codex P2). Only the
 			// lifetime plan's flag means "usable"; other plans' ciphertext is
 			// stored-but-ignored either way.
-			org.plan === 'lifetime' ? resolveOpenAiKey(user.orgId) : Promise.resolve(undefined)
+			org.plan === 'lifetime' ? resolveOpenAiKey(user.orgId) : Promise.resolve(undefined),
+			pageCatalog(user.orgId)
 		]);
 		const recovery = await db.select({ pending: count(), failed: sql<number>`sum(CASE WHEN ${stripeAutoTopupRecoveries.lastError} IS NOT NULL THEN 1 ELSE 0 END)` })
 			.from(stripeAutoTopupRecoveries).where(and(eq(stripeAutoTopupRecoveries.orgId, user.orgId), isNull(stripeAutoTopupRecoveries.resolvedAt))).get();
@@ -191,8 +208,8 @@ export const load: PageServerLoad = async ({ locals }) => {
 				refId: row.refId,
 				createdAt: row.createdAt
 			})),
-			bundles: configuredBundles(),
-			autoTopupBundles: configuredAutoTopupBundles(),
+			bundles: configuredBundles(prices.catalog),
+			autoTopupBundles: configuredAutoTopupBundles(prices.catalog),
 			autoTopupConsentText: AUTO_TOPUP_CONSENT_TEXT,
 			autoTopup: {
 				enabled: org.autoTopupEnabled === 1,
@@ -227,7 +244,8 @@ export const load: PageServerLoad = async ({ locals }) => {
 			// mere ciphertext presence.
 			hasOpenAiKey: org.plan === 'lifetime' ? usableOpenAiKey !== undefined : Boolean(org.openaiKeyEnc),
 			stripeConfigured: Boolean(env.STRIPE_SECRET_KEY),
-			plans: { hosted: Boolean(env.STRIPE_PRICE_HOSTED_MONTHLY), lifetime: Boolean(env.STRIPE_PRICE_LIFETIME) },
+			plans: { hosted: prices.catalog.has(PLAN_LOOKUP_KEYS.hosted), lifetime: prices.catalog.has(PLAN_LOOKUP_KEYS.lifetime) },
+			priceCatalogFailed: prices.failed,
 			// Operator-only smoke test: the card never renders for other
 			// accounts — and the buyTest action re-checks the same predicate
 			// server-side, so a crafted POST gets a 403, not a session.
@@ -264,8 +282,8 @@ function topupSnapshot(orgId: string) {
 
 type TopupSnapshot = Awaited<ReturnType<typeof topupSnapshot>>;
 
-async function applyAutoTopupEnable(user: SessionUser, form: FormData, bundle: string, threshold: number, current: TopupSnapshot, wasEnabled: boolean, needsConsent: boolean) {
-	if (!configuredAutoTopupBundles().some((option) => option.id === bundle)) {
+async function applyAutoTopupEnable(user: SessionUser, form: FormData, bundle: string, threshold: number, current: TopupSnapshot, wasEnabled: boolean, needsConsent: boolean, offered: CreditBundle[]) {
+	if (!offered.some((option) => option.id === bundle)) {
 		console.error(`auto top-up settings rejected for org ${user.orgId}: unavailable bundle`);
 		return fail(400, { error: 'Choose an available automatic top-up bundle (500 or 2,000 comments).' });
 	}
@@ -418,7 +436,18 @@ export const actions: Actions = {
 		// threshold tweak must not rewrite the original authorization record.
 		const current = await topupSnapshot(user.orgId);
 		const wasEnabled = current?.autoTopupEnabled === 1;
-		const needsConsent = !wasEnabled || !configuredAutoTopupBundles().some((option) => option.id === current?.autoTopupBundle);
+		// Only enabling needs the offered bundles: disabling must work even
+		// while Stripe is unreachable.
+		let offered: CreditBundle[] = [];
+		if (enabled) {
+			try {
+				offered = configuredAutoTopupBundles(await loadStripeCatalog());
+			} catch (cause) {
+				console.error(`auto top-up settings: loading Stripe Prices failed for org ${user.orgId}:`, cause);
+				return fail(503, { error: 'Prices could not be loaded from Stripe — please try again.' });
+			}
+		}
+		const needsConsent = !wasEnabled || !offered.some((option) => option.id === current?.autoTopupBundle);
 		// A lifetime org's scoring is already unlimited — enabling (or a
 		// threshold update while a stale flag survives) would charge a real
 		// card for credits it can never need. Disabling stays allowed so a
@@ -430,7 +459,7 @@ export const actions: Actions = {
 			return fail(400, { error: 'You must tick the consent checkbox to enable automatic top-up.' });
 		}
 		if (enabled) {
-			const rejected = await applyAutoTopupEnable(user, form, bundle, threshold, current, wasEnabled, needsConsent);
+			const rejected = await applyAutoTopupEnable(user, form, bundle, threshold, current, wasEnabled, needsConsent, offered);
 			if (rejected) return rejected;
 		} else {
 			await disableAutoTopup(user.orgId);

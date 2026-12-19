@@ -12,10 +12,6 @@ import { variables } from './env';
 const srcDirectory = fileURLToPath(new URL('.', import.meta.url));
 const ENV_MODULE = '$env/dynamic/private';
 const UNSUPPORTED_ENV_MODULES = /\$env\/(?:static\/(?:private|public)|dynamic\/public)/;
-// These files look names up at run time (env[name]); the names come from the string
-// tables in PRICE_TABLES, which the scan reads as literals.
-const COMPUTED_LOOKUP_FILES = ['lib/server/stripe/bundles.ts', 'lib/server/billing/checkout.ts'];
-const PRICE_TABLES = ['lib/server/stripe/bundles.ts', 'lib/server/billing/plans.ts'];
 
 function sourceFiles(directory: string): string[] {
 	return readdirSync(directory, { recursive: true, encoding: 'utf8' })
@@ -53,22 +49,15 @@ function envModuleScan(file: string, text: string): FileScan {
 	for (const identifier of envIdentifiers(text)) {
 		const { names, computed } = namesRead(text, identifier);
 		result.names.push(...names);
-		if (computed && !COMPUTED_LOOKUP_FILES.includes(file)) {
-			result.problems.push(`${file}: computed env lookup; list the file in COMPUTED_LOOKUP_FILES and its names in a price table`);
-		}
+		if (computed) result.problems.push(`${file}: computed env lookup; read each name literally`);
 	}
 	return result;
-}
-
-function priceTableNames(file: string, text: string): string[] {
-	if (!PRICE_TABLES.includes(file)) return [];
-	return [...text.matchAll(/'(STRIPE_PRICE_[A-Z0-9_]+)'/g)].map((match) => match[1]);
 }
 
 function scanFile(file: string, text: string): FileScan {
 	const fromModule = envModuleScan(file, text);
 	const unsupported = UNSUPPORTED_ENV_MODULES.test(text) ? [`${file}: imports an env module this guard does not scan`] : [];
-	return { names: [...fromModule.names, ...priceTableNames(file, text)], problems: [...unsupported, ...fromModule.problems] };
+	return { names: fromModule.names, problems: [...unsupported, ...fromModule.problems] };
 }
 
 function scan(): { uses: Map<string, Set<string>>; problems: string[] } {
@@ -99,11 +88,11 @@ describe('src/env.ts declarations', () => {
 	});
 
 	it('finds the names it guards, so an empty scan cannot pass', () => {
-		// Direct reads, the dynamic price tables, the plan prices, and an aliased read
-		// (operationalEvents.ts reads these two through `const identity = env`).
-		for (const name of ['TURSO_DATABASE_URL', 'STRIPE_SECRET_KEY', 'STRIPE_PRICE_CREDITS_100', 'STRIPE_PRICE_CREDITS_2000', 'STRIPE_PRICE_LIFETIME', 'MODERATY_ENVIRONMENT', 'MODERATY_RELEASE']) {
+		// Direct reads and an aliased read (operationalEvents.ts reads the last
+		// two through `const identity = env`).
+		for (const name of ['TURSO_DATABASE_URL', 'STRIPE_SECRET_KEY', 'STRIPE_TEST_PRODUCT', 'MODERATY_ENVIRONMENT', 'MODERATY_RELEASE']) {
 			expect(uses.has(name), name).toBe(true);
 		}
-		expect(uses.size).toBeGreaterThanOrEqual(34);
+		expect(uses.size).toBeGreaterThanOrEqual(33);
 	});
 });
