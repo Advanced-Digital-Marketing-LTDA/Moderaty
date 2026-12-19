@@ -16,6 +16,12 @@ export type LegalDoc = {
 };
 
 export const LEGAL_EFFECTIVE_DATE = '11 October 2026';
+// 1.24: COMPANY CLOSURE — Terms §17.5 (new) states that if the company
+// closes, lifetime plan purchases are no longer honored from the closure
+// date and only the free self-hosted version is offered thereafter; §6.1(c)
+// points to it. Material change: users without a 1.24 consent row are
+// routed back through /consent. The effective date constant is unchanged
+// pending the owner's publication date.
 // 1.23: MODERATION ACTIONS — Terms definitions, §9.1 and §9.3 now name the
 // actions Moderaty takes (holding, rejecting or deleting a comment, banning
 // its author) and state that the creator chooses rules and their actions,
@@ -115,7 +121,7 @@ export const LEGAL_EFFECTIVE_DATE = '11 October 2026';
 // previously named only name, e-mail, purchase history, and tax ID.
 // Material change: users without a 1.17 consent row are routed back
 // through /consent.
-export const LEGAL_VERSION = '1.23';
+export const LEGAL_VERSION = '1.24';
 export const LEGAL_KICKER = 'YouTube Comment Moderation Service';
 
 /**
