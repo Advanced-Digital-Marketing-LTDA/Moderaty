@@ -345,6 +345,16 @@ describe('createCreditCheckout', () => {
 		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_legacy');
 		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
 	});
+
+	test('an open credit checkout resumes while Stripe Prices cannot be read', async () => {
+		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
+		const first = await createCreditCheckout('org-1', owner(), 'credits_500', 'attempt-resume');
+		mocks.sessionsRetrieve.mockResolvedValue({ id: 'cs_1', status: 'open', url: first });
+		mocks.pricesList.mockRejectedValue(new Error('stripe is down'));
+
+		expect(await createCreditCheckout('org-1', owner(), 'credits_500', 'attempt-resume')).toBe(first);
+		expect(mocks.sessionsCreate).toHaveBeenCalledTimes(1);
+	});
 });
 
 describe('createTestCheckout', () => {

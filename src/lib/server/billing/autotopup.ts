@@ -22,7 +22,7 @@ import { type CreditBundle, autoTopupBundle, bundleById, configuredAutoTopupBund
 import { catalogPrice, loadStripeCatalog } from '$lib/server/stripe/catalog';
 import { getStripe } from '$lib/server/stripe/client';
 import { refundUngrantablePayment } from '$lib/server/stripe/refunds';
-import { findPausedTopup, recoverPausedTopup, sweepPausedTopups, topupAttemptCorrelation } from './autoTopupRecovery';
+import { findPausedTopup, recoverPausedTopup, recoveryOptions, sweepPausedTopups, topupAttemptCorrelation } from './autoTopupRecovery';
 
 export const AUTO_TOPUP_DEFAULT_THRESHOLD = 100;
 const COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -732,10 +732,25 @@ export async function sweepAutoTopUp(limit = 5, deadline?: number, diagnostics =
 	await withDiagnosticOperation('auto_topup.release_claims', () => releaseStaleTopupClaims());
 	const reconcileCutoff = new Date(Date.now() - RECONCILE_WINDOW_MS).toISOString();
 	const reconciled = await reconcileStaleLifetimeRows(limit, reconcileCutoff, deadline, diagnostics);
-	const catalog = await withDiagnosticOperation('auto_topup.price_catalog', () => loadStripeCatalog());
+	// Stripe is read only when an org could top up, and never past the
+	// shared cron deadline: a slow Stripe must not hold up moderation (codex P1).
+	if (!(await withDiagnosticOperation('auto_topup.eligible_candidates', () => anyAutoTopupEnabled()))) return 0;
+	if (deadline !== undefined && Date.now() >= deadline) {
+		console.error('auto top-up sweep stopped before reading Stripe Prices: shared deadline expired — top-ups deferred to the next invocation');
+		return 0;
+	}
+	const catalog = await withDiagnosticOperation('auto_topup.price_lookup', () => loadStripeCatalog(...recoveryOptions(deadline)));
 	const offeredBundles = configuredAutoTopupBundles(catalog).map((bundle) => bundle.id);
 	await withDiagnosticOperation('auto_topup.paused_bundles', () => warnPausedTopupOrgs(offeredBundles));
 	return triggerEligibleTopups(limit - reconciled, offeredBundles, reconcileCutoff, deadline, diagnostics);
+}
+
+/** Whether any metered org has automatic top-up switched on (lifetime orgs never top up). */
+async function anyAutoTopupEnabled(): Promise<boolean> {
+	const row = await db.select({ id: organizations.id }).from(organizations)
+		.where(and(eq(organizations.autoTopupEnabled, 1), ne(organizations.plan, 'lifetime')))
+		.limit(1).get();
+	return row !== undefined;
 }
 
 async function releaseStaleTopupClaims(): Promise<void> {

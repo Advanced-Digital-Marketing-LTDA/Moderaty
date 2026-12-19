@@ -22,10 +22,12 @@ export type StripeCatalog = ReadonlyMap<string, Stripe.Price>;
  * without STRIPE_SECRET_KEY sells nothing (self-hosted), so its catalog is
  * empty; the Usage page says Stripe is not configured. Any Stripe failure
  * throws.
+ *
+ * @param options - Stripe request options, such as a deadline-bound timeout
  */
-export async function loadStripeCatalog(): Promise<StripeCatalog> {
+export async function loadStripeCatalog(...options: [] | [Stripe.RequestOptions]): Promise<StripeCatalog> {
 	if (!env.STRIPE_SECRET_KEY) return new Map();
-	const prices = await getStripe().prices.list({ lookup_keys: [...CATALOG_LOOKUP_KEYS], active: true, limit: CATALOG_LOOKUP_KEYS.length });
+	const prices = await getStripe().prices.list({ lookup_keys: [...CATALOG_LOOKUP_KEYS], active: true, limit: CATALOG_LOOKUP_KEYS.length }, ...options);
 	const catalog = new Map<string, Stripe.Price>();
 	for (const price of prices.data) {
 		if (typeof price.lookup_key === 'string') catalog.set(price.lookup_key, price);

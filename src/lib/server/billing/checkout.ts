@@ -207,9 +207,12 @@ export async function createCreditCheckout(orgId: string, user: SessionUser, bun
 	// The operator owns the Stripe catalog: the Price found under the
 	// bundle's lookup key is passed through unchecked. Stripe is the
 	// authority on whether the Price can be billed — an unusable one fails
-	// loudly at session creation, not here.
-	const priceId = bundlePriceId(await loadStripeCatalog(), bundle);
+	// loudly at session creation, not here. A new attempt reads the Price
+	// before its row is planted; an existing attempt reads it only when it
+	// needs a new session, so an open one resumes without Stripe Prices (codeant).
+	const newAttemptPriceId = existing ? undefined : bundlePriceId(await loadStripeCatalog(), bundle);
 	return createCheckoutAttempt(orgId, bundle.id, attemptId, async (idempotencyKey) => {
+		const priceId = newAttemptPriceId ?? bundlePriceId(await loadStripeCatalog(), bundle);
 		const customer = await getOrCreateStripeCustomer(orgId, user);
 		return getStripe().checkout.sessions.create({
 			mode: 'payment',

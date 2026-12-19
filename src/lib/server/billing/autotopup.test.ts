@@ -1150,14 +1150,30 @@ describe('sweepAutoTopUp', () => {
 		expect(await testDb().db.select().from(creditTransactions)).toHaveLength(0);
 	});
 
-	test('a Stripe Price catalog failure fails the sweep in its own phase before any claim or charge', async () => {
+	test('a Stripe Price catalog failure fails the sweep as a Stripe price lookup before any claim or charge', async () => {
 		await seedOrg();
 		const before = await orgRow();
 		mocks.pricesList.mockRejectedValueOnce({ type: 'StripeAPIError', statusCode: 500, message: 'stripe is down' });
 		const failure = await sweepAutoTopUp(5, Date.now() + 20_000, new CronDiagnostics()).catch((error: unknown) => error);
-		expect(failure).toMatchObject({ diagnosticOperation: 'auto_topup.price_catalog' });
+		expect(describeCronFailure(failure, 'auto top-up sweep')).toMatchObject({ operation: 'auto_topup.price_lookup', service: 'payments', provider: 'stripe', httpStatus: 500 });
 		expect(await orgRow()).toEqual(before);
 		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
+	});
+
+	test('the sweep reads no Stripe Prices when no organization has automatic top-up on', async () => {
+		await seedOrg({ autoTopupEnabled: 0 });
+		expect(await sweepAutoTopUp(5, Date.now() + 20_000, new CronDiagnostics())).toBe(0);
+		expect(mocks.pricesList).not.toHaveBeenCalled();
+	});
+
+	test('the sweep bounds its Stripe Price request by the shared deadline, without retries', async () => {
+		await seedOrg();
+		const deadline = Date.now() + 20_000;
+		await sweepAutoTopUp(5, deadline, new CronDiagnostics());
+		const [, options] = mocks.pricesList.mock.calls[0];
+		expect(options).toMatchObject({ maxNetworkRetries: 0 });
+		expect(options.timeout).toBeGreaterThan(0);
+		expect(options.timeout).toBeLessThanOrEqual(20_000);
 	});
 
 	test('a pre-charge reconciliation recheck failure reports its own phase without taking a claim', async () => {

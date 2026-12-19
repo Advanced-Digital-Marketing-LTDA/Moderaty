@@ -212,8 +212,14 @@
 	<div class="card">
 		<h2 style="margin-top:0">Buy credits</h2>
 		{#if data.bundles.length === 0}
-			<p class="muted">No bundles are configured yet — the owner needs to give the bundle
-				Prices in Stripe the lookup keys credits_500 and credits_2000.</p>
+			{#if data.priceCatalogFailed}
+				<p class="muted">Credit bundles are hidden until Stripe prices load.</p>
+			{:else if !data.stripeConfigured}
+				<p class="muted">Stripe billing is not configured on this deployment.</p>
+			{:else}
+				<p class="muted">No bundles are configured yet — the owner needs to give the bundle
+					Prices in Stripe the lookup keys credits_500 and credits_2000.</p>
+			{/if}
 		{:else}
 			<div class="bundle-grid">
 				{#each data.bundles as bundle (bundle.id)}

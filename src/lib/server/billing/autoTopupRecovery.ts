@@ -15,7 +15,7 @@ export type { TopupPayment } from './topupCorrelation';
 type Recovery = typeof stripeAutoTopupRecoveries.$inferSelect;
 
 /** Each request gets the remaining shared budget; retries would multiply it. */
-function recoveryOptions(deadline?: number): [] | [Stripe.RequestOptions] {
+export function recoveryOptions(deadline?: number): [] | [Stripe.RequestOptions] {
 	if (deadline === undefined) return [];
 	const remaining = deadline - Date.now();
 	if (remaining <= 0) throw new Error('Auto top-up recovery shared deadline expired');
