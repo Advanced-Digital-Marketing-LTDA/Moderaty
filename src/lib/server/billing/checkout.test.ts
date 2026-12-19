@@ -223,7 +223,7 @@ describe('createPlanCheckout', () => {
 	test('creates the lifetime payment with a validated one-time price', async () => {
 		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
 		await createPlanCheckout('org-1', owner(), 'lifetime', 'attempt-lifetime');
-		expect(mocks.pricesList).toHaveBeenCalledWith(expect.objectContaining({ lookup_keys: expect.arrayContaining(['lifetime']), active: true }));
+		expect(mocks.pricesList).toHaveBeenCalledExactlyOnceWith({ lookup_keys: ['credits_100', 'credits_500', 'credits_2000', 'hosted_monthly', 'lifetime'], active: true, limit: 5 });
 		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
 			mode: 'payment',
 			line_items: [{ price: 'price_lifetime', quantity: 1 }],
