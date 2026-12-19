@@ -9,7 +9,7 @@ import { applyLedgerDelta, consumeCredit } from '$lib/server/billing/ledger';
 import { claimLifetimeSlot } from '$lib/server/billing/entitlements';
 import { LIFETIME_SLOT_LIMIT } from '$lib/server/billing/plans';
 import { AUTO_TOPUP_CONSENT_TEXT, LEGAL_VERSION } from '$lib/server/legal';
-import { configuredBundles } from '$lib/server/stripe/bundles';
+import { configuredAutoTopupBundles, configuredBundles } from '$lib/server/stripe/bundles';
 import { priceListFrom, testCatalogPrices } from '$lib/server/stripe/testCatalog';
 
 const mocks = vi.hoisted(() => ({
@@ -1459,6 +1459,15 @@ test('the saved selection renders with discounts and no retired option', async (
 	expect(body).toContain('18% off');
 	expect(body).toContain('35% off');
 	expect(body).not.toContain('value="credits_100"');
+});
+
+test('malformed Stripe price configuration is logged and excluded from automatic top-up choices', () => {
+	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+	try {
+		catalog.credits_500.type = 'recurring';
+		expect(configuredAutoTopupBundles(new Map(Object.entries(catalog)) as never).map((bundle) => bundle.id)).toEqual(['credits_2000']);
+		expect(log).toHaveBeenCalledWith(expect.stringContaining('Stripe Price with lookup key credits_500 (price_500) is not a one-time USD price'));
+	} finally { log.mockRestore(); }
 });
 
 test('the page offers only the bundles and plans Stripe sells under their lookup keys', async () => {

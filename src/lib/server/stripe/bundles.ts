@@ -27,8 +27,17 @@ export const CREDIT_BUNDLES: CreditBundle[] = [
 	{ id: 'credits_2000', credits: 2000, label: '2,000 comments', discountPercent: bundleDiscountPercent(2000), autoTopupEligible: true }
 ];
 
+/** Whether Stripe sells `bundle` as a one-time USD Price; any other shape is logged loudly and excluded. */
+function autoChargeable(catalog: StripeCatalog, bundle: CreditBundle): boolean {
+	const price = catalog.get(bundle.id);
+	if (!price) return false;
+	if (price.currency === 'usd' && price.type === 'one_time') return true;
+	console.error(`auto top-up bundle unavailable: Stripe Price with lookup key ${bundle.id} (${price.id}) is not a one-time USD price (currency=${price.currency}, type=${price.type})`);
+	return false;
+}
+
 export function configuredAutoTopupBundles(catalog: StripeCatalog): CreditBundle[] {
-	return CREDIT_BUNDLES.filter((bundle) => bundle.autoTopupEligible && catalog.has(bundle.id));
+	return CREDIT_BUNDLES.filter((bundle) => bundle.autoTopupEligible && autoChargeable(catalog, bundle));
 }
 
 /** Missing/retired selections pause; missing deployment configuration throws before claiming. */

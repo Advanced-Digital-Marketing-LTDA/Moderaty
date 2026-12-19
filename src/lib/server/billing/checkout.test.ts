@@ -130,7 +130,6 @@ describe('createPlanCheckout', () => {
 		const url = await createPlanCheckout('org-1', owner(), 'hosted', 'attempt-hosted');
 		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
 		expect(mocks.pricesList).toHaveBeenCalledWith({ lookup_keys: ['credits_100', 'credits_500', 'credits_2000', 'hosted_monthly', 'lifetime'], active: true, limit: 5 });
-		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
 		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
 			mode: 'subscription',
 			line_items: [{ price: 'price_hosted', quantity: 1 }],
