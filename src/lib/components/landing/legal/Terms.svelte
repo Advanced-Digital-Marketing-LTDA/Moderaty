@@ -149,7 +149,7 @@
 
 <p><strong>17.4</strong> Upon termination: your access ends; Comment Data is handled as set out in the DPA (deletion within 30 days, except statutory logs); Sections 11, 14, 15, 16, 19, and 20 survive.</p>
 
-<p><strong>17.5</strong> If the company closes, lifetime plan purchases will no longer be honored from the closure date, and only the free self-hosted version described in Section 6.1(a) will be offered thereafter.</p>
+<p><strong>17.5</strong> If the company closes, lifetime plan purchases will no longer be honored from the closure date, and only the free self-hosted version described in Section 6.1(a) will be offered thereafter. This Section 17.5 applies only to lifetime plans purchased under version 1.24 or a later version of these Terms; lifetime plans purchased under an earlier version keep the terms they were purchased under.</p>
 
 <h2 id="s18">18. Changes to These Terms</h2>
 
