@@ -187,7 +187,7 @@
 		background: var(--side);
 		border-top: 1px solid var(--line);
 	}
-	.app-ui .nav-links a { flex-direction: column; justify-content: center; gap: 4px; height: 48px; padding: 0; font-size: 11px; white-space: nowrap; }
+	.app-ui .nav-links a { flex-direction: column; justify-content: center; gap: 4px; height: 48px; padding: 0 4px; font-size: 11px; white-space: nowrap; }
 	.app-ui .nav-links a.active { background: transparent; }
 	.app-ui .app-main { padding: 24px clamp(16px, 4vw, 32px) 104px; }
 }
