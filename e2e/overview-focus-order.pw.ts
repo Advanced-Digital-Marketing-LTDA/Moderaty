@@ -1,9 +1,9 @@
 import { test, expect } from './support/fixture';
 
-const pause = /^Pause moderation on /;
-const sensitivity = /^Set sensitivity to Edge Lord$/;
-const replies = /^Save reply moderation setting for /;
-const history = /^How far back to analyze comments on /;
+const pause = 'Pause moderation on Synthetic Channel';
+const sensitivity = 'Set sensitivity to Edge Lord';
+const replies = 'Save reply moderation setting for Synthetic Channel';
+const history = 'How far back to analyze comments on Synthetic Channel';
 
 for (const { name, width, height, order } of [
 	// Settings fill the left column; pause and history sit in the right one.
@@ -22,19 +22,18 @@ for (const { name, width, height, order } of [
 		expect(pauseBox.y).toBeLessThan(repliesBox.y);
 
 		const stops: string[] = [];
-		for (let press = 0; press < 80 && !history.test(stops.at(-1) ?? ''); press++) {
+		for (let press = 0; press < 80 && stops.at(-1) !== history; press++) {
 			await page.keyboard.press('Tab');
 			stops.push(await page.evaluate(() => {
 				const element = document.activeElement;
 				return element?.getAttribute('aria-label') ?? element?.textContent?.trim() ?? '';
 			}));
 		}
-		const reached = stops.filter((stop) => order.some((control) => control.test(stop)));
-		expect(reached).toEqual(order.map((control) => expect.stringMatching(control)));
+		expect(stops.filter((stop) => order.includes(stop))).toEqual(order);
 
 		await page.getByRole('button', { name: pause }).click();
-		await expect(page.getByText(/^Moderation is paused for /)).toBeVisible();
-		await page.getByRole('button', { name: /^Resume moderation on / }).click();
+		await expect(page.getByText('Moderation is paused for Synthetic Channel')).toBeVisible();
+		await page.getByRole('button', { name: 'Resume moderation on Synthetic Channel' }).click();
 		await expect(page.getByRole('button', { name: pause })).toBeVisible();
 	});
 }
