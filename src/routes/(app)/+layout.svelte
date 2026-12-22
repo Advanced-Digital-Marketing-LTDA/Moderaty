@@ -1,12 +1,13 @@
 <script lang="ts">
+	import '$lib/app-ui.css';
 	import { invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
 	import { t } from '$lib/i18n/messages';
 
 	let { children, data } = $props();
 
-	// Active nav underline (redesign Commit 5): the link matching the current
-	// pathname gets the 2px --accent underline + aria-current="page".
+	// The link matching the current pathname gets the raised background
+	// and aria-current="page".
 	const locale = $derived(data.locale ?? 'en');
 	const path = $derived(page.url.pathname);
 
@@ -21,17 +22,21 @@
 	});
 </script>
 
+<div class="app-ui">
 <nav class="app-nav" aria-label={t(locale, 'app')}>
 	<a class="brand" href="/dashboard">Moderaty</a>
-	<a href="/dashboard" class:active={path === '/dashboard'} aria-current={path === '/dashboard' ? 'page' : undefined}>{t(locale, 'dashboard')}</a>
-	<a href="/comment-finder" class:active={path === '/comment-finder'} aria-current={path === '/comment-finder' ? 'page' : undefined}>{t(locale, 'commentFinder')}</a>
-	<a
-		href="/usage"
-		class:active={path === '/usage' || path.startsWith('/usage/')}
-		aria-current={path === '/usage' || path.startsWith('/usage/') ? 'page' : undefined}
-	>{t(locale, 'usage')}</a>
-	<a href="/org" class:active={path === '/org'} aria-current={path === '/org' ? 'page' : undefined}>{t(locale, 'team')}</a>
-	<a href="/help" class:active={path === '/help'} aria-current={path === '/help' ? 'page' : undefined}>{t(locale, 'help')}</a>
+	<div class="nav-links">
+		<a class="i-dashboard" href="/dashboard" class:active={path === '/dashboard'} aria-current={path === '/dashboard' ? 'page' : undefined}>{t(locale, 'dashboard')}</a>
+		<a class="i-finder" href="/comment-finder" class:active={path === '/comment-finder'} aria-current={path === '/comment-finder' ? 'page' : undefined}>{t(locale, 'commentFinder')}</a>
+		<a
+			class="i-usage"
+			href="/usage"
+			class:active={path === '/usage' || path.startsWith('/usage/')}
+			aria-current={path === '/usage' || path.startsWith('/usage/') ? 'page' : undefined}
+		>{t(locale, 'usage')}</a>
+		<a class="i-team" href="/org" class:active={path === '/org'} aria-current={path === '/org' ? 'page' : undefined}>{t(locale, 'team')}</a>
+		<a class="i-help" href="/help" class:active={path === '/help'} aria-current={path === '/help' ? 'page' : undefined}>{t(locale, 'help')}</a>
+	</div>
 	{#if !data.maintenance && data.user}
 		<!-- Identity UI is hidden during an outage: the session lookup failed,
 			so identity is unknown, and sign-out's write cannot succeed anyway.
@@ -80,30 +85,9 @@
 		<main class="app-main route-enter">{@render children()}</main>
 	{/key}
 {/if}
+</div>
 
 <style>
-	.app-nav a {
-		border-bottom: 2px solid transparent;
-		padding-bottom: 2px;
-		transition:
-			color 150ms var(--ease-out),
-			border-color 150ms var(--ease-out);
-	}
-	.app-nav a.active {
-		color: var(--paper);
-		border-bottom-color: var(--accent);
-	}
-	.team-switch {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-	.account {
-		margin-left: auto;
-		display: flex;
-		align-items: center;
-		gap: 12px;
-	}
 	.route-enter {
 		animation: route-in 200ms var(--ease-out);
 	}

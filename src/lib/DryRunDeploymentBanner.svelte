@@ -11,7 +11,7 @@
 	.dry-run-banner {
 		margin: 0 0 16px;
 		padding: 12px;
-		border: 1px solid var(--accent);
+		border: 1px solid var(--amber);
 		border-radius: var(--radius-sm);
 		font-size: 0.9rem;
 		line-height: 1.5;

@@ -284,10 +284,10 @@ function rowFor(body: string, title: string): string {
 	return body.slice(start, body.indexOf('</tr>', start));
 }
 
-test('the sensitivity cell renders the mini-track and the stop label', () => {
+test('the sensitivity cell shows the face and the label of the saved level', () => {
 	const body = renderPage(PENDING_DATA);
-	expect(body).toMatch(/class="[^"]*\bmini-track\b[^"]*"/);
-	expect(body).toMatch(/class="[^"]*\bmini-fill\b[^"]*\bstrict\b[^"]*"|class="[^"]*\bstrict\b[^"]*\bmini-fill\b[^"]*"/);
+	expect(rowFor(body, 'My Channel')).toContain('src="/edge-lord.jpg"');
+	expect(rowFor(body, 'Second Channel')).toContain('src="/ackchyually.gif"');
 	// ROW-SCOPED: UC1 is Edge Lord, UC2 and UC3 are Ackchyually — a wrong
 	// row mapping must fail these pins, not just page-wide presence
 	// (coderabbit).

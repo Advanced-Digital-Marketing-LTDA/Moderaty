@@ -62,16 +62,18 @@
 	{#if data.lifetimeSlots === 0}
 		<p class="muted">The lifetime plan is sold out — all 1,000 claimed.</p>
 	{:else}
-		<form method="POST" action="?/buyPlan" use:enhance={submitting}>
-			<input type="hidden" name="plan" value="lifetime" />
-			<input type="hidden" name="attempt_id" value={checkoutAttempts.lifetime ?? ''} />
-			<button class="btn secondary" type="submit" disabled={pending}>Buy lifetime · $49</button>
-		</form>
-		<p class="muted">
-			Unlimited comments while the lifetime plan is available — AI scoring runs on your
-			own OpenAI API key, which you provide on the Team page after purchase.
-			{#if typeof data.lifetimeSlots === 'number'}{1000 - data.lifetimeSlots} of 1,000 claimed.{/if}
-		</p>
+		<div class="plan">
+			<form method="POST" action="?/buyPlan" use:enhance={submitting}>
+				<input type="hidden" name="plan" value="lifetime" />
+				<input type="hidden" name="attempt_id" value={checkoutAttempts.lifetime ?? ''} />
+				<button class="btn secondary" type="submit" disabled={pending}>Buy lifetime · $49</button>
+			</form>
+			<p class="muted">
+				Unlimited comments while the lifetime plan is available — AI scoring runs on your
+				own OpenAI API key, which you provide on the Team page after purchase.
+				{#if typeof data.lifetimeSlots === 'number'}{1000 - data.lifetimeSlots} of 1,000 claimed.{/if}
+			</p>
+		</div>
 	{/if}
 {/snippet}
 
@@ -83,7 +85,7 @@
 {/if}
 
 <div class="stats-row">
-	<div class="stat-card">
+	<div class="stat-card lead">
 		<span class="stat-kicker">Credits left</span>
 		<span class="stat-value">{data.summary?.remaining ?? 0}</span>
 		{#if data.metered && data.credits && data.credits.allowance !== null}
@@ -168,12 +170,14 @@
 				{/if}
 			{:else}
 				{#if data.plans.hosted}
-					<form method="POST" action="?/buyPlan" use:enhance={submitting}>
-						<input type="hidden" name="plan" value="hosted" />
-						<input type="hidden" name="attempt_id" value={checkoutAttempts.hosted ?? ''} />
-						<button class="btn secondary" type="submit" disabled={pending}>Start hosted · $9/month</button>
-					</form>
-					<p class="muted">900 included comments per billing period. Unused comments do not roll over; prepaid credits cover overage.</p>
+					<div class="plan">
+						<form method="POST" action="?/buyPlan" use:enhance={submitting}>
+							<input type="hidden" name="plan" value="hosted" />
+							<input type="hidden" name="attempt_id" value={checkoutAttempts.hosted ?? ''} />
+							<button class="btn secondary" type="submit" disabled={pending}>Start hosted · $9/month</button>
+						</form>
+						<p class="muted">900 included comments per billing period. Unused comments do not roll over; prepaid credits cover overage.</p>
+					</div>
 				{/if}
 				{#if data.plans.lifetime}
 					{@render lifetimeOffer()}
@@ -275,7 +279,7 @@
 					explicit button below (same bare POST the lifetime card uses). -->
 				<input type="hidden" name="enabled" value="on" />
 			{:else}
-				<label for="auto-topup-enabled">
+				<label for="auto-topup-enabled" class="consent-label">
 					<input id="auto-topup-enabled" type="checkbox" name="enabled" checked={topupEnabled} onchange={(event) => { enableTopup = event.currentTarget.checked; }} />
 					Enable automatic top-up
 				</label>
@@ -407,41 +411,61 @@
 <style>
 	.stats-row {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-		gap: 12px;
-		margin-bottom: 20px;
+		grid-template-columns: 2fr 1fr 1fr;
+		gap: 16px;
+		margin-bottom: 16px;
 	}
 	.stat-card {
 		background: var(--surface);
 		border: 1px solid var(--line);
 		border-radius: var(--radius);
-		padding: 20px 16px;
+		padding: 24px;
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
 	}
 	.stat-kicker {
-		font-family: var(--font-mono);
-		font-size: 12px;
-		letter-spacing: 0.01em;
+		font-size: 14px;
 		color: var(--ink-2);
 	}
 	.stat-value {
 		font-size: 24px;
 		font-weight: 600;
+		font-variant-numeric: tabular-nums;
+	}
+	.lead .stat-value {
+		font-size: 64px;
+		font-stretch: var(--wide);
+		line-height: 1;
 	}
 	.stat-detail {
 		font-size: 14px;
 		color: var(--ink-2);
 	}
 	.plan-actions {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 12px;
-		align-items: center;
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+		gap: 16px;
+		align-items: start;
 	}
-	.plan-actions form {
-		flex: 0 0 auto;
+	.plan-actions > :global(p) {
+		margin: 0;
+	}
+	.plan {
+		display: grid;
+		gap: 12px;
+		align-content: start;
+		height: 100%;
+		padding: 16px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-sm);
+		background: var(--bg);
+	}
+	.plan p {
+		margin: 0;
+	}
+	.plan .btn {
+		width: 100%;
 	}
 	.bundle-grid {
 		display: flex;
@@ -450,6 +474,7 @@
 	}
 	.field-row {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 8px;
 		margin: 12px 0;
@@ -468,5 +493,13 @@
 	.muted {
 		color: var(--ink-2);
 		font-size: 14px;
+	}
+	@media (max-width: 640px) {
+		.stats-row {
+			grid-template-columns: 1fr 1fr;
+		}
+		.lead {
+			grid-column: 1 / -1;
+		}
 	}
 </style>

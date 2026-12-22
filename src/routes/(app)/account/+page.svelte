@@ -146,6 +146,7 @@
 	}
 	.account-head h1 {
 		font-size: 48px;
+		overflow-wrap: anywhere;
 		font-weight: 600;
 		line-height: 1.05;
 		margin: 16px 0 12px;
@@ -170,6 +171,7 @@
 	}
 	.connection-head h2 {
 		margin: 0;
+		color: var(--text);
 	}
 	.signout {
 		background: none;
@@ -200,14 +202,20 @@
 	}
 	.connection-row dd {
 		margin: 0;
+		min-width: 0;
+		overflow-wrap: anywhere;
 		color: var(--text);
 	}
 
 	/* ── danger zone (spec §7 Step 5.2) ─────────────────────── */
 	.danger-zone {
-		border: 1px solid rgba(255, 49, 49, 0.35);
+		border: 1px solid rgb(255 77 74 / 35%);
 		border-radius: var(--radius);
 		padding: 28px 32px;
+	}
+	.danger-zone form {
+		display: grid;
+		justify-items: start;
 	}
 	.danger-label {
 		color: var(--accent);
@@ -253,7 +261,7 @@
 		cursor: pointer;
 	}
 	.delete-btn.outlined:hover {
-		background: rgba(255, 49, 49, 0.08);
+		background: var(--danger-soft);
 	}
 	.delete-btn.armed {
 		background: var(--accent);
@@ -266,6 +274,20 @@
 		outline-offset: 2px;
 	}
 
+	@media (max-width: 860px) {
+		.account-head h1 {
+			font-size: 36px;
+		}
+		.connection-row {
+			gap: 16px;
+		}
+		.connection-row dt {
+			flex-basis: 80px;
+		}
+		.danger-zone {
+			padding: 24px;
+		}
+	}
 	@media (prefers-reduced-motion: reduce) {
 		.delete-btn {
 			transition: none;

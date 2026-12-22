@@ -7,6 +7,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import DryRunDeploymentBanner from '$lib/DryRunDeploymentBanner.svelte';
+	import CommentPile from '$lib/CommentPile.svelte';
 	import EmptyState from '$lib/EmptyState.svelte';
 	import Ticker from '$lib/Ticker.svelte';
 	import { autoRefresh } from '$lib/auto-refresh.svelte';
@@ -90,6 +91,7 @@
 	<DryRunDeploymentBanner />
 {/if}
 <section class="door-status" aria-labelledby="door-status-label">
+	<div class="door-copy">
 	<span class="caps-label" id="door-status-label">Vibe check</span>
 	{#if pendingSum > 0}
 		<h1 class="door-headline">{pendingSum} comments acting sus.</h1>
@@ -120,6 +122,8 @@
 			<span class="caps-label">Told to touch grass</span>
 		</div>
 	</div>
+	</div>
+	{#if data.chs.length > 0}<div class="door-pile"><CommentPile count={pendingSum} /></div>{/if}
 </section>
 
 <section class="ledger" aria-labelledby="ledger-label">
@@ -196,11 +200,7 @@
 						<td class="mono num col-deleted">{count(ch.id, 'deleted')}</td>
 						<td class="mono num col-approved">{count(ch.id, 'approved')}</td>
 						<td class="col-sensitivity">
-							<div class="mini-track">
-								<span class="mini-rail"></span>
-								<span class="mini-fill" class:strict></span>
-								<span class="mini-tick" class:strict></span>
-							</div>
+							<img class="fighter" src={strict ? '/ackchyually.gif' : '/edge-lord.jpg'} alt="" width="32" height="32" />
 							<span class="caps-label mini-label">{strict ? 'Ackchyually' : 'Edge Lord'}</span>
 						</td>
 						<td class="mono col-last">
@@ -224,198 +224,236 @@
 {/if}
 
 <style>
-	/* ── door status (spec §7 Step 2.1) ─────────────────────── */
 	.door-status {
-		margin-bottom: 48px;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(280px, 400px);
+		align-items: end;
+		gap: 48px;
+		margin-bottom: 56px;
 	}
 	.door-headline {
 		font-size: 48px;
 		font-weight: 600;
-		line-height: 1.05;
-		margin: 16px 0 12px;
+		line-height: 1.04;
+		letter-spacing: -0.02em;
+		text-wrap: balance;
+		margin: 12px 0 12px;
 	}
 	.door-subline {
 		margin: 0 0 32px;
-		font-size: 14px;
+		max-width: 64ch;
 		color: var(--text-2);
 	}
 	.door-stats {
 		display: flex;
-		gap: 48px;
-		flex-wrap: wrap;
+		gap: 40px;
 	}
 	.stat {
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
+		gap: 4px;
 	}
 	.stat-value {
-		font-size: 32px;
-		line-height: 1;
+		font-size: 24px;
+		font-weight: 500;
+		line-height: 1.2;
 	}
 	.stat-value.accent {
-		color: var(--accent);
+		color: var(--text);
 	}
-	.stat-value.ok {
-		color: var(--ok);
+	.stat:first-child .stat-value.accent {
+		color: var(--amber);
 	}
 
-	/* ── ledger (spec §7 Step 2.2) ──────────────────────────── */
-	.ledger {
-		margin-bottom: 40px;
-	}
 	.ledger-head {
 		display: flex;
 		justify-content: space-between;
 		align-items: baseline;
-		gap: 16px;
-		margin-bottom: 16px;
+		margin-bottom: 12px;
 	}
 	.ledger-head h2 {
 		margin: 0;
-		font-size: 24px;
-		font-weight: 600;
 	}
 	.ledger-table {
-		width: 100%;
-		border-collapse: collapse;
+		border-collapse: separate;
+		border-spacing: 0;
+		background: var(--surface);
+		border: 1px solid var(--line);
+		border-radius: var(--radius);
+		overflow: hidden;
 	}
 	.ledger-table th {
-		text-align: left;
-		font-size: 12px;
-		font-weight: 500;
-		letter-spacing: 0.01em;
-		color: var(--text-3);
-		padding: 0 20px 12px 0;
-		border-bottom: 1px solid var(--line);
+		padding: 12px 12px;
+		font-weight: 400;
+		white-space: nowrap;
 	}
 	.ledger-table td {
-		padding: 16px 20px 16px 0;
-		border-bottom: 1px solid var(--line);
+		padding: 16px 12px;
 		vertical-align: middle;
+	}
+	.ledger-table :is(th, td):first-child {
+		padding-left: 20px;
+	}
+	.ledger-table :is(th, td):last-child {
+		padding-right: 20px;
 	}
 	.ledger-row {
 		cursor: pointer;
-		transition: background 150ms var(--ease-out);
+		transition: background-color 150ms var(--ease-out);
 	}
 	.ledger-row:hover {
-		background: var(--surface);
+		background: var(--surface-2);
 	}
 	.ledger-row:focus-visible {
-		outline: 1px solid var(--accent);
-		outline-offset: -1px;
+		outline-offset: -2px;
 	}
 	.channel-name {
 		display: block;
+		font-size: 15px;
 		font-weight: 600;
 		color: var(--text);
 		text-decoration: none;
 	}
-	.channel-name:hover {
-		text-decoration: underline;
-		text-underline-offset: 3px;
-	}
 	.channel-id {
 		display: block;
-		margin-top: 4px;
+		max-width: 200px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		font-size: 12px;
 		color: var(--text-3);
 	}
-	.protected-label {
-		color: var(--ok);
+	.protected-label,
+	.failed-label,
+	.unchecked-label {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		font-size: 14px;
+		color: var(--text);
+	}
+	.protected-label::before,
+	.failed-label::before,
+	.unchecked-label::before {
+		content: '';
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--text-3);
+	}
+	.protected-label::before {
+		background: var(--ok);
+	}
+	.failed-label::before {
+		background: var(--accent);
 	}
 	.failed-label {
 		color: var(--accent);
 	}
-	.unchecked-label {
-		color: var(--text-3);
-	}
 	.status-sub {
 		display: block;
-		margin-top: 4px;
-		font-size: 14px;
+		font-size: 13px;
 		color: var(--text-2);
 	}
 	.pending-link {
-		color: var(--accent);
+		color: var(--amber);
+		text-underline-offset: 3px;
 	}
 	.num {
-		text-align: left;
+		text-align: right;
+	}
+	.col-sensitivity {
+		white-space: nowrap;
+	}
+	.fighter {
+		vertical-align: middle;
+		margin-right: 8px;
+		border-radius: 6px;
+		object-fit: cover;
+		object-position: top;
+	}
+	td.col-last {
+		font-size: 13px;
+		color: var(--text-2);
+		white-space: nowrap;
 	}
 
-	/* sensitivity mini-track: 64px, 3px rail, accent fill at the
-	   Strict stop, 2px white tick at the active end (spec §7) */
-	.mini-track {
-		position: relative;
-		width: 64px;
-		height: 12px;
-		margin-bottom: 8px;
-	}
-	.mini-rail {
-		position: absolute;
-		left: 0;
-		right: 0;
-		top: 50%;
-		height: 4px;
-		transform: translateY(-50%);
-		background: var(--line);
-	}
-	.mini-fill {
-		position: absolute;
-		left: 0;
-		top: 50%;
-		width: 0;
-		height: 4px;
-		transform: translateY(-50%);
-		background: var(--accent);
-	}
-	.mini-fill.strict {
-		width: 100%;
-	}
-	.mini-tick {
-		position: absolute;
-		left: 0;
-		top: 50%;
-		width: 2px;
-		height: 12px;
-		transform: translateY(-50%);
-		background: var(--text);
-	}
-	.mini-tick.strict {
-		left: auto;
-		right: 0;
-	}
-
-	/* responsive column collapse (spec §7): display:none, no width tricks */
-	@media (max-width: 767px) {
-		.col-id,
-		.col-held,
-		.col-rejected,
-		.col-deleted,
-		.col-sensitivity,
-		.col-last {
-			display: none;
-		}
-	}
-	@media (max-width: 639px) {
-		.col-approved {
-			display: none;
-		}
-	}
-
-	/* ── connect + privacy note ─────────────────────────────── */
 	.connect-block {
-		margin-bottom: 12px;
+		display: flex;
+		align-items: center;
+		gap: 16px;
+		flex-wrap: wrap;
+		margin: 20px 0 12px;
 	}
 	.connect-helper {
-		margin: 12px 0 0;
+		margin: 0;
 		font-size: 14px;
 		color: var(--text-2);
 	}
 	.privacy-note {
-		font-size: 0.9em;
+		font-size: 13px;
 	}
 
+	@media (max-width: 1160px) {
+		.col-held,
+		.col-deleted,
+		.col-id {
+			display: none;
+		}
+	}
+	@media (max-width: 860px) {
+		.door-status {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 24px;
+			margin-bottom: 40px;
+		}
+		.door-headline {
+			font-size: 36px;
+		}
+		.door-stats {
+			justify-content: space-between;
+			gap: 12px;
+		}
+		.ledger-table thead,
+		.col-rejected,
+		.col-approved,
+		.col-last,
+		.ledger-table .num {
+			display: none;
+		}
+		.ledger-table,
+		.ledger-table tbody {
+			display: block;
+		}
+		.ledger-row {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr) auto;
+			gap: 4px 16px;
+			align-items: center;
+			padding: 16px;
+			border-bottom: 1px solid var(--line);
+		}
+		.ledger-row:last-child {
+			border-bottom: 0;
+		}
+		.ledger-table .ledger-row td {
+			padding: 0;
+			border: 0;
+		}
+		.ledger-row td:nth-child(2) {
+			grid-row: 2;
+		}
+		.ledger-row .col-sensitivity {
+			grid-area: 1 / 2 / 3 / 3;
+			text-align: center;
+		}
+		.fighter {
+			display: block;
+			width: 40px;
+			height: 40px;
+			margin: 0 auto 4px;
+		}
+	}
 	@media (prefers-reduced-motion: reduce) {
 		.ledger-row {
 			transition: none;

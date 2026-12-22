@@ -1,4 +1,6 @@
 <script lang="ts">
+	import '$lib/app-ui.css';
+
 	let { data, form } = $props();
 </script>
 
@@ -6,8 +8,8 @@
 	<title>Moderaty — Choose a channel</title>
 </svelte:head>
 
-<main class="pick-main">
-	<div class="card pick-card">
+<main class="app-ui solo">
+	<div class="card">
 		<h1>Choose a channel</h1>
 		<p class="muted">This Google account owns several YouTube channels. Pick the one Moderaty should moderate.</p>
 
@@ -31,29 +33,32 @@
 </main>
 
 <style>
-	.pick-main {
-		display: grid;
-		place-items: center;
-		min-height: 100vh;
-		padding: 24px;
-	}
-	.pick-card {
-		max-width: 460px;
-	}
-	.pick-card form {
+	form {
 		display: grid;
 		gap: 16px;
 		margin-top: 16px;
 	}
-	.pick-card fieldset {
+	fieldset {
 		display: grid;
 		gap: 12px;
 		border: none;
 		padding: 0;
 		margin: 0;
 	}
-	.pick-card legend {
+	legend {
+		padding: 0;
 		font-weight: 600;
 		margin-bottom: 8px;
+	}
+	.check {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+	}
+	input {
+		width: 18px;
+		height: 18px;
+		margin: 0;
+		accent-color: var(--text);
 	}
 </style>

@@ -120,6 +120,11 @@
 		Nothing is deleted and the connection stays live; resume any time.
 	</p>
 {/if}
+{#snippet previewLimit()}<p class="preview-limit" role="note">
+	1 free moderation dry run per channel — used when the run starts, even if it fails. No credits are charged.
+</p>{/snippet}
+<div class="overview">
+<div class="ov-side ov-pause">
 <form class="pause-form" method="POST" action="?/setPaused" use:enhance>
 	<input type="hidden" name="channelId" value={ch.id} />
 	<input type="hidden" name="paused" value={ch.active === 0 ? 'false' : 'true'} />
@@ -130,9 +135,8 @@
 {#if form?.scope === 'pause' && form?.error}
 	<p class="error-box" role="alert">{form.error}</p>
 {/if}
-<p class="preview-limit" role="note">
-	1 free moderation dry run per channel — used when the run starts, even if it fails. No credits are charged.
-</p>
+</div>
+<div class="ov-main">
 {#key ch.id}
 	<SensitivitySwitch channelId={ch.id} channelTitle={ch.title} level={ch.toneLevel ?? 1} />
 {/key}
@@ -248,6 +252,8 @@
 		<p class="error-box" role="alert">{form.error}</p>
 	{/if}
 </section>
+</div>
+<div class="ov-side ov-scans">
 {#if ch.active !== 0}
 	<!-- Scan controls are meaningless while paused: the cron claim is gated
 		on active=1 and runChannel short-circuits inactive channels, so the
@@ -375,6 +381,9 @@
 			: 'The moderation dry-run preview is continuing through the selected window in the background; the remaining pages drain automatically.'}
 	</p>
 {/if}
+{@render previewLimit()}
+</div>
+</div>
 {#if data.orgRole === 'owner' || data.orgRole === 'admin'}
 	<details class="channel-disconnect">
 		<summary>Danger zone — disconnect channel</summary>
@@ -398,78 +407,101 @@
 {/if}
 
 <style>
-	.preview-limit {
-		padding: 16px 20px;
-		margin: 0 0 24px;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-sm);
-		background: var(--surface);
-		line-height: 1.5;
-		color: var(--text-2);
-		font-size: 0.85rem;
+	/* Settings on the left; pause, history and dry run on the right. */
+	.overview {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 320px;
+		grid-template-areas: 'main pause' 'main scans';
+		grid-template-rows: auto 1fr;
+		gap: 24px 40px;
+		align-items: start;
 	}
-	.history-form {
-		display: flex;
-		gap: 8px;
-		align-items: center;
-		flex-wrap: wrap;
-		margin-top: 12px;
+	.ov-main {
+		grid-area: main;
+		display: grid;
+		gap: 24px;
+	}
+	.ov-pause {
+		grid-area: pause;
+	}
+	.ov-scans {
+		grid-area: scans;
+	}
+	.ov-side .btn {
+		width: 100%;
+		white-space: normal;
 	}
 	.pause-form {
-		margin: 0 0 12px;
+		margin: 0;
+	}
+	.history-form {
+		display: grid;
+		gap: 8px;
+		margin: 0 0 24px;
+	}
+	.history-form label {
+		font-size: 14px;
+		font-weight: 600;
+	}
+	.preview-limit {
+		margin: 12px 0 0;
+		font-size: 13px;
+		line-height: 1.5;
+		color: var(--text-2);
 	}
 	.paused-banner {
-		margin: 0 0 12px;
-		padding: 12px 12px;
-		border: 1px solid var(--accent);
+		margin: 0 0 24px;
+		padding: 12px 16px;
+		border: 1px solid var(--amber);
 		border-radius: var(--radius-sm);
-		font-size: 0.9rem;
+		font-size: 14px;
 	}
-	.channel-disconnect {
-		margin-top: 16px;
-		padding-top: 12px;
-		border-top: 1px dashed var(--danger);
+	.protections {
+		padding: 24px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius);
+		background: var(--surface);
 	}
-	.channel-disconnect summary {
-		cursor: pointer;
-		font-size: 0.9rem;
+	.sensitivity-title {
+		display: block;
+		margin: 0 0 12px;
+		font-size: 16px;
 		font-weight: 600;
-		color: var(--danger);
 	}
+	.protection-toggle,
 	.confirm-delete {
 		display: flex;
 		gap: 12px;
 		align-items: flex-start;
-		font-size: 0.9rem;
-		margin: 12px 0;
-	}
-	.confirm-delete input {
-		margin-top: 4px;
-		flex-shrink: 0;
-	}
-	.protections {
-		margin: 12px 0 16px;
-		padding: 12px 12px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--bg);
+		font-size: 14px;
 	}
 	.protection-toggle {
-		display: flex;
-		gap: 12px;
-		align-items: flex-start;
-		font-size: 0.9rem;
 		margin: 8px 0;
 	}
-	.protection-toggle input {
-		margin-top: 4px;
-		flex-shrink: 0;
-		accent-color: var(--brand);
+	.confirm-delete {
+		margin: 12px 0;
 	}
-	.sensitivity-title {
-		display: block;
-		font-size: 0.85rem;
+	.protection-toggle input,
+	.confirm-delete input {
+		flex-shrink: 0;
+		margin-top: 2px;
+	}
+	.channel-disconnect {
+		margin-top: 40px;
+		padding-top: 20px;
+		border-top: 1px solid var(--line);
+	}
+	.channel-disconnect summary {
+		cursor: pointer;
+		font-size: 14px;
 		font-weight: 600;
-		margin-bottom: 8px;
+		color: var(--danger);
+	}
+	@media (max-width: 1020px) {
+		.overview {
+			grid-template-columns: minmax(0, 1fr);
+			grid-template-areas: 'pause' 'main' 'scans';
+			grid-template-rows: auto;
+		}
 	}
 </style>

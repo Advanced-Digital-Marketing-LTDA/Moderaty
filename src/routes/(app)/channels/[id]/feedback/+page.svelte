@@ -249,100 +249,104 @@
 		</div>
 
 		{#if shown}
-			{#each grouped as group (group.category)}
-				<section class="digest-section" aria-label={group.label}>
-					<h3 class="caps-label">{group.label}</h3>
-					{#each group.findings as finding (finding.id)}
-						<div class="finding">
-							<p class="finding-summary">{finding.summary}</p>
-							{#if finding.evidence.length}
-								<details
-									class="evidence-details"
-									open={revealForm?.scope === 'reveal' && finding.evidence.some((e) => e.id === revealForm.evidenceId)}
-								>
-									<summary>
-										Show {finding.evidence.length} supporting comment{finding.evidence.length === 1 ? '' : 's'}<span class="sr-only"> for “{finding.summary}”</span>
-									</summary>
-									<ul class="evidence-list">
-										{#each finding.evidence as e, i (e.id)}
-											{@const serverOriginal = revealForm?.scope === 'reveal' && revealForm.evidenceId === e.id && revealForm.text ? revealForm.text : undefined}
-											{@const original = revealedEvidence[e.id] ?? (hiddenEvidence[e.id] ? undefined : serverOriginal)}
-											{@const serverError = revealForm?.scope === 'reveal' && revealForm.evidenceId === e.id && revealForm.error ? revealForm.error : undefined}
-											{@const revealError = revealErrors[e.id] ?? serverError}
-											{@const confirmationRequired = revealForm?.scope === 'reveal' && revealForm.evidenceId === e.id && revealForm.confirmationRequired === true}
-											<li class="evidence" class:concealed={e.hasAbuse === 1 && !original}>
-												<blockquote class="quote">{original ?? e.sanitizedExcerpt}</blockquote>
-												{#if confirmationRequired && e.hasAbuse === 1}
-													<p class="muted reveal-warning">This comment contains abusive wording. Show it anyway?</p>
-													<form class="reveal-form" method="POST" action="?/reveal">
-														<input type="hidden" name="evidenceId" value={e.id} />
-														<input type="hidden" name="confirmedAbuse" value="yes" />
-														<button
-															class="btn secondary small"
-															aria-label={`Show abusive original comment ${i + 1} for “${finding.summary}”`}
-														>Show the abusive comment</button>
-													</form>
-												{:else if original !== undefined}
-													<button
-														class="btn secondary small reveal-button"
-														type="button"
-														aria-label={`Hide original comment ${i + 1} for “${finding.summary}”`}
-														onclick={() => hideOriginal(e.id)}
-													>Hide original</button>
-												{:else}
-													{#if e.hasAbuse === 1}
-														<span class="caps-label concealed-label">wording concealed</span>
-													{/if}
-													<form
-														class="reveal-form"
-														method="POST"
-														action="?/reveal"
-														use:enhance={({ cancel, formData }) => {
-															if (e.hasAbuse === 1) {
-																if (!confirm('This comment contains abusive wording. Show it anyway?')) {
-																	cancel();
-																	return;
-																}
-																formData.set('confirmedAbuse', 'yes');
-															}
-															revealErrors = withoutKey(revealErrors, e.id);
-															return async ({ result }) => {
-																if (
-																	result.type === 'success' &&
-																	result.data?.evidenceId === e.id &&
-																	typeof result.data.text === 'string'
-																) {
-																	revealedEvidence = { ...revealedEvidence, [e.id]: result.data.text };
-																	hiddenEvidence = withoutKey(hiddenEvidence, e.id);
-																	return;
-																}
-																const message =
-																	result.type === 'failure' && typeof result.data?.error === 'string'
-																		? result.data.error
-																		: 'The original comment could not be shown.';
-																revealErrors = { ...revealErrors, [e.id]: message };
-															};
-														}}
-													>
-														<input type="hidden" name="evidenceId" value={e.id} />
-														<button
-															class="btn secondary small"
-															aria-label={`Show original comment ${i + 1} for “${finding.summary}”`}
-														>Show original comment</button>
-													</form>
-												{/if}
-												{#if revealError}
-													<div class="error-box reveal-error" role="alert">{revealError}</div>
-												{/if}
-											</li>
-										{/each}
-									</ul>
-								</details>
-							{/if}
-						</div>
+			{#if grouped.length}
+				<div class="card findings">
+					{#each grouped as group (group.category)}
+						<section class="digest-section" aria-label={group.label}>
+							<h3 class="caps-label">{group.label}</h3>
+							{#each group.findings as finding (finding.id)}
+								<div class="finding">
+									<p class="finding-summary">{finding.summary}</p>
+									{#if finding.evidence.length}
+										<details
+											class="evidence-details"
+											open={revealForm?.scope === 'reveal' && finding.evidence.some((e) => e.id === revealForm.evidenceId)}
+										>
+											<summary>
+												Show {finding.evidence.length} supporting comment{finding.evidence.length === 1 ? '' : 's'}<span class="sr-only"> for “{finding.summary}”</span>
+											</summary>
+											<ul class="evidence-list">
+												{#each finding.evidence as e, i (e.id)}
+													{@const serverOriginal = revealForm?.scope === 'reveal' && revealForm.evidenceId === e.id && revealForm.text ? revealForm.text : undefined}
+													{@const original = revealedEvidence[e.id] ?? (hiddenEvidence[e.id] ? undefined : serverOriginal)}
+													{@const serverError = revealForm?.scope === 'reveal' && revealForm.evidenceId === e.id && revealForm.error ? revealForm.error : undefined}
+													{@const revealError = revealErrors[e.id] ?? serverError}
+													{@const confirmationRequired = revealForm?.scope === 'reveal' && revealForm.evidenceId === e.id && revealForm.confirmationRequired === true}
+													<li class="evidence" class:concealed={e.hasAbuse === 1 && !original}>
+														<blockquote class="quote">{original ?? e.sanitizedExcerpt}</blockquote>
+														{#if confirmationRequired && e.hasAbuse === 1}
+															<p class="muted reveal-warning">This comment contains abusive wording. Show it anyway?</p>
+															<form class="reveal-form" method="POST" action="?/reveal">
+																<input type="hidden" name="evidenceId" value={e.id} />
+																<input type="hidden" name="confirmedAbuse" value="yes" />
+																<button
+																	class="btn secondary small"
+																	aria-label={`Show abusive original comment ${i + 1} for “${finding.summary}”`}
+																>Show the abusive comment</button>
+															</form>
+														{:else if original !== undefined}
+															<button
+																class="btn secondary small reveal-button"
+																type="button"
+																aria-label={`Hide original comment ${i + 1} for “${finding.summary}”`}
+																onclick={() => hideOriginal(e.id)}
+															>Hide original</button>
+														{:else}
+															{#if e.hasAbuse === 1}
+																<span class="caps-label concealed-label">wording concealed</span>
+															{/if}
+															<form
+																class="reveal-form"
+																method="POST"
+																action="?/reveal"
+																use:enhance={({ cancel, formData }) => {
+																	if (e.hasAbuse === 1) {
+																		if (!confirm('This comment contains abusive wording. Show it anyway?')) {
+																			cancel();
+																			return;
+																		}
+																		formData.set('confirmedAbuse', 'yes');
+																	}
+																	revealErrors = withoutKey(revealErrors, e.id);
+																	return async ({ result }) => {
+																		if (
+																			result.type === 'success' &&
+																			result.data?.evidenceId === e.id &&
+																			typeof result.data.text === 'string'
+																		) {
+																			revealedEvidence = { ...revealedEvidence, [e.id]: result.data.text };
+																			hiddenEvidence = withoutKey(hiddenEvidence, e.id);
+																			return;
+																		}
+																		const message =
+																			result.type === 'failure' && typeof result.data?.error === 'string'
+																				? result.data.error
+																				: 'The original comment could not be shown.';
+																		revealErrors = { ...revealErrors, [e.id]: message };
+																	};
+																}}
+															>
+																<input type="hidden" name="evidenceId" value={e.id} />
+																<button
+																	class="btn secondary small"
+																	aria-label={`Show original comment ${i + 1} for “${finding.summary}”`}
+																>Show original comment</button>
+															</form>
+														{/if}
+														{#if revealError}
+															<div class="error-box reveal-error" role="alert">{revealError}</div>
+														{/if}
+													</li>
+												{/each}
+											</ul>
+										</details>
+									{/if}
+								</div>
+							{/each}
+						</section>
 					{/each}
-				</section>
-			{/each}
+				</div>
+			{/if}
 			{#if shown.pooledCount}
 				<p class="muted pooled">
 					Plus {shown.pooledCount} other comment{shown.pooledCount === 1 ? '' : 's'} — below the
@@ -367,128 +371,130 @@
 		{/if}
 	{/if}
 
-	<section class="card history-tools" aria-label="History scan and preview">
-		<h3 class="caps-label">History scan and preview</h3>
-		<p class="muted">A history scan reads your YouTube comments without changing moderation. It works in background batches of up to 100 comments and uses the same per-comment credit as the regular digest on metered plans.</p>
-		{#if canOperate}
-			<div class="history-tool-grid">
-				<form
-					method="POST"
-					action="?/analyzeHistory"
-					class="settings-form"
-					use:enhance={() => {
-						analyzingHistory = true;
-						return async ({ update }) => {
-							try {
-								await update();
-							} finally {
-								analyzingHistory = false;
-							}
-						};
-					}}
-				>
-					<label class="field">
-						<span>Scan comments from the last</span>
-						<select name="months" disabled={analyzingHistory}>
-							{#each HISTORY_WINDOWS as window (window.value)}
-								<option value={window.value} selected={window.value === '3'}>{window.label}</option>
-							{/each}
-						</select>
-					</label>
-					<p class="muted settings-note">Requires enough credits for each batch. Turning feedback off pauses the scan; it does not erase progress.</p>
-					<button class="btn small" disabled={analyzingHistory || data.history.active || !data.ch.active || !data.settings.enabled || data.dryRunDeployment}>
-						{analyzingHistory ? 'Starting…' : data.history.active ? 'History scan in progress' : 'Start history scan'}
-					</button>
-				</form>
-				<form
-					method="POST"
-					action="?/dryRun"
-					class="settings-form"
-					use:enhance={() => {
-						previewingFeedback = true;
-						return async ({ update }) => {
-							try {
-								await update();
-							} finally {
-								previewingFeedback = false;
-							}
-						};
-					}}
-				>
-					<label class="field">
-						<span>Feedback dry-run preview window</span>
-						<select name="months" disabled={previewingFeedback}>
-							{#each HISTORY_WINDOWS as window (window.value)}
-								<option value={window.value} selected={window.value === '3'}>{window.label}</option>
-							{/each}
-							<option value="all">All time</option>
-						</select>
-					</label>
-					<p class="muted settings-note">1 free feedback dry run per channel — scores only the first YouTube page (up to 100 comments) and changes no moderation state or history coverage. Used when it starts, even if it fails. Results appear as a free preview under Recent digests; no credits are charged.</p>
-					<button class="btn small" disabled={previewingFeedback || feedbackPreviewUsed || !data.ch.active}>
-						{previewingFeedback ? 'Previewing…' : feedbackPreviewUsed ? 'Feedback preview already used' : 'Run feedback dry run'}
-					</button>
-				</form>
-			</div>
-		{/if}
-		{#if !canOperate}<p class="muted settings-note">Only an organization owner can start a history scan or run the feedback preview.</p>{/if}
-		{#if analyzingHistory}<div class="preview-loading" role="status" aria-busy="true"><Skeleton rows={1} /></div>{/if}
-		{#if previewingFeedback}<div class="preview-loading" role="status" aria-busy="true"><Skeleton rows={2} /></div>{/if}
-	</section>
-
-	<section class="card settings-card" aria-label="Feedback digest settings">
-		<h3 class="caps-label">Digest settings</h3>
-		{#if canOperate}
-			<form method="POST" action="?/settings" class="settings-form">
-				<label class="check">
-					<input type="checkbox" name="enabled" checked={data.settings.enabled} />
-					Enable the feedback digest for this channel
-				</label>
-				<label class="field">
-					<span>Generate a digest</span>
-					<select name="cadence">
-						<option value="weekly" selected={data.settings.cadence === 'weekly'}>Once a week</option>
-						<option value="per_100" selected={data.settings.cadence === 'per_100'}>Every 100 new comments</option>
-						<option value="manual" selected={data.settings.cadence === 'manual'}>Only when I click Generate now</option>
-					</select>
-				</label>
-				<fieldset class="field categories">
-					<legend>Include these categories</legend>
-					{#each [['question', 'Questions'], ['criticism', 'Criticism'], ['correction', 'Corrections'], ['request', 'Requests']] as [value, label] (value)}
-						<label class="check">
-							<input type="checkbox" name="category" {value} checked={enabledSet.has(value)} />
-							{label}
+	<div class="digest-tools">
+		<section class="card history-tools" aria-label="History scan and preview">
+			<h3 class="caps-label">History scan and preview</h3>
+			<p class="muted">A history scan reads your YouTube comments without changing moderation. It works in background batches of up to 100 comments and uses the same per-comment credit as the regular digest on metered plans.</p>
+			{#if canOperate}
+				<div class="history-tool-grid">
+					<form
+						method="POST"
+						action="?/analyzeHistory"
+						class="settings-form"
+						use:enhance={() => {
+							analyzingHistory = true;
+							return async ({ update }) => {
+								try {
+									await update();
+								} finally {
+									analyzingHistory = false;
+								}
+							};
+						}}
+					>
+						<label class="field">
+							<span>Scan comments from the last</span>
+							<select name="months" disabled={analyzingHistory}>
+								{#each HISTORY_WINDOWS as window (window.value)}
+									<option value={window.value} selected={window.value === '3'}>{window.label}</option>
+								{/each}
+							</select>
 						</label>
-					{/each}
-				</fieldset>
-				<label class="field">
-					<span>Minimum comments reporting a theme before it becomes a finding</span>
-					<input type="number" name="threshold" min="2" max="10" value={data.settings.threshold} />
-				</label>
-				<p class="muted settings-note">
-					On metered plans each comment the digest processes spends one credit — the run defers when
-					credits run out.
-				</p>
-				<button class="btn small">Save settings</button>
-			</form>
-		{:else}
-			<!-- Read-only for members/admins: the actions are owner-only, so
-			     rendering the editable form would just throw a 403 error page. -->
-			<ul class="settings-readonly muted">
-				<li>Enabled: {data.settings.enabled ? 'yes' : 'no'}</li>
-				<li>
-					Cadence: {data.settings.cadence === 'weekly'
-						? 'Once a week'
-						: data.settings.cadence === 'per_100'
-							? 'Every 100 new comments'
-							: 'Manual'}
-				</li>
-				<li>Categories: {data.settings.categories.join(', ')}</li>
-				<li>Minimum comments per finding: {data.settings.threshold}</li>
-			</ul>
-			<p class="muted settings-note">Only an organization owner can change these.</p>
-		{/if}
-	</section>
+						<p class="muted settings-note">Requires enough credits for each batch. Turning feedback off pauses the scan; it does not erase progress.</p>
+						<button class="btn small" disabled={analyzingHistory || data.history.active || !data.ch.active || !data.settings.enabled || data.dryRunDeployment}>
+							{analyzingHistory ? 'Starting…' : data.history.active ? 'History scan in progress' : 'Start history scan'}
+						</button>
+					</form>
+					<form
+						method="POST"
+						action="?/dryRun"
+						class="settings-form"
+						use:enhance={() => {
+							previewingFeedback = true;
+							return async ({ update }) => {
+								try {
+									await update();
+								} finally {
+									previewingFeedback = false;
+								}
+							};
+						}}
+					>
+						<label class="field">
+							<span>Feedback dry-run preview window</span>
+							<select name="months" disabled={previewingFeedback}>
+								{#each HISTORY_WINDOWS as window (window.value)}
+									<option value={window.value} selected={window.value === '3'}>{window.label}</option>
+								{/each}
+								<option value="all">All time</option>
+							</select>
+						</label>
+						<p class="muted settings-note">1 free feedback dry run per channel — scores only the first YouTube page (up to 100 comments) and changes no moderation state or history coverage. Used when it starts, even if it fails. Results appear as a free preview under Recent digests; no credits are charged.</p>
+						<button class="btn small" disabled={previewingFeedback || feedbackPreviewUsed || !data.ch.active}>
+							{previewingFeedback ? 'Previewing…' : feedbackPreviewUsed ? 'Feedback preview already used' : 'Run feedback dry run'}
+						</button>
+					</form>
+				</div>
+			{/if}
+			{#if !canOperate}<p class="muted settings-note">Only an organization owner can start a history scan or run the feedback preview.</p>{/if}
+			{#if analyzingHistory}<div class="preview-loading" role="status" aria-busy="true"><Skeleton rows={1} /></div>{/if}
+			{#if previewingFeedback}<div class="preview-loading" role="status" aria-busy="true"><Skeleton rows={2} /></div>{/if}
+		</section>
+
+		<section class="card settings-card" aria-label="Feedback digest settings">
+			<h3 class="caps-label">Digest settings</h3>
+			{#if canOperate}
+				<form method="POST" action="?/settings" class="settings-form">
+					<label class="check">
+						<input type="checkbox" name="enabled" checked={data.settings.enabled} />
+						Enable the feedback digest for this channel
+					</label>
+					<label class="field">
+						<span>Generate a digest</span>
+						<select name="cadence">
+							<option value="weekly" selected={data.settings.cadence === 'weekly'}>Once a week</option>
+							<option value="per_100" selected={data.settings.cadence === 'per_100'}>Every 100 new comments</option>
+							<option value="manual" selected={data.settings.cadence === 'manual'}>Only when I click Generate now</option>
+						</select>
+					</label>
+					<fieldset class="field categories">
+						<legend>Include these categories</legend>
+						{#each [['question', 'Questions'], ['criticism', 'Criticism'], ['correction', 'Corrections'], ['request', 'Requests']] as [value, label] (value)}
+							<label class="check">
+								<input type="checkbox" name="category" {value} checked={enabledSet.has(value)} />
+								{label}
+							</label>
+						{/each}
+					</fieldset>
+					<label class="field">
+						<span>Minimum comments reporting a theme before it becomes a finding</span>
+						<input type="number" name="threshold" min="2" max="10" value={data.settings.threshold} />
+					</label>
+					<p class="muted settings-note">
+						On metered plans each comment the digest processes spends one credit — the run defers when
+						credits run out.
+					</p>
+					<button class="btn small">Save settings</button>
+				</form>
+			{:else}
+				<!-- Read-only for members/admins: the actions are owner-only, so
+				     rendering the editable form would just throw a 403 error page. -->
+				<ul class="settings-readonly muted">
+					<li>Enabled: {data.settings.enabled ? 'yes' : 'no'}</li>
+					<li>
+						Cadence: {data.settings.cadence === 'weekly'
+							? 'Once a week'
+							: data.settings.cadence === 'per_100'
+								? 'Every 100 new comments'
+								: 'Manual'}
+					</li>
+					<li>Categories: {data.settings.categories.join(', ')}</li>
+					<li>Minimum comments per finding: {data.settings.threshold}</li>
+				</ul>
+				<p class="muted settings-note">Only an organization owner can change these.</p>
+			{/if}
+		</section>
+	</div>
 
 	{#if data.digests.length > 1 || data.digests.some((d) => d.status === 'dry-run' || d.status === 'dry-run-pending' || d.status === 'dry-run-failed') || data.historyCursor || data.historyNext}
 		<section class="history" aria-label="Digest history">
@@ -528,19 +534,40 @@
 	.digest-head p {
 		margin: 0;
 	}
-	.digest-section {
-		margin-bottom: 32px;
+	.findings {
+		display: grid;
+		gap: 32px;
 	}
 	.digest-section h3 {
-		margin: 0 0 12px;
+		margin: 0 0 4px;
 	}
 	.finding {
-		padding: 16px 4px;
+		padding: 16px 0;
 		border-bottom: 1px solid var(--line);
 	}
+	.finding:last-child {
+		padding-bottom: 0;
+		border-bottom: 0;
+	}
 	.finding-summary {
-		margin: 0 0 12px;
+		margin: 0 0 8px;
+		font-size: 16px;
 		font-weight: 600;
+	}
+	.digest-tools {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+		gap: 24px;
+		align-items: start;
+		margin-top: 40px;
+	}
+	.digest-tools .card {
+		margin: 0;
+	}
+	.digest-tools h3 {
+		font-size: 16px;
+		font-weight: 600;
+		color: var(--text);
 	}
 	.evidence-details summary {
 		cursor: pointer;
@@ -608,12 +635,6 @@
 		gap: 4px;
 		font-size: 14px;
 	}
-	.card {
-		border: 1px solid var(--line);
-		border-radius: var(--radius-sm);
-		padding: 20px;
-		margin-bottom: 24px;
-	}
 	.card-title {
 		margin: 0 0 8px;
 		font-weight: 600;
@@ -625,6 +646,9 @@
 		display: flex;
 		flex-direction: column;
 		gap: 16px;
+	}
+	.settings-form .btn {
+		align-self: start;
 	}
 	.check {
 		display: flex;
@@ -638,15 +662,6 @@
 		gap: 8px;
 		font-size: 14px;
 		max-width: 360px;
-	}
-	.field select,
-	.field input[type='number'] {
-		font: inherit;
-		padding: 8px 8px;
-		background: var(--bg);
-		color: var(--text);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-xs);
 	}
 	fieldset.categories {
 		border: 0;
