@@ -1,6 +1,6 @@
 <!-- SensitivitySwitch: the two-stop moderation-sensitivity control
-	 (redesign spec §7/Step 3.2). Two meme endpoints, a 4px track with end
-	 notches, and a 40px knob that snaps to EDGE LORD (1) or STRICT (2). Changes
+	 (redesign spec §7/Step 3.2). Two meme fighter cards, a 4px track under
+	 them, and a 40px knob that snaps to EDGE LORD (1) or STRICT (2). Changes
 	 persist through the same ?/setToneLevel action the old range slider
 	 used: an 800ms debounce (restarted on every re-flip, so a rapid
 	 double-flip fires exactly one request with the final value) submits the
@@ -206,8 +206,7 @@
 		}
 	}
 
-	// Pointer drag on the knob: snaps to the nearer stop; the accent halo
-	// shows only while dragging (spec §7 — the sole allowed shadow).
+	// Pointer drag on the knob: snaps to the nearer stop.
 	function onKnobPointerdown(event: PointerEvent) {
 		event.preventDefault();
 		dragging = true;
@@ -256,8 +255,6 @@
 			onclick={onTrackClick}
 			onkeydown={onTrackKeydown}
 		>
-			<span class="notch left"></span>
-			<span class="notch right"></span>
 			<span class="fill" style:width="{v}%"></span>
 			<span
 				class="knob"
@@ -329,13 +326,21 @@
 
 <style>
 	.sensitivity-switch {
-		margin: 12px 0 16px;
+		padding: 24px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius);
+		background: var(--surface);
 	}
 	.switch-head {
 		display: flex;
 		align-items: baseline;
 		gap: 16px;
-		margin-bottom: 20px;
+		margin-bottom: 16px;
+	}
+	.switch-head .caps-label {
+		font-size: 16px;
+		font-weight: 600;
+		color: var(--text);
 	}
 	.applied {
 		font-size: 12px;
@@ -351,50 +356,53 @@
 		color: var(--accent);
 	}
 
+	/* two fighters side by side, the lever under them */
 	.switch-row {
-		display: flex;
-		align-items: center;
-		gap: 20px;
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 16px;
 	}
 	.endpoint {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 4px 12px;
-		border: none;
-		background: none;
-		font-size: 12px;
-		font-weight: 600;
-		letter-spacing: 0.01em;
+		display: grid;
+		align-content: start;
+		justify-items: start;
+		gap: 12px;
+		padding: 8px 8px 12px;
+		border: 2px solid var(--text);
+		border-radius: 12px;
+		background: var(--bg);
+		font: 600 14px/1.3 var(--font-display);
+		text-align: left;
 		color: var(--text);
 		cursor: pointer;
+		transition: border-color 150ms var(--ease-out);
+	}
+	.endpoint img {
+		width: 100%;
+		height: 148px;
+		object-fit: cover;
+		object-position: 50% 18%;
+		border-radius: 4px;
 		transition: opacity 150ms var(--ease-out);
 	}
 	.endpoint.inactive {
-		opacity: 0.4;
+		border-color: var(--line);
+		color: var(--text-2);
 	}
-	.endpoint.inactive:hover {
-		opacity: 0.7;
+	.endpoint.inactive img {
+		filter: grayscale(1);
+		opacity: 0.45;
 	}
-	.endpoint.strict {
-		background: #2b0d13;
-		color: var(--accent);
-	}
-	@media (max-width: 639px) {
-		.endpoint.strict {
-			display: none;
-		}
+	.endpoint.inactive:hover img {
+		opacity: 0.75;
 	}
 
 	.track {
 		position: relative;
-		flex: 1;
-		height: 40px;
+		grid-column: 1 / -1;
+		order: 3;
+		height: 24px;
 		cursor: pointer;
-	}
-	.track:focus-visible {
-		outline: 1px solid var(--accent);
-		outline-offset: 2px;
 	}
 	/* the 4px rail (knob-height container centers it) */
 	.track::before {
@@ -405,7 +413,8 @@
 		top: 50%;
 		height: 4px;
 		transform: translateY(-50%);
-		background: var(--line);
+		border-radius: 2px;
+		background: var(--line-strong);
 	}
 	.fill {
 		position: absolute;
@@ -413,29 +422,17 @@
 		top: 50%;
 		height: 4px;
 		transform: translateY(-50%);
-		background: var(--accent);
+		border-radius: 2px;
+		background: var(--text);
 		transition: width 150ms var(--ease-out);
-	}
-	.notch {
-		position: absolute;
-		top: 50%;
-		width: 2px;
-		height: 12px;
-		transform: translateY(-50%);
-		background: var(--text-3);
-	}
-	.notch.left {
-		left: 0;
-	}
-	.notch.right {
-		right: 0;
 	}
 	.knob {
 		position: absolute;
 		top: 50%;
 		width: 40px;
-		height: 40px;
+		height: 24px;
 		transform: translate(-50%, -50%);
+		border-radius: 8px;
 		background: var(--text);
 		cursor: grab;
 		touch-action: none;
@@ -443,25 +440,24 @@
 	}
 	.knob.dragging {
 		cursor: grabbing;
-		box-shadow: 0 0 0 4px rgba(255, 49, 49, 0.25);
 		transition: none;
 	}
 	.index-line {
 		position: absolute;
 		left: 50%;
-		top: 6px;
-		bottom: 6px;
+		top: 8px;
+		bottom: 8px;
 		width: 2px;
 		transform: translateX(-50%);
-		background: var(--accent);
+		background: var(--text-3);
 	}
 
 	.readout {
 		display: flex;
-		align-items: center;
+		align-items: baseline;
 		flex-wrap: wrap;
-		gap: 24px;
-		margin-top: 20px;
+		gap: 4px 16px;
+		margin-top: 16px;
 		animation: readout-in 150ms var(--ease-out);
 	}
 	@keyframes readout-in {
@@ -470,20 +466,17 @@
 		}
 	}
 	.mode-stop {
-		font-size: 48px;
+		font-size: 24px;
+		font-weight: 600;
+		font-stretch: 125%;
 		line-height: 1;
 		color: var(--text);
 	}
-	.mode-stop.strict {
-		color: var(--accent);
-	}
 	.mode-copy {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
+		flex: 1 1 280px;
 	}
 	.mode-name {
-		color: var(--accent);
+		color: var(--text-2);
 	}
 	.mode-desc {
 		margin: 0;
@@ -491,6 +484,14 @@
 		color: var(--text-2);
 	}
 
+	@media (max-width: 639px) {
+		.endpoint {
+			font-size: 13px;
+		}
+		.endpoint img {
+			height: 112px;
+		}
+	}
 	@media (prefers-reduced-motion: reduce) {
 		.readout {
 			animation: none;
@@ -498,6 +499,7 @@
 		.knob,
 		.fill,
 		.endpoint,
+		.endpoint img,
 		.applied {
 			transition: none;
 		}

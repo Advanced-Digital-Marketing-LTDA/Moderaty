@@ -1,0 +1,197 @@
+/* App-only design layer. Everything is scoped to .app-ui, the shell rendered by
+   (app)/+layout.svelte, so the public website keeps src/app.css unchanged. */
+.app-ui {
+	--bg: #111113;
+	--side: #0b0b0c;
+	--surface: #18181a;
+	--surface-2: #222225;
+	--line: rgb(244 244 242 / 9%);
+	--line-strong: rgb(244 244 242 / 18%);
+	--text: #f4f4f2;
+	--text-2: #a9a9ae;
+	--text-3: #8b8b92;
+	--accent: #ff4d4a;
+	--accent-press: #e23b38;
+	--ok: #4cc38a;
+	--amber: #f2b84b;
+	--ink: var(--bg);
+	--ink-2: var(--text-2);
+	--held: var(--amber);
+	--danger: var(--accent);
+	--brand: var(--accent);
+	--ban: var(--accent);
+	--brand-soft: var(--surface-2);
+	--danger-soft: rgb(255 77 74 / 10%);
+	--radius: 14px;
+	--wide: 112%;
+	color-scheme: dark;
+
+	display: grid;
+	grid-template-columns: 240px minmax(0, 1fr);
+	min-height: 100vh;
+	background: linear-gradient(to right, var(--side) 240px, var(--bg) 240px);
+	color: var(--text);
+}
+
+/* ── navigation ── */
+.app-ui .app-nav {
+	position: sticky;
+	top: 0;
+	height: 100vh;
+	flex-direction: column;
+	align-items: stretch;
+	gap: 24px;
+	padding: 24px 12px 16px;
+	background: var(--side);
+	border: 0;
+	border-right: 1px solid var(--line);
+}
+.app-ui .app-nav a { border: 0; }
+.app-ui .app-nav .brand {
+	padding: 0 12px;
+	font-family: var(--font-display);
+	font-stretch: 125%;
+	font-size: 18px;
+	font-weight: 600;
+}
+.app-ui .nav-links { display: grid; gap: 4px; }
+.app-ui .nav-links a, .app-ui .account-link {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	height: 36px;
+	padding: 0 12px;
+	border-radius: 8px;
+	font-size: 14px;
+	color: var(--text-2);
+}
+.app-ui .nav-links a:hover, .app-ui .account-link:hover { background: var(--surface); }
+.app-ui .nav-links a.active, .app-ui .account-link.active { background: var(--surface-2); color: var(--text); }
+.app-ui .nav-links a::before {
+	content: '';
+	width: 18px;
+	height: 18px;
+	background: currentcolor;
+	mask: var(--icon) center / 18px no-repeat;
+}
+.app-ui .i-dashboard { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M22 12h-6l-2 3h-4l-2-3H2'/%3E%3Cpath d='M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1z'/%3E%3C/svg%3E"); }
+.app-ui .i-finder { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m21 21-5-5'/%3E%3C/svg%3E"); }
+.app-ui .i-usage { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='5' width='20' height='14' rx='2'/%3E%3Cpath d='M2 10h20M6 15h4'/%3E%3C/svg%3E"); }
+.app-ui .i-team { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round'%3E%3Ccircle cx='9' cy='8' r='4'/%3E%3Cpath d='M2 21a7 7 0 0 1 14 0M16 4.5a4 4 0 0 1 0 7M22 21a7 7 0 0 0-4-6.3'/%3E%3C/svg%3E"); }
+.app-ui .i-help { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9.5'/%3E%3Cpath d='M9.2 9a2.9 2.9 0 0 1 5.6 1c0 2-2.8 2.4-2.8 4M12 17.2v.1'/%3E%3C/svg%3E"); }
+.app-ui .team-switch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 0 12px; font-size: 12px; color: var(--text-3); }
+.app-ui .team-switch select { width: 100%; }
+
+.app-ui .account {
+	display: flex;
+	margin: auto 0 0;
+	padding-top: 12px;
+	border-top: 1px solid var(--line);
+	flex-direction: column;
+	align-items: stretch;
+	gap: 8px;
+}
+.app-ui .account .btn { width: 100%; }
+
+/* ── page ── */
+.app-ui .app-main { width: 100%; max-width: 1200px; margin: 0; padding: 40px 48px 80px; }
+.app-ui h1 { font-stretch: var(--wide); font-size: 32px; line-height: 1.15; }
+.app-ui h2 { font-size: 18px; font-weight: 600; line-height: 1.35; }
+.app-ui h3 { font-size: 16px; font-weight: 600; }
+.app-ui .page-sub { max-width: 72ch; color: var(--text-2); }
+.app-ui .mono { font-family: var(--font-display); font-variant-numeric: tabular-nums; }
+
+/* ── controls: off-white acts, red is only for the hammer ── */
+.app-ui .btn {
+	height: auto;
+	min-height: 40px;
+	padding: 8px 16px;
+	background: var(--text);
+	color: var(--bg);
+	font-size: 14px;
+	line-height: 1.3;
+}
+.app-ui .btn:hover { background: #fff; }
+.app-ui .btn.small { min-height: 36px; padding: 8px 12px; font-size: 13px; }
+.app-ui .btn.secondary { background: var(--surface-2); color: var(--text); border-color: var(--line); }
+.app-ui .btn.secondary:hover { background: #2b2b2f; border-color: var(--line-strong); }
+.app-ui .btn.danger { background: transparent; color: var(--accent); border-color: rgb(255 77 74 / 35%); }
+.app-ui .btn.danger:hover { background: var(--danger-soft); }
+.app-ui .btn:disabled { opacity: 0.45; cursor: default; }
+.app-ui :is(.btn, a, button, input, select, textarea, summary, [role='slider'], tr):focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.app-ui :is(input:not([type='checkbox'], [type='radio']), select):not(.tool *) { min-height: 40px; background: var(--bg); border-color: var(--line-strong); }
+.app-ui select { max-width: 100%; }
+.app-ui :is(input, select, textarea):not(.tool *):focus { border-color: var(--text); }
+.app-ui input[type='checkbox'] { flex: none; width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--text); }
+.app-ui .sharp-checkbox input[type='checkbox'] { border-color: var(--text-3); border-radius: 4px; }
+.app-ui .card { padding: 24px; }
+.app-ui h1 + .card { margin-top: 24px; }
+.app-ui .card > :first-child { margin-top: 0; }
+.app-ui .card > :last-child { margin-bottom: 0; }
+.app-ui .app-main .card a:not(.btn):hover { color: var(--text); }
+.app-ui .quote { background: var(--bg); border: 0; }
+.app-ui th { font-family: var(--font-display); color: var(--text-3); }
+.app-ui .card > table th { padding-top: 0; }
+.app-ui .card > table tr:last-child td { padding-bottom: 0; }
+
+/* phone rows: small quiet labels; a self-named cell keeps its label for screen readers only */
+@media (max-width: 760px) {
+	.app-ui .stack-table tr { padding: 16px 0; }
+	.app-ui .stack-table tr:first-child { padding-top: 0; }
+	.app-ui .stack-table tr:last-child { padding-bottom: 0; }
+	.app-ui .stack-table td::before { font-family: inherit; font-weight: 400; color: var(--text-3); }
+	.app-ui .stack-table .self-named::before { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+
+.app-ui .flash { border-color: var(--line-strong); }
+.app-ui .badge.attention { background: rgb(242 184 75 / 12%); color: var(--amber); }
+
+/* verdict stamps: the signature. Every recorded verdict is stamped. */
+.app-ui .stamp { font-size: 11px; letter-spacing: 0.08em; padding: 4px 8px; background: transparent; }
+.app-ui .stamp.ok { color: var(--ok); }
+.app-ui .stamp.danger { color: var(--accent); }
+.app-ui .stamp.attention, .app-ui .stamp.held { color: var(--amber); }
+.app-ui .stamp.neutral { color: var(--text-2); }
+
+/* one centered card and no navigation: team invite and channel picker */
+.app-ui.solo { grid-template-columns: minmax(0, 480px); place-content: center; padding: 24px; background: var(--bg); }
+.app-ui.solo h1 { margin-bottom: 16px; }
+.app-ui.solo h1 + .card { margin-top: 0; }
+
+/* tablets and phones: name and account on top, the five links in a bottom bar */
+@media (max-width: 1020px) {
+	.app-ui:not(.solo) { background: var(--bg); grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+	.app-ui .app-nav {
+		z-index: 2;
+		flex-flow: row wrap;
+		align-items: center;
+		height: auto;
+		min-height: 56px;
+		gap: 8px 12px;
+		padding: 8px 16px;
+		border: 0;
+		border-bottom: 1px solid var(--line);
+	}
+	.app-ui .app-nav .brand { padding: 0; }
+	.app-ui .account { flex-direction: row; align-items: center; margin: 0 0 0 auto; padding: 0; border: 0; min-width: 0; }
+	.app-ui .account .btn { width: auto; }
+	.app-ui .app-main .btn { white-space: normal; }
+	.app-ui .account-link { display: block; line-height: 36px; padding: 0 4px; max-width: 128px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.app-ui .team-switch { order: 3; width: 100%; padding: 0; flex-wrap: nowrap; }
+	.app-ui .nav-links {
+		position: fixed;
+		inset: auto 0 0;
+		grid-template-columns: repeat(5, 1fr);
+		gap: 0;
+		padding: 8px 4px calc(8px + env(safe-area-inset-bottom));
+		background: var(--side);
+		border-top: 1px solid var(--line);
+	}
+	.app-ui .nav-links a { flex-direction: column; justify-content: center; gap: 4px; height: 48px; padding: 0 4px; font-size: 11px; white-space: nowrap; }
+	.app-ui .nav-links a.active { background: transparent; }
+	.app-ui .app-main { padding: 24px clamp(16px, 4vw, 32px) 104px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.app-ui img[src='/ackchyually.gif'] { content: url('/ackchyually-still.png'); }
+}

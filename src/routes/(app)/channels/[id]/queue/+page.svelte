@@ -1,5 +1,5 @@
-<!-- Review queue (redesign spec Phase 4): Approve/Reject are underlined
-	 .row-action text actions with an optimistic use:enhance flow — 200ms
+<!-- Review queue (redesign spec Phase 4): Approve/Reject are the big
+	 .row-action buttons with an optimistic use:enhance flow — 200ms
 	 decision flash → the EXISTING form action fires (server untouched) →
 	 the row collapses over 220ms → the row drops out of the single
 	 queue-list state every visible pending count derives from. Failure
@@ -116,67 +116,74 @@
 					class:flash-approve={flash[c.id] === 'approve'}
 					class:flash-reject={flash[c.id] === 'reject'}
 				>
-					<p class="row-time muted" title={c.publishedAt}>{relativeTime(c.publishedAt)}{#if c.isReply} <ReplyTag />{/if}</p>
-					<blockquote class="quote">{c.text}</blockquote>
-					{#if c.reason}
-						<p class="queue-reason"><strong>Why queued:</strong> {c.reason}</p>
-					{:else}
-						<p class="queue-reason muted">Why queued: No reason was recorded.</p>
+					{#if flash[c.id]}
+						<span class="stamp stamp-punch verdict {flash[c.id] === 'approve' ? 'ok' : 'danger'}" aria-hidden="true">{flash[c.id] === 'approve' ? 'Approved' : 'Rejected'}</span>
 					{/if}
-					{#if c.holdState === 'completed'}
-						<p class="hold-state muted">Held on YouTube — not public.</p>
-					{:else}
-						<p class="hold-state">Hold requested — may still be public on YouTube.</p>
-					{/if}
-					{#if confirming?.id === c.id}
-						<p style="margin:0 0 8px">
-							{#if confirming.kind === 'delete'}
-								Delete this comment? This can't be undone.
-							{:else}
-								Ban this comment's author? Their comments will be rejected and they'll be blocked.
-							{/if}
-						</p>
-						<div style="display:flex; gap:8px">
-							<form class="inline" method="POST" action={confirming.kind === 'delete' ? '?/del' : '?/ban'}>
-								<input type="hidden" name="commentId" value={c.id} />
-								<button class="btn danger small">
-									Yes, {confirming.kind === 'delete' ? 'delete it' : 'ban them'}
-								</button>
-							</form>
-							<button class="btn secondary small" type="button" onclick={() => (confirming = null)}>Cancel</button>
-						</div>
-					{:else}
-						<div class="row-actions">
-							<form class="inline" method="POST" action="?/approve" use:enhance={decide(c.id, 'approve')}>
-								<input type="hidden" name="commentId" value={c.id} />
+					<div class="row-body">
+						<p class="row-time muted" title={c.publishedAt}>{relativeTime(c.publishedAt)}{#if c.isReply} <ReplyTag />{/if}</p>
+						<blockquote class="quote">{c.text}</blockquote>
+						{#if c.reason}
+							<p class="queue-reason"><strong>Why queued:</strong> {c.reason}</p>
+						{:else}
+							<p class="queue-reason muted">Why queued: No reason was recorded.</p>
+						{/if}
+						{#if c.holdState === 'completed'}
+							<p class="hold-state muted">Held on YouTube — not public.</p>
+						{:else}
+							<p class="hold-state">Hold requested — may still be public on YouTube.</p>
+						{/if}
+					</div>
+					<div class="row-decide">
+						{#if confirming?.id === c.id}
+							<p style="margin:0 0 8px">
+								{#if confirming.kind === 'delete'}
+									Delete this comment? This can't be undone.
+								{:else}
+									Ban this comment's author? Their comments will be rejected and they'll be blocked.
+								{/if}
+							</p>
+							<div style="display:flex; gap:8px">
+								<form class="inline" method="POST" action={confirming.kind === 'delete' ? '?/del' : '?/ban'}>
+									<input type="hidden" name="commentId" value={c.id} />
+									<button class="btn danger small">
+										Yes, {confirming.kind === 'delete' ? 'delete it' : 'ban them'}
+									</button>
+								</form>
+								<button class="btn secondary small" type="button" onclick={() => (confirming = null)}>Cancel</button>
+							</div>
+						{:else}
+							<div class="row-actions">
+								<form class="inline" method="POST" action="?/approve" use:enhance={decide(c.id, 'approve')}>
+									<input type="hidden" name="commentId" value={c.id} />
+									<button
+										class="row-action approve"
+										disabled={!!flash[c.id] || !!exiting[c.id]}
+										aria-label={targetLabel(c, 'Approve comment')}>Approve</button
+									>
+								</form>
+								<form class="inline" method="POST" action="?/reject" use:enhance={decide(c.id, 'reject')}>
+									<input type="hidden" name="commentId" value={c.id} />
+									<button
+										class="row-action reject"
+										disabled={!!flash[c.id] || !!exiting[c.id]}
+										aria-label={targetLabel(c, 'Reject comment')}>Reject</button
+									>
+								</form>
 								<button
-									class="row-action approve"
-									disabled={!!flash[c.id] || !!exiting[c.id]}
-									aria-label={targetLabel(c, 'Approve comment')}>Approve</button
-								>
-							</form>
-							<form class="inline" method="POST" action="?/reject" use:enhance={decide(c.id, 'reject')}>
-								<input type="hidden" name="commentId" value={c.id} />
+									class="btn danger small"
+									type="button"
+									aria-label={targetLabel(c, 'Delete comment')}
+									onclick={() => (confirming = { id: c.id, kind: 'delete' })}
+								>Delete</button>
 								<button
-									class="row-action reject"
-									disabled={!!flash[c.id] || !!exiting[c.id]}
-									aria-label={targetLabel(c, 'Reject comment')}>Reject</button
-								>
-							</form>
-							<button
-								class="btn danger small"
-								type="button"
-								aria-label={targetLabel(c, 'Delete comment')}
-								onclick={() => (confirming = { id: c.id, kind: 'delete' })}
-							>Delete</button>
-							<button
-								class="btn danger small"
-								type="button"
-								aria-label={targetLabel(c, 'Ban author of comment')}
-								onclick={() => (confirming = { id: c.id, kind: 'ban' })}
-							>Ban author</button>
-						</div>
-					{/if}
+									class="btn danger small"
+									type="button"
+									aria-label={targetLabel(c, 'Ban author of comment')}
+									onclick={() => (confirming = { id: c.id, kind: 'ban' })}
+								>Ban author</button>
+							</div>
+						{/if}
+					</div>
 				</div>
 			</div>
 		</div>
@@ -204,8 +211,16 @@
 		min-height: 0;
 	}
 	.queue-row {
-		padding: 20px 4px;
-		border-bottom: 1px solid var(--line);
+		position: relative;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 264px;
+		gap: 16px 40px;
+		align-items: center;
+		margin-bottom: 12px;
+		padding: 20px 24px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius);
+		background: var(--surface);
 		transition: background-color 200ms var(--ease-out);
 	}
 	.queue-row.flash-approve {
@@ -215,51 +230,108 @@
 		background-color: rgba(255, 49, 49, 0.12);
 	}
 	.row-time {
-		margin: 0 0 8px;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		margin: 0;
+		font-size: 13px;
+	}
+	/* The comment is what the decision is about: the largest text in the card. */
+	.queue-row .quote {
+		margin: 4px 0 12px;
+		padding: 0;
+		background: none;
+		font-size: 18px;
+		line-height: 1.45;
+		color: var(--text);
+		overflow-wrap: anywhere;
 	}
 	/* Hold state line: quiet when the hold really landed, visibly flagged
 	   while it is only requested — the row must never overclaim. */
-	.queue-reason {
-		margin: 8px 0 0;
-		font-size: 14px;
-	}
+	.queue-reason,
 	.hold-state {
-		margin: 8px 0 0;
-		font-size: 14px;
+		display: inline;
+		font-size: 13px;
 		color: var(--text-2);
 	}
-	.hold-state.muted {
+	.queue-reason strong {
+		font-weight: 400;
 		color: var(--text-3);
 	}
-	.row-actions {
-		display: flex;
-		gap: 20px;
-		align-items: center;
+	.queue-reason::after {
+		content: '·';
+		margin: 0 4px 0 8px;
+		color: var(--text-3);
 	}
-	/* .row-action (app.css) owns the underlined-caps look; the button reset
-	   and the decision colors are queue-local. */
+	.hold-state:not(.muted) {
+		color: var(--amber);
+	}
+	.row-actions {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 8px;
+	}
+	/* Approve and Reject are the big pair; Delete and Ban stay quiet under them. */
 	button.row-action {
-		background: none;
-		border: 0;
+		width: 100%;
+		height: 44px;
 		padding: 0;
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius-sm);
+		background: var(--surface-2);
 		font-family: inherit;
-		color: var(--text);
+		font-size: 14px;
+		text-decoration: none;
 	}
 	button.row-action.approve {
 		color: var(--ok);
 	}
+	button.row-action.approve:hover {
+		border-color: var(--ok);
+	}
 	button.row-action.reject {
 		color: var(--accent);
+	}
+	button.row-action.reject:hover {
+		border-color: var(--accent);
 	}
 	button.row-action:disabled {
 		opacity: 0.4;
 		cursor: default;
+	}
+	.row-actions :global(.btn.danger) {
+		width: 100%;
+		border-color: transparent;
+		color: var(--text-2);
+		font-weight: 500;
+	}
+	.row-actions :global(.btn.danger:hover) {
+		color: var(--accent);
+	}
+	.verdict {
+		position: absolute;
+		right: 320px;
+		top: 32%;
+		z-index: 1;
+		padding: 4px 16px;
+		border-width: 4px;
+		background: var(--bg);
+		font-size: 28px;
 	}
 	.queue-empty {
 		margin: 0;
 		padding: 48px 0;
 		font-size: 14px;
 		color: var(--text-2);
+	}
+	@media (max-width: 860px) {
+		.queue-row {
+			grid-template-columns: minmax(0, 1fr);
+			padding: 16px;
+		}
+		.verdict {
+			right: 24px;
+		}
 	}
 
 	@media (prefers-reduced-motion: reduce) {

@@ -31,26 +31,31 @@
 		</select>
 		<button class="btn" type="submit">Add rule</button>
 	</form>
+	{#if data.rs.length}
+		<ul class="rows">
+			{#each data.rs as r (r.id)}
+				<li>
+					<div class="row-copy">
+						<span class="badge neutral">{r.type}</span> <code>{r.pattern}</code> <span class="outcome">→ <strong>{r.action}</strong></span>
+					</div>
+					<form class="inline" method="POST" action="?/remove">
+						<input type="hidden" name="ruleId" value={r.id} />
+						<button class="btn danger small" type="submit" aria-label="Delete rule {r.id}">Delete</button>
+					</form>
+				</li>
+			{/each}
+		</ul>
+	{/if}
 </div>
 
-{#each data.rs as r}
-	<div class="card" style="display:flex; justify-content:space-between; align-items:center">
-		<div>
-			<span class="badge neutral">{r.type}</span> <code>{r.pattern}</code> → <strong>{r.action}</strong>
-		</div>
-		<form class="inline" method="POST" action="?/remove">
-			<input type="hidden" name="ruleId" value={r.id} />
-			<button class="btn danger small" type="submit" aria-label="Delete rule {r.id}">Delete</button>
-		</form>
-	</div>
-{:else}
+{#if !data.rs.length}
 	<EmptyState
 		title="No rules yet"
 		hint="AI moderation applies to every comment except those from protected handles, and to replies when reply moderation is on for the channel. Rules add your own keywords, patterns, and blocked users."
 	/>
-{/each}
+{/if}
 
-<h2>Protected handles</h2>
+<h2 class="handles-title">Protected handles</h2>
 <p class="page-sub">Handles are verified with YouTube. Protection follows the handle: whichever account currently holds it is protected.</p>
 <p class="page-sub">{data.handles.length}/100 protected handles</p>
 
@@ -67,22 +72,67 @@
 		/>
 		<button class="btn" type="submit">Add handle</button>
 	</form>
+	{#if data.handles.length}
+		<ul class="rows">
+			{#each data.handles as h (h.id)}
+				<li>
+					<div class="row-copy">
+						<code>@{h.handle}</code>
+						<p class="muted">Protection follows this handle. Its current owner is verified during each check.</p>
+					</div>
+					<form class="inline" method="POST" action="?/removeHandle">
+						<input type="hidden" name="handleId" value={h.id} />
+						<button class="btn danger small" type="submit" aria-label="Remove protected handle {h.handle}">Remove</button>
+					</form>
+				</li>
+			{/each}
+		</ul>
+	{/if}
 </div>
 
-{#each data.handles as h}
-	<div class="card" style="display:flex; justify-content:space-between; align-items:center">
-		<div>
-			<code>@{h.handle}</code>
-			<p>Protection follows this handle. Its current owner is verified during each check.</p>
-		</div>
-		<form class="inline" method="POST" action="?/removeHandle">
-			<input type="hidden" name="handleId" value={h.id} />
-			<button class="btn danger small" type="submit" aria-label="Remove protected handle {h.handle}">Remove</button>
-		</form>
-	</div>
-{:else}
+{#if !data.handles.length}
 	<EmptyState
 		title="No protected handles"
 		hint="Add a handle whose comments should always be approved, skipping rules and AI scanning."
 	/>
-{/each}
+{/if}
+
+<style>
+	.rows {
+		margin: 16px 0 0;
+		padding: 0;
+		list-style: none;
+	}
+	.rows li {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 16px;
+		padding: 12px 0;
+		border-top: 1px solid var(--line);
+	}
+	.rows li:last-child {
+		padding-bottom: 0;
+	}
+	.row-copy {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+	.row-copy p {
+		margin: 0;
+		font-size: 13px;
+	}
+	.outcome {
+		white-space: nowrap;
+	}
+	.handles-title {
+		margin: 48px 0 4px;
+	}
+	.page-sub:has(+ .page-sub) {
+		margin-bottom: 4px;
+	}
+</style>

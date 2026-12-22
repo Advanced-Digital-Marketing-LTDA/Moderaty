@@ -116,12 +116,11 @@
 {/if}
 
 <style>
-	.channel-header {
-		margin-bottom: 8px;
-	}
 	.back-link {
 		display: inline-block;
-		margin-bottom: 20px;
+		margin-bottom: 16px;
+		font-size: 13px;
+		text-decoration: none;
 	}
 	.channel-headline {
 		display: flex;
@@ -131,86 +130,94 @@
 		flex-wrap: wrap;
 	}
 	.channel-identity h1 {
-		font-size: 48px;
-		font-weight: 600;
-		line-height: 1.05;
-		margin: 0 0 12px;
+		margin: 0 0 4px;
 	}
 	.channel-sub {
-		color: var(--text-3);
-		font-size: 12px;
 		margin: 0;
+		font-size: 13px;
+		color: var(--text-3);
+		overflow-wrap: anywhere;
 	}
 	.channel-status {
 		display: flex;
-		align-items: flex-end;
 		gap: 40px;
-		text-align: right;
 	}
-	.protected {
+	.protected,
+	.banned {
 		display: flex;
 		flex-direction: column;
+		justify-content: flex-end;
+		gap: 4px;
+	}
+	.protected .caps-label {
+		display: inline-flex;
+		align-items: center;
 		gap: 8px;
-		align-items: flex-end;
+		font-size: 14px;
+		color: var(--text);
 	}
-	.protected-label {
-		color: var(--ok);
+	.protected .caps-label::before {
+		content: '';
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--text-3);
 	}
-	.paused-label {
-		color: var(--text-3);
+	.protected .protected-label::before {
+		background: var(--ok);
 	}
-	.failed-label {
+	.protected .failed-label::before {
+		background: var(--accent);
+	}
+	.protected .failed-label {
 		color: var(--accent);
-	}
-	.unchecked-label {
-		color: var(--text-3);
 	}
 	.protected-sub {
 		font-size: 14px;
 		color: var(--text-2);
 	}
 	.protected-sub a {
-		color: var(--accent);
+		color: var(--amber);
 		text-underline-offset: 3px;
 	}
-	.banned {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-		align-items: flex-end;
-	}
 	.banned-count {
-		font-size: 32px;
-		line-height: 1;
-		color: var(--accent);
-	}
-	.banned-label {
-		color: var(--text-3);
+		font-size: 20px;
+		font-weight: 500;
+		line-height: 1.2;
 	}
 	.tab-bar {
 		display: flex;
-		gap: 28px;
+		gap: 4px;
+		margin: 24px 0 32px;
 		border-bottom: 1px solid var(--line);
-		margin: 28px 0 32px;
+		overflow-x: auto;
+		scrollbar-width: none;
 	}
 	.tab {
-		padding: 0 2px 12px;
+		flex: none;
+		padding: 8px 12px 12px;
 		font-size: 14px;
-		font-weight: 600;
-		letter-spacing: 0.01em;
+		font-weight: 500;
 		color: var(--text-2);
 		text-decoration: none;
 		border-bottom: 2px solid transparent;
-		margin-bottom: -1px;
-		transition:
-			color 150ms var(--ease-out),
-			border-color 150ms var(--ease-out);
+		transition: color 150ms var(--ease-out);
 	}
 	.tab:hover {
 		color: var(--text);
 	}
 	.tab.active {
 		color: var(--text);
-		border-bottom-color: var(--accent);
+		border-bottom-color: var(--text);
+	}
+	.tab:focus-visible {
+		outline-offset: -4px;
+	}
+	@media (max-width: 860px) {
+		.channel-status {
+			width: 100%;
+			justify-content: space-between;
+			gap: 16px;
+		}
 	}
 </style>

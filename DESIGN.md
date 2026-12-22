@@ -96,7 +96,8 @@ verdict stamp stays square and uppercase: it is the product signature. The app h
 shadows; separation comes from 1px hairline borders and two surface steps.
 This document describes the styles shipped in `src/app.css` and the small
 components in `src/lib/`. Those files are the source of truth for the values
-below.
+below. The signed-in app layers its own look on top; see
+[Signed-in app](#signed-in-app).
 
 ## Colors
 
@@ -159,6 +160,36 @@ transitions and animations are disabled.
   components; the error box and flash are styled by `src/app.css`.
 - **Sharp checkbox:** 18px square with a 1px `line` border and an `accent` fill
   when checked. See `src/lib/SharpCheckbox.svelte`.
+
+## Signed-in app
+
+The product screens (`src/routes/(app)`, the `/demo` pages that wrap them, the
+team invite page and the channel picker) use `src/lib/app-ui.css`. Every rule
+in it is scoped to `.app-ui`, so the website keeps `src/app.css` unchanged.
+Where this section and the ones above differ, this section applies inside
+`.app-ui`.
+
+- **Surfaces:** `side` (#0b0b0c) for the sidebar, `bg` (#111113), `surface`
+  (#18181a) for cards, `surface-2` (#222225) for raised controls and the active
+  link. Text is #f4f4f2, #a9a9ae and #8b8b92; the quietest pair, `text-3` on
+  `surface-2`, measures 4.69:1.
+- **Color has one job each:** off-white is what you press, red (#ff4d4a) is
+  reject, delete, ban and failure, amber (#f2b84b) is waiting for a person,
+  green (#4cc38a) is approved or protected.
+- **Shell:** a 240px sidebar and content up to 1200px wide. At 1020px and below
+  the name and account move to the top and the five links to a bottom bar.
+- **Type:** Archivo with its wider cut (`font-stretch` 112 to 125%) for page
+  headings and the wordmark. JetBrains Mono only for stamps and code.
+- **Shape:** cards 14px, controls 8px, tags 4px. Buttons are at least 40px high,
+  small ones 36px.
+- **Verdict stamps:** every recorded verdict in the audit log, and the moment of
+  deciding in the review queue.
+- **Comment pile:** `src/lib/CommentPile.svelte` draws one slip per pending
+  comment, up to 55, and grass when the queue is empty. It repeats the headline
+  count, so it is hidden from screen readers.
+- **Fighter cards:** sensitivity is two large cards with the lever under them.
+- **Phone rows:** tables become rows. A `self-named` cell hides its label
+  visually and keeps it for screen readers.
 
 ## Named rules
 

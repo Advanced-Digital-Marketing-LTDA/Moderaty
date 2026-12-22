@@ -9,12 +9,13 @@
 	autoRefresh();
 
 	function badgeClass(action: string): string {
-		if (action === 'approve' || action === 'approved' || action === 'restore') return 'badge ok';
-		if (action === 'queue' || action === 'pending') return 'badge attention';
-		if (action === 'dry-run') return 'badge neutral';
+		if (action === 'approve' || action === 'approved' || action === 'restore') return 'stamp ok';
+		if (action === 'queue' || action === 'pending') return 'stamp attention';
+		if (action === 'hold') return 'stamp held';
+		if (action === 'dry-run') return 'stamp neutral';
 		if (['rejected', 'deleted', 'reject', 'delete', 'ban'].includes(action))
-			return 'badge danger';
-		return 'badge neutral';
+			return 'stamp danger';
+		return 'stamp neutral';
 	}
 </script>
 
@@ -99,16 +100,16 @@
 	/>
 {:else}
 	<div class="card">
-		<table class="stack-table">
+		<table class="stack-table log-table">
 			<thead>
 				<tr><th>Time</th><th>Action</th><th>Comment</th><th>Handle</th><th>Reason</th><th>Actor</th><th>Undo</th></tr>
 			</thead>
 			<tbody>
 				{#each data.entries as e}
 					<tr>
-						<td class="muted" data-label="Time" title={e.createdAt}>{relativeTime(e.createdAt)}</td>
-						<td data-label="Action"><span class={badgeClass(e.action)}>{e.action}</span></td>
-						<td class="muted" data-label="Comment">
+						<td class="muted self-named" data-label="Time" title={e.createdAt}>{relativeTime(e.createdAt)}</td>
+						<td class="self-named" data-label="Action"><span class={badgeClass(e.action)}>{e.action}</span></td>
+						<td class="muted self-named" data-label="Comment">
 								{#if e.isReply}<ReplyTag /> {/if}
 							{#if e.text}
 								{e.text}
@@ -120,7 +121,7 @@
 						<td class="muted" data-label="Handle">{e.authorHandle ?? '—'}</td>
 						<td data-label="Reason">{e.reason}</td>
 						<td class="muted" data-label="Actor">{e.actor}</td>
-						<td data-label="Undo">
+						<td class="self-named" data-label="Undo">
 							{#if e.undoable === 'full'}
 								<form method="POST" action="?/undo">
 									<input type="hidden" name="commentId" value={e.commentId} />
@@ -162,3 +163,50 @@
 			aria-label="Erase all stored commenter handles for this channel now">Erase handles now</button>
 	</form>
 </div>
+
+<style>
+	.log-table td:nth-child(3) {
+		overflow-wrap: anywhere;
+	}
+	.log-table td:nth-child(1),
+	.log-table td:nth-child(2) {
+		white-space: nowrap;
+	}
+	/* Phones: stamp and time share the first line, then the comment, then the
+	   handle, reason and actor as one run of labeled text. */
+	@media (max-width: 760px) {
+		.log-table td {
+			display: inline;
+			margin-right: 12px;
+			font-size: 13px;
+			color: var(--text-2);
+		}
+		.log-table td::before {
+			display: inline;
+			margin-right: 4px;
+		}
+		.log-table td:nth-child(1) {
+			float: right;
+			width: auto;
+			margin: 0;
+			line-height: 24px;
+		}
+		.log-table td:nth-child(2),
+		.log-table td:nth-child(3) {
+			display: block;
+			width: auto;
+			margin: 0 0 8px;
+		}
+		.log-table td:nth-child(3) {
+			font-size: 15px;
+			color: var(--text);
+		}
+		.log-table td:nth-child(7) {
+			display: block;
+			margin: 12px 0 0;
+		}
+		.log-table td:nth-child(7):not(:has(form)) {
+			display: none;
+		}
+	}
+</style>
