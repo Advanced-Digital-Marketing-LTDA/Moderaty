@@ -107,7 +107,7 @@
 	min-height: 40px;
 	padding: 8px 16px;
 	background: var(--text);
-	color: #111113;
+	color: var(--bg);
 	font-size: 14px;
 	line-height: 1.3;
 }
@@ -190,4 +190,8 @@
 	.app-ui .nav-links a { flex-direction: column; justify-content: center; gap: 4px; height: 48px; padding: 0 4px; font-size: 11px; white-space: nowrap; }
 	.app-ui .nav-links a.active { background: transparent; }
 	.app-ui .app-main { padding: 24px clamp(16px, 4vw, 32px) 104px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.app-ui img[src='/ackchyually.gif'] { content: url('/ackchyually-still.png'); }
 }
