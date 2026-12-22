@@ -123,19 +123,22 @@
 {#snippet previewLimit()}<p class="preview-limit" role="note">
 	1 free moderation dry run per channel — used when the run starts, even if it fails. No credits are charged.
 </p>{/snippet}
-<div class="overview">
-<div class="ov-side ov-pause">
-<form class="pause-form" method="POST" action="?/setPaused" use:enhance>
+<!-- Pause leads on narrow screens and heads the right column on wide ones. Its button is
+	placed once per layout, with only one shown, so Tab follows what is on screen. Both submit this form. -->
+<form id="pause-form" class="pause-form" method="POST" action="?/setPaused" use:enhance>
 	<input type="hidden" name="channelId" value={ch.id} />
 	<input type="hidden" name="paused" value={ch.active === 0 ? 'false' : 'true'} />
-	<button class="btn secondary small" type="submit">
+</form>
+{#snippet pauseControl()}
+	<button class="btn secondary small" type="submit" form="pause-form">
 		{ch.active === 0 ? `Resume moderation on ${ch.title}` : `Pause moderation on ${ch.title}`}
 	</button>
-</form>
-{#if form?.scope === 'pause' && form?.error}
-	<p class="error-box" role="alert">{form.error}</p>
-{/if}
-</div>
+	{#if form?.scope === 'pause' && form?.error}
+		<p class="error-box" role="alert">{form.error}</p>
+	{/if}
+{/snippet}
+<div class="overview">
+<div class="ov-side ov-pause stacked">{@render pauseControl()}</div>
 <div class="ov-main">
 {#key ch.id}
 	<SensitivitySwitch channelId={ch.id} channelTitle={ch.title} level={ch.toneLevel ?? 1} />
@@ -253,6 +256,7 @@
 	{/if}
 </section>
 </div>
+<div class="ov-side ov-pause beside">{@render pauseControl()}</div>
 <div class="ov-side ov-scans">
 {#if ch.active !== 0}
 	<!-- Scan controls are meaningless while paused: the cron claim is gated
@@ -424,6 +428,9 @@
 	.ov-pause {
 		grid-area: pause;
 	}
+	.ov-pause.stacked {
+		display: none;
+	}
 	.ov-scans {
 		grid-area: scans;
 	}
@@ -502,6 +509,12 @@
 			grid-template-columns: minmax(0, 1fr);
 			grid-template-areas: 'pause' 'main' 'scans';
 			grid-template-rows: auto;
+		}
+		.ov-pause.stacked {
+			display: block;
+		}
+		.ov-pause.beside {
+			display: none;
 		}
 	}
 </style>
