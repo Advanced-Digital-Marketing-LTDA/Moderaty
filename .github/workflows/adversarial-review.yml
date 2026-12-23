@@ -53,4 +53,4 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           adversarial-review --provider claude --model claude-haiku-5-5 --base "$BASE_SHA" \
-            --passes 2 --verify --fail-on high --fail-on-empty
+            --timeout 600 --passes 2 --verify --fail-on high --fail-on-empty
