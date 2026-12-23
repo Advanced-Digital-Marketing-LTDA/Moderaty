@@ -74,6 +74,7 @@ jobs:
         with:
           base: origin/${{ github.base_ref }}
           tests: '{src,scripts}/**/*.test.{ts,mjs}'
+          config: stryker.config.json
 
   testtrust:
     # Trusted gate job: no candidate-authored code ever executes here, so the
