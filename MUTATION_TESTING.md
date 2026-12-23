@@ -29,10 +29,12 @@ test-pinned and the client behavior is e2e territory). In
 a fresh checkout or worktree run `npx svelte-kit sync` first — Stryker's
 vitest runner needs the generated `.svelte-kit/tsconfig.json`. Verify
 survivors by hand before writing kill tests — the score is a lead, not a
-verdict. CI does not run Stryker (the report-only
+verdict. CI runs Stryker only in the `verify-tests` job of
+`.github/workflows/checks.yml`, which fails a pull request when a new or
+changed test runs mutants but detects none (the report-only
 `.github/workflows/mutation.yml` pass was removed by maintainer decision —
-runs are local/agent-driven); wiring any CI gate, including a ratcheted
-`thresholds.break`, remains a separate, maintainer-approved step.
+other runs are local/agent-driven); wiring any other CI gate, including a
+ratcheted `thresholds.break`, remains a separate, maintainer-approved step.
 
 Property-based testing (fast-check) runs under the fast-check-testing
 skill; repo conventions live in `docs/property-testing.md` and shared
