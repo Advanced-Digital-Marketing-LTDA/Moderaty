@@ -66,7 +66,7 @@ describe('the comment searcher load', () => {
 		const { result } = run(`?v=${encodeURIComponent(`https://youtu.be/${ID}`)}&q=zoo`);
 		const thrown = await result.then(() => null, (error: unknown) => error);
 		expect(isRedirect(thrown)).toBe(true);
-		expect(thrown).toMatchObject({ status: 303, location: `/tools/youtube-comment-searcher/?v=${ID}&q=zoo` });
+		expect(thrown).toMatchObject({ status: 308, location: `/tools/youtube-comment-searcher/?v=${ID}&q=zoo` });
 		expect(fetchWithRetry).not.toHaveBeenCalled();
 	});
 

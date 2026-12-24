@@ -33,7 +33,7 @@ describe('the dashboard comment finder load', () => {
 
 	test('a full link redirects to the dashboard page, not the public one', async () => {
 		await expect(run(`?v=${encodeURIComponent(`https://youtu.be/${TEST_VIDEO_ID}`)}`, { user: { id: 'user-1' }, maintenance: false })).rejects.toMatchObject({
-			status: 303,
+			status: 308,
 			location: `/comment-finder?v=${TEST_VIDEO_ID}`
 		});
 	});
