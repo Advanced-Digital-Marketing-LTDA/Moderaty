@@ -16,7 +16,7 @@ async function searchFor(url: URL, requester: FinderRequester, basePath: string)
 	const state: SearchState = { input: raw, video: null, query, results: null, failure: null };
 	const videoId = parseYoutubeVideoId(raw);
 	if (!videoId) return { ...state, failure: { kind: 'invalid_link' } };
-	if (raw !== videoId) redirect(303, searchHref(videoId, query, basePath));
+	if (raw !== videoId) redirect(308, searchHref(videoId, query, basePath));
 	const video = await loadVideo(requester, videoId);
 	if (!video.ok) return { ...state, failure: video.failure };
 	const loaded = { ...state, input: videoId, video: video.value };
