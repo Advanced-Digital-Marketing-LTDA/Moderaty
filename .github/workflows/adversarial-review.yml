@@ -18,7 +18,8 @@ jobs:
     # skipped in the checks list). A missing token on a same-repo PR fails loudly.
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Two passes plus one check per finding, each up to 10 minutes.
+    timeout-minutes: 60
     env:
       CLAUDE_CODE_SUBAGENT_MODEL: haiku
       CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1'
