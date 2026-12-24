@@ -67,7 +67,7 @@ test('GET /logout always redirects to the login page', () => {
 	} catch (e) {
 		thrown = e;
 	}
-	expect(thrown).toMatchObject({ status: 302, location: '/login' });
+	expect(thrown).toMatchObject({ status: 308, location: '/login' });
 });
 
 test('logout with no session cookie clears and redirects without a session sweep', async () => {

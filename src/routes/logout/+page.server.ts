@@ -5,7 +5,7 @@ import { destroySession, requireUser, SESSION_COOKIE } from '$lib/server/session
 import type { PageServerLoad, Actions } from './$types';
 
 export const load: PageServerLoad = () => {
-	throw redirect(302, '/login');
+	throw redirect(308, '/login');
 };
 
 export const actions: Actions = {
