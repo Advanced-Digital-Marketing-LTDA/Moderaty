@@ -12,26 +12,30 @@ import { creditTransactions, organizations, stripeSubscriptionPeriods, stripeAut
 import { applyLedgerDelta, getCredits, pauseAutoTopupForRefund } from '$lib/server/billing/ledger';
 import { grantAutoTopupCredits, handleAutoTopupFailure, maybeTriggerAutoTopUp, readAutoTopupState, reconcileAutoTopup, recordAutoTopupFailure, stripeErrorCode, sweepAutoTopUp } from './autotopup';
 import { recoverPausedTopup, sweepPausedTopups } from './autoTopupRecovery';
+import { priceListFrom, testCatalogPrices } from '$lib/server/stripe/testCatalog';
 
 const mocks = vi.hoisted(() => ({
 	paymentIntentsCreate: vi.fn(),
 	paymentIntentsRetrieve: vi.fn(),
 	paymentIntentsList: vi.fn(),
-	pricesRetrieve: vi.fn(),
+	pricesList: vi.fn(),
 	refundsCreate: vi.fn(), paymentIntentsCancel: vi.fn(), refundsRetrieve: vi.fn(), chargesList: vi.fn(), refundsList: vi.fn()
 }));
 
 vi.mock('$lib/server/stripe/client', () => ({
 	getStripe: () => ({
 		paymentIntents: { create: mocks.paymentIntentsCreate, retrieve: mocks.paymentIntentsRetrieve, list: mocks.paymentIntentsList, cancel: mocks.paymentIntentsCancel },
-		prices: { retrieve: mocks.pricesRetrieve },
+		prices: { list: mocks.pricesList },
 		refunds: { create: mocks.refundsCreate, retrieve: mocks.refundsRetrieve, list: mocks.refundsList },
 		charges: { list: mocks.chargesList }
 	})
 }));
 vi.mock('$env/dynamic/private', () => ({
-	env: { STRIPE_PRICE_CREDITS_100: 'price_100', STRIPE_PRICE_CREDITS_500: 'price_500', STRIPE_PRICE_CREDITS_2000: 'price_2000' }
+	env: { STRIPE_SECRET_KEY: 'sk_test_1' }
 }));
+
+// The active Stripe Prices by lookup key; reset to a fully set-up catalog per test.
+let catalog = testCatalogPrices();
 
 setupTestDb(['organizations', 'credit_transactions', 'stripe_events', 'stripe_subscription_periods', 'stripe_auto_topup_recoveries', 'stripe_refund_observations']);
 
@@ -121,7 +125,8 @@ beforeEach(() => {
 	vi.resetAllMocks();
 	mocks.paymentIntentsCreate.mockResolvedValue({ id: 'pi_new' });
 	mocks.paymentIntentsList.mockResolvedValue({ data: [], has_more: false });
-	mocks.pricesRetrieve.mockImplementation(async (id: string) => ({ id, unit_amount: id === 'price_2000' ? 6465 : 2040, active: true, currency: 'usd', type: 'one_time' }));
+	catalog = testCatalogPrices();
+	mocks.pricesList.mockImplementation((params: { lookup_keys?: string[] }) => priceListFrom(catalog)(params));
 	mocks.refundsCreate.mockResolvedValue({ id: 're_1', status: 'succeeded' });
 	mocks.chargesList.mockImplementation(async ({ payment_intent }: { payment_intent: string }) => ({ data: [{ id: 'ch_1', amount: 100, amount_refunded: 0, created: Math.floor(Date.now() / 1000), payment_intent }] }));
 });
@@ -167,25 +172,25 @@ describe('maybeTriggerAutoTopUp', () => {
 	test('charges the selected 2,000-credit bundle', async () => {
 		await seedOrg({ autoTopupBundle: 'credits_2000' });
 		expect(await maybeTriggerAutoTopUp('org-1')).toBe(true);
-		expect(mocks.pricesRetrieve).toHaveBeenCalledWith('price_2000');
+		expect(mocks.pricesList).toHaveBeenCalledWith(expect.objectContaining({ lookup_keys: expect.arrayContaining(['credits_2000']), active: true }));
 		expect(mocks.paymentIntentsCreate.mock.calls[0][0]).toMatchObject({ amount: 6465, metadata: { bundle: 'credits_2000' } });
 	});
-	test.each([null, 'credits_100', 'unknown'])('pauses loudly for stored bundle %s without calling Stripe', async (bundle) => {
+	test.each([null, 'credits_100', 'unknown'])('pauses loudly for stored bundle %s without charging', async (bundle) => {
 		await seedOrg({ autoTopupBundle: bundle });
 		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 		try {
 			expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
 			expect(log).toHaveBeenCalledWith(expect.stringContaining('bundle'));
-			expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
+			expect(mocks.pricesList).toHaveBeenCalledTimes(1);
 			expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
 			expect((await orgRow()).autoTopupState).toBe('idle');
 		} finally { log.mockRestore(); }
 	});
 	test('a bundle change during price lookup prevents charging the old selection', async () => {
 		await seedOrg();
-		mocks.pricesRetrieve.mockImplementationOnce(async () => {
+		mocks.pricesList.mockImplementationOnce(async (params: { lookup_keys?: string[] }) => {
 			await testDb().db.update(organizations).set({ autoTopupBundle: 'credits_2000' }).where(eq(organizations.id, 'org-1'));
-			return { id: 'price_500', unit_amount: 2040, active: true, currency: 'usd', type: 'one_time' };
+			return priceListFrom(catalog)(params);
 		});
 		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
 		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
@@ -433,7 +438,7 @@ describe('maybeTriggerAutoTopUp', () => {
 		expect((await readAutoTopupState('org-1')).allowanceRemaining).toBe(100);
 		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
 		expect(await sweepAutoTopUp(5)).toBe(0);
-		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
+		expect(mocks.pricesList).toHaveBeenCalledTimes(1); // the sweep's catalog read, no per-org price lookup
 		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
 	});
 
@@ -476,7 +481,7 @@ describe('maybeTriggerAutoTopUp', () => {
 
 		expect((await readAutoTopupState('org-1')).allowanceRemaining).toBe(0);
 		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
+		expect(mocks.pricesList).not.toHaveBeenCalled();
 		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
 	});
 
@@ -512,7 +517,7 @@ describe('maybeTriggerAutoTopUp', () => {
 		await seedOrg({ plan: 'lifetime' });
 		try {
 			expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-			expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
+			expect(mocks.pricesList).not.toHaveBeenCalled();
 			expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
 			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('unmetered'));
 			expect((await orgRow()).autoTopupState).toBe('idle');
@@ -526,12 +531,12 @@ describe('maybeTriggerAutoTopUp', () => {
 		// claim's plan predicate must reject it, or a lifetime org is charged
 		// for credits it can never need.
 		await seedOrg();
-		mocks.pricesRetrieve.mockImplementation(async () => {
+		mocks.pricesList.mockImplementation(async (params: { lookup_keys?: string[] }) => {
 			await testDb().db
 				.update(organizations)
 				.set({ plan: 'lifetime' })
 				.where(eq(organizations.id, 'org-1'));
-			return { id: 'price_100', unit_amount: 500, active: true, currency: 'usd', type: 'one_time' };
+			return priceListFrom(catalog)(params);
 		});
 		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
 		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
@@ -561,12 +566,12 @@ describe('maybeTriggerAutoTopUp', () => {
 		// is awaiting, the claim must NOT go through — the org no longer needs
 		// the top-up (codex review).
 		await seedOrg();
-		mocks.pricesRetrieve.mockImplementation(async () => {
+		mocks.pricesList.mockImplementation(async (params: { lookup_keys?: string[] }) => {
 			await testDb().db
 				.update(organizations)
 				.set({ creditsRemaining: 5000 })
 				.where(eq(organizations.id, 'org-1'));
-			return { id: 'price_100', unit_amount: 500, active: true, currency: 'usd', type: 'one_time' };
+			return priceListFrom(catalog)(params);
 		});
 
 		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
@@ -579,14 +584,14 @@ describe('maybeTriggerAutoTopUp', () => {
 		// the claim must not charge a card the owner just disabled (codex
 		// review).
 		await seedOrg();
-		mocks.pricesRetrieve.mockImplementation(async () => {
+		mocks.pricesList.mockImplementation(async (params: { lookup_keys?: string[] }) => {
 			// The UI's disable clears ONLY the flag (state stays 'idle' — the
 			// claim's existing WHERE state='idle' check alone cannot catch it).
 			await testDb().db
 				.update(organizations)
 				.set({ autoTopupEnabled: 0 })
 				.where(eq(organizations.id, 'org-1'));
-			return { id: 'price_100', unit_amount: 500, active: true, currency: 'usd', type: 'one_time' };
+			return priceListFrom(catalog)(params);
 		});
 
 		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
@@ -603,12 +608,12 @@ describe('maybeTriggerAutoTopUp', () => {
 		// Seeding in_flight directly returns at the early state guard and
 		// would pass even if the claim predicate were removed (coderabbit).
 		await seedOrg();
-		mocks.pricesRetrieve.mockImplementation(async () => {
+		mocks.pricesList.mockImplementation(async (params: { lookup_keys?: string[] }) => {
 			await testDb().db
 				.update(organizations)
 				.set({ autoTopupState: 'in_flight' })
 				.where(eq(organizations.id, 'org-1'));
-			return { id: 'price_100', unit_amount: 500, active: true, currency: 'usd', type: 'one_time' };
+			return priceListFrom(catalog)(params);
 		});
 		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
 		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
@@ -692,7 +697,7 @@ describe('maybeTriggerAutoTopUp', () => {
 		// Manual Checkout rejects archived prices; the auto-charge path copies
 		// unit_amount blindly — it must not charge against a dead price.
 		await seedOrg();
-		mocks.pricesRetrieve.mockResolvedValue({ id: 'price_100', unit_amount: 500, active: false, currency: 'usd', type: 'one_time' });
+		catalog.credits_500.active = false;
 		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
 		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
@@ -704,7 +709,7 @@ describe('maybeTriggerAutoTopUp', () => {
 		// The charge is created in USD unconditionally — a non-USD price must
 		// never be charged as if it were USD.
 		await seedOrg();
-		mocks.pricesRetrieve.mockResolvedValue({ id: 'price_100', unit_amount: 500, active: true, currency: 'brl', type: 'one_time' });
+		catalog.credits_500.currency = 'brl';
 		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
 		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
@@ -713,7 +718,7 @@ describe('maybeTriggerAutoTopUp', () => {
 
 	test('skips when the configured Price is recurring', async () => {
 		await seedOrg();
-		mocks.pricesRetrieve.mockResolvedValue({ id: 'price_100', unit_amount: 500, active: true, currency: 'usd', type: 'recurring' });
+		catalog.credits_500.type = 'recurring';
 		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
 		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
@@ -722,7 +727,7 @@ describe('maybeTriggerAutoTopUp', () => {
 
 	test('a price lookup failure never leaves the org wedged in in_flight', async () => {
 		await seedOrg();
-		mocks.pricesRetrieve.mockRejectedValue(new Error('stripe is down'));
+		mocks.pricesList.mockRejectedValue(new Error('stripe is down'));
 
 		// The price lookup must happen BEFORE the atomic claim: a throw here
 		// must not leave the org stuck in in_flight, which would silently stop
@@ -1118,7 +1123,6 @@ describe('sweepAutoTopUp', () => {
 	test.each([
 		{ plan: 'lifetime', failureMock: 'paymentIntentsList', operation: 'auto_topup.lifetime_reconciliation', expectedCreateCalls: 0 },
 		{ plan: 'free', failureMock: 'paymentIntentsList', operation: 'auto_topup.eligible_reconciliation', expectedCreateCalls: 0 },
-		{ plan: 'free', failureMock: 'pricesRetrieve', operation: 'auto_topup.price_lookup', expectedCreateCalls: 0 },
 		{ plan: 'free', failureMock: 'paymentIntentsCreate', operation: 'auto_topup.charge', expectedCreateCalls: 1 }
 	] as const)('caught $failureMock failure retains safe $operation diagnostics without replay', async ({ plan, failureMock, operation, expectedCreateCalls }) => {
 		await seedOrg({ plan });
@@ -1141,6 +1145,44 @@ describe('sweepAutoTopUp', () => {
 		expect(await testDb().db.select().from(creditTransactions)).toHaveLength(0);
 	});
 
+	test('a top-up outside the sweep that cannot read Stripe Prices reports auto_topup.price_lookup without claiming', async () => {
+		await seedOrg();
+		mocks.pricesList.mockRejectedValueOnce({ type: 'StripeAPIError', statusCode: 500, message: 'stripe is down' });
+		const failure = await maybeTriggerAutoTopUp('org-1', new CronDiagnostics()).catch((error: unknown) => error);
+		expect(describeCronFailure(failure, 'auto top-up charge preparation')).toMatchObject({ operation: 'auto_topup.price_lookup', service: 'payments', provider: 'stripe', httpStatus: 500 });
+		expect(await orgRow()).toMatchObject({ autoTopupState: 'idle', autoTopupFailures: 0, creditsRemaining: 50 });
+		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
+	});
+
+	test('a Stripe Price catalog failure fails the sweep as a Stripe price lookup before any claim or charge', async () => {
+		await seedOrg();
+		const before = await orgRow();
+		mocks.pricesList.mockRejectedValueOnce({ type: 'StripeAPIError', statusCode: 500, message: 'stripe is down' });
+		const failure = await sweepAutoTopUp(5, Date.now() + 20_000, new CronDiagnostics()).catch((error: unknown) => error);
+		expect(describeCronFailure(failure, 'auto top-up sweep')).toMatchObject({ operation: 'auto_topup.price_lookup', service: 'payments', provider: 'stripe', httpStatus: 500 });
+		expect(await orgRow()).toEqual(before);
+		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
+	});
+
+	test('the sweep reads no Stripe Prices when no organization has automatic top-up on', async () => {
+		await seedOrg({ autoTopupEnabled: 0 });
+		expect(await sweepAutoTopUp(5, Date.now() + 20_000, new CronDiagnostics())).toBe(0);
+		expect(mocks.pricesList).not.toHaveBeenCalled();
+	});
+
+	test('the sweep bounds its Stripe Price request by the shared deadline, without retries', async () => {
+		await seedOrg();
+		const deadline = Date.now() + 20_000;
+		expect(await sweepAutoTopUp(5, deadline, new CronDiagnostics())).toBe(1);
+		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
+		// One catalog read for the whole sweep: the charge reuses it.
+		expect(mocks.pricesList).toHaveBeenCalledTimes(1);
+		const [, options] = mocks.pricesList.mock.calls[0];
+		expect(options).toMatchObject({ maxNetworkRetries: 0 });
+		expect(options.timeout).toBeGreaterThan(0);
+		expect(options.timeout).toBeLessThanOrEqual(20_000);
+	});
+
 	test('a pre-charge reconciliation recheck failure reports its own phase without taking a claim', async () => {
 		const attemptAt = new Date(Date.now() - 48 * 3600_000).toISOString();
 		await seedOrg({ autoTopupAttemptAt: attemptAt, autoTopupLastAttemptAt: attemptAt });
@@ -1153,7 +1195,7 @@ describe('sweepAutoTopUp', () => {
 		expect(await sweepAutoTopUp(5, Date.now() + 20_000, diagnostics)).toBe(0);
 		expect(await orgRow()).toEqual(before);
 		expect(mocks.paymentIntentsList).toHaveBeenCalledTimes(2);
-		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
+		expect(mocks.pricesList).toHaveBeenCalledTimes(1); // the sweep's catalog read, no per-org price lookup
 		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
 		expect(diagnostics.failures).toHaveLength(1);
 		expect(diagnostics.failures[0]).toMatchObject({ operation: 'auto_topup.precharge_reconciliation', provider: 'stripe', httpStatus: 500, cronRunId: diagnostics.cronRunId });
@@ -1763,31 +1805,48 @@ test('legacy settings do not starve valid choices in the bounded sweep', async (
 });
 
 
-test('an unconfigured saved bundle pauses before any Stripe call', async () => {
+test('a saved bundle with no Stripe Price under its lookup key pauses without charging', async () => {
 	await seedOrg({ autoTopupBundle: 'credits_2000' });
-	const saved = env.STRIPE_PRICE_CREDITS_2000;
+	delete (catalog as Record<string, unknown>).credits_2000;
 	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 	try {
-		delete (env as Record<string, unknown>).STRIPE_PRICE_CREDITS_2000;
 		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
 		expect(log).toHaveBeenCalledWith(expect.stringContaining('not a configured option'));
-		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
 		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-	} finally { env.STRIPE_PRICE_CREDITS_2000 = saved; log.mockRestore(); }
+	} finally { log.mockRestore(); }
 });
 
-test('having only the retired bundle configured throws before claiming', async () => {
+test('having only the retired bundle in Stripe throws before claiming', async () => {
 	await seedOrg();
-	const saved500 = env.STRIPE_PRICE_CREDITS_500;
-	const saved2000 = env.STRIPE_PRICE_CREDITS_2000;
-	try {
-		delete (env as Record<string, unknown>).STRIPE_PRICE_CREDITS_500;
-		delete (env as Record<string, unknown>).STRIPE_PRICE_CREDITS_2000;
-		await expect(maybeTriggerAutoTopUp('org-1')).rejects.toThrow('no eligible auto top-up bundle');
-		expect((await orgRow()).autoTopupState).toBe('idle');
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-	} finally { env.STRIPE_PRICE_CREDITS_500 = saved500; env.STRIPE_PRICE_CREDITS_2000 = saved2000; }
+	delete (catalog as Record<string, unknown>).credits_500;
+	delete (catalog as Record<string, unknown>).credits_2000;
+	await expect(maybeTriggerAutoTopUp('org-1')).rejects.toThrow('no eligible auto top-up bundle');
+	expect((await orgRow()).autoTopupState).toBe('idle');
+	expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
 });
+
+test('Prices set up with the wrong type or currency are named as such, not as missing', async () => {
+	await seedOrg();
+	catalog.credits_500.type = 'recurring';
+	catalog.credits_2000.currency = 'eur';
+	const log = vi.spyOn(console, 'error').mockImplementation(vi.fn());
+	onTestFinished(log.mockRestore);
+	const failure = await maybeTriggerAutoTopUp('org-1').catch((error: unknown) => error);
+	expect(failure).toBeInstanceOf(Error);
+	expect((failure as Error).message).toBe('no eligible auto top-up bundle is configured — credits_500 and credits_2000 need active one-time USD Prices in Stripe');
+	expect((await orgRow()).autoTopupState).toBe('idle');
+});
+
+test('a deployment without Stripe offers no auto top-up bundle and never claims', async () => {
+	await seedOrg();
+	const saved = env.STRIPE_SECRET_KEY;
+	try {
+		delete (env as Record<string, unknown>).STRIPE_SECRET_KEY;
+		await expect(maybeTriggerAutoTopUp('org-1')).rejects.toThrow('no eligible auto top-up bundle');
+		expect(mocks.pricesList).not.toHaveBeenCalled();
+		expect((await orgRow()).autoTopupState).toBe('idle');
+	} finally { env.STRIPE_SECRET_KEY = saved; }
+})
 
 
 test('a legacy selection still reconciles paid historical 100-credit intents', async () => {

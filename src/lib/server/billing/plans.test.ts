@@ -1,12 +1,13 @@
 import { describe, expect, test } from 'vitest';
-import { HOSTED_INCLUDED_CREDITS, INCLUDED_CREDITS_METADATA_KEY, LIFETIME_SLOT_LIMIT, includedCreditsFromPriceMetadata, planPriceEnv, validatePlanPrice } from './plans';
+import { PLAN_LOOKUP_KEYS } from '../stripe/catalog';
+import { HOSTED_INCLUDED_CREDITS, INCLUDED_CREDITS_METADATA_KEY, LIFETIME_SLOT_LIMIT, includedCreditsFromPriceMetadata, validatePlanPrice } from './plans';
 
 describe('plan catalog', () => {
 	test('defines the advertised hosted and lifetime contracts', () => {
 		expect(HOSTED_INCLUDED_CREDITS).toBe(900);
 		expect(LIFETIME_SLOT_LIMIT).toBe(1000);
-		expect(planPriceEnv('hosted')).toBe('STRIPE_PRICE_HOSTED_MONTHLY');
-		expect(planPriceEnv('lifetime')).toBe('STRIPE_PRICE_LIFETIME');
+		expect(PLAN_LOOKUP_KEYS.hosted).toBe('hosted_monthly');
+		expect(PLAN_LOOKUP_KEYS.lifetime).toBe('lifetime');
 	});
 
 	test('accepts only an active one-time lifetime USD price at 49 dollars', () => {

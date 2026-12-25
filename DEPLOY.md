@@ -147,8 +147,6 @@ drizzle-kit progress renderer hid these errors behind an exit code. Keep
   | `YOUTUBE_API_KEY` | YouTube Data API v3 key for the public comment finder (`/tools/youtube-comment-searcher/`), restricted to the YouTube Data API. Use a separate Google Cloud project so finder searches never spend the moderation quota. Unset makes every search fail loudly |
   | `STRIPE_SECRET_KEY` | Stripe API secret key (live mode) |
   | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing secret |
-  | `STRIPE_PRICE_CREDITS_100` / `STRIPE_PRICE_CREDITS_500` / `STRIPE_PRICE_CREDITS_2000` | Stripe Price IDs (active, one-time, USD); 500/2,000 are offered for purchases and owner-selected auto top-ups; 100 is retained for historical fulfillment |
-  | `STRIPE_PRICE_HOSTED_MONTHLY` / `STRIPE_PRICE_LIFETIME` | Stripe Price IDs for the hosted monthly plan (recurring, USD 9) and the lifetime plan (one-time, USD 49). Set the Stripe Price metadata `included_credits` on every hosted Price that can still renew: `900` on the USD 9 Price, `100` on the retired USD 5 Price while a subscription still bills it. A renewal on a Price without it is rejected loudly and grants nothing |
   | `STRIPE_TEST_PRODUCT` | optional — a Stripe Product (`prod_…`) or Price (`price_…`) id; when set, a "Test checkout" card on the usage page runs a real purchase end-to-end and grants 1 credit — visible only to the operator account hardcoded in `src/lib/server/billing/checkout.ts` (`TEST_CHECKOUT_OPERATOR_EMAIL`), never to other users |
   | `ENCRYPTION_KEY` | `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
   | `CRON_SECRET` | any long random string; also used to trigger cron manually |
@@ -158,6 +156,20 @@ drizzle-kit progress renderer hid these errors behind an exit code. Keep
   | `UNLIMITED_ACCESS_EMAILS` | comma-separated owner e-mails with complimentary access (never metered or charged). Empty grants nobody; unset makes the billing checks fail loudly |
   | `MODERATY_DEPLOYMENT` | `official-hosted` only on the official hosted deployment; `self-hosted` for your own install. Required: unset or invalid makes the billing gate throw |
   | `DRY_RUN` | start with `true`; flip to `false` after verifying a dry run |
+
+  Prices are set up in Stripe only; no environment variable names a Price.
+  The app finds each active Price by its **lookup key** (Stripe dashboard →
+  the Price → Lookup key):
+
+  | Lookup key | Price |
+  |---|---|
+  | `credits_500` / `credits_2000` | active one-time USD Prices, offered for purchases and owner-selected auto top-ups |
+  | `credits_100` | one-time USD Price retained for historical fulfillment, never offered |
+  | `hosted_monthly` | the hosted monthly plan, recurring USD 9. Set the Stripe Price metadata `included_credits` on every hosted Price that can still renew: `900` on the USD 9 Price, `100` on the retired USD 5 Price while a subscription still bills it. A renewal on a Price without it is rejected loudly and grants nothing |
+  | `lifetime` | the lifetime plan, one-time USD 49 |
+
+  To change a price, create the new Price in Stripe and move the lookup key
+  to it (Stripe's "transfer lookup key").
 
 - **Two environments, two deploy contexts.** Set the same keys twice:
   the **production** context (`main` deploys) gets the production Google

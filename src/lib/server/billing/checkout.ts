@@ -10,9 +10,10 @@ import { randomUUID } from 'node:crypto';
 import { env } from '$env/dynamic/private';
 import { db } from '$lib/server/db';
 import { organizations, stripeCheckoutAttempts, stripeLifetimeEntitlements, stripeLifetimeSlots } from '$lib/server/db/schema';
-import { bundleById, priceIdFor, purchasableBundleById, type CreditBundle } from '$lib/server/stripe/bundles';
+import { bundleById, bundlePriceId, purchasableBundleById, type CreditBundle } from '$lib/server/stripe/bundles';
+import { catalogPrice, loadStripeCatalog, PLAN_LOOKUP_KEYS } from '$lib/server/stripe/catalog';
 import { assertCreditsPurchasable, UNMETERED_CREDIT_PURCHASE_ERROR } from './ledger';
-import { isActiveSubscriptionStatus, planPriceEnv, validatePlanPrice, type PaidPlan } from './plans';
+import { isActiveSubscriptionStatus, validatePlanPrice, type PaidPlan } from './plans';
 import { getStripe } from '$lib/server/stripe/client';
 import { requireOrgRole } from '$lib/server/ownership';
 import type { SessionUser } from '$lib/server/session';
@@ -79,14 +80,6 @@ export function checkoutRejectionMessage(error: unknown): string | null {
 	// button never renders without it) and keeps its generic 500.
 	if (error.message !== 'STRIPE_TEST_PRODUCT is not configured' && error.message.startsWith('STRIPE_TEST_PRODUCT')) {
 		return 'The test checkout is misconfigured on this deployment — the exact reason is in the server log.';
-	}
-	// Same rule for the bundle catalog: a STRIPE_PRICE_CREDITS_* var that is
-	// not a Price id is a permanent deployment fault, not a transient
-	// failure — the advertised button would otherwise fail forever behind
-	// "please try again" (codex). The missing-var case stays a 500: the
-	// button only renders for configured bundles.
-	if (!error.message.endsWith(' is not configured') && error.message.startsWith('STRIPE_PRICE_CREDITS_')) {
-		return 'This credit bundle is misconfigured on this deployment — the exact reason is in the server log.';
 	}
 	return null;
 }
@@ -211,12 +204,15 @@ export async function createCreditCheckout(orgId: string, user: SessionUser, bun
 	// Unlimited plans never buy credits — rejected before an attempt row is
 	// planted (the lifetime org's scoring is already free; MOD-35).
 	await assertCreditsPurchasable(orgId);
-	// The operator owns the Stripe catalog: the configured Price is passed
-	// through unchecked (only the env var's shape is verified locally).
-	// Stripe is the authority on whether the Price can be billed — an
-	// unusable one fails loudly at session creation, not here.
-	const priceId = priceIdFor(bundle);
+	// The operator owns the Stripe catalog: the Price found under the
+	// bundle's lookup key is passed through unchecked. Stripe is the
+	// authority on whether the Price can be billed — an unusable one fails
+	// loudly at session creation, not here. A new attempt reads the Price
+	// before its row is planted; an existing attempt reads it only when it
+	// needs a new session, so an open one resumes without Stripe Prices (codeant).
+	const newAttemptPriceId = existing ? undefined : bundlePriceId(await loadStripeCatalog(), bundle);
 	return createCheckoutAttempt(orgId, bundle.id, attemptId, async (idempotencyKey) => {
+		const priceId = newAttemptPriceId ?? bundlePriceId(await loadStripeCatalog(), bundle);
 		const customer = await getOrCreateStripeCustomer(orgId, user);
 		return getStripe().checkout.sessions.create({
 			mode: 'payment',
@@ -335,16 +331,9 @@ async function assertPlanAvailable(orgId: string, plan: PaidPlan): Promise<void>
 	if (!available) throw new Error(LIFETIME_SOLD_OUT_ERROR);
 }
 
-function configuredPlanPriceId(plan: PaidPlan): string {
-	const priceId = env[planPriceEnv(plan)];
-	if (!priceId) throw new Error(`${planPriceEnv(plan)} is not configured`);
-	if (!priceId.startsWith('price_')) throw new Error(`${planPriceEnv(plan)} must be a Stripe Price id (price_...)`);
-	return priceId;
-}
-
 /**
- * Creates a Checkout Session for one of the hosted products. The application
- * owns the catalog: Stripe's configured Price is retrieved and checked before
+ * Creates a Checkout Session for one of the hosted products. The Price is
+ * found in Stripe by the plan's lookup key and checked before
  * any Checkout session is created, and fulfillment rechecks the metadata and
  * mode in the webhook.
  */
@@ -353,9 +342,9 @@ export async function createPlanCheckout(orgId: string, user: SessionUser, plan:
 	const appUrl = checkoutAppUrl();
 	return createCheckoutAttempt(orgId, plan, attemptId, async (idempotencyKey) => {
 		await assertPlanAvailable(orgId, plan);
-		const priceId = configuredPlanPriceId(plan);
-		const price = await getStripe().prices.retrieve(priceId);
+		const price = catalogPrice(await loadStripeCatalog(), PLAN_LOOKUP_KEYS[plan]);
 		validatePlanPrice(plan, price);
+		const priceId = price.id;
 		const customer = await getOrCreateStripeCustomer(orgId, user);
 		const metadata = { org_id: orgId, product: plan };
 		return getStripe().checkout.sessions.create(
