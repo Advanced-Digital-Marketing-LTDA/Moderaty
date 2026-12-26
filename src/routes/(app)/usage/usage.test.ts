@@ -626,7 +626,7 @@ describe('usage buy action', () => {
 		const [params] = mocks.sessionsCreate.mock.calls[0];
 		expect(params).toMatchObject({
 			mode: 'payment',
-			line_items: [{ price_data: { currency: 'usd', unit_amount: 2040 }, quantity: 1 }],
+			line_items: [{ price_data: { currency: 'usd', unit_amount: 2040, product_data: { name: 'Moderaty: 500 comments' } }, quantity: 1 }],
 			customer: 'cus_new',
 			client_reference_id: 'org-1',
 			metadata: { org_id: 'org-1', bundle: 'credits_500', credits: '500' },
@@ -1085,7 +1085,7 @@ describe('usage plan checkout action', () => {
 		await expect(buyPlan('hosted')).rejects.toMatchObject({ status: 303, location: 'https://checkout.stripe.com/pay/test_123' });
 		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
 			mode: 'subscription',
-			line_items: [{ price_data: { currency: 'usd', unit_amount: 900, product_data: { name: expect.any(String) }, recurring: { interval: 'month' } }, quantity: 1 }],
+			line_items: [{ price_data: { currency: 'usd', unit_amount: 900, product_data: { name: 'Moderaty hosted plan' }, recurring: { interval: 'month' } }, quantity: 1 }],
 			metadata: { org_id: 'org-1', product: 'hosted' },
 			subscription_data: { metadata: { org_id: 'org-1', product: 'hosted', included_credits: '900' } }
 		}), expect.objectContaining({ idempotencyKey: expect.stringMatching(/^checkout:/) }));

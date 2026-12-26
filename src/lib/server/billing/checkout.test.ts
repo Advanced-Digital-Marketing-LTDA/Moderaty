@@ -123,7 +123,7 @@ describe('createPlanCheckout', () => {
 		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
 		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
 			mode: 'subscription',
-			line_items: [{ price_data: { currency: 'usd', unit_amount: 900, product_data: { name: expect.any(String) }, recurring: { interval: 'month' } }, quantity: 1 }],
+			line_items: [{ price_data: { currency: 'usd', unit_amount: 900, product_data: { name: 'Moderaty hosted plan' }, recurring: { interval: 'month' } }, quantity: 1 }],
 			metadata: { org_id: 'org-1', product: 'hosted' },
 			subscription_data: { metadata: { org_id: 'org-1', product: 'hosted', included_credits: '900' } },
 			billing_address_collection: 'required',
@@ -169,7 +169,7 @@ describe('createPlanCheckout', () => {
 		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
 		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
 			mode: 'payment',
-			line_items: [{ price_data: { currency: 'usd', unit_amount: 4900, product_data: { name: expect.any(String) } }, quantity: 1 }],
+			line_items: [{ price_data: { currency: 'usd', unit_amount: 4900, product_data: { name: 'Moderaty lifetime plan' } }, quantity: 1 }],
 			metadata: { org_id: 'org-1', product: 'lifetime' }
 		}), expect.anything());
 	});
@@ -203,7 +203,7 @@ describe('createPlanCheckout', () => {
 		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
 		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
 			mode: 'payment',
-			line_items: [{ price_data: { currency: 'usd', unit_amount: 4900, product_data: { name: expect.any(String) } }, quantity: 1 }],
+			line_items: [{ price_data: { currency: 'usd', unit_amount: 4900, product_data: { name: 'Moderaty lifetime plan' } }, quantity: 1 }],
 			metadata: { org_id: 'org-1', product: 'lifetime' },
 			billing_address_collection: 'required',
 			tax_id_collection: { enabled: true },
@@ -274,14 +274,14 @@ describe('createCreditCheckout', () => {
 		expect(constructed.some(([input, base]) => input === '/usage' && String(base) === 'https://app.example/')).toBe(true);
 	});
 
-	test.each([['credits_500', 2040], ['credits_2000', 6465]])('charges the published one-time price for %s', async (bundle, cents) => {
+	test.each([['credits_500', 2040, 'Moderaty: 500 comments'], ['credits_2000', 6465, 'Moderaty: 2,000 comments']])('charges the published one-time price for %s', async (bundle, cents, name) => {
 		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
 
 		const url = await createCreditCheckout('org-1', owner(), bundle);
 
 		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
 		expect(mocks.sessionsCreate).toHaveBeenCalledWith(
-			expect.objectContaining({ mode: 'payment', line_items: [{ price_data: { currency: 'usd', unit_amount: cents, product_data: { name: expect.any(String) } }, quantity: 1 }] }),
+			expect.objectContaining({ mode: 'payment', line_items: [{ price_data: { currency: 'usd', unit_amount: cents, product_data: { name } }, quantity: 1 }] }),
 			expect.anything()
 		);
 	});
