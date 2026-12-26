@@ -41,7 +41,7 @@ vi.mock('$lib/server/stripe/client', () => ({
 		prices: { retrieve: mocks.pricesRetrieve }
 	})
 }));
-vi.mock('$env/dynamic/private', () => ({ env: { STRIPE_PRICE_HOSTED_MONTHLY: 'price_hosted' } }));
+vi.mock('$env/dynamic/private', () => ({ env: {} }));
 
 // The invoice line shape of API 2026-07-29.dahlia: the Price id sits under pricing.price_details.
 const linePricing = (price: unknown) => ({ type: 'price_details', price_details: { price, product: 'prod_hosted' } });
@@ -570,6 +570,28 @@ describe('subscription lifecycle webhooks', () => {
 		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
 		await expect(handleStripeEvent(event('invoice.paid', 'in_unpriced', paidInvoice(pricing)) as never)).rejects.toThrow(message);
 		expect(await periodFor('in_unpriced')).toHaveLength(0);
+	});
+
+	const adHocInvoice = (metadata: Record<string, string>) => ({ ...paidInvoice(linePricing('price_inline')), subscription: undefined, parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_1', metadata } } });
+
+	test('invoice.paid grants the allowance the subscription itself declares, without reading its Price', async () => {
+		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
+		expect(await handleStripeEvent(event('invoice.paid', 'in_adhoc', adHocInvoice({ product: 'hosted', included_credits: '750' })) as never)).toBe(true);
+		expect(await periodFor('in_adhoc')).toMatchObject([{ includedCredits: 750 }]);
+		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
+	});
+
+	test('invoice.paid rejects an invalid subscription allowance instead of using the Price', async () => {
+		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
+		await expect(handleStripeEvent(event('invoice.paid', 'in_adhoc_bad', adHocInvoice({ included_credits: '9OO' })) as never)).rejects.toThrow(/sub_1.*included_credits/s);
+		expect(await periodFor('in_adhoc_bad')).toHaveLength(0);
+	});
+
+	test('invoice.paid reads the Price for a subscription whose metadata declares no allowance', async () => {
+		mocks.pricesRetrieve.mockResolvedValue({ id: 'price_inline', metadata: { included_credits: '100' } });
+		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
+		expect(await handleStripeEvent(event('invoice.paid', 'in_catalog', adHocInvoice({ product: 'hosted' })) as never)).toBe(true);
+		expect(await periodFor('in_catalog')).toMatchObject([{ includedCredits: 100 }]);
 	});
 
 	test('invoice.paid fails loudly and grants nothing when Stripe cannot return the Price', async () => {

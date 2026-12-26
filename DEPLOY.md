@@ -145,10 +145,8 @@ drizzle-kit progress renderer hid these errors behind an exit code. Keep
   | `OPENAI_API_KEY` | for AI scoring |
   | `OPENAI_JAILBREAK_MODEL` | optional prompt-injection detector model; defaults to `gpt-6-luna` |
   | `YOUTUBE_API_KEY` | YouTube Data API v3 key for the public comment finder (`/tools/youtube-comment-searcher/`), restricted to the YouTube Data API. Use a separate Google Cloud project so finder searches never spend the moderation quota. Unset makes every search fail loudly |
-  | `STRIPE_SECRET_KEY` | Stripe API secret key (live mode) |
+  | `STRIPE_SECRET_KEY` | Stripe API secret key (live mode). Setting it puts both plans and the 500- and 2,000-credit bundles on sale: the app sends the amounts to Stripe at checkout, so there are no Prices to create. New hosted subscriptions carry their allowance themselves. A subscription sold on a Stripe catalog Price reads its allowance from that Price instead, so keep the metadata `included_credits` on every such Price that still renews: `900` on the USD 9 Price, `100` on the retired USD 5 Price. A renewal without a valid allowance is rejected loudly and grants nothing |
   | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing secret |
-  | `STRIPE_PRICE_CREDITS_100` / `STRIPE_PRICE_CREDITS_500` / `STRIPE_PRICE_CREDITS_2000` | Stripe Price IDs (active, one-time, USD); 500/2,000 are offered for purchases and owner-selected auto top-ups; 100 is retained for historical fulfillment |
-  | `STRIPE_PRICE_HOSTED_MONTHLY` / `STRIPE_PRICE_LIFETIME` | Stripe Price IDs for the hosted monthly plan (recurring, USD 9) and the lifetime plan (one-time, USD 49). Set the Stripe Price metadata `included_credits` on every hosted Price that can still renew: `900` on the USD 9 Price, `100` on the retired USD 5 Price while a subscription still bills it. A renewal on a Price without it is rejected loudly and grants nothing |
   | `STRIPE_TEST_PRODUCT` | optional — a Stripe Product (`prod_…`) or Price (`price_…`) id; when set, a "Test checkout" card on the usage page runs a real purchase end-to-end and grants 1 credit — visible only to the operator account hardcoded in `src/lib/server/billing/checkout.ts` (`TEST_CHECKOUT_OPERATOR_EMAIL`), never to other users |
   | `ENCRYPTION_KEY` | `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
   | `CRON_SECRET` | any long random string; also used to trigger cron manually |
@@ -170,8 +168,8 @@ drizzle-kit progress renderer hid these errors behind an exit code. Keep
   own schema being current (Deploy Previews skip the migration step).
 - **Stripe webhook endpoint.** Register
   `https://<your-site>/api/stripe/webhook` under **Developers → Webhooks** —
-  inside the *same* Stripe environment that owns `STRIPE_SECRET_KEY` and the
-  Prices. Webhook endpoints are scoped per environment: live mode, test mode,
+  inside the *same* Stripe environment that owns `STRIPE_SECRET_KEY`.
+  Webhook endpoints are scoped per environment: live mode, test mode,
   and **each named sandbox keeps its own registry**, so an endpoint created
   in test mode never receives a sandbox's events (and vice versa). Pin the
   endpoint's API version to the SDK's (`2026-07-29.dahlia`, see

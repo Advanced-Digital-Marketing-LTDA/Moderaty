@@ -34,8 +34,8 @@ MOD-191 (refund/cancellation workflow).
 
 | Path | Provider objects | Payment evidence | Amount/currency |
 |---|---|---|---|
-| Hosted subscription (USD 9/mo, `STRIPE_PRICE_HOSTED_MONTHLY`) | Checkout `mode: 'subscription'` → Subscription → monthly Invoice | `invoice.paid` on the org's *tracked* subscription (`handleInvoicePaid`) | `invoice.amount_paid`, USD |
-| Lifetime (USD 49 one-time, `STRIPE_PRICE_LIFETIME`) | Checkout `mode: 'payment'` | `checkout.session.completed` (or `async_payment_succeeded`) with `payment_status = 'paid'` | `session.amount_total`, USD |
+| Hosted subscription (USD 9/mo) | Checkout `mode: 'subscription'` → Subscription → monthly Invoice | `invoice.paid` on the org's *tracked* subscription (`handleInvoicePaid`) | `invoice.amount_paid`, USD |
+| Lifetime (USD 49 one-time) | Checkout `mode: 'payment'` | `checkout.session.completed` (or `async_payment_succeeded`) with `payment_status = 'paid'` | `session.amount_total`, USD |
 | Credit bundle (`credits_500` USD 20.40, `credits_2000` USD 64.65; `credits_100` USD 5.00 is hidden from purchase) | Checkout `mode: 'payment'` | same as lifetime | `session.amount_total`, USD |
 | Auto top-up (credits_500/credits_2000) | off-session `paymentIntents.create` | `payment_intent.succeeded` with `metadata.type = 'auto_topup'` | `payment_intent.amount`, USD |
 
@@ -87,7 +87,7 @@ pending refund obligation. Outcomes are named for the MOD-182 eligibility contra
 | `checkout.session.completed` for `metadata.product = 'test'` (operator smoke test, `TEST_CHECKOUT_PRODUCT`) | `ineligible:test_purchase` — not a customer sale (Q6) |
 | `invoice.paid`/`payment_intent.succeeded` for a payment already queued for `refundUngrantablePayment` (duplicate subscription, unmetered-org grant) | `review:refund_pending` — not eligible while the refund obligation stands; becomes `ineligible:refunded` when it completes |
 | Invoice marked paid out-of-band at Stripe (`invoice.paid`, `amount_paid` > 0, no PaymentIntent/Charge — the current `INVOICE_PAYMENT_REQUIRED_ERROR` case) | `review:out_of_band` — money may have arrived outside Stripe (bank transfer/Pix); requires receipt evidence before issuance (Q7) |
-| Any payment in a currency other than USD | `ineligible:unsupported_currency` — loud, per I2; the catalog is validated USD-only (`validatePlanPrice`, auto-top-up price check), so this is a breach-of-contract guard |
+| Any payment in a currency other than USD | `ineligible:unsupported_currency` — loud, per I2; checkout and auto top-up charge USD only (`adHocLineItem`, `maybeTriggerAutoTopUp`), so this is a breach-of-contract guard |
 | `charge.refunded`, `refund.*`, `charge.dispute.*` | **Not sale events** — adjustments on the existing sale's note per the MOD-178 refund rules (review → cancellation-requested → canceled only on confirmed fiscal event). A full refund on a never-rendered service requests cancellation; a used-service refund is accountant review; partial refunds never auto-cancel or substitute. |
 | `customer.subscription.*`, `payment_method.detached`, `customer.updated` | **Not sale events** — entitlement state sync only |
 

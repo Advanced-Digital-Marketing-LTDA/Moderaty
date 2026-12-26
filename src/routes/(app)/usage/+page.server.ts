@@ -53,7 +53,7 @@ function maintenanceData() {
 		autoTopupBundles: [],
 		autoTopupConsentText: AUTO_TOPUP_CONSENT_TEXT,
 		stripeConfigured: Boolean(env.STRIPE_SECRET_KEY),
-		plans: { hosted: Boolean(env.STRIPE_PRICE_HOSTED_MONTHLY), lifetime: Boolean(env.STRIPE_PRICE_LIFETIME) },
+		plans: { hosted: Boolean(env.STRIPE_SECRET_KEY), lifetime: Boolean(env.STRIPE_SECRET_KEY) },
 		// No user in the maintenance payload — no operator, no test checkout.
 		testProduct: false,
 		hasOpenAiKey: false
@@ -227,7 +227,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 			// mere ciphertext presence.
 			hasOpenAiKey: org.plan === 'lifetime' ? usableOpenAiKey !== undefined : Boolean(org.openaiKeyEnc),
 			stripeConfigured: Boolean(env.STRIPE_SECRET_KEY),
-			plans: { hosted: Boolean(env.STRIPE_PRICE_HOSTED_MONTHLY), lifetime: Boolean(env.STRIPE_PRICE_LIFETIME) },
+			plans: { hosted: Boolean(env.STRIPE_SECRET_KEY), lifetime: Boolean(env.STRIPE_SECRET_KEY) },
 			// Operator-only smoke test: the card never renders for other
 			// accounts — and the buyTest action re-checks the same predicate
 			// server-side, so a crafted POST gets a 403, not a session.

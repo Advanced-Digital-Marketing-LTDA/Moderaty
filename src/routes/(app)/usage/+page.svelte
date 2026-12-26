@@ -209,8 +209,8 @@
 	<div class="card">
 		<h2 style="margin-top:0">Buy credits</h2>
 		{#if data.bundles.length === 0}
-			<p class="muted">No bundles are configured yet — the owner needs to set the
-				STRIPE_PRICE_CREDITS_* environment variables.</p>
+			<p class="muted">Billing isn't set up on this deployment yet — set the
+				STRIPE_SECRET_KEY environment variable to sell credits.</p>
 		{:else}
 			<div class="bundle-grid">
 				{#each data.bundles as bundle (bundle.id)}

@@ -9,7 +9,7 @@ import { applyLedgerDelta, consumeCredit } from '$lib/server/billing/ledger';
 import { claimLifetimeSlot } from '$lib/server/billing/entitlements';
 import { LIFETIME_SLOT_LIMIT } from '$lib/server/billing/plans';
 import { AUTO_TOPUP_CONSENT_TEXT, LEGAL_VERSION } from '$lib/server/legal';
-import { configuredBundles, configuredAutoTopupBundles } from '$lib/server/stripe/bundles';
+import { configuredBundles } from '$lib/server/stripe/bundles';
 
 const mocks = vi.hoisted(() => ({
 	sessionsCreate: vi.fn(),
@@ -30,13 +30,9 @@ vi.mock('$env/dynamic/private', () => ({
 	env: {
 		APP_URL: 'http://localhost:5173',
 		ENCRYPTION_KEY: 'test-encryption-key',
-		STRIPE_PRICE_CREDITS_100: 'price_100',
 		UNLIMITED_ACCESS_EMAILS: '',
 		MODERATY_DEPLOYMENT: 'self-hosted',
-		STRIPE_PRICE_CREDITS_500: 'price_500',
-		STRIPE_PRICE_CREDITS_2000: 'price_2000',
-		STRIPE_PRICE_HOSTED_MONTHLY: 'price_hosted',
-		STRIPE_PRICE_LIFETIME: 'price_lifetime',
+		STRIPE_SECRET_KEY: 'sk_test',
 		STRIPE_TEST_PRODUCT: 'price_test'
 	}
 }));
@@ -90,11 +86,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.sessionsCreate.mockResolvedValue({ id: 'cs_new', url: 'https://checkout.stripe.com/pay/test_123' });
 	mocks.customersCreate.mockResolvedValue({ id: 'cus_new' });
-	// Bundle Prices pass through to Checkout unvalidated — the operator owns
-	// the catalog; these fixtures just give every Price a retrievable shape.
-	// price_lifetime stays at its catalog 4900.
-	const bundleCents: Record<string, number> = { price_100: 500, price_500: 2040, price_2000: 6465, price_lifetime: 4900, price_test: 100 };
-	mocks.pricesRetrieve.mockImplementation(async (id: string) => id === 'price_hosted' ? { id, active: true, currency: 'usd', type: 'recurring', unit_amount: 900, recurring: { interval: 'month', interval_count: 1 } } : { id, active: true, currency: 'usd', type: 'one_time', unit_amount: bundleCents[id] ?? 100 });
+	mocks.pricesRetrieve.mockImplementation(async (id: string) => ({ id, active: true, currency: 'usd', type: 'one_time', unit_amount: 100 }));
 	mocks.paymentMethodsRetrieve.mockResolvedValue({ id: 'pm_1', type: 'card', card: { brand: 'visa', last4: '4242' } });
 	// The env mock object is shared: a test that unsets STRIPE_TEST_PRODUCT
 	// must not leak that into the next test.
@@ -135,14 +127,15 @@ describe('usage load', () => {
 		expect(body.match(/name="enabled"/g)).toHaveLength(1);
 		expect(body).not.toContain('Enable automatic top-up');
 	});
-	test('an unconfigured selection fails without changing settings', async () => {
+	test('a deployment without a Stripe key offers nothing and refuses to enable auto top-up without changing settings', async () => {
 		await seedOrg({ autoTopupBundle: null });
-		const saved = env.STRIPE_PRICE_CREDITS_2000;
-		delete (env as Record<string, unknown>).STRIPE_PRICE_CREDITS_2000;
+		const saved = env.STRIPE_SECRET_KEY;
+		delete (env as Record<string, unknown>).STRIPE_SECRET_KEY;
 		try {
+			expect(await load({ locals: { user: OWNER } } as never)).toMatchObject({ bundles: [], autoTopupBundles: [], plans: { hosted: false, lifetime: false } });
 			expect(await setAutoTopup({ enabled: 'on', threshold: '100', consent: 'on', bundle: 'credits_2000' })).toMatchObject({ status: 400 });
 			expect((await testDb().db.select().from(organizations).get())?.autoTopupBundle).toBeNull();
-		} finally { env.STRIPE_PRICE_CREDITS_2000 = saved; }
+		} finally { env.STRIPE_SECRET_KEY = saved; }
 	});
 
 	// The render tests all share one data shape — the full load payload a
@@ -227,10 +220,9 @@ describe('usage load', () => {
 		};
 
 		expect(data.summary).toMatchObject({ remaining: 619, usedLifetime: 1, usedThisMonth: 1 });
-		// credits_100 is configured (STRIPE_PRICE_CREDITS_100 is set) but
-		// hiddenFromPurchase — auto top-up still charges it, the usage page
-		// no longer offers it as a one-time purchase.
+		// credits_100 is hiddenFromPurchase: kept for historical grants only.
 		expect(data.bundles.map((bundle) => bundle.id)).toEqual(['credits_500', 'credits_2000']);
+		expect(data).toMatchObject({ plans: { hosted: true, lifetime: true } });
 		expect(data.autoTopup).toMatchObject({ enabled: true, threshold: 100, state: 'idle', hasCard: true });
 		expect(data.history).toHaveLength(2);
 		// The history contract: every row carries the full record — id, delta,
@@ -634,7 +626,7 @@ describe('usage buy action', () => {
 		const [params] = mocks.sessionsCreate.mock.calls[0];
 		expect(params).toMatchObject({
 			mode: 'payment',
-			line_items: [{ price: 'price_500', quantity: 1 }],
+			line_items: [{ price_data: { currency: 'usd', unit_amount: 2040, product_data: { name: 'Moderaty: 500 comments' } }, quantity: 1 }],
 			customer: 'cus_new',
 			client_reference_id: 'org-1',
 			metadata: { org_id: 'org-1', bundle: 'credits_500', credits: '500' },
@@ -680,29 +672,6 @@ describe('usage buy action', () => {
 		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
 	});
 
-	test('a malformed bundle Price env var answers 400 — never "try again"', async () => {
-		// A STRIPE_PRICE_CREDITS_* var that is not a Price id is a permanent
-		// deployment fault; the action must surface the sanitized
-		// non-retryable verdict instead of a generic retry prompt (codex).
-		await seedOrg();
-		const saved = env.STRIPE_PRICE_CREDITS_500;
-		env.STRIPE_PRICE_CREDITS_500 = 'not_a_price_id';
-		const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
-		try {
-			const result = await buy('credits_500');
-			expect(result).toMatchObject({ status: 400 });
-			const serialized = JSON.stringify(result);
-			expect(serialized).toContain('misconfigured');
-			expect(serialized).not.toContain('STRIPE_PRICE_CREDITS_500');
-			expect(serialized).not.toContain('try again');
-			expect(mocks.sessionsCreate).not.toHaveBeenCalled();
-			expect(await testDb().db.select().from(stripeCheckoutAttempts)).toHaveLength(0);
-		} finally {
-			env.STRIPE_PRICE_CREDITS_500 = saved;
-			infoSpy.mockRestore();
-		}
-	});
-
 	test('an unknown bundle fails loudly without echoing the submitted id', async () => {
 		// A tampered/stale bundle id is an internal validation failure — the
 		// response stays generic (500), the detail lives in the server log only.
@@ -720,19 +689,19 @@ describe('usage buy action', () => {
 		}
 	});
 
-	test('an unconfigured bundle price fails loudly without leaking env internals', async () => {
-		// A missing STRIPE_PRICE_* env var is a server defect (500) — the env
+	test('a missing Stripe key fails loudly without leaking env internals', async () => {
+		// A missing STRIPE_SECRET_KEY is a server defect (500) — the env
 		// var name is internal configuration detail, never client copy.
 		await seedOrg();
 		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		mocks.sessionsCreate.mockRejectedValue(new Error('STRIPE_PRICE_CREDITS_500 is not configured'));
+		mocks.sessionsCreate.mockRejectedValue(new Error('STRIPE_SECRET_KEY is not configured'));
 		try {
 			const result = await buy('credits_500');
 			expect(result).toMatchObject({ status: 500 });
 			const serialized = JSON.stringify(result);
 			expect(serialized).toContain('Could not start checkout');
-			expect(serialized).not.toContain('STRIPE_PRICE_CREDITS_500');
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('STRIPE_PRICE_CREDITS_500'));
+			expect(serialized).not.toContain('STRIPE_SECRET_KEY');
+			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('STRIPE_SECRET_KEY'));
 		} finally {
 			errorSpy.mockRestore();
 		}
@@ -1114,12 +1083,11 @@ describe('usage plan checkout action', () => {
 	test('owner can start hosted checkout', async () => {
 		await seedOrg();
 		await expect(buyPlan('hosted')).rejects.toMatchObject({ status: 303, location: 'https://checkout.stripe.com/pay/test_123' });
-		expect(mocks.pricesRetrieve).toHaveBeenCalledWith('price_hosted');
 		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
 			mode: 'subscription',
-			line_items: [{ price: 'price_hosted', quantity: 1 }],
+			line_items: [{ price_data: { currency: 'usd', unit_amount: 900, product_data: { name: 'Moderaty hosted plan' }, recurring: { interval: 'month' } }, quantity: 1 }],
 			metadata: { org_id: 'org-1', product: 'hosted' },
-			subscription_data: { metadata: { org_id: 'org-1', product: 'hosted' } }
+			subscription_data: { metadata: { org_id: 'org-1', product: 'hosted', included_credits: '900' } }
 		}), expect.objectContaining({ idempotencyKey: expect.stringMatching(/^checkout:/) }));
 	});
 
@@ -1444,16 +1412,6 @@ test('the saved selection renders with discounts and no retired option', async (
 	expect(body).toContain('18% off');
 	expect(body).toContain('35% off');
 	expect(body).not.toContain('value="credits_100"');
-});
-
-test('malformed Stripe price configuration is logged and excluded from automatic top-up choices', () => {
-	const previous = env.STRIPE_PRICE_CREDITS_500;
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		env.STRIPE_PRICE_CREDITS_500 = 'product_instead_of_price';
-		expect(configuredAutoTopupBundles().map((bundle) => bundle.id)).toEqual(['credits_2000']);
-		expect(log).toHaveBeenCalledWith(expect.stringContaining('STRIPE_PRICE_CREDITS_500'), expect.any(Error));
-	} finally { env.STRIPE_PRICE_CREDITS_500 = previous; log.mockRestore(); }
 });
 
 test('owner disabling a submitted attempt records recovery before returning', async () => {
