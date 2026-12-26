@@ -25,7 +25,7 @@ vi.mock('$lib/server/stripe/client', () => ({
 	})
 }));
 vi.mock('$env/dynamic/private', () => ({
-	env: { APP_URL: 'https://app.example', STRIPE_PRICE_CREDITS_100: 'price_100', STRIPE_PRICE_CREDITS_500: 'price_500', STRIPE_PRICE_CREDITS_2000: 'price_2000', STRIPE_PRICE_HOSTED_MONTHLY: 'price_hosted', STRIPE_PRICE_LIFETIME: 'price_lifetime', STRIPE_TEST_PRODUCT: 'price_test' }
+	env: { APP_URL: 'https://app.example', STRIPE_TEST_PRODUCT: 'price_test' }
 }));
 
 setupTestDb(['organizations', 'stripe_lifetime_slots', 'stripe_checkout_attempts']);
@@ -52,11 +52,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.customersCreate.mockResolvedValue({ id: 'cus_1' });
 	mocks.sessionsCreate.mockResolvedValue({ id: 'cs_1', url: 'https://checkout.stripe.com/c/pay/cs_1' });
-	// Bundle Prices pass through to Checkout unvalidated — the operator owns
-	// the catalog; these fixtures just give every Price a retrievable shape.
-	// price_lifetime stays at its catalog 4900.
-	const bundleCents: Record<string, number> = { price_100: 500, price_500: 2040, price_2000: 6465, price_lifetime: 4900, price_test: 100 };
-	mocks.pricesRetrieve.mockImplementation(async (id: string) => id === 'price_hosted' ? { id, active: true, currency: 'usd', type: 'recurring', unit_amount: 900, recurring: { interval: 'month', interval_count: 1 } } : { id, active: true, currency: 'usd', type: 'one_time', unit_amount: bundleCents[id] ?? 100 });
+	mocks.pricesRetrieve.mockImplementation(async (id: string) => ({ id, active: true, currency: 'usd', type: 'one_time', unit_amount: 100 }));
 	// The env mock object is shared: tests that change STRIPE_TEST_PRODUCT
 	// rely on this reset so one override never leaks into the next test.
 	env.STRIPE_TEST_PRODUCT = 'price_test';
@@ -120,16 +116,16 @@ describe('getOrCreateStripeCustomer', () => {
 
 
 describe('createPlanCheckout', () => {
-	test('creates the hosted monthly subscription with a validated server catalog price', async () => {
+	test('creates the hosted monthly subscription at its published price', async () => {
 		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
 		const url = await createPlanCheckout('org-1', owner(), 'hosted', 'attempt-hosted');
 		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
-		expect(mocks.pricesRetrieve).toHaveBeenCalledWith('price_hosted');
+		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
 		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
 			mode: 'subscription',
-			line_items: [{ price: 'price_hosted', quantity: 1 }],
+			line_items: [{ price_data: { currency: 'usd', unit_amount: 900, product_data: { name: expect.any(String) }, recurring: { interval: 'month' } }, quantity: 1 }],
 			metadata: { org_id: 'org-1', product: 'hosted' },
-			subscription_data: { metadata: { org_id: 'org-1', product: 'hosted' } },
+			subscription_data: { metadata: { org_id: 'org-1', product: 'hosted', included_credits: '900' } },
 			billing_address_collection: 'required',
 			tax_id_collection: { enabled: true },
 			customer_update: { name: 'auto', address: 'auto' }
@@ -173,7 +169,7 @@ describe('createPlanCheckout', () => {
 		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
 		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
 			mode: 'payment',
-			line_items: [{ price: 'price_lifetime', quantity: 1 }],
+			line_items: [{ price_data: { currency: 'usd', unit_amount: 4900, product_data: { name: expect.any(String) } }, quantity: 1 }],
 			metadata: { org_id: 'org-1', product: 'lifetime' }
 		}), expect.anything());
 	});
@@ -193,13 +189,6 @@ describe('createPlanCheckout', () => {
 	});
 
 
-	test('rejects a hosted checkout when the catalog price is not the configured amount', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.pricesRetrieve.mockResolvedValueOnce({ id: 'price_hosted', active: true, currency: 'usd', type: 'recurring', unit_amount: 500, recurring: { interval: 'month', interval_count: 1 } });
-		await expect(createPlanCheckout('org-1', owner(), 'hosted')).rejects.toThrow('must be 900 cents');
-		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
-	});
-
 	test('rejects lifetime checkout when every lifetime slot is occupied', async () => {
 		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
 		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1' });
@@ -208,13 +197,13 @@ describe('createPlanCheckout', () => {
 		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
 	});
 
-	test('creates the lifetime payment with a validated one-time price', async () => {
+	test('creates the lifetime payment at its published price', async () => {
 		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
 		await createPlanCheckout('org-1', owner(), 'lifetime', 'attempt-lifetime');
-		expect(mocks.pricesRetrieve).toHaveBeenCalledWith('price_lifetime');
+		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
 		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
 			mode: 'payment',
-			line_items: [{ price: 'price_lifetime', quantity: 1 }],
+			line_items: [{ price_data: { currency: 'usd', unit_amount: 4900, product_data: { name: expect.any(String) } }, quantity: 1 }],
 			metadata: { org_id: 'org-1', product: 'lifetime' },
 			billing_address_collection: 'required',
 			tax_id_collection: { enabled: true },
@@ -285,19 +274,14 @@ describe('createCreditCheckout', () => {
 		expect(constructed.some(([input, base]) => input === '/usage' && String(base) === 'https://app.example/')).toBe(true);
 	});
 
-	test('creates the session for whatever Price the operator configured — Stripe owns the catalog', async () => {
-		// The operator sets bundle prices in Stripe; checkout must not
-		// second-guess them. An inactive, non-USD, recurring, or oddly-priced
-		// Price is passed straight through — if Stripe cannot bill it, the
-		// session create fails loudly at Stripe, not here.
+	test.each([['credits_500', 2040], ['credits_2000', 6465]])('charges the published one-time price for %s', async (bundle, cents) => {
 		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
 
-		const url = await createCreditCheckout('org-1', owner(), 'credits_500');
+		const url = await createCreditCheckout('org-1', owner(), bundle);
 
 		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
-		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
 		expect(mocks.sessionsCreate).toHaveBeenCalledWith(
-			expect.objectContaining({ mode: 'payment', line_items: [{ price: 'price_500', quantity: 1 }] }),
+			expect.objectContaining({ mode: 'payment', line_items: [{ price_data: { currency: 'usd', unit_amount: cents, product_data: { name: expect.any(String) } }, quantity: 1 }] }),
 			expect.anything()
 		);
 	});
@@ -594,22 +578,5 @@ describe('checkoutRejectionMessage', () => {
 		// The button never renders without the var — a POST that reaches this
 		// is crafted, and the missing-var defect stays a generic 500.
 		expect(checkoutRejectionMessage(new Error('STRIPE_TEST_PRODUCT is not configured'))).toBeNull();
-	});
-
-	test('a malformed bundle Price env is a non-retryable operator rejection', () => {
-		// A STRIPE_PRICE_CREDITS_* env that is not a Price id is a permanent
-		// deployment fault — the buyer-facing button would otherwise fail
-		// forever behind a generic "try again" (codex). The env var name
-		// stays in the server log.
-		const message = checkoutRejectionMessage(new Error('STRIPE_PRICE_CREDITS_500 must be a Stripe Price id (price_...)'));
-		expect(message).toContain('misconfigured');
-		expect(message).not.toContain('STRIPE_PRICE_CREDITS_500');
-	});
-
-	test('a missing bundle Price env stays a server defect, not a rejection', () => {
-		// Same rule as the test product: the button only renders for
-		// configured bundles, so an unset env means a crafted POST — generic
-		// 500, never a sanitized rejection.
-		expect(checkoutRejectionMessage(new Error('STRIPE_PRICE_CREDITS_500 is not configured'))).toBeNull();
 	});
 });

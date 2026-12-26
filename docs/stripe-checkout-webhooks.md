@@ -43,8 +43,9 @@ Stripe's official fulfillment/"payment success" guide: https://docs.stripe.com/p
 
 Moderaty keeps billing state in its database; Stripe is the payment evidence and event source.
 
-- Hosted checkout uses the configured recurring USD 9 Price. Checkout completion records the subscription and grants no allowance. `invoice.paid` creates one period row whose included comments are read from the `included_credits` metadata of the Price the invoice billed (retrieved from Stripe): set it to 900 on the USD 9 Price and to 100 on the retired USD 5 Price while a subscription still bills it. A Price without a valid `included_credits`, a line without a Price, or a failed Price retrieval is rejected and grants nothing (Stripe retries the event). The period key and invoice ID are unique, and consumption updates the period counter atomically before purchased-credit overage.
-- Lifetime checkout uses the configured one-time USD 49 Price. A transaction claims the lowest free slot from the pre-created 1,000-slot pool. Replaying the same Checkout Session returns the existing entitlement without claiming another slot.
+- Checkout sends every amount to Stripe inline (`price_data`, built by `src/lib/server/stripe/lineItem.ts`): plans from `PLAN_PRICES` in `src/lib/server/billing/plans.ts`, credit bundles from `CREDIT_BUNDLES` in `src/lib/server/stripe/bundles.ts`. No Stripe Prices or price variables are needed.
+- Hosted checkout bills USD 9 a month and puts `included_credits` in the subscription's metadata. Checkout completion records the subscription and grants no allowance. `invoice.paid` creates one period row whose included comments are read from the invoice's snapshot of that metadata (`parent.subscription_details.metadata`). A subscription sold on a Stripe catalog Price has no `included_credits` of its own; its allowance is read from the metadata of the Price the invoice billed (retrieved from Stripe): keep it at 900 on the USD 9 Price and at 100 on the retired USD 5 Price while a subscription still bills it. An invalid `included_credits`, a catalog Price without one, a line without a Price, or a failed Price retrieval is rejected and grants nothing (Stripe retries the event). The period key and invoice ID are unique, and consumption updates the period counter atomically before purchased-credit overage.
+- Lifetime checkout charges USD 49 once. A transaction claims the lowest free slot from the pre-created 1,000-slot pool. Replaying the same Checkout Session returns the existing entitlement without claiming another slot.
 - Subscription snapshots are applied only when `(event.created, event.id)` is newer than the stored snapshot. Active lifetime access takes precedence over hosted access; the organization plan field is only a derived cache.
 - Full refunds release lifetime slots and revoke unused subscription-period allowance. Disputes release lifetime slots and revoke the matching period. Partial refunds do not revoke credits.
 - `stripe_events` is an inbox keyed by the exact Stripe event ID. A short processing lease rejects concurrent deliveries for retry, records attempts, and marks the event complete only after the handler succeeds.
@@ -82,7 +83,7 @@ Moderaty keeps billing state in its database; Stripe is the payment evidence and
 - Node **18+ LTS** required per the Language Version Support Policy (https://github.com/stripe/stripe-node#readme).
 - **Netlify**: `@sveltejs/adapter-netlify` default `edge: false` → app runs as **Node-based Netlify Functions** (stripe-node works as-is); `edge: true` = Deno edge functions (https://kit.svelte.dev/docs/adapter-netlify, https://docs.netlify.com/functions/overview/). v17+ warning: lazily instantiate the client if env vars are absent during build (https://github.com/stripe/stripe-node#readme).
 - **SvelteKit env**: `import { env } from '$env/dynamic/private'` — runtime server-only vars, **cannot be imported into client-side code** (build-enforced); `$env/static/private` for build-time (https://kit.svelte.dev/docs/$env-dynamic-private). Never put `sk_` in client code or source control; vault or env vars (https://docs.stripe.com/keys).
-- **Env naming**: `STRIPE_SECRET_KEY` appears in Stripe's own SDK examples (https://github.com/stripe/stripe-node#readme); `STRIPE_WEBHOOK_SECRET`/`STRIPE_PRICE_<BUNDLE>` are conventions — hard rules are only: test vs live values must differ per environment, and never reach the client.
+- **Env naming**: `STRIPE_SECRET_KEY` appears in Stripe's own SDK examples (https://github.com/stripe/stripe-node#readme); `STRIPE_WEBHOOK_SECRET` is a convention — hard rules are only: test vs live values must differ per environment, and never reach the client.
 
 ## 8. Refunds & disputes
 
@@ -124,7 +125,7 @@ CREATE TABLE credit_transactions (
 
 Insert `stripe_events` in the same transaction as the grant; the UNIQUE `event_id` constraint makes repeated deliveries safe. Distinct events for one object remain processable (https://docs.stripe.com/webhooks — "record the event IDs you've processed").
 
-**Env vars** (Netlify, per branch/context): `STRIPE_SECRET_KEY` (`sk_test_`/`sk_live_`), `STRIPE_WEBHOOK_SECRET` (`whsec_...` per mode endpoint), `STRIPE_PRICE_<BUNDLE>` (per bundle, mode-scoped `price_1...`), optional `PUBLIC_STRIPE_PUBLISHABLE_KEY` (`pk_*`, client-safe). Read via `$env/dynamic/private` server-side only.
+**Env vars** (Netlify, per branch/context): `STRIPE_SECRET_KEY` (`sk_test_`/`sk_live_`), `STRIPE_WEBHOOK_SECRET` (`whsec_...` per mode endpoint), optional `PUBLIC_STRIPE_PUBLISHABLE_KEY` (`pk_*`, client-safe). Read via `$env/dynamic/private` server-side only.
 
 **Local loop**: `stripe login` → `stripe listen --forward-to localhost:5173/api/stripe/webhook` (copy `whsec_...` to `.env`) → `npm run dev` → `stripe trigger checkout.session.completed` / `charge.refunded`.
 

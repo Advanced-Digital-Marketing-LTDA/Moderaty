@@ -16,7 +16,7 @@ import { applyLedgerDelta, drainPendingReversals, findGrantForStripe, pauseForOb
 import { grantAutoTopupCredits, handleAutoTopupFailure } from '$lib/server/billing/autotopup';
 import { claimLifetimeSlot, grantSubscriptionPeriod, refundSubscriptionPeriod, disputeSubscriptionPeriod, releaseLifetimeForPayment, applySubscriptionSnapshot, revokeLifetimeForDispute, restoreLifetimeForDispute, restoreDisputedSubscriptionPeriod, stripeIdentifierPredicate, LIFETIME_SOLD_OUT_ERROR } from '$lib/server/billing/entitlements';
 import { bundleById, type CreditBundle } from '$lib/server/stripe/bundles';
-import { includedCreditsFromPriceMetadata, isActiveSubscriptionStatus } from '$lib/server/billing/plans';
+import { INCLUDED_CREDITS_METADATA_KEY, includedCreditsFromMetadata, isActiveSubscriptionStatus } from '$lib/server/billing/plans';
 import { markCheckoutAttemptFulfilled, TEST_CHECKOUT_PRODUCT } from '$lib/server/billing/checkout';
 import { getStripe } from '$lib/server/stripe/client';
 import { chargeFullyRefunded, refundUngrantablePayment } from '$lib/server/stripe/refunds';
@@ -994,6 +994,19 @@ function invoiceLinePriceId(invoice: StripeRecord, subscriptionId: string): stri
 }
 
 /**
+ * The allowance this invoice pays for. Checkout declares it on the
+ * subscription, and Stripe snapshots that metadata onto each invoice.
+ * Subscriptions sold on a Stripe catalog Price don't have it there; theirs is
+ * declared on the Price they bill.
+ */
+async function invoiceIncludedCredits(invoice: StripeRecord, subscriptionId: string): Promise<number> {
+	const metadata = optionalRecord(optionalRecord(optionalRecord(invoice.parent)?.subscription_details)?.metadata);
+	if (metadata && INCLUDED_CREDITS_METADATA_KEY in metadata) return includedCreditsFromMetadata(`subscription ${subscriptionId}`, metadata);
+	const priceId = invoiceLinePriceId(invoice, subscriptionId);
+	return includedCreditsFromMetadata(`Price ${priceId}`, (await getStripe().prices.retrieve(priceId)).metadata);
+}
+
+/**
  * Reads an invoice's PAID InvoicePayment records — the authoritative source
  * when the event payload omits payment references. `invoice.payments` is an
  * includable property and is NOT guaranteed on the delivered object (the
@@ -1576,8 +1589,7 @@ async function handleInvoicePaid(event: Stripe.Event): Promise<void> {
 		return;
 	}
 	const { periodStart, periodEnd } = invoicePeriod(invoice, subscriptionId);
-	const priceId = invoiceLinePriceId(invoice, subscriptionId);
-	const includedCredits = includedCreditsFromPriceMetadata(priceId, (await getStripe().prices.retrieve(priceId)).metadata);
+	const includedCredits = await invoiceIncludedCredits(invoice, subscriptionId);
 	const payment = await invoicePaymentReferences(invoice, invoiceId);
 	await grantSubscriptionPeriod({ orgId: org.id, subscriptionId, invoiceId, includedCredits, ...payment, periodKey: `${periodStart}/${periodEnd}`, periodStart, periodEnd, eventCreated: event.created, eventId: event.id });
 }

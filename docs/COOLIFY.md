@@ -91,9 +91,7 @@ One-time setup (human, in the Coolify dashboard):
    | `ORIGIN` | _do not set_ | _do not set_ | ignored by adapter-node 6 — the origin comes from the `Host` header (scheme defaults to `https`); set `PROTOCOL_HEADER`/`HOST_HEADER` only if the proxy rewrites them |
    | `DRY_RUN` | `true` → `false` after verification | `true` | I8 |
    | `DEMO_PAGES_ENABLED` | never set | optional `true` for screenshots | screenshot-only `/demo/*` pages with fictional data; noindex, never in the sitemap; refused on the production domain and the production Google client |
-   | `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` | production | dev | Stripe is live on this branch |
-   | `STRIPE_PRICE_CREDITS_100` / `STRIPE_PRICE_CREDITS_500` / `STRIPE_PRICE_CREDITS_2000` | production Prices | dev Prices | one-time USD Price IDs for the 100/500/2,000-credit bundles; auto top-up validates active/currency/type |
-   | `STRIPE_PRICE_HOSTED_MONTHLY` / `STRIPE_PRICE_LIFETIME` | production Prices | dev Prices | hosted USD 9 monthly recurring Price and USD 49 one-time Price; the app validates mode, currency, amount, and interval. Every hosted Price that can still renew must also carry the Stripe Price metadata `included_credits` (`900` on the USD 9 Price; `100` on the retired USD 5 Price while a subscription still bills it) — a renewal on a Price without it is rejected and grants nothing |
+   | `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` | production | dev | Stripe is live on this branch. The secret key puts every plan and credit bundle on sale: the app sends the amounts to Stripe at checkout, so there are no Prices to create. New hosted subscriptions carry their allowance themselves. A subscription sold on a Stripe catalog Price reads its allowance from that Price instead, so keep the metadata `included_credits` on every such Price that still renews: `900` on the USD 9 Price, `100` on the retired USD 5 Price. A renewal without a valid allowance is rejected loudly and grants nothing |
    | `STRIPE_TEST_PRODUCT` | optional | optional | a Product (`prod_…`) or Price (`price_…`) id in the app's own Stripe environment — enables the "Test checkout" card that smoke-tests the billing pipeline with a real purchase (grants 1 credit); the card renders only for the operator account hardcoded in `src/lib/server/billing/checkout.ts`, never for other users |
    | `PROTON_SMTP_USERNAME` / `PROTON_SMTP_TOKEN` | production token | dev token | Proton Mail SMTP for transactional e-mail (contact-form verification and service notices, incl. zero-credit account warnings). Username = the custom-domain sender mailbox and doubles as the From address (domain active in Proton, SPF/DKIM/DMARC verified); token from Proton → Settings → All settings → IMAP/SMTP → SMTP tokens — never the mailbox password, and a separate token per environment |
    | `PROTON_FROM_NAME` | `Moderaty` | `Moderaty` | optional sender display name; defaults to `Moderaty` |
@@ -117,7 +115,7 @@ One-time setup (human, in the Coolify dashboard):
    `https://<app-domain>/api/stripe/webhook` under **Developers → Webhooks**
    (Workbench → Event destinations) once per app — `moderaty-prod`'s in the
    live environment, `moderaty-dev`'s inside whichever test environment or
-   *named sandbox* owns that app's `STRIPE_SECRET_KEY` and Prices. Endpoints
+   *named sandbox* owns that app's `STRIPE_SECRET_KEY`. Endpoints
    do not cross environments: an endpoint registered in the default test
    environment never receives a sandbox's events, and vice versa — that
    mismatch silently starves every webhook (`stripe_events` stays empty,
