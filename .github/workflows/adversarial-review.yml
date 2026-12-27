@@ -23,7 +23,7 @@ jobs:
     env:
       CLAUDE_CODE_SUBAGENT_MODEL: haiku
       CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1'
-      CLAUDE_CODE_EFFORT_LEVEL: xhigh
+      CLAUDE_CODE_EFFORT_LEVEL: medium
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

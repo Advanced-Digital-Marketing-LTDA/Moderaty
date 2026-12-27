@@ -28,7 +28,7 @@ describe('Haiku-only CI review configuration', () => {
   it('uses Haiku for every model and forces it for delegated review agents', () => {
     expect(review).toContain('--model haiku');
     expect(adversarial).toContain('adversarial-review --provider claude --model claude-haiku-5-5');
-    expect(adversarial).toContain('CLAUDE_CODE_EFFORT_LEVEL: xhigh');
+    expect(adversarial).toContain('CLAUDE_CODE_EFFORT_LEVEL: medium');
     for (const workflow of [review, adversarial]) {
       expect(workflow).toContain('CLAUDE_CODE_SUBAGENT_MODEL: haiku');
       expect(workflow).toContain("CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1'");
