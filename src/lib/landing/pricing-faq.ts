@@ -25,7 +25,7 @@ export const PRICING_FAQ_ENTRIES: { q: string; a: string }[] = [
 	},
 	{
 		q: 'What happens when my 900 AI classifications run out?',
-		a: `You can buy ${TOP_UP_BUNDLES_COPY}. One credit covers one AI moderation score; a feedback digest classification uses another. Rule and protected-handle decisions use no moderation credit, but digest classification of those comments still uses one. A requested history scan can charge again; retrying the same scan does not. For example, with the full 900-credit allowance and no purchased credits, 900 moderation scores plus 100 digest classifications need one 500-credit bundle: $${(MONTHLY_PLAN_USD + expectedBundlePriceCents(500) / 100).toFixed(2)} including the subscription, with 400 purchased credits left. Purchased credits stay on your balance. The Usage page shows your balance; automatic top-up uses your selected bundle and threshold.`
+		a: `You can buy ${TOP_UP_BUNDLES_COPY}. One credit covers one AI moderation score; a feedback digest classification uses another. Rule and protected-handle decisions use no moderation credit, but digest classification of those comments still uses one. A requested history scan can charge again; retrying the same scan does not. For example, with the full 900-credit allowance and no purchased credits, 900 moderation scores plus 100 digest classifications need one 500-credit bundle: $${(MONTHLY_PLAN_USD + expectedBundlePriceCents(500) / 100).toFixed(2)} including the subscription, with 400 purchased credits left. Purchased credits stay on your balance and do not expire. The Usage page shows your balance; automatic top-up uses your selected bundle and threshold.`
 	},
 	{
 		q: 'Which one should I pick?',
