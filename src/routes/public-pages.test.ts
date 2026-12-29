@@ -14,6 +14,9 @@ import SettingsGuide from './guides/youtube-comment-moderation-settings/+page.sv
 import CommentSharkComparison from './moderaty-vs-commentshark/+page.svelte';
 import StudioComparison from './compare/youtube-studio-vs-moderaty/+page.svelte';
 import OpenAiKeyGuide from './guides/openai-api-key-for-moderaty/+page.svelte';
+import ModeratorPermissionsGuide from './help/youtube-moderator-permissions/+page.svelte';
+import RuleTester from './tools/youtube-comment-rule-tester/+page.svelte';
+import Security from './security/+page.svelte';
 import Terms from '$lib/components/landing/legal/Terms.svelte';
 import { HATE_COMMENTS } from '$lib/blogs/hate-comments';
 import { SPAM_COMMENTS } from '$lib/blogs/spam-comments';
@@ -23,6 +26,9 @@ import { COMMENT_SETTINGS_GUIDE } from '$lib/blogs/comment-settings-guide';
 import { COMMENTSHARK_COMPARISON } from '$lib/blogs/commentshark-comparison';
 import { YOUTUBE_STUDIO_COMPARISON } from '$lib/blogs/youtube-studio-comparison';
 import { OPENAI_KEY_GUIDE } from '$lib/blogs/openai-key-guide';
+import { MODERATOR_PERMISSIONS_GUIDE } from '$lib/blogs/moderator-permissions-guide';
+import { YOUTUBE_RULE_TESTER } from '$lib/tools/rule-tester-content';
+import { SECURITY_PAGE } from '$lib/landing/security';
 import { GUIDES_INDEX } from '$lib/blogs/guides-index';
 import { PUBLIC_BLOG_ROUTE_IDS, llmsTxt, sitemapXml } from '$lib/server/siteIndex';
 import { createRawSnippet } from 'svelte';
@@ -73,7 +79,10 @@ const PAGES = [
 	{ name: 'comment settings guide', path: COMMENT_SETTINGS_GUIDE.path, render: () => render(SettingsGuide, { props: { data: articleData } }) },
 	{ name: 'CommentShark comparison', path: COMMENTSHARK_COMPARISON.path, render: () => render(CommentSharkComparison, { props: { data: articleData } }) },
 	{ name: 'YouTube Studio comparison', path: YOUTUBE_STUDIO_COMPARISON.path, render: () => render(StudioComparison, { props: { data: articleData } }) },
-	{ name: 'OpenAI key guide', path: OPENAI_KEY_GUIDE.path, render: () => render(OpenAiKeyGuide, { props: { data: articleData } }) }
+	{ name: 'OpenAI key guide', path: OPENAI_KEY_GUIDE.path, render: () => render(OpenAiKeyGuide, { props: { data: articleData } }) },
+	{ name: 'moderator permissions guide', path: MODERATOR_PERMISSIONS_GUIDE.path, render: () => render(ModeratorPermissionsGuide, { props: { data: articleData } }) },
+	{ name: 'rule tester', path: YOUTUBE_RULE_TESTER.path, render: () => render(RuleTester, { props: { data: articleData } }) },
+	{ name: 'security', path: SECURITY_PAGE.path, render: () => render(Security, { props: { data: articleData } }) }
 ] as const;
 
 // These pages leave the canonical tag to the root layout (see how-it-works
@@ -182,7 +191,7 @@ const ARTICLE_RENDERS = [
 
 const countWords = (text: string) => text.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
 
-test.each([...ARTICLE_RENDERS.map((item) => item.path), GUIDES_INDEX.path])('%s is listed in the sitemap and llms index and registered as a public route', (path) => {
+test.each([...ARTICLE_RENDERS.map((item) => item.path), GUIDES_INDEX.path, MODERATOR_PERMISSIONS_GUIDE.path, YOUTUBE_RULE_TESTER.path, SECURITY_PAGE.path])('%s is listed in the sitemap and llms index and registered as a public route', (path) => {
 	expect(sitemapXml()).toContain(`<loc>${ORIGIN}${path}</loc>`);
 	expect(llmsTxt()).toContain(`${ORIGIN}${path}`);
 	expect(PUBLIC_BLOG_ROUTE_IDS).toContain(path.slice(0, -1));

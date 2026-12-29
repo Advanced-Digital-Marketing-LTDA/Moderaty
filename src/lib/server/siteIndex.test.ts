@@ -59,7 +59,9 @@ test('the explainer keeps its requested trailing-slash URL in the sitemap and ll
 });
 
 test.each(PRIVATE_PATHS)('the sitemap never publishes %s', (path) => {
-	expect(sitemapXml()).not.toContain(`<loc>https://moderaty.example${path}`);
+	// The public moderator guide lives under /help/; the signed-in help page itself must stay out.
+	const xml = sitemapXml().replace('<loc>https://moderaty.example/help/youtube-moderator-permissions/</loc>', '');
+	expect(xml).not.toContain(`<loc>https://moderaty.example${path}`);
 });
 
 test('robots.txt bars only /api/ — internal pages stay crawlable so their noindex header is seen', () => {
@@ -227,7 +229,7 @@ test('a canonical page fails loudly when APP_URL is missing instead of emitting 
 });
 
 test('every sitemap page is either canonicalised by the layout or by its own route', () => {
-	const selfManaged = ['/', '/blogs/', '/blogs/how-to-deal-with-hate-comments-on-youtube/', '/blogs/how-to-stop-spam-and-scam-comments-on-youtube/', '/guides/', '/guides/youtube-comment-moderation/', '/guides/youtube-comment-moderation-settings/', '/guides/comment-review-routine/', '/tools/youtube-money-calculator/', '/tools/youtube-comment-searcher/', '/moderaty-vs-commentshark/', '/compare/youtube-studio-vs-moderaty/', '/guides/openai-api-key-for-moderaty/'];
+	const selfManaged = ['/', '/blogs/', '/blogs/how-to-deal-with-hate-comments-on-youtube/', '/blogs/how-to-stop-spam-and-scam-comments-on-youtube/', '/guides/', '/guides/youtube-comment-moderation/', '/guides/youtube-comment-moderation-settings/', '/guides/comment-review-routine/', '/tools/youtube-money-calculator/', '/tools/youtube-comment-searcher/', '/moderaty-vs-commentshark/', '/compare/youtube-studio-vs-moderaty/', '/guides/openai-api-key-for-moderaty/', '/help/youtube-moderator-permissions/', '/tools/youtube-comment-rule-tester/', '/security/'];
 	for (const path of PUBLIC_PAGES) {
 		expect(canonicalUrl(path) !== null || selfManaged.includes(path)).toBe(true);
 	}

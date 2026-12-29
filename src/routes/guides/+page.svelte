@@ -3,6 +3,7 @@
 	import { MODERATION_GUIDE } from '$lib/blogs/moderation-guide';
 	import { COMMENT_SETTINGS_GUIDE } from '$lib/blogs/comment-settings-guide';
 	import { COMMENT_REVIEW_ROUTINE } from '$lib/blogs/comment-review-routine';
+	import { MODERATOR_PERMISSIONS_GUIDE } from '$lib/blogs/moderator-permissions-guide';
 	import { GUIDES_INDEX } from '$lib/blogs/guides-index';
 	import type { PageData } from './$types';
 	let { data }: { data: PageData } = $props();
@@ -26,4 +27,8 @@
 <article>
 	<h2><a href={COMMENT_REVIEW_ROUTINE.path}>{COMMENT_REVIEW_ROUTINE.title}</a></h2>
 	<p>{COMMENT_REVIEW_ROUTINE.description}</p>
+</article>
+<article>
+	<h2><a href={MODERATOR_PERMISSIONS_GUIDE.path}>{MODERATOR_PERMISSIONS_GUIDE.title}</a></h2>
+	<p>{MODERATOR_PERMISSIONS_GUIDE.description}</p>
 </article>
