@@ -54,6 +54,8 @@ RUN npm run build && npm prune --omit=dev
 
 FROM node:24-alpine
 WORKDIR /app
+# npm is not used at runtime, and every npm release bundles a vulnerable tar.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 ENV NODE_ENV=production \
 	HOST=0.0.0.0 \
 	PORT=3000
