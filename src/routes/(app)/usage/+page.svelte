@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { OPENAI_KEY_GUIDE } from '$lib/blogs/openai-key-guide';
 	import { enhance } from '$app/forms';
 	import { onMount } from 'svelte';
 	import EmptyState from '$lib/EmptyState.svelte';
@@ -141,6 +142,7 @@
 					<p class="error-box" role="alert">
 						Scoring needs your own OpenAI API key on the lifetime plan — set it on the
 						<a href="/org">Team page</a>. Until then, new comments land in the review queue unscored.
+						<a href={OPENAI_KEY_GUIDE.path}>How to get a key</a>.
 					</p>
 				{/if}
 			{:else if data.billing?.plan === 'hosted'}

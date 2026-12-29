@@ -1,12 +1,13 @@
 import { expectedBundlePriceCents } from '$lib/credit-pricing';
 import { MONTHLY_PLAN_USD } from './cost';
 import { TOP_UP_BUNDLES_COPY } from './plans';
+import { OPENAI_KEY_GUIDE } from '$lib/blogs/openai-key-guide';
 
 /**
  * The /pricing FAQ. Single source: PricingFaq.svelte renders it and
  * pricing/+page.svelte builds the FAQPage structured data from it.
  */
-export const PRICING_FAQ_ENTRIES: { q: string; a: string }[] = [
+export const PRICING_FAQ_ENTRIES: { q: string; a: string; link?: { href: string; label: string } }[] = [
 	{
 		q: 'Is there a subscription?',
 		a: 'Yes. Hosted renews at $9 a month, even with no AI classifications. An eligible active paid subscription provides 900 AI classifications shared by moderation scores and enabled feedback digests. This allowance is available even when purchased credits are zero. Unused monthly allowance does not carry over. Automatic top-up is opt-in and off by default; it charges your saved card for your selected bundle when your balance drops below your chosen threshold.'
@@ -17,7 +18,8 @@ export const PRICING_FAQ_ENTRIES: { q: string; a: string }[] = [
 	},
 	{
 		q: 'What does BYOK mean?',
-		a: 'Bring your own key. Self-hosted Moderaty uses the OpenAI key configured on your infrastructure. The lifetime plan requires an organization owner to provide a valid OpenAI API key for scoring. OpenAI bills those API requests separately. On hosted lifetime plans, your key is stored encrypted and processed to validate the key and score comments. The hosted monthly plan uses Moderaty’s key.'
+		a: 'Bring your own key. Self-hosted Moderaty uses the OpenAI key configured on your infrastructure. The lifetime plan requires an organization owner to provide a valid OpenAI API key for scoring. OpenAI bills those API requests separately. On hosted lifetime plans, your key is stored encrypted and processed to validate the key and score comments. The hosted monthly plan uses Moderaty’s key.',
+		link: { href: OPENAI_KEY_GUIDE.path, label: 'How to add your OpenAI key to Lifetime' }
 	},
 	{
 		q: 'Why is self-hosting free?',

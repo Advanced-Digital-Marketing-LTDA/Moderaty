@@ -23,6 +23,7 @@
 						<span class="faq-plus"><Icon name="plus" size={18} /></span>
 					</summary>
 					<p class="faq-a">{f.a}</p>
+					{#if f.link}<p class="faq-a"><a href={f.link.href}>{f.link.label}</a></p>{/if}
 				</details>
 			{/each}
 		</div>
@@ -77,6 +78,15 @@
 		max-width: 62ch;
 		line-height: 1.6;
 		color: rgb(244 244 248 / 0.7);
+	}
+	.faq-a a {
+		color: var(--paper);
+		text-decoration: underline;
+		text-underline-offset: 4px;
+	}
+	.faq-a a:focus-visible {
+		outline: 2px solid var(--paper);
+		outline-offset: 4px;
 	}
 	@media (min-width: 768px) {
 		.section-title {
