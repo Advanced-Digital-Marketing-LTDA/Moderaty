@@ -37,15 +37,12 @@ export const TEST_CHECKOUT_PRODUCT = 'test';
  * never just a hidden button (a crafted POST from another org's owner must
  * not open one). The Usage page renders the card only for this account via
  * the same predicate, so hiding and enforcement can never drift apart.
- */
-export const TEST_CHECKOUT_OPERATOR_EMAIL = 'andrew.weilbacher@gmail.com';
-
-/**
- * Whether this user may see and use the test checkout — true only for the
- * deployment operator's account email (case-insensitive).
+ *
+ * The email comes from the runtime env var TEST_CHECKOUT_OPERATOR_EMAIL
+ * (case-insensitive). Unset or empty means no account is the operator.
  */
 export function isTestCheckoutOperator(user: Pick<SessionUser, 'email'>): boolean {
-	return user.email.toLowerCase() === TEST_CHECKOUT_OPERATOR_EMAIL;
+	return user.email.toLowerCase() === env.TEST_CHECKOUT_OPERATOR_EMAIL?.toLowerCase();
 }
 
 /**

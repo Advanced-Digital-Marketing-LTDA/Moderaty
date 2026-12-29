@@ -4,7 +4,7 @@ import { env } from '$env/dynamic/private';
 
 import { setupTestDb, testDb } from '$lib/server/testdb';
 import { organizations, stripeCheckoutAttempts, stripeLifetimeSlots } from '$lib/server/db/schema';
-import { checkoutRejectionMessage, createCreditCheckout, createPlanCheckout, createTestCheckout, getOrCreateStripeCustomer, TEST_CHECKOUT_OPERATOR_EMAIL } from './checkout';
+import { checkoutRejectionMessage, createCreditCheckout, createPlanCheckout, createTestCheckout, getOrCreateStripeCustomer } from './checkout';
 import type { SessionUser } from '$lib/server/session';
 
 const mocks = vi.hoisted(() => ({
@@ -25,7 +25,7 @@ vi.mock('$lib/server/stripe/client', () => ({
 	})
 }));
 vi.mock('$env/dynamic/private', () => ({
-	env: { APP_URL: 'https://app.example', STRIPE_TEST_PRODUCT: 'price_test' }
+	env: { APP_URL: 'https://app.example', STRIPE_TEST_PRODUCT: 'price_test', TEST_CHECKOUT_OPERATOR_EMAIL: 'Operator@example.com' }
 }));
 
 setupTestDb(['organizations', 'stripe_lifetime_slots', 'stripe_checkout_attempts']);
@@ -45,7 +45,7 @@ function owner(overrides: Partial<SessionUser> = {}): SessionUser {
 
 /** The deployment operator — the only account the test checkout serves. */
 function operator(overrides: Partial<SessionUser> = {}): SessionUser {
-	return owner({ email: TEST_CHECKOUT_OPERATOR_EMAIL, ...overrides });
+	return owner({ email: 'operator@example.com', ...overrides });
 }
 
 beforeEach(() => {
@@ -56,6 +56,7 @@ beforeEach(() => {
 	// The env mock object is shared: tests that change STRIPE_TEST_PRODUCT
 	// rely on this reset so one override never leaks into the next test.
 	env.STRIPE_TEST_PRODUCT = 'price_test';
+	env.TEST_CHECKOUT_OPERATOR_EMAIL = 'Operator@example.com';
 });
 
 describe('getOrCreateStripeCustomer', () => {
@@ -456,9 +457,20 @@ describe('createTestCheckout', () => {
 	test('the operator gate matches the email case-insensitively', async () => {
 		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
 
-		const url = await createTestCheckout('org-1', owner({ email: TEST_CHECKOUT_OPERATOR_EMAIL.toUpperCase() }));
+		const url = await createTestCheckout('org-1', owner({ email: 'OPERATOR@EXAMPLE.COM' }));
 
 		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
+	});
+
+	test.each([
+		['unset', undefined],
+		['empty', '']
+	])('nobody can run the test checkout while the operator email is %s', async (_label, configured) => {
+		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
+		(env as Record<string, string | undefined>).TEST_CHECKOUT_OPERATOR_EMAIL = configured;
+
+		await expect(createTestCheckout('org-1', operator())).rejects.toMatchObject({ status: 403 });
+		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
 	});
 
 	test.each([

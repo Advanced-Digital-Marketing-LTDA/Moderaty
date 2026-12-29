@@ -32,6 +32,7 @@ export const variables = defineEnvVars({
 	STRIPE_SECRET_KEY: optional,
 	STRIPE_TEST_PRODUCT: optional,
 	STRIPE_WEBHOOK_SECRET: optional,
+	TEST_CHECKOUT_OPERATOR_EMAIL: optional,
 	TURSO_AUTH_TOKEN: optional,
 	TURSO_DATABASE_URL: optional,
 	UMAMI_URL: optional,
