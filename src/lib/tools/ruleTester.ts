@@ -16,7 +16,7 @@ function inputErrors(rules: RuleRow[], comments: SampleComment[]): string[] {
 	if (comments.length === 0) return ['Add at least one sample comment.'];
 	if (comments.length > MAX_COMMENTS) return [`Test up to ${MAX_COMMENTS} comments at a time.`];
 	if (comments.some((comment) => comment.text.length > MAX_COMMENT_LENGTH)) {
-		return [`Keep each comment under ${MAX_COMMENT_LENGTH.toLocaleString('en-US')} characters.`];
+		return [`Keep each comment to ${MAX_COMMENT_LENGTH.toLocaleString('en-US')} characters or fewer.`];
 	}
 	return rules.map(ruleError).filter((error) => error !== null);
 }

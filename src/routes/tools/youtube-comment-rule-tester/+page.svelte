@@ -121,19 +121,19 @@
 					<p class="row-title">Rule {index + 1}</p>
 					<div class="fields">
 						<div>
-							<label for="type-{rule.key}">Type</label>
+							<label for="type-{rule.key}">Type<span class="sr-only"> for rule {index + 1}</span></label>
 							<select id="type-{rule.key}" bind:value={rule.type}>
 								{#each TYPES as type (type.value)}<option value={type.value}>{type.label}</option>{/each}
 							</select>
 						</div>
 						<div>
-							<label for="action-{rule.key}">Action</label>
+							<label for="action-{rule.key}">Action<span class="sr-only"> for rule {index + 1}</span></label>
 							<select id="action-{rule.key}" bind:value={rule.action}>
 								{#each ACTIONS as action (action.value)}<option value={action.value}>{action.label}</option>{/each}
 							</select>
 						</div>
 						<div class="wide">
-							<label for="pattern-{rule.key}">{rule.type === 'user' ? 'Channel ID' : 'Pattern'}</label>
+							<label for="pattern-{rule.key}">{rule.type === 'user' ? 'Channel ID' : 'Pattern'}<span class="sr-only"> for rule {index + 1}</span></label>
 							<input id="pattern-{rule.key}" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={rule.pattern} />
 						</div>
 					</div>
@@ -261,7 +261,7 @@
 	.outcomes .why { font-size: 16px; color: var(--text-2); }
 	.results .note { margin: 0; font-size: 16px; }
 	.error-box p { margin: 0; }
-	.skeleton { height: 64px; margin-top: 16px; border-radius: var(--radius-sm); background: var(--line-strong); }
+	.skeleton { height: 64px; margin-top: 16px; border-radius: var(--radius-sm); }
 	.closing-links { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 24px; }
 	a.cta { display: inline-flex; align-items: center; min-height: 48px; padding: 0 20px; background: var(--accent); color: var(--bg); font-weight: 600; text-decoration: none; }
 	a.cta:hover { background: var(--accent-press); }

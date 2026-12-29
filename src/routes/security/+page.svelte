@@ -63,7 +63,7 @@
 			<thead><tr><th scope="col">Data</th><th scope="col">How long we keep it</th></tr></thead>
 			<tbody>
 				<tr><th scope="row">Your name, email address and Google account ID</th><td>Until you delete your account. We keep the record of the terms you accepted, and erase the email in it after 10 years.</td></tr>
-				<tr><th scope="row">Your channel's access token from Google</th><td>Until you disconnect the channel or its team is deleted. Stored encrypted.</td></tr>
+				<tr><th scope="row">The Google refresh token that keeps your channel connected</th><td>Until you disconnect the channel or its team is deleted. Stored encrypted.</td></tr>
 				<tr><th scope="row">Comment text, up to 500 characters, with its YouTube comment ID and the moderation decision</th><td>Until you disconnect the channel or its team is deleted</td></tr>
 				<tr><th scope="row">The commenter's handle</th><td>30 days, or sooner if you click <strong>Erase handles now</strong> in the channel's Audit log</td></tr>
 				<tr><th scope="row">Your rules, protected handles and settings</th><td>Until you remove them or disconnect the channel</td></tr>
@@ -79,7 +79,7 @@
 
 	<h2 id="controls" tabindex="-1">How we protect access</h2>
 	<ul>
-		<li><strong>Encrypted credentials:</strong> We encrypt your Google access token and your OpenAI key with AES-256-GCM before we store them.</li>
+		<li><strong>Encrypted credentials:</strong> We encrypt your Google refresh token and your OpenAI key with AES-256-GCM before we store them.</li>
 		<li><strong>Separate teams:</strong> Moderaty checks your team on every channel request. Someone outside the team gets a "not found" page.</li>
 		<li><strong>Protected sessions:</strong> Your session cookie is hidden from scripts on the page and travels over HTTPS only. It expires after 30 days without use.</li>
 		<li><strong>HTTPS:</strong> We tell browsers to use HTTPS for every visit, and we block other sites from loading Moderaty inside a frame.</li>
