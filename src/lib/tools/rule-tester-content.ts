@@ -17,7 +17,7 @@ export const YOUTUBE_RULE_TESTER_SECTIONS = [
 // Fictional examples, labelled as such on the page.
 export const EXAMPLE_RULES: readonly RuleDraft[] = [
 	{ type: 'keyword', pattern: 'crypto', action: 'reject' },
-	{ type: 'regex', pattern: 'sub\\s*(4|for)\\s*sub', action: 'hold' }
+	{ type: 'regex', pattern: String.raw`sub\s*(4|for)\s*sub`, action: 'hold' }
 ];
 
 export const EXAMPLE_COMMENTS: readonly SampleComment[] = [
