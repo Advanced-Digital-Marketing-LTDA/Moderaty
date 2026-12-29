@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { TEST_OWNER, postForm, setupTestDb, testDb } from '$lib/server/testdb';
 import { organizations, stripeCheckoutAttempts, stripeLifetimeSlots, stripeAutoTopupRecoveries, stripeSubscriptionPeriods } from '$lib/server/db/schema';
 import type { SessionUser } from '$lib/server/session';
-import { TEST_CHECKOUT_OPERATOR_EMAIL } from '$lib/server/billing/checkout';
 import { applyLedgerDelta, consumeCredit } from '$lib/server/billing/ledger';
 import { claimLifetimeSlot } from '$lib/server/billing/entitlements';
 import { LIFETIME_SLOT_LIMIT } from '$lib/server/billing/plans';
@@ -33,7 +32,8 @@ vi.mock('$env/dynamic/private', () => ({
 		UNLIMITED_ACCESS_EMAILS: '',
 		MODERATY_DEPLOYMENT: 'self-hosted',
 		STRIPE_SECRET_KEY: 'sk_test',
-		STRIPE_TEST_PRODUCT: 'price_test'
+		STRIPE_TEST_PRODUCT: 'price_test',
+		TEST_CHECKOUT_OPERATOR_EMAIL: 'operator@example.com'
 	}
 }));
 
@@ -50,7 +50,7 @@ const OWNER = TEST_OWNER;
 // The test checkout is gated to the operator account — TEST_OWNER's email is
 // deliberately NOT it, so OPERATOR is a distinct fixture and every
 // non-operator assertion below exercises a real owner who is not allowed.
-const OPERATOR: SessionUser = { ...TEST_OWNER, email: TEST_CHECKOUT_OPERATOR_EMAIL };
+const OPERATOR: SessionUser = { ...TEST_OWNER, email: 'operator@example.com' };
 
 async function seedOrg(overrides: Record<string, unknown> = {}): Promise<void> {
 	await testDb().db.insert(organizations).values({
