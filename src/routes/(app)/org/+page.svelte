@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { OPENAI_KEY_GUIDE } from '$lib/blogs/openai-key-guide';
 	import { enhance } from '$app/forms';
 	import EmptyState from '$lib/EmptyState.svelte';
 
@@ -50,6 +51,7 @@
 				The lifetime plan scores comments on your own OpenAI key — scoring cannot run
 				without it. The key is validated with OpenAI before it is saved, stored
 				encrypted, and never shown again.
+				<a href={OPENAI_KEY_GUIDE.path}>How to get and add your key</a>.
 			</p>
 			<form class="line" method="POST" action="?/setOpenAiKey" use:enhance>
 				<label for="openai-key">OpenAI API key (starts with sk-)</label>

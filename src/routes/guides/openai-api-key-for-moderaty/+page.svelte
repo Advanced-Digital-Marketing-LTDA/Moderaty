@@ -40,7 +40,7 @@
 		<li>Create a new secret key.</li>
 		<li>Copy the key straight away. OpenAI shows the full key only once. If you lose it, delete it and create a new one.</li>
 	</ol>
-	<p>Treat the key like a password and don't share it. If you want a monthly spending limit, OpenAI explains how to cap spending for a project key in its <a href="https://help.openai.com/en/articles/4936850" target="_blank" rel="noopener">API key help article</a>.</p>
+	<p>Treat the key like a password and don't share it. If you want a monthly spending limit, OpenAI explains how to cap spending for a project key in its <a href="https://help.openai.com/en/articles/9186755" target="_blank" rel="noopener">help article on managing projects</a>.</p>
 
 	<h2 id="add-key" tabindex="-1">Step 3: Add the key in Moderaty</h2>
 	<ol>

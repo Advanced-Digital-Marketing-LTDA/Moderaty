@@ -58,8 +58,13 @@ test('the explainer keeps its requested trailing-slash URL in the sitemap and ll
 	expect(llmsTxt()).toContain('[How Moderaty works](https://moderaty.example/how-it-works/)');
 });
 
-test.each(PRIVATE_PATHS)('the sitemap never publishes %s', (path) => {
-	expect(sitemapXml()).not.toContain(`<loc>https://moderaty.example${path}`);
+// The one public page that lives under a signed-in path.
+const PUBLIC_UNDER_PRIVATE: Record<string, string[]> = { '/help': ['/help/youtube-moderator-permissions/'] };
+
+test.each(PRIVATE_PATHS)('the sitemap publishes nothing private under %s', (privatePath) => {
+	const published = [...sitemapXml().matchAll(/<loc>https:\/\/moderaty\.example([^<]*)<\/loc>/g)].map(([, path]) => path);
+	expect(published).toHaveLength(PUBLIC_PAGES.length);
+	expect(published.filter((path) => path.startsWith(privatePath))).toEqual(PUBLIC_UNDER_PRIVATE[privatePath] ?? []);
 });
 
 test('robots.txt bars only /api/ — internal pages stay crawlable so their noindex header is seen', () => {
@@ -227,7 +232,7 @@ test('a canonical page fails loudly when APP_URL is missing instead of emitting 
 });
 
 test('every sitemap page is either canonicalised by the layout or by its own route', () => {
-	const selfManaged = ['/', '/blogs/', '/blogs/how-to-deal-with-hate-comments-on-youtube/', '/blogs/how-to-stop-spam-and-scam-comments-on-youtube/', '/guides/', '/guides/youtube-comment-moderation/', '/guides/youtube-comment-moderation-settings/', '/guides/comment-review-routine/', '/tools/youtube-money-calculator/', '/tools/youtube-comment-searcher/', '/moderaty-vs-commentshark/', '/compare/youtube-studio-vs-moderaty/', '/guides/openai-api-key-for-moderaty/'];
+	const selfManaged = ['/', '/blogs/', '/blogs/how-to-deal-with-hate-comments-on-youtube/', '/blogs/how-to-stop-spam-and-scam-comments-on-youtube/', '/guides/', '/guides/youtube-comment-moderation/', '/guides/youtube-comment-moderation-settings/', '/guides/comment-review-routine/', '/tools/youtube-money-calculator/', '/tools/youtube-comment-searcher/', '/moderaty-vs-commentshark/', '/compare/youtube-studio-vs-moderaty/', '/guides/openai-api-key-for-moderaty/', '/help/youtube-moderator-permissions/', '/tools/youtube-comment-rule-tester/', '/security/'];
 	for (const path of PUBLIC_PAGES) {
 		expect(canonicalUrl(path) !== null || selfManaged.includes(path)).toBe(true);
 	}

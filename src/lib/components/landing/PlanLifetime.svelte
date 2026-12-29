@@ -7,6 +7,7 @@
 
 <script lang="ts">
 	import PlanCard from './PlanCard.svelte';
+	import { OPENAI_KEY_GUIDE } from '$lib/blogs/openai-key-guide';
 	import { LOGIN_URL } from '$lib/landing/links';
 	import { TICKS_LIFETIME, TICKS_LIFETIME_DETAILED } from '$lib/landing/plans';
 
@@ -24,6 +25,7 @@
 >
 	{#snippet body()}
 		One $49 payment for hosted Moderaty and unlimited moderated comments. AI scoring requires your own OpenAI API key, which you must provide and keep valid. OpenAI charges for that usage separately.
+		{#if detailed}<a class="inline-link" href={OPENAI_KEY_GUIDE.path}>See how to get and add your OpenAI key</a>.{/if}
 	{/snippet}
 	{#snippet cta()}
 		<a href={LOGIN_URL} data-moderaty-event="connect_click" data-moderaty-placement="plan_lifetime" class="btn-press primary-btn">Connect YouTube channel</a>

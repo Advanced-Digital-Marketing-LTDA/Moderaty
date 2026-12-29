@@ -9,6 +9,9 @@ import { COMMENT_REVIEW_ROUTINE } from '$lib/blogs/comment-review-routine';
 import { COMMENTSHARK_COMPARISON } from '$lib/blogs/commentshark-comparison';
 import { YOUTUBE_STUDIO_COMPARISON } from '$lib/blogs/youtube-studio-comparison';
 import { OPENAI_KEY_GUIDE } from '$lib/blogs/openai-key-guide';
+import { MODERATOR_PERMISSIONS_GUIDE } from '$lib/blogs/moderator-permissions-guide';
+import { YOUTUBE_RULE_TESTER } from '$lib/tools/rule-tester-content';
+import { SECURITY_PAGE } from '$lib/landing/security';
 import { YOUTUBE_MONEY_CALCULATOR } from '$lib/tools/youtube-money-content';
 import { YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
 
@@ -23,10 +26,13 @@ const EDITORIAL_PATHS: readonly string[] = [
 	COMMENT_SETTINGS_GUIDE.path,
 	COMMENT_REVIEW_ROUTINE.path,
 	OPENAI_KEY_GUIDE.path,
+	MODERATOR_PERMISSIONS_GUIDE.path,
 	YOUTUBE_MONEY_CALCULATOR.path,
 	YOUTUBE_COMMENT_SEARCHER.path,
+	YOUTUBE_RULE_TESTER.path,
 	COMMENTSHARK_COMPARISON.path,
-	YOUTUBE_STUDIO_COMPARISON.path
+	YOUTUBE_STUDIO_COMPARISON.path,
+	SECURITY_PAGE.path
 ];
 
 // The crawlable surface: marketing, legal, public utility and editorial
@@ -168,6 +174,7 @@ export function llmsTxt(): string {
 		`- [Home](${link('/')}) — feature overview, how it works, and FAQ`,
 		`- [How Moderaty works](${link('/how-it-works/')}) — rules, AI scoring, human review, history, digests, and hosting`,
 		`- [Pricing](${link('/pricing')}) — plans and usage-based billing`,
+		`- [${SECURITY_PAGE.title}](${link(SECURITY_PAGE.path)}) — YouTube permission, stored data, team roles and disconnecting`,
 		`- [Contact](${link('/contact')}) — support and inquiries`,
 		`- [Sign in](${link('/login')}) — Google sign-in`,
 		`- [Blogs](${link('/blogs/')}) — YouTube comment moderation advice`,
@@ -178,8 +185,10 @@ export function llmsTxt(): string {
 		`- [${COMMENT_SETTINGS_GUIDE.title}](${link(COMMENT_SETTINGS_GUIDE.path)}) — video comment settings and Community viewer-post controls`,
 		`- [${COMMENT_REVIEW_ROUTINE.title}](${link(COMMENT_REVIEW_ROUTINE.path)}) — a timed routine for held and published comments`,
 		`- [${OPENAI_KEY_GUIDE.title}](${link(OPENAI_KEY_GUIDE.path)}) — set up an OpenAI API key for the Lifetime plan`,
+		`- [${MODERATOR_PERMISSIONS_GUIDE.title}](${link(MODERATOR_PERMISSIONS_GUIDE.path)}) — owner and moderator permissions for comments and live chat`,
 		`- [${YOUTUBE_MONEY_CALCULATOR.title}](${link(YOUTUBE_MONEY_CALCULATOR.path)}) — free estimate from your views and your own RPM`,
 		`- [${YOUTUBE_COMMENT_SEARCHER.title}](${link(YOUTUBE_COMMENT_SEARCHER.path)}) — free keyword search of the public comments on any YouTube video`,
+		`- [${YOUTUBE_RULE_TESTER.title}](${link(YOUTUBE_RULE_TESTER.path)}) — free test of keyword, regex and blocked-user rules on sample comments`,
 		`- [${COMMENTSHARK_COMPARISON.title}](${link(COMMENTSHARK_COMPARISON.path)}) — what each does, how each bills, and which fits your channel`,
 		`- [${YOUTUBE_STUDIO_COMPARISON.title}](${link(YOUTUBE_STUDIO_COMPARISON.path)}) — YouTube's native comment controls next to Moderaty's rules, AI scoring and review`,
 		'',
