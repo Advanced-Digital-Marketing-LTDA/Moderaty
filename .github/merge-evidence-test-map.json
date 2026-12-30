@@ -1,4 +1,1989 @@
 {
 	"version": 1,
-	"changes": []
+	"changes": [
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "a mid-flight flip back to the pre-save stop cannot drop the mask (cubic, PR #147)"
+			},
+			"to": null,
+			"reason": "Covered by \"the newest choice is what gets saved, one save at a time, and the knob ends on what the server holds\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "a never-echoed intent releases the mask on a bounded timer (codex, PR #147)"
+			},
+			"to": null,
+			"reason": "Covered by \"the newest choice is what gets saved, one save at a time, and the knob ends on what the server holds\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "an obsolete failed submit cannot flash its error over a queued newer choice (coderabbit+cubic)"
+			},
+			"to": null,
+			"reason": "Covered by \"the newest choice is what gets saved, one save at a time, and the knob ends on what the server holds\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "an obsolete successful submit cannot flash Applied over a queued newer choice (codex, PR #142 r2)"
+			},
+			"to": null,
+			"reason": "Covered by \"the newest choice is what gets saved, one save at a time, and the knob ends on what the server holds\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "both meme endpoints render as labeled buttons with their images"
+			},
+			"to": null,
+			"reason": "Covered by \"the switch shows its level to the eye, to a screen reader and in what it posts\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "only the strict stop label carries the accent class"
+			},
+			"to": null,
+			"reason": "Checked only copy or styling."
+		},
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "the Applied indicator only renders after a successful persist"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed save is shown as an alert and a finished one as a status\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "the edge lord readout renders the EDGE LORD stop label and the verbatim chill copy"
+			},
+			"to": null,
+			"reason": "Checked only copy or styling."
+		},
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "the failed-save path is wired: alert markup, persistOutcome, and the enhance callback"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed save is shown as an alert and a finished one as a status\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "the hidden form posts toneLevel and channelId to the setToneLevel action"
+			},
+			"to": null,
+			"reason": "Covered by \"the switch shows its level to the eye, to a screen reader and in what it posts\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "the inactive endpoint is dimmed and the active one is not"
+			},
+			"to": null,
+			"reason": "Covered by \"the switch shows its level to the eye, to a screen reader and in what it posts\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "the knob sits fully inside the track at both stops"
+			},
+			"to": null,
+			"reason": "Checked only copy or styling."
+		},
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "the knob stays masked until the server level echoes the persisted stop"
+			},
+			"to": null,
+			"reason": "Covered by \"the newest choice is what gets saved, one save at a time, and the knob ends on what the server holds\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "the save-error alert is absent until a persist actually fails"
+			},
+			"to": null,
+			"reason": "Covered by \"the switch shows its level to the eye, to a screen reader and in what it posts\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "the strict readout renders the STRICT stop label and the verbatim strict copy"
+			},
+			"to": null,
+			"reason": "Checked only copy or styling."
+		},
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "the strict stop reports 100 and the Ackchyually mode name to screen readers"
+			},
+			"to": null,
+			"reason": "Covered by \"the switch shows its level to the eye, to a screen reader and in what it posts\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/SensitivitySwitch.test.ts",
+				"name": "the track is a focusable slider with the full ARIA value contract"
+			},
+			"to": null,
+			"reason": "Covered by \"the switch shows its level to the eye, to a screen reader and in what it posts\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a completed dry run surfaces missing audit handles"
+			},
+			"to": null,
+			"reason": "Covered by \"a finished action reports what happened\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a dry-run failure renders the scoped error"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed action shows its message where the person can act on it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a failed channel header says Check failed — never Protected (codex, PR #142 r2)"
+			},
+			"to": null,
+			"reason": "Covered by \"the header shows the channel’s one true state, and links to the queue exactly when something waits\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a failed moderation preview attempt remains used and disables the button"
+			},
+			"to": null,
+			"reason": "Covered by \"a preview attempt that used the free run disables the button\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a lifetime-key-required history failure gives admin recovery guidance and leaves Dry run available"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed action shows its message where the person can act on it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a lifetime-key-required history failure gives member recovery guidance and leaves Dry run available"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed action shows its message where the person can act on it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a lifetime-key-required history failure gives owner recovery guidance and leaves Dry run available"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed action shows its message where the person can act on it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a mid-drain channel shows a persistent scan-in-progress status"
+			},
+			"to": null,
+			"reason": "Covered by \"a running scan or preview is announced for as long as the server says so\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a mid-load outage renders a maintenance state instead of the header and tabs"
+			},
+			"to": null,
+			"reason": "Covered by \"the shell marks one tab of five, shows its child, and in an outage shows neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a never-checked channel header says Not checked yet (codex, PR #142 r2)"
+			},
+			"to": null,
+			"reason": "Covered by \"the header shows the channel’s one true state, and links to the queue exactly when something waits\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a non-zero pending count links to the queue from the header status"
+			},
+			"to": null,
+			"reason": "Covered by \"the header shows the channel’s one true state, and links to the queue exactly when something waits\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a paused channel header says Paused — never Protected or \"queue is clear\" (codex+cubic, PR #142)"
+			},
+			"to": null,
+			"reason": "Covered by \"the header shows the channel’s one true state, and links to the queue exactly when something waits\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a paused channel hides the scan controls — they can only silently skip (codex, PR #142 r2)"
+			},
+			"to": null,
+			"reason": "Covered by \"each state and role gets exactly its controls, each posting this channel and named for it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a paused channel shows the paused banner and a resume control posting paused=false"
+			},
+			"to": null,
+			"reason": "Covered by \"each state and role gets exactly its controls, each posting this channel and named for it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a paused channel still shows the saved dry-run drain status (cubic)"
+			},
+			"to": null,
+			"reason": "Covered by \"a running scan or preview is announced for as long as the server says so\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a paused channel with a queue still links to it from the header status"
+			},
+			"to": null,
+			"reason": "Covered by \"the header shows the channel’s one true state, and links to the queue exactly when something waits\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a paused channel with no drain shows neither dry-run status arm"
+			},
+			"to": null,
+			"reason": "Covered by \"a running scan or preview is announced for as long as the server says so\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a paused-channel failure renders the scoped error"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed action shows its message where the person can act on it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a protection override releases only when the server row echoes it — failures revert"
+			},
+			"to": null,
+			"reason": "Covered by \"the boxes keep the person’s choice while it saves, send one save at a time, and always end on the server’s row\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a purchase-required history failure gives admin recovery guidance and leaves Dry run available"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed action shows its message where the person can act on it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a purchase-required history failure gives member recovery guidance and leaves Dry run available"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed action shows its message where the person can act on it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a purchase-required history failure gives owner recovery guidance and leaves Dry run available"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed action shows its message where the person can act on it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "a queued protection re-fire freezes both boxes to the displayed intent (codeant, PR #147)"
+			},
+			"to": null,
+			"reason": "Covered by \"the boxes keep the person’s choice while it saves, send one save at a time, and always end on the server’s row\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "an active channel mid-drain shows the continuing dry-run status"
+			},
+			"to": null,
+			"reason": "Covered by \"a running scan or preview is announced for as long as the server says so\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "an active channel offers a labeled pause control posting paused=true"
+			},
+			"to": null,
+			"reason": "Covered by \"each state and role gets exactly its controls, each posting this channel and named for it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "an all-time dry-run result names the window in the success line"
+			},
+			"to": null,
+			"reason": "Covered by \"a finished action reports what happened\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "an idle channel does not show the scan-in-progress status"
+			},
+			"to": null,
+			"reason": "Covered by \"a running scan or preview is announced for as long as the server says so\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "an unechoed protection override releases on a bounded timer (codex, PR #147)"
+			},
+			"to": null,
+			"reason": "Covered by \"the boxes keep the person’s choice while it saves, send one save at a time, and always end on the server’s row\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "an unrelated history error shows no purchase or key-specific link"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed action shows its message where the person can act on it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "every control form posts the channel id the moved actions still require"
+			},
+			"to": null,
+			"reason": "Covered by \"each state and role gets exactly its controls, each posting this channel and named for it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "navigating to another channel drops pending protection intent and remounts the switch (cubic, PR #147)"
+			},
+			"to": null,
+			"reason": "Covered by \"the boxes keep the person’s choice while it saves, send one save at a time, and always end on the server’s row\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "strict protection renders both labeled checkboxes with their persisted state"
+			},
+			"to": null,
+			"reason": "Covered by \"each state and role gets exactly its controls, each posting this channel and named for it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the \"feedback\" tab is aria-selected when active"
+			},
+			"to": null,
+			"reason": "Covered by \"the shell marks one tab of five, shows its child, and in an outage shows neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the \"log\" tab is aria-selected when active"
+			},
+			"to": null,
+			"reason": "Covered by \"the shell marks one tab of five, shows its child, and in an outage shows neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the \"overview\" tab is aria-selected when active"
+			},
+			"to": null,
+			"reason": "Covered by \"the shell marks one tab of five, shows its child, and in an outage shows neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the \"queue\" tab is aria-selected when active"
+			},
+			"to": null,
+			"reason": "Covered by \"the shell marks one tab of five, shows its child, and in an outage shows neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the \"rules\" tab is aria-selected when active"
+			},
+			"to": null,
+			"reason": "Covered by \"the shell marks one tab of five, shows its child, and in an outage shows neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the analyze-history form offers the window presets with a labeled select"
+			},
+			"to": null,
+			"reason": "Covered by \"each state and role gets exactly its controls, each posting this channel and named for it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the disconnect danger block is hidden from a member (the action enforces regardless)"
+			},
+			"to": null,
+			"reason": "Covered by \"each state and role gets exactly its controls, each posting this channel and named for it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the disconnect danger block renders for an admin"
+			},
+			"to": null,
+			"reason": "Covered by \"each state and role gets exactly its controls, each posting this channel and named for it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the disconnect danger block renders for an owner with the confirm checkbox labeled"
+			},
+			"to": null,
+			"reason": "Covered by \"each state and role gets exactly its controls, each posting this channel and named for it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the dry-run form offers the window presets with a labeled select, defaulting to 3 months"
+			},
+			"to": null,
+			"reason": "Covered by \"each state and role gets exactly its controls, each posting this channel and named for it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the echo release cannot clear protection overrides while a save is in flight or queued (codex+coderabbit, PR #147)"
+			},
+			"to": null,
+			"reason": "Covered by \"the boxes keep the person’s choice while it saves, send one save at a time, and always end on the server’s row\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the header links back to the dashboard and names the channel with a mono ID subline"
+			},
+			"to": null,
+			"reason": "Covered by \"the header shows the channel’s one true state, and links to the queue exactly when something waits\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the header shows PROTECTED, the clear-queue subline, and the banned ticker"
+			},
+			"to": null,
+			"reason": "Covered by \"the header shows the channel’s one true state, and links to the queue exactly when something waits\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the header subline renders a relative last-checked time when the channel has run"
+			},
+			"to": null,
+			"reason": "Covered by \"the header shows the channel’s one true state, and links to the queue exactly when something waits\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the layout renders its child page"
+			},
+			"to": null,
+			"reason": "Covered by \"the shell marks one tab of five, shows its child, and in an outage shows neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the moderation preview limit and no-credit attempt note remain visible when paused"
+			},
+			"to": null,
+			"reason": "Checked only copy or styling."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the protection checkboxes render local intent, not the raw server row"
+			},
+			"to": null,
+			"reason": "Covered by \"a box shows the person’s unsaved choice, and the server’s row when there is none\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the protections form never resets to stale checked state and serializes one save at a time"
+			},
+			"to": null,
+			"reason": "Covered by \"the boxes keep the person’s choice while it saves, send one save at a time, and always end on the server’s row\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the sensitivity control renders the two-stop switch with both meme endpoints"
+			},
+			"to": null,
+			"reason": "Covered by \"each state and role gets exactly its controls, each posting this channel and named for it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the sensitivity readout switches copy at the strict level"
+			},
+			"to": null,
+			"reason": "Covered by \"the switch shows its level to the eye, to a screen reader and in what it posts\" in src/lib/SensitivitySwitch.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the switch persists through the setToneLevel action with the hidden fields the action requires"
+			},
+			"to": null,
+			"reason": "Covered by \"each state and role gets exactly its controls, each posting this channel and named for it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/channel-page.test.ts",
+				"name": "the tab bar is a tablist with all five section links and the queue count in the label"
+			},
+			"to": null,
+			"reason": "Covered by \"the shell marks one tab of five, shows its child, and in an outage shows neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/dry-run-clarity.test.ts",
+				"name": "a failed preview shows no older-comments notice"
+			},
+			"to": null,
+			"reason": "Covered by \"the older-comments notice and its offer appear exactly when the preview reached before the connect time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/dry-run-clarity.test.ts",
+				"name": "a preview reaching before the connect date says older comments are never moderated"
+			},
+			"to": null,
+			"reason": "Covered by \"the older-comments notice and its offer appear exactly when the preview reached before the connect time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/dry-run-clarity.test.ts",
+				"name": "a preview that starts after the connect date shows no older-comments notice"
+			},
+			"to": null,
+			"reason": "Covered by \"the older-comments notice and its offer appear exactly when the preview reached before the connect time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/dry-run-clarity.test.ts",
+				"name": "an all-time preview preselects the longest history window"
+			},
+			"to": null,
+			"reason": "Covered by \"the older-comments notice and its offer appear exactly when the preview reached before the connect time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/dry-run-clarity.test.ts",
+				"name": "on a DRY_RUN deployment the notice stays without pointing to Analyze history, which is refused there"
+			},
+			"to": null,
+			"reason": "Covered by \"the older-comments notice and its offer appear exactly when the preview reached before the connect time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/dry-run-clarity.test.ts",
+				"name": "the channel shell has no dry-run banner on a live deployment"
+			},
+			"to": null,
+			"reason": "Covered by \"the shell marks one tab of five, shows its child, and in an outage shows neither\" in src/routes/(app)/channels/[id]/channel-page.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/dry-run-clarity.test.ts",
+				"name": "the channel shell shows the dry-run deployment banner when DRY_RUN is true"
+			},
+			"to": null,
+			"reason": "Covered by \"the shell marks one tab of five, shows its child, and in an outage shows neither\" in src/routes/(app)/channels/[id]/channel-page.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/dry-run-clarity.test.ts",
+				"name": "the inline offer posts to Analyze history with the preview window preselected"
+			},
+			"to": null,
+			"reason": "Covered by \"the older-comments notice and its offer appear exactly when the preview reached before the connect time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/dry-run-clarity.test.ts",
+				"name": "the layout load passes the dry-run deployment flag through (false)"
+			},
+			"to": null,
+			"reason": "Covered by \"the layout load passes the deployment’s dry-run flag through, with the connect time rather than the scan cursor\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/dry-run-clarity.test.ts",
+				"name": "the layout load passes the dry-run deployment flag through (true)"
+			},
+			"to": null,
+			"reason": "Covered by \"the layout load passes the deployment’s dry-run flag through, with the connect time rather than the scan cursor\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/dry-run-clarity.test.ts",
+				"name": "the layout load sends the connect time, not the advancing scan cursor"
+			},
+			"to": null,
+			"reason": "Covered by \"the layout load passes the deployment’s dry-run flag through, with the connect time rather than the scan cursor\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "a database failure mid-load degrades to the maintenance payload and logs loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"a database failure part-way degrades to maintenance and is logged, while a deliberate HTTP error passes through\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "a database outage returns the maintenance payload without requiring a user"
+			},
+			"to": null,
+			"reason": "Covered by \"only the channel’s team can open it, and an outage is answered without asking who is there\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "a deliberate HttpError mid-load propagates instead of degrading to maintenance"
+			},
+			"to": null,
+			"reason": "Covered by \"a database failure part-way degrades to maintenance and is logged, while a deliberate HTTP error passes through\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "a signed-out request is rejected with 401"
+			},
+			"to": null,
+			"reason": "Covered by \"only the channel’s team can open it, and an outage is answered without asking who is there\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "an idle channel is flagged as not scanning"
+			},
+			"to": null,
+			"reason": "Covered by \"the channel reaches the browser with every field the page reads and no token or credential\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "an unknown channel reads as 404"
+			},
+			"to": null,
+			"reason": "Covered by \"only the channel’s team can open it, and an outage is answered without asking who is there\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "another team's channel reads as 404 — existence never leaks"
+			},
+			"to": null,
+			"reason": "Covered by \"only the channel’s team can open it, and an outage is answered without asking who is there\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "derives the active tab \"log\" from /channels/UC1/log"
+			},
+			"to": null,
+			"reason": "Covered by \"the counts are this channel’s pending comments and bans, and the tab follows the path\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "derives the active tab \"overview\" from /channels/UC1"
+			},
+			"to": null,
+			"reason": "Covered by \"the counts are this channel’s pending comments and bans, and the tab follows the path\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "derives the active tab \"queue\" from /channels/UC1/queue"
+			},
+			"to": null,
+			"reason": "Covered by \"the counts are this channel’s pending comments and bans, and the tab follows the path\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "derives the active tab \"rules\" from /channels/UC1/rules"
+			},
+			"to": null,
+			"reason": "Covered by \"the counts are this channel’s pending comments and bans, and the tab follows the path\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "loads the channel with pending and banned counts for the header and tab label"
+			},
+			"to": null,
+			"reason": "Covered by \"the counts are this channel’s pending comments and bans, and the tab follows the path\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "never serializes the encrypted refresh token or the drain continuation token"
+			},
+			"to": null,
+			"reason": "Covered by \"the channel reaches the browser with every field the page reads and no token or credential\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "projects the active flag the paused banner and header read (cubic, PR #142)"
+			},
+			"to": null,
+			"reason": "Covered by \"the channel reaches the browser with every field the page reads and no token or credential\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "projects the reply-check state the overview renders and never the reply page token"
+			},
+			"to": null,
+			"reason": "Covered by \"the channel reaches the browser with every field the page reads and no token or credential\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "projects the run-health fields the header branches on (codex, PR #142 r2)"
+			},
+			"to": null,
+			"reason": "Covered by \"the channel reaches the browser with every field the page reads and no token or credential\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "projects the tone and protection flags the overview page renders"
+			},
+			"to": null,
+			"reason": "Covered by \"the channel reaches the browser with every field the page reads and no token or credential\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "reply pause > a day with any number of units used but no quota refusal does not pause reply checks"
+			},
+			"to": null,
+			"reason": "Covered by \"reply checks read as paused exactly on a Pacific day with a quota refusal\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "reply pause > the reply pause with nothing stamped reads null"
+			},
+			"to": null,
+			"reason": "Covered by \"reply checks read as paused exactly on a Pacific day with a quota refusal\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "reply pause > the reply pause with today stamped reads paused-quota-today"
+			},
+			"to": null,
+			"reason": "Covered by \"reply checks read as paused exactly on a Pacific day with a quota refusal\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/layout.test.ts",
+				"name": "reply pause > the reply pause with yesterday stamped reads null"
+			},
+			"to": null,
+			"reason": "Covered by \"reply checks read as paused exactly on a Pacific day with a quota refusal\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "Undo eligibility follows exact claims even outside the blocked-list pages"
+			},
+			"to": null,
+			"reason": "Covered by \"the log lists this channel’s entries newest first, offering Undo only where the latest action can be reversed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "a dry-run audit row surfaces its stored comment text to the page"
+			},
+			"to": null,
+			"reason": "Covered by \"the log lists this channel’s entries newest first, offering Undo only where the latest action can be reversed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "a hold row on a held comment still offers Undo"
+			},
+			"to": null,
+			"reason": "Covered by \"the log lists this channel’s entries newest first, offering Undo only where the latest action can be reversed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "a hold row on a still-pending queue comment offers no Undo — the handler would 404"
+			},
+			"to": null,
+			"reason": "Covered by \"the log lists this channel’s entries newest first, offering Undo only where the latest action can be reversed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "a malformed cursor \"\" fails loudly with 400"
+			},
+			"to": null,
+			"reason": "Covered by \"a cursor that is not the exact stored form is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "a malformed cursor \"2026-01-01T00:00:00.000Z|abc\" fails loudly with 400"
+			},
+			"to": null,
+			"reason": "Covered by \"a cursor that is not the exact stored form is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "a malformed cursor \"garbage\" fails loudly with 400"
+			},
+			"to": null,
+			"reason": "Covered by \"a cursor that is not the exact stored form is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "a malformed cursor \"no-separator\" fails loudly with 400"
+			},
+			"to": null,
+			"reason": "Covered by \"a cursor that is not the exact stored form is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "a page of tied timestamps pages via the id tie-break: page 2 holds exactly the remaining row"
+			},
+			"to": null,
+			"reason": "Covered by \"following the cursor visits every entry once, newest first, even while new ones arrive\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "a parseable but non-canonical cursor \"2026-01-01T00:00:00+02:00|5\" fails loudly with 400"
+			},
+			"to": null,
+			"reason": "Covered by \"a cursor that is not the exact stored form is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "a parseable but non-canonical cursor \"2026-01-01|5\" fails loudly with 400"
+			},
+			"to": null,
+			"reason": "Covered by \"a cursor that is not the exact stored form is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "a valid pending ban offers no guaranteed-failing Undo or recovery override"
+			},
+			"to": null,
+			"reason": "Covered by \"the log lists this channel’s entries newest first, offering Undo only where the latest action can be reversed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "a valid pending reject offers no guaranteed-failing Undo or recovery override"
+			},
+			"to": null,
+			"reason": "Covered by \"the log lists this channel’s entries newest first, offering Undo only where the latest action can be reversed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "an uncertain write stays visible on a approved comment and cannot offer Undo"
+			},
+			"to": null,
+			"reason": "Covered by \"pending writes and unverified claims stay visible, and only an owner may recover them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "an uncertain write stays visible on a rejected comment and cannot offer Undo"
+			},
+			"to": null,
+			"reason": "Covered by \"pending writes and unverified claims stay visible, and only an owner may recover them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "an uncertain write stays visible on a restoring comment and cannot offer Undo"
+			},
+			"to": null,
+			"reason": "Covered by \"pending writes and unverified claims stay visible, and only an owner may recover them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "blocked claims stay visible with approve even outside the audit page"
+			},
+			"to": null,
+			"reason": "Covered by \"pending writes and unverified claims stay visible, and only an owner may recover them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "blocked claims stay visible with delete even outside the audit page"
+			},
+			"to": null,
+			"reason": "Covered by \"pending writes and unverified claims stay visible, and only an owner may recover them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "blocked claims stay visible with mismatched binding even outside the audit page"
+			},
+			"to": null,
+			"reason": "Covered by \"pending writes and unverified claims stay visible, and only an owner may recover them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "blocked claims stay visible with no audit even outside the audit page"
+			},
+			"to": null,
+			"reason": "Covered by \"pending writes and unverified claims stay visible, and only an owner may recover them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "blocked claims stay visible with restore even outside the audit page"
+			},
+			"to": null,
+			"reason": "Covered by \"pending writes and unverified claims stay visible, and only an owner may recover them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "latest per comment follows the (createdAt, id) order, not insertion order: a skewed-clock row must not steal Undo"
+			},
+			"to": null,
+			"reason": "Covered by \"the log lists this channel’s entries newest first, offering Undo only where the latest action can be reversed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "load marks only the latest reversible action per comment as undoable"
+			},
+			"to": null,
+			"reason": "Covered by \"the log lists this channel’s entries newest first, offering Undo only where the latest action can be reversed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "load on a channel owned by another team fails with 404"
+			},
+			"to": null,
+			"reason": "Covered by \"the log is readable by the channel’s team only, and an outage asks the database nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "load on a same-team channel connected by a teammate succeeds"
+			},
+			"to": null,
+			"reason": "Covered by \"the log is readable by the channel’s team only, and an outage asks the database nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "load projects only the channel fields the page renders — never the credential"
+			},
+			"to": null,
+			"reason": "Covered by \"the log is readable by the channel’s team only, and an outage asks the database nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "load rejects a signed-out request with 401"
+			},
+			"to": null,
+			"reason": "Covered by \"the log is readable by the channel’s team only, and an outage asks the database nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "load returns the maintenance payload during a database outage instead of a 401"
+			},
+			"to": null,
+			"reason": "Covered by \"the log is readable by the channel’s team only, and an outage asks the database nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "members can see blocked claims but only owners receive recovery controls"
+			},
+			"to": null,
+			"reason": "Covered by \"pending writes and unverified claims stay visible, and only an owner may recover them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "page 1 returns the newest PAGE_SIZE entries plus a continuation cursor"
+			},
+			"to": null,
+			"reason": "Covered by \"following the cursor visits every entry once, newest first, even while new ones arrive\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "page 2 via the cursor continues strictly older with no overlap, and the last page ends the cursor"
+			},
+			"to": null,
+			"reason": "Covered by \"following the cursor visits every entry once, newest first, even while new ones arrive\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "rows inserted between page loads never shift a cursor page (keyset stability)"
+			},
+			"to": null,
+			"reason": "Covered by \"following the cursor visits every entry once, newest first, even while new ones arrive\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "the reply flag marks a live action on a stored reply and nothing else"
+			},
+			"to": null,
+			"reason": "Covered by \"the log lists this channel’s entries newest first, offering Undo only where the latest action can be reversed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "tied timestamps still pick the truly latest action (auto-increment id breaks the tie)"
+			},
+			"to": null,
+			"reason": "Covered by \"the log lists this channel’s entries newest first, offering Undo only where the latest action can be reversed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/load.test.ts",
+				"name": "undoable is judged against the whole log, not the page: a superseded action on page 2 offers no undo"
+			},
+			"to": null,
+			"reason": "Covered by \"the log lists this channel’s entries newest first, offering Undo only where the latest action can be reversed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/log-page.test.ts",
+				"name": "a blocked comment with no audit entry renders a visible error and a confirmed new restore action"
+			},
+			"to": null,
+			"reason": "Covered by \"blocked comments are all shown, and only an owner gets a confirmed restore for exactly that claim\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/log-page.test.ts",
+				"name": "a continuation cursor renders an Older link whose href carries the encoded cursor"
+			},
+			"to": null,
+			"reason": "Covered by \"the page links to exactly the neighbouring pages it was given\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/log-page.test.ts",
+				"name": "a deep page renders a Newest link whose href is exactly the bare log URL"
+			},
+			"to": null,
+			"reason": "Covered by \"the page links to exactly the neighbouring pages it was given\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/log-page.test.ts",
+				"name": "a in_flight write displays its paused-action explanation without a restore form"
+			},
+			"to": null,
+			"reason": "Covered by \"a pending write says whether to wait or to get help\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/log-page.test.ts",
+				"name": "a row with an author handle renders it in the Handle cell"
+			},
+			"to": null,
+			"reason": "Covered by \"each entry is one row with its own comment, handle, reason and reply mark, and an Undo only when one is offered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/log-page.test.ts",
+				"name": "a row without an author handle renders the em-dash fallback"
+			},
+			"to": null,
+			"reason": "Covered by \"each entry is one row with its own comment, handle, reason and reply mark, and an Undo only when one is offered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/log-page.test.ts",
+				"name": "a single page of entries renders no pagination nav"
+			},
+			"to": null,
+			"reason": "Covered by \"the page links to exactly the neighbouring pages it was given\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/log-page.test.ts",
+				"name": "a uncertain write displays its paused-action explanation without a restore form"
+			},
+			"to": null,
+			"reason": "Covered by \"a pending write says whether to wait or to get help\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/log-page.test.ts",
+				"name": "members see an owner recovery instruction without a recovery form"
+			},
+			"to": null,
+			"reason": "Covered by \"blocked comments are all shown, and only an owner gets a confirmed restore for exactly that claim\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/log-page.test.ts",
+				"name": "the danger zone renders even with an empty log"
+			},
+			"to": null,
+			"reason": "Covered by \"each entry is one row with its own comment, handle, reason and reply mark, and an Undo only when one is offered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/log-page.test.ts",
+				"name": "the danger zone renders the erase-handles explanation and a labeled button"
+			},
+			"to": null,
+			"reason": "Covered by \"each entry is one row with its own comment, handle, reason and reply mark, and an Undo only when one is offered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/log-page.test.ts",
+				"name": "the reply tag marks only the live reply row, inside its comment cell"
+			},
+			"to": null,
+			"reason": "Covered by \"each entry is one row with its own comment, handle, reason and reply mark, and an Undo only when one is offered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/log/log-page.test.ts",
+				"name": "the table head has a Handle column between Comment and Reason"
+			},
+			"to": null,
+			"reason": "Covered by \"each entry is one row with its own comment, handle, reason and reply mark, and an Undo only when one is offered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/queue/load.replies.test.ts",
+				"name": "a stored reply loads with isReply true and a stored top-level comment with isReply false"
+			},
+			"to": null,
+			"reason": "Covered by \"a queued comment is marked as a reply exactly when it has a parent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/queue/load.test.ts",
+				"name": "queue load projection (behavior) > queries with an explicit field projection, not a bare .select()"
+			},
+			"to": null,
+			"reason": "Covered by \"the queue holds exactly this channel’s pending comments, newest first, with their hold and nothing about who wrote them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/queue/load.test.ts",
+				"name": "queue load projection (behavior) > returns only the projected fields — never author identifiers"
+			},
+			"to": null,
+			"reason": "Covered by \"the queue holds exactly this channel’s pending comments, newest first, with their hold and nothing about who wrote them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/queue/load.test.ts",
+				"name": "queue load projection (behavior) > returns the maintenance payload during a database outage instead of throwing"
+			},
+			"to": null,
+			"reason": "Covered by \"another team’s channel reads as not found, and an outage asks the database nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/queue/load.test.ts",
+				"name": "queue load projection (behavior) > selects no author field: the projection carries only the comment fields and parentId"
+			},
+			"to": null,
+			"reason": "Covered by \"the queue holds exactly this channel’s pending comments, newest first, with their hold and nothing about who wrote them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/queue/queue-page.test.ts",
+				"name": "queue empty state and heading (SSR) > keeps an accessible section heading"
+			},
+			"to": null,
+			"reason": "Covered by \"each comment is one row that posts decisions for itself, says why it waits, and names its buttons after itself\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/queue/queue-page.test.ts",
+				"name": "queue empty state and heading (SSR) > renders the verbatim spec empty copy only when the queue is empty"
+			},
+			"to": null,
+			"reason": "Covered by \"an empty queue says so, a queue still loading does not, and neither shows a row\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/queue/queue-page.test.ts",
+				"name": "queue optimistic flow (source pins) > restores the row loudly on action failure and revalidates either way"
+			},
+			"to": null,
+			"reason": "Covered by \"a decision locks its row at once, removes it when it succeeds, and brings it back when it fails\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/queue/queue-page.test.ts",
+				"name": "queue optimistic flow (source pins) > wires both decision forms through use:enhance"
+			},
+			"to": null,
+			"reason": "Covered by \"a decision locks its row at once, removes it when it succeeds, and brings it back when it fails\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/queue/queue-page.test.ts",
+				"name": "queue reply labels (SSR) > keeps the exact pre-existing names on a top-level row, even beside a reply"
+			},
+			"to": null,
+			"reason": "Covered by \"each comment is one row that posts decisions for itself, says why it waits, and names its buttons after itself\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/queue/queue-page.test.ts",
+				"name": "queue reply labels (SSR) > suffixes all four action names on a reply row with \" (reply)\""
+			},
+			"to": null,
+			"reason": "Covered by \"each comment is one row that posts decisions for itself, says why it waits, and names its buttons after itself\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/queue/queue-page.test.ts",
+				"name": "queue reply labels (SSR) > tags a reply row with data-reply and leaves a top-level row untagged"
+			},
+			"to": null,
+			"reason": "Covered by \"each comment is one row that posts decisions for itself, says why it waits, and names its buttons after itself\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/queue/queue-page.test.ts",
+				"name": "queue row actions (SSR) > keeps the Delete/Ban inline confirm flow on plain buttons"
+			},
+			"to": null,
+			"reason": "Covered by \"a delete or ban is posted only for the row being confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/queue/queue-page.test.ts",
+				"name": "queue row actions (SSR) > renders Approve/Reject as underlined row-action text buttons posting to the existing actions"
+			},
+			"to": null,
+			"reason": "Covered by \"each comment is one row that posts decisions for itself, says why it waits, and names its buttons after itself\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/queue/queue-page.test.ts",
+				"name": "queue row actions (SSR) > shows the queued reason or an explicit missing-reason cue"
+			},
+			"to": null,
+			"reason": "Covered by \"each comment is one row that posts decisions for itself, says why it waits, and names its buttons after itself\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/queue/queue-page.test.ts",
+				"name": "queue row actions (SSR) > wraps each row in the flash/collapse machinery keyed for optimistic exit"
+			},
+			"to": null,
+			"reason": "Covered by \"a decision locks its row at once, removes it when it succeeds, and brings it back when it fails\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/reply-moderation-page.test.ts",
+				"name": "a failed save renders its error in the page alert box"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed action shows its message where the person can act on it\" in src/routes/(app)/channels/[id]/channel-page.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/reply-moderation-page.test.ts",
+				"name": "a pause does not show while reply moderation is off"
+			},
+			"to": null,
+			"reason": "Covered by \"the status reports the recheck’s own state and shortfall, and only an owner can change the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/reply-moderation-page.test.ts",
+				"name": "a paused-quota-today pause shows as its own status state, not as the checkpoint it hides"
+			},
+			"to": null,
+			"reason": "Covered by \"the status reports the recheck’s own state and shortfall, and only an owner can change the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/reply-moderation-page.test.ts",
+				"name": "a shortfall above zero is exposed on the status element with its number"
+			},
+			"to": null,
+			"reason": "Covered by \"the status reports the recheck’s own state and shortfall, and only an owner can change the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/reply-moderation-page.test.ts",
+				"name": "a team admin sees the status but no reply form"
+			},
+			"to": null,
+			"reason": "Covered by \"the status reports the recheck’s own state and shortfall, and only an owner can change the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/reply-moderation-page.test.ts",
+				"name": "a team member sees the status but no reply form"
+			},
+			"to": null,
+			"reason": "Covered by \"the status reports the recheck’s own state and shortfall, and only an owner can change the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/reply-moderation-page.test.ts",
+				"name": "an owner gets a labelled checkbox that posts true, and a save button that names the channel"
+			},
+			"to": null,
+			"reason": "Covered by \"the status reports the recheck’s own state and shortfall, and only an owner can change the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/reply-moderation-page.test.ts",
+				"name": "no shortfall attribute is rendered when the shortfall is 0"
+			},
+			"to": null,
+			"reason": "Covered by \"the status reports the recheck’s own state and shortfall, and only an owner can change the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/reply-moderation-page.test.ts",
+				"name": "no shortfall attribute is rendered when the shortfall is null"
+			},
+			"to": null,
+			"reason": "Covered by \"the status reports the recheck’s own state and shortfall, and only an owner can change the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/reply-moderation-page.test.ts",
+				"name": "the reply checkbox is ticked while reply moderation is on and unticked while it is off"
+			},
+			"to": null,
+			"reason": "Covered by \"the status reports the recheck’s own state and shortfall, and only an owner can change the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/reply-moderation-page.test.ts",
+				"name": "the status element reads first-check-pending for a channel switched on a moment ago"
+			},
+			"to": null,
+			"reason": "Covered by \"the status reports the recheck’s own state and shortfall, and only an owner can change the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/reply-moderation-page.test.ts",
+				"name": "the status element reads in-progress for a channel with a pass running within si…"
+			},
+			"to": null,
+			"reason": "Covered by \"the status reports the recheck’s own state and shortfall, and only an owner can change the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/reply-moderation-page.test.ts",
+				"name": "the status element reads last-check for a channel with a finished check"
+			},
+			"to": null,
+			"reason": "Covered by \"the status reports the recheck’s own state and shortfall, and only an owner can change the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/reply-moderation-page.test.ts",
+				"name": "the status element reads off for a channel that never turned replies on"
+			},
+			"to": null,
+			"reason": "Covered by \"the status reports the recheck’s own state and shortfall, and only an owner can change the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/reply-moderation-page.test.ts",
+				"name": "the status element reads stale for a channel with a pass running for six h…"
+			},
+			"to": null,
+			"reason": "Covered by \"the status reports the recheck’s own state and shortfall, and only an owner can change the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/channels/[id]/reply-moderation-page.test.ts",
+				"name": "the unticked fallback follows the checkbox, so a ticked box is the first value the action reads"
+			},
+			"to": null,
+			"reason": "Covered by \"the status reports the recheck’s own state and shortfall, and only an owner can change the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/comment-finder/load.test.ts",
+				"name": "the dashboard comment finder load > a full link redirects to the dashboard page, not the public one"
+			},
+			"to": null,
+			"reason": "Covered by \"a signed-in reader searches on their own allowance inside the dashboard; during an outage nothing is called\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/comment-finder/load.test.ts",
+				"name": "the dashboard comment finder load > during a database outage nothing is called and the page shows a failure"
+			},
+			"to": null,
+			"reason": "Covered by \"a signed-in reader searches on their own allowance inside the dashboard; during an outage nothing is called\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/comment-finder/load.test.ts",
+				"name": "the dashboard comment finder load > loads a video on a free account allowance of 3"
+			},
+			"to": null,
+			"reason": "Covered by \"a signed-in reader searches on their own allowance inside the dashboard; during an outage nothing is called\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/comment-finder/page.test.ts",
+				"name": "clearing the loaded video keeps the reader in the dashboard finder"
+			},
+			"to": null,
+			"reason": "Covered by \"every way through the finder keeps the reader in the dashboard\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "a \"credits\" failure maps to a safe actionable message"
+			},
+			"to": null,
+			"reason": "Covered by \"each row shows its own channel’s counts and its one true state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "a \"error\" failure maps to a safe actionable message"
+			},
+			"to": null,
+			"reason": "Covered by \"each row shows its own channel’s counts and its one true state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "a \"null\" failure maps to a safe actionable message"
+			},
+			"to": null,
+			"reason": "Covered by \"each row shows its own channel’s counts and its one true state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "a \"quota\" failure maps to a safe actionable message"
+			},
+			"to": null,
+			"reason": "Covered by \"each row shows its own channel’s counts and its one true state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "a \"scoring\" failure maps to a safe actionable message"
+			},
+			"to": null,
+			"reason": "Covered by \"each row shows its own channel’s counts and its one true state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "a \"timeout\" failure maps to a safe actionable message"
+			},
+			"to": null,
+			"reason": "Covered by \"each row shows its own channel’s counts and its one true state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "a \"unexpected-provider-detail\" failure maps to a safe actionable message"
+			},
+			"to": null,
+			"reason": "Covered by \"each row shows its own channel’s counts and its one true state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "a channel whose latest run failed is never presented as protected (MOD-8)"
+			},
+			"to": null,
+			"reason": "Covered by \"each row shows its own channel’s counts and its one true state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "a mid-load outage renders a maintenance state and hides every destructive control"
+			},
+			"to": null,
+			"reason": "Covered by \"the page offers connecting and nothing destructive, warns on a dry-run deployment, and in an outage offers nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "a never-run channel waits for its first check instead of looking protected"
+			},
+			"to": null,
+			"reason": "Covered by \"paused, failed, protected and unchecked channels each read differently, as do the two sensitivities\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "a paused channel reads as paused — never protected, failed, or never-run (MOD-9)"
+			},
+			"to": null,
+			"reason": "Covered by \"paused, failed, protected and unchecked channels each read differently, as do the two sensitivities\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "an audit handle lookup failure explains missing handles without exposing provider details"
+			},
+			"to": null,
+			"reason": "Covered by \"each row shows its own channel’s counts and its one true state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "each ledger row navigates to the channel detail page and is keyboard-operable"
+			},
+			"to": null,
+			"reason": "Covered by \"a row opens its own channel by click or Enter, and the queue link keeps the row out of it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "no channels renders the empty state and the quiet zero-count header"
+			},
+			"to": null,
+			"reason": "Covered by \"the header totals every channel and claims as protected only those whose last check worked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the all-clear headline and subline render when nothing is pending"
+			},
+			"to": null,
+			"reason": "Covered by \"the header totals every channel and claims as protected only those whose last check worked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the all-clear subline claims full protection only when every channel is healthy"
+			},
+			"to": null,
+			"reason": "Covered by \"the header totals every channel and claims as protected only those whose last check worked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the channel cell shows the name and the mono ID subline"
+			},
+			"to": null,
+			"reason": "Covered by \"each row shows its own channel’s counts and its one true state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the channel controls moved to the detail page — the dashboard renders none of them"
+			},
+			"to": null,
+			"reason": "Covered by \"the page offers connecting and nothing destructive, warns on a dry-run deployment, and in an outage offers nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the connect button and its helper copy render"
+			},
+			"to": null,
+			"reason": "Covered by \"the page offers connecting and nothing destructive, warns on a dry-run deployment, and in an outage offers nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the delete-account flow moved to /account — the dashboard renders none of it"
+			},
+			"to": null,
+			"reason": "Covered by \"the page offers connecting and nothing destructive, warns on a dry-run deployment, and in an outage offers nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the dry-run deployment banner shows only on a DRY_RUN=true deployment (MD-110)"
+			},
+			"to": null,
+			"reason": "Covered by \"the page offers connecting and nothing destructive, warns on a dry-run deployment, and in an outage offers nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the four door-status counters are client-side sums across all channels"
+			},
+			"to": null,
+			"reason": "Covered by \"the header totals every channel and claims as protected only those whose last check worked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the last-checked cell falls back to never and relativizes timestamps"
+			},
+			"to": null,
+			"reason": "Covered by \"each row shows its own channel’s counts and its one true state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the ledger header names the section and the connection count"
+			},
+			"to": null,
+			"reason": "Covered by \"the header totals every channel and claims as protected only those whose last check worked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the ledger renders all nine columns"
+			},
+			"to": null,
+			"reason": "Covered by \"each row shows its own channel’s counts and its one true state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the pending headline and subline render with the summed count"
+			},
+			"to": null,
+			"reason": "Covered by \"the header totals every channel and claims as protected only those whose last check worked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the pending stat is accent only when the sum is positive"
+			},
+			"to": null,
+			"reason": "Covered by \"the header totals every channel and claims as protected only those whose last check worked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the pending-queue link stops click propagation so the row handler cannot hijack its navigation (codeant, PR #142)"
+			},
+			"to": null,
+			"reason": "Covered by \"a row opens its own channel by click or Enter, and the queue link keeps the row out of it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the responsive collapse classes are present on the collapsible columns"
+			},
+			"to": null,
+			"reason": "Checked only copy or styling."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the sensitivity cell shows the face and the label of the saved level"
+			},
+			"to": null,
+			"reason": "Covered by \"paused, failed, protected and unchecked channels each read differently, as do the two sensitivities\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the stat labels are the spec caps labels"
+			},
+			"to": null,
+			"reason": "Checked only copy or styling."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard-page.test.ts",
+				"name": "the status cell shows PROTECTED, queue is clear, or a pending-queue link"
+			},
+			"to": null,
+			"reason": "Covered by \"each row shows its own channel’s counts and its one true state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard.test.ts",
+				"name": "a database failure mid-load degrades to the maintenance payload and logs loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"a database failure part-way degrades to maintenance and is logged, while a deliberate HTTP error passes through\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard.test.ts",
+				"name": "a database outage returns the maintenance payload without requiring a user"
+			},
+			"to": null,
+			"reason": "Covered by \"a signed-out request is refused, while an outage is answered without asking who is there\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard.test.ts",
+				"name": "a deliberate HttpError mid-load propagates instead of degrading to maintenance"
+			},
+			"to": null,
+			"reason": "Covered by \"a database failure part-way degrades to maintenance and is logged, while a deliberate HTTP error passes through\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard.test.ts",
+				"name": "dashboard load counts comments by status and ban events only, scoped to the team"
+			},
+			"to": null,
+			"reason": "Covered by \"comments are counted by status and bans by ban event, for the team’s channels only\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard.test.ts",
+				"name": "dashboard load flags a mid-drain channel as scanning without leaking the page token"
+			},
+			"to": null,
+			"reason": "Covered by \"the team’s channels, whoever connected them, reach the browser with no token or credential\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard.test.ts",
+				"name": "dashboard load never serializes the encrypted refresh token"
+			},
+			"to": null,
+			"reason": "Covered by \"the team’s channels, whoever connected them, reach the browser with no token or credential\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard.test.ts",
+				"name": "dashboard load passes the dry-run deployment flag through (false) (MD-110)"
+			},
+			"to": null,
+			"reason": "Covered by \"the deployment’s dry-run flag is passed through\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard.test.ts",
+				"name": "dashboard load passes the dry-run deployment flag through (true) (MD-110)"
+			},
+			"to": null,
+			"reason": "Covered by \"the deployment’s dry-run flag is passed through\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard.test.ts",
+				"name": "dashboard load projects the protection flags for each channel"
+			},
+			"to": null,
+			"reason": "Covered by \"the team’s channels, whoever connected them, reach the browser with no token or credential\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard.test.ts",
+				"name": "dashboard load rejects a signed-out request with 401"
+			},
+			"to": null,
+			"reason": "Covered by \"a signed-out request is refused, while an outage is answered without asking who is there\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard.test.ts",
+				"name": "dashboard load returns empty stats and bans when the team has no channels"
+			},
+			"to": null,
+			"reason": "Covered by \"comments are counted by status and bans by ban event, for the team’s channels only\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/dashboard/dashboard.test.ts",
+				"name": "dashboard load shows only the active team's channels"
+			},
+			"to": null,
+			"reason": "Covered by \"the team’s channels, whoever connected them, reach the browser with no token or credential\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout-nav.test.ts",
+				"name": "Team and Help light up on their own routes"
+			},
+			"to": null,
+			"reason": "Covered by \"the navigation reaches every section and marks only the one being viewed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout-nav.test.ts",
+				"name": "page content renders inside the route-transition wrapper"
+			},
+			"to": null,
+			"reason": "Covered by \"an outage replaces the page with an alert and offers nothing that writes; otherwise the page and account controls show\" in src/routes/(app)/layout-overlay.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout-nav.test.ts",
+				"name": "the Usage link stays active on nested usage routes (e.g. /usage/success)"
+			},
+			"to": null,
+			"reason": "Covered by \"the navigation reaches every section and marks only the one being viewed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout-nav.test.ts",
+				"name": "the account link is the active one on /account"
+			},
+			"to": null,
+			"reason": "Covered by \"the navigation reaches every section and marks only the one being viewed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout-nav.test.ts",
+				"name": "the brand wordmark never carries the active state"
+			},
+			"to": null,
+			"reason": "Covered by \"the navigation reaches every section and marks only the one being viewed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout-nav.test.ts",
+				"name": "the displayName is a link to /account"
+			},
+			"to": null,
+			"reason": "Covered by \"the navigation reaches every section and marks only the one being viewed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout-nav.test.ts",
+				"name": "the link for the current page gets the active class and aria-current=\"page\""
+			},
+			"to": null,
+			"reason": "Covered by \"the navigation reaches every section and marks only the one being viewed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout-overlay.test.ts",
+				"name": "maintenance replaces the page content with an overlay and hides account affordances"
+			},
+			"to": null,
+			"reason": "Covered by \"an outage replaces the page with an alert and offers nothing that writes; otherwise the page and account controls show\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout-overlay.test.ts",
+				"name": "maintenance with a verified session still hides sign-out — its write cannot succeed"
+			},
+			"to": null,
+			"reason": "Covered by \"an outage replaces the page with an alert and offers nothing that writes; otherwise the page and account controls show\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout-overlay.test.ts",
+				"name": "normal operation renders the page content and the account menu"
+			},
+			"to": null,
+			"reason": "Covered by \"an outage replaces the page with an alert and offers nothing that writes; otherwise the page and account controls show\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout.test.ts",
+				"name": "a database outage returns the maintenance payload instead of redirecting to /login"
+			},
+			"to": null,
+			"reason": "Covered by \"the signed-in app opens only to a user who accepted the current documents, and stays up during a database outage\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout.test.ts",
+				"name": "a database outage with a verified user short-circuits before the consent query"
+			},
+			"to": null,
+			"reason": "Covered by \"the signed-in app opens only to a user who accepted the current documents, and stays up during a database outage\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout.test.ts",
+				"name": "a database outage without a session cookie still redirects to /login"
+			},
+			"to": null,
+			"reason": "Covered by \"the signed-in app opens only to a user who accepted the current documents, and stays up during a database outage\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout.test.ts",
+				"name": "a signed-in user whose consent predates the current LEGAL_VERSION is sent to /consent"
+			},
+			"to": null,
+			"reason": "Covered by \"the signed-in app opens only to a user who accepted the current documents, and stays up during a database outage\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout.test.ts",
+				"name": "a signed-in user with a current consent row loads normally"
+			},
+			"to": null,
+			"reason": "Covered by \"the signed-in app opens only to a user who accepted the current documents, and stays up during a database outage\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout.test.ts",
+				"name": "a signed-in user with no consent row is sent to /consent before any app page"
+			},
+			"to": null,
+			"reason": "Covered by \"the signed-in app opens only to a user who accepted the current documents, and stays up during a database outage\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/layout.test.ts",
+				"name": "a signed-out visitor is still redirected to /login"
+			},
+			"to": null,
+			"reason": "Covered by \"the signed-in app opens only to a user who accepted the current documents, and stays up during a database outage\" in the same file."
+		}
+	]
 }
