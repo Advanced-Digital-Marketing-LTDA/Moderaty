@@ -3,7 +3,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Client } from '@libsql/client';
+import { createClient, type Client } from '@libsql/client';
+import fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { createMigratedDb } from '../../../e2e/support/migrated-db.mjs';
 import { createTestDb } from './testdb';
@@ -24,7 +25,34 @@ afterAll(() => {
 });
 
 const rows = async (client: Client, sql: string) => (await client.execute(sql)).rows.map((row) => ({ ...row }));
-const text = (value: unknown) => (value === null ? null : String(value).toLowerCase().replace(/[\s"`()]/g, ''));
+// SQL ignores case, spacing and quoting everywhere except inside a string literal.
+const text = (value: unknown) => (value === null ? null : String(value)
+	.split(/('(?:[^']|'')*')/)
+	.map((part, i) => (i % 2 ? part : part.toLowerCase().replace(/[\s"`()]/g, '')))
+	.join(''));
+
+/** The expression of every CHECK constraint in a CREATE TABLE statement. */
+function checks(sql: string) {
+	const found: string[] = [];
+	let previous = '';
+	let expression = '';
+	let depth = 0;
+	for (const [token] of sql.matchAll(/'(?:[^']|'')*'|[()]|[^'()]+/g)) {
+		if (depth === 0 && !(token === '(' && /\bcheck\s*$/i.test(previous))) {
+			previous = token;
+			continue;
+		}
+		if (token === '(') depth += 1;
+		if (token === ')') depth -= 1;
+		expression += token;
+		if (depth === 0) {
+			found.push(expression);
+			expression = '';
+			previous = '';
+		}
+	}
+	return found;
+}
 
 async function tables(client: Client) {
 	return (await rows(client, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"))
@@ -51,11 +79,38 @@ async function shape(client: Client, table: string) {
 	const foreignKeys = (await rows(client, `PRAGMA foreign_key_list(${table})`))
 		.map((f) => `${f.from} -> ${f.table}.${f.to} delete=${f.on_delete} update=${f.on_update}`)
 		.sort();
-	return [...columns, ...unique.sort().map((u) => `unique ${u}`), ...foreignKeys];
+	const [created] = await rows(client, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = '${table}'`);
+	const constraints = checks(String(created.sql)).map((c) => `check ${text(c)?.replaceAll(`${table}.`, '')}`).sort();
+	return [...columns, ...unique.sort().map((u) => `unique ${u}`), ...foreignKeys, ...constraints];
+}
+
+/** A one-table database whose default and check both carry the given literal. */
+async function tableWith(literal: string, keyword: (sql: string) => string) {
+	const client = createClient({ url: ':memory:' });
+	await client.execute(`${keyword('create table')} t (v ${keyword('text default')} '${literal}', ${keyword('check')} (v <> '${literal}!'))`);
+	try {
+		return await shape(client, 't');
+	} finally {
+		client.close();
+	}
 }
 
 describe('test database schema', () => {
-	test('every table the tests use has the columns, unique keys and foreign keys the migrations build', async () => {
+	test('a changed literal or check is reported, and keyword case is not', async () => {
+		const literal = fc.stringMatching(/^[a-zA-Z%() ]{1,12}$/).filter((s) => s.toLowerCase() !== s.toUpperCase());
+		const swapCase = (s: string) => [...s].map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())).join('');
+		await fc.assert(fc.asyncProperty(literal, async (value) => {
+			const plain = (sql: string) => sql;
+			const original = await tableWith(value, plain);
+			expect(await tableWith(value, (sql) => sql.toUpperCase())).toEqual(original);
+			const changed = await tableWith(swapCase(value), plain);
+			for (const part of ['default=', 'check ']) {
+				expect(changed.filter((line) => line.includes(part))).not.toEqual(original.filter((line) => line.includes(part)));
+			}
+		}), { numRuns: 40 });
+	});
+
+	test('every table the tests use has the columns, keys and checks the migrations build', async () => {
 		const names = await tables(fixture);
 		const built = await tables(migrated);
 		const differences: Record<string, unknown> = {};
