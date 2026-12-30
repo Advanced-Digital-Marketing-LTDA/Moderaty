@@ -117,7 +117,7 @@ async function reset() {
 	informed = vi.spyOn(console, 'info').mockImplementation(() => {});
 }
 
-const lines = (spy: ReturnType<typeof vi.spyOn>) => spy.mock.calls.map((call) => call.map(String).join(' '));
+const lines = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.map((call) => call.map(String).join(' '));
 
 async function addOrg(id: string, values: Partial<typeof organizations.$inferInsert> = {}) {
 	await db().insert(organizations).values({ id, name: id, ...values });
@@ -290,7 +290,7 @@ test('deleting an account erases its own teams with their money and feedback rec
 				}
 				await db().insert(stripeRefundObservations).values({ chargeId: 'ch_unlinked', refundedAmountCents: 1, occurredAt: NOW, orgId: null });
 				await seedConsent('gone');
-				const dissolved = new Set(teams.map(([orgId]) => orgId).filter((orgId) => orgId === 'personal-gone' || orgId === 'solo'));
+				const dissolved = new Set<string>(teams.map(([orgId]) => orgId).filter((orgId) => orgId === 'personal-gone' || orgId === 'solo'));
 				const before = await accountState();
 				const rowsBefore = await channelRows();
 				const consentBefore = await db().select().from(consents).all();
@@ -543,7 +543,7 @@ test('deleting an account tells Stripe to erase its customers and unname survivi
 					const customer = `cus_d${i}`;
 					// A top-up already sent to Stripe leaves a payment to chase, which holds the customer back.
 					// One only claimed was never sent.
-					const erasure = spec.topUp === 'sent' ? { ...spec.erasure, recovery: 'unresolved' } : spec.erasure;
+					const erasure: Erasure = spec.topUp === 'sent' ? { ...spec.erasure, recovery: 'unresolved' } : spec.erasure;
 					erasures.set(customer, erasure);
 					await addOrg(`d${i}`, {
 						stripeCustomerId: customer,
