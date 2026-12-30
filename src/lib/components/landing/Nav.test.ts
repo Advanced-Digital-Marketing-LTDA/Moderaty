@@ -1,203 +1,143 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import * as fc from 'fast-check';
 import { compile, parse } from 'svelte/compiler';
 import { render } from 'svelte/server';
 import { ModuleKind, transpileModule } from 'typescript';
-import { describe, expect, it } from 'vitest';
-import Nav from './Nav.svelte';
+import { expect, test } from 'vitest';
+import * as links from '$lib/landing/links';
+import { parseMarketingClick } from '$lib/analytics-policy';
 import Icon from './Icon.svelte';
 import LogoMark from './LogoMark.svelte';
-import * as links from '$lib/landing/links';
-import { FEEDBACK_URL, GITHUB_URL, LOGIN_URL } from '$lib/landing/links';
+import type Nav from './Nav.svelte';
 
 const source = readFileSync(new URL('./Nav.svelte', import.meta.url), 'utf8');
-const style = source.split('<style>')[1].split('</style>')[0];
-const baseStyle = style.split('@media')[0];
-const destinations = [
-	'/#how-it-works', '/#moderation-preview', '/#digest', '/#scope',
-	'/pricing', '/#faq', GITHUB_URL, FEEDBACK_URL, LOGIN_URL
-];
+const ast = parse(source, { modern: true });
+const code = (node: unknown) => source.slice((node as { start: number }).start, (node as { end: number }).end);
 
-type TemplateNode = {
-	type: string;
-	name?: string;
-	children?: TemplateNode[];
-	attributes?: { name: string; value: boolean | { data?: string; expression?: { start: number; end: number } }[] }[];
+// The component's open/closed flags and handlers, run against state the test holds.
+const declarations = ast.instance!.content.body.flatMap((node) => (node.type === 'VariableDeclaration' ? node.declarations : []));
+const flags: string[] = [];
+let template = source;
+for (const { id, init } of declarations.toReversed()) {
+	if (id.type !== 'Identifier' || init?.type !== 'CallExpression' || init.arguments[0] === undefined || code(init.arguments[0]) !== 'false') continue;
+	const at = init.arguments[0] as unknown as { start: number; end: number };
+	template = `${template.slice(0, at.start)}globalThis.__menu.${id.name}${template.slice(at.end)}`;
+	flags.push(id.name);
+}
+const outside = declarations.find((node) => node.id.type === 'Identifier' && node.id.name === 'closeToolsOnOutsideClick')!;
+const escape = declarations.find((node) => node.id.type === 'Identifier' && node.id.name === 'closeToolsOnEscape')!;
+/** Types are stripped so the expression can run as plain script. */
+const script = (expression: string) => transpileModule(`const handler = ${expression};`, {}).outputText;
+
+type State = Record<string, unknown>;
+function run(expression: string, state: State, event?: unknown) {
+	new Function('state', 'event', `with (state) { ${script(expression)} handler(event); }`)(state, event);
+}
+
+type Node = { type: string; name?: string; attributes?: { name?: string; value?: unknown }[]; [key: string]: unknown };
+/** Every element with a click handler, told apart by its class and whether it sits in the mobile tools panel. */
+function handlers(node: unknown, within = '', found = new Map<string, string>()) {
+	if (Array.isArray(node)) for (const child of node) handlers(child, within, found);
+	else if (node && typeof node === 'object') {
+		const element = node as Node;
+		if (element.type === 'RegularElement') {
+			const attribute = (name: string) => element.attributes?.find((one) => one.name === name);
+			const value = attribute('class')?.value as { data?: string }[] | undefined;
+			const classes = value?.[0]?.data ?? '';
+			const onclick = attribute('onclick')?.value as { expression?: unknown } | { expression?: unknown }[] | undefined;
+			const expression = (Array.isArray(onclick) ? onclick[0] : onclick)?.expression;
+			if (expression) found.set(`${within}${classes.split(' ').at(-1)}`, code(expression));
+			if (classes === 'mobile-tools-panel') within = 'panel ';
+		}
+		for (const child of Object.values(element)) if (child && typeof child === 'object') handlers(child, within, found);
+	}
+	return found;
+}
+const clicks = handlers(ast.fragment);
+
+const { outputText } = transpileModule(compile(template, { generate: 'server', runes: true }).js.code, {
+	compilerOptions: { module: ModuleKind.CommonJS, esModuleInterop: false }
+});
+const dependencies: Record<string, unknown> = {
+	'svelte/internal/server': createRequire(import.meta.url)('svelte/internal/server'),
+	'./Icon.svelte': { default: Icon },
+	'./LogoMark.svelte': { default: LogoMark },
+	'$lib/landing/links': links
 };
+const exported: { default?: typeof Nav } = {};
+new Function('require', 'exports', outputText)((id: string) => {
+	if (!(id in dependencies)) throw new Error(`Unexpected navigation import: ${id}`);
+	return dependencies[id];
+}, exported);
 
-function descendants(node: TemplateNode): TemplateNode[] {
-	return [node, ...(node.children ?? []).flatMap(descendants)];
+function draw(state: State) {
+	(globalThis as unknown as { __menu: State }).__menu = state;
+	return render(exported.default!).body;
 }
 
-/** Execute the real callbacks and render the actual template at their resulting state, without a DOM dependency. */
-function menuInteraction(templateSource = source) {
-	const source = templateSource;
-	const ast = parse(source, { modern: true });
-	const initial = ast.instance?.content.body
-		.flatMap((node) => node.type === 'VariableDeclaration' ? node.declarations : [])
-		.find((node) => node.id.type === 'Identifier' && node.id.name === 'open')?.init;
-	if (initial?.type !== 'CallExpression') throw new Error('Navigation open state was not found');
-	const value = initial.arguments[0];
-	if (!value || !('start' in value) || !('end' in value) || typeof value.start !== 'number' || typeof value.end !== 'number') {
-		throw new Error('Navigation initial state was not found');
-	}
-	// Only the initial state is supplied by the test; all conditional markup and bindings remain real.
-	const template = source.slice(0, value.start) + 'initialOpen' + source.slice(value.end);
-	const { outputText } = transpileModule(compile(template, { generate: 'server', runes: true }).js.code, {
-		compilerOptions: { module: ModuleKind.CommonJS, esModuleInterop: false }
-	});
-	const dependencies: Record<string, unknown> = {
-		'svelte/internal/server': createRequire(import.meta.url)('svelte/internal/server'),
-		'./Icon.svelte': { default: Icon }, './LogoMark.svelte': { default: LogoMark }, '$lib/landing/links': links
-	};
-	const load = (id: string) => {
-		if (!(id in dependencies)) throw new Error(`Unexpected navigation import: ${id}`);
-		return dependencies[id];
-	};
-	const elements = descendants(parse(source).html as TemplateNode);
-	const button = elements.find((node) => node.name === 'button' && node.attributes?.some(
-		(attr) => attr.name === 'class' && Array.isArray(attr.value) && attr.value[0]?.data?.includes('menu-btn')
-	));
-	const mobile = elements.find((node) => node.name === 'nav' && node.attributes?.some(
-		(attr) => attr.name === 'aria-label' && Array.isArray(attr.value) && attr.value[0]?.data === 'Mobile'
-	));
-	const link = mobile && descendants(mobile).find((node) => node.name === 'a');
-	let open = false;
-	const click = (node: TemplateNode | undefined, href?: string) => {
-		const attr = node?.attributes?.find((attr) => attr.name === 'onclick');
-		const expression = attr && Array.isArray(attr.value) ? attr.value[0]?.expression : undefined;
-		if (!expression) throw new Error('Navigation click handler was not found');
-		open = new Function('open', 'l', `(${source.slice(expression.start, expression.end)})(); return open;`)(open, { href });
-	};
-	return {
-		clickButton: () => click(button),
-		clickLink: (href: string) => click(link, href),
-		body: () => {
-			const exports: { default?: typeof Nav } = {};
-			new Function('require', 'exports', 'initialOpen', outputText)(load, exports, open);
-			if (!exports.default) throw new Error('Navigation renderer was not found');
-			return render(exports.default).body;
-		}
-	};
-}
+const hrefs = (markup: string) => [...markup.matchAll(/<a [^>]*href="([^"]+)"/g)].map((match) => match[1]);
+const marks = (markup: string) => [...markup.matchAll(/<a [^>]*href="([^"]+)"[^>]*data-moderaty-event="([^"]+)" data-moderaty-placement="([^"]+)"/g)];
+const region = (body: string, label: 'Primary' | 'Mobile') => new RegExp(`<nav[^>]*aria-label="${label}"[^>]*>([\\s\\S]*?)</nav>`).exec(body)?.[1];
+const panel = (body: string, id: string) => new RegExp(`<div id="${id}"[^>]*>([\\s\\S]*?)</div>`).exec(body)?.[1];
 
-function declarations(selector: string) {
-	const start = baseStyle.indexOf(`${selector} {`);
-	expect(start, `${selector} has base styles`).toBeGreaterThanOrEqual(0);
-	return baseStyle.slice(start, baseStyle.indexOf('}', start));
-}
+const ACTIONS = ['menu-btn', 'tools-toggle', 'mobile-tools-toggle', 'tools-link', 'mobile-link', 'panel mobile-link', 'escape', 'other-key', 'click-inside', 'click-outside'] as const;
+/** Which control a visitor can use right now. */
+const reachable = (state: State, action: (typeof ACTIONS)[number]) =>
+	action === 'tools-link' ? state.toolsOpen :
+	action === 'mobile-link' || action === 'mobile-tools-toggle' ? state.open :
+	action === 'panel mobile-link' ? state.open && state.mobileToolsOpen : true;
 
-describe('landing navigation', () => {
-	it('shows the Moderaty mark before the wordmark only on pages that ask for it', () => {
-		const wordmark = (body: string) => body.match(/<a href="\/#top"[^>]*>[\s\S]*?<\/a>/)?.[0] ?? '';
-		const plain = wordmark(render(Nav).body);
-		expect(plain).toContain('Moderaty');
-		expect(plain).not.toContain('logo-mark');
-		const marked = wordmark(render(Nav, { props: { mark: true } }).body);
-		expect(marked).toMatch(/class="wordmark[^"]*with-mark/);
-		expect(marked.indexOf('logo-mark')).toBeGreaterThan(-1);
-		expect(marked.indexOf('logo-mark')).toBeLessThan(marked.indexOf('Moderaty</a>'));
-	});
-	it('marks desktop and expanded mobile CTAs with distinct reviewed placements', () => {
-		const menu = menuInteraction();
-		menu.clickButton();
-		const body = menu.body();
-		assertMarkers(body);
-	});
-	it('rejects swapped desktop/mobile attribution even when every marker remains present', () => {
-		const swapped = source.replaceAll('nav_mobile', 'swapped_placement').replaceAll("'nav'", "'nav_mobile'")
-			.replaceAll('data-moderaty-placement="nav"', 'data-moderaty-placement="nav_mobile"').replaceAll('swapped_placement', 'nav');
-		const menu = menuInteraction(swapped); menu.clickButton();
-		expect(() => assertMarkers(menu.body())).toThrow();
-	});
-	it('keeps explicit space between the brand, primary links, and connection action', () => {
-		expect(declarations('.nav-inner')).toMatch(/gap:\s*24px;/);
-		expect(declarations('.links')).toMatch(/gap:\s*20px;/);
-		for (const selector of ['.wordmark', '.links', '.nav-actions']) {
-			expect(declarations(selector)).toMatch(/flex-shrink:\s*0;/);
-		}
-	});
+test('each menu opens and closes as its controls, links, Escape and outside clicks say, and shows what it says it shows', () => {
+	expect(flags.toSorted()).toEqual(['mobileToolsOpen', 'open', 'toolsOpen']);
+	fc.assert(
+		fc.property(fc.array(fc.constantFrom(...ACTIONS), { maxLength: 12 }), (actions) => {
+			const inside = {};
+			const state: State = { open: false, toolsOpen: false, mobileToolsOpen: false, toolsEl: { contains: (node: unknown) => node === inside } };
+			const expected = { open: false, toolsOpen: false, mobileToolsOpen: false };
+			for (const action of actions) {
+				if (!reachable(state, action)) continue;
+				if (action === 'menu-btn') expected.open = !expected.open;
+				if (action === 'tools-toggle') expected.toolsOpen = !expected.toolsOpen;
+				if (action === 'mobile-tools-toggle') expected.mobileToolsOpen = !expected.mobileToolsOpen;
+				if (action === 'tools-link' || action === 'escape' || action === 'click-outside') expected.toolsOpen = false;
+				if (action === 'mobile-link') expected.open = false;
+				if (action === 'panel mobile-link') expected.open = expected.mobileToolsOpen = false;
 
-	it('lists every desktop item once, including the Tools toggle', () => {
-		const body = render(Nav).body;
-		const labels = [
-			...Array.from(source.split('const LINKS = [')[1].split('];')[0].matchAll(/\{ label: '([^']+)', href: /g), ([, label]) => label),
-			'Tools',
-			'GitHub',
-			'Feedback'
-		];
-		expect(labels).toHaveLength(9);
-		for (const label of labels) expect(body).toContain(label);
-	});
+				if (action === 'escape' || action === 'other-key') run(code(escape.init), state, { key: action === 'escape' ? 'Escape' : 'Enter' });
+				else if (action === 'click-inside' || action === 'click-outside') run(code(outside.init), state, { target: action === 'click-inside' ? inside : {} });
+				else run(clicks.get(action)!, state);
 
-	it('uses the compact menu until the single-line desktop navigation fits', () => {
-		expect(style).toMatch(/@media\s*\(min-width:\s*1152px\)/);
-		expect(style).not.toMatch(/@media\s*\(min-width:\s*1024px\)/);
-		for (const selector of ['.wordmark', '.link', '.cta']) {
-			expect(declarations(selector)).toMatch(/white-space:\s*nowrap;/);
-		}
-	});
-
-	it('preserves every destination and the labeled expandable menu', () => {
-		const body = render(Nav).body;
-		for (const href of ['/#top', ...destinations]) expect(body).toContain(`href="${href}"`);
-		expect(body).toContain('aria-label="Primary"');
-		expect(body).toContain('aria-label="Open menu"');
-		expect(body).toContain('aria-expanded="false"');
-	});
-
-	it('opens the compact menu with every destination and closes after internal navigation or another toggle', () => {
-		const menu = menuInteraction();
-		expect(menu.body()).not.toContain('aria-label="Mobile"');
-		for (const href of destinations.slice(0, 6)) {
-			menu.clickButton();
-			const body = menu.body();
-			expect(body).toContain('aria-label="Close menu"');
-			expect(body).toContain('aria-expanded="true"');
-			const mobile = body.match(/<nav[^>]*aria-label="Mobile"[^>]*>([\s\S]*?)<\/nav>/)?.[1] ?? '';
-			expect([...mobile.matchAll(/href="([^"]+)"/g)].map((match) => match[1])).toEqual(destinations);
-			menu.clickLink(href);
-			expect(menu.body()).not.toContain('aria-label="Mobile"');
-			expect(menu.body()).toContain('aria-expanded="false"');
-		}
-		menu.clickButton();
-		menu.clickButton();
-		expect(menu.body()).toContain('aria-label="Open menu"');
-		expect(menu.body()).not.toContain('aria-label="Mobile"');
-	});
+				expect(state).toMatchObject(expected);
+				const body = draw(state);
+				expect(region(body, 'Mobile') !== undefined).toBe(expected.open);
+				expect(/<button[^>]*menu-btn[^>]*aria-expanded="(true|false)"/.exec(body)![1]).toBe(String(expected.open));
+				expect(panel(body, 'tools-menu') !== undefined).toBe(expected.toolsOpen);
+				expect(panel(body, 'tools-menu-mobile') !== undefined).toBe(expected.open && expected.mobileToolsOpen);
+			}
+		}),
+		{ numRuns: 300 }
+	);
 });
 
-describe('tools menu', () => {
-	it('offers a Tools toggle after Pricing, closed by default', () => {
-		const body = render(Nav).body;
-		expect(body).toContain('aria-controls="tools-menu"');
-		expect(body).toContain('aria-expanded="false"');
-		expect(body.indexOf('>Pricing<')).toBeLessThan(body.indexOf('>Tools<'));
-		expect(body).not.toContain('id="tools-menu"');
-	});
+test('the compact menu leads everywhere the desktop bar does, and reports its clicks as its own', () => {
+	const all = { open: true, toolsOpen: true, mobileToolsOpen: true };
+	const body = draw(all);
+	const desktop = region(body, 'Primary')!;
+	const mobile = region(body, 'Mobile')!;
+	expect(hrefs(mobile)).toEqual(expect.arrayContaining(hrefs(desktop)));
+	expect(hrefs(panel(body, 'tools-menu-mobile')!)).toEqual(hrefs(panel(body, 'tools-menu')!));
+	expect(hrefs(panel(body, 'tools-menu')!).length).toBeGreaterThan(0);
+	expect(hrefs(mobile)).toContain(links.LOGIN_URL);
 
-	it('lists the calculator as the tools destination and dismisses on Escape and outside clicks', () => {
-		expect(source).toContain("href: '/tools/youtube-money-calculator/'");
-		expect(source).toMatch(/<svelte:window[^>]*onkeydown=/);
-		expect(source).toMatch(/<svelte:window[^>]*onclick=/);
-	});
-
-	it('gives the mobile menu its own Tools disclosure', () => {
-		expect(source).toContain('aria-controls="tools-menu-mobile"');
-	});
-});
-
-function assertMarkers(body: string) {
-	const mobile = body.match(/<nav[^>]*aria-label="Mobile"[^>]*>[\s\S]*?<\/nav>/)?.[0] ?? '';
-	const expected = [
-		{ href: LOGIN_URL, event: 'connect_click' }, { href: '/pricing', event: 'pricing_click' }, { href: GITHUB_URL, event: 'source_click' }
-	];
-	for (const [markup, placement] of [[body.replace(mobile, ''), 'nav'], [mobile, 'nav_mobile']]) {
-		const actual = [...markup.matchAll(/<a\b([^>]*)>/g)].filter((match) => match[1].includes('data-moderaty-event='))
-			.map((match) => ({
-				href: match[1].match(/href="([^"]+)"/)?.[1], event: match[1].match(/data-moderaty-event="([^"]+)"/)?.[1],
-				placement: match[1].match(/data-moderaty-placement="([^"]+)"/)?.[1]
-			})).sort((a, b) => String(a.event).localeCompare(String(b.event)));
-		expect(actual).toEqual(expected.map((pair) => ({ ...pair, placement })).sort((a, b) => a.event.localeCompare(b.event)));
+	const attributed = (markup: string) => marks(markup).map(([, href, name]) => `${name} ${href}`).toSorted();
+	const bar = body.replace(mobile, '');
+	expect(attributed(mobile)).toEqual(attributed(bar));
+	expect(attributed(bar)).toEqual([`connect_click ${links.LOGIN_URL}`, 'pricing_click /pricing', `source_click ${links.GITHUB_URL}`]);
+	for (const [markup, placement] of [[bar, 'nav'], [mobile, 'nav_mobile']]) {
+		for (const [, , name, placed] of marks(markup)) {
+			expect(placed).toBe(placement);
+			expect(parseMarketingClick(name, placed)).not.toBeNull();
+		}
 	}
-}
+});

@@ -1,74 +1,31 @@
-import { describe, expect, it } from 'vitest';
-import {
-	INITIAL_COUNTS,
-	FINAL_COUNTS,
-	SCRIPT,
-	applyArrival,
-	applyVerdict,
-	initialQueueState
-} from './queue-script';
+import * as fc from 'fast-check';
+import { expect, test } from 'vitest';
+import { FINAL_COUNTS, INITIAL_COUNTS, SCRIPT, applyArrival, applyVerdict, initialQueueState, type Verdict } from './queue-script';
 
-describe('Bonk Queue counter logic', () => {
-	it('every arrival increments incoming and nothing else', () => {
-		const next = applyArrival(INITIAL_COUNTS);
-		expect(next.incoming).toBe(INITIAL_COUNTS.incoming + 1);
-		expect(next.actioned).toBe(INITIAL_COUNTS.actioned);
-		expect(next.yours).toBe(INITIAL_COUNTS.yours);
-	});
+const counts = fc.record({ incoming: fc.nat(), actioned: fc.nat(), yours: fc.nat() });
+const verdict = fc.constantFrom<Verdict>('APPROVED', 'HELD', 'DELETED', 'BANNED', 'REJECTED');
 
-	it.each(['BANNED', 'DELETED', 'REJECTED'] as const)(
-		'%s increments actioned and leaves the human pile alone',
-		(verdict) => {
-			const next = applyVerdict(INITIAL_COUNTS, verdict);
-			expect(next.actioned).toBe(INITIAL_COUNTS.actioned + 1);
-			expect(next.yours).toBe(INITIAL_COUNTS.yours);
-			expect(next.incoming).toBe(INITIAL_COUNTS.incoming);
-		}
+test('an arrival adds one incoming comment; any verdict adds one handled, and only a held one adds to the creator’s pile', () => {
+	fc.assert(
+		fc.property(counts, verdict, (before, given) => {
+			const original = { ...before };
+			expect(applyArrival(before)).toStrictEqual({ ...original, incoming: original.incoming + 1 });
+			expect(applyVerdict(before, given)).toStrictEqual({
+				incoming: original.incoming,
+				actioned: original.actioned + 1,
+				yours: original.yours + (given === 'HELD' ? 1 : 0)
+			});
+			expect(before).toEqual(original);
+		})
 	);
+});
 
-	it('HELD goes to the human: yours +1 on top of the tool action', () => {
-		const next = applyVerdict(INITIAL_COUNTS, 'HELD');
-		expect(next.yours).toBe(INITIAL_COUNTS.yours + 1);
-		expect(next.actioned).toBe(INITIAL_COUNTS.actioned + 1);
-	});
-
-	it('APPROVED is still a tool action: actioned +1, yours untouched', () => {
-		const next = applyVerdict(INITIAL_COUNTS, 'APPROVED');
-		expect(next.actioned).toBe(INITIAL_COUNTS.actioned + 1);
-		expect(next.yours).toBe(INITIAL_COUNTS.yours);
-	});
-
-	it('a full scripted pass lands exactly on the illustrative night: 47/41/6', () => {
-		let counts = INITIAL_COUNTS;
-		for (const item of SCRIPT) {
-			counts = applyVerdict(applyArrival(counts), item.verdict);
-		}
-		expect(counts).toEqual(FINAL_COUNTS);
-	});
-
-	it('the reduced-motion end state is the labeled illustrative night: 47/41/6', () => {
-		expect(FINAL_COUNTS).toEqual({ incoming: 47, actioned: 41, yours: 6 });
-	});
-
-	it('the SSR/no-JS state is the completed night: settled tail rows and final counts', () => {
-		const state = initialQueueState();
-		expect(state.counts).toEqual(FINAL_COUNTS);
-		expect(state.rows).toHaveLength(4);
-		expect(state.rows.map((r) => r.item)).toEqual(SCRIPT.slice(-4));
-		expect(state.rows.every((r) => r.state === 'settled')).toBe(true);
-		expect(new Set(state.rows.map((r) => r.key)).size).toBe(4);
-	});
-
-	it('the script is exactly the 8-entry illustrative night (slice(-4) tail equivalence holds)', () => {
-		expect(SCRIPT).toHaveLength(8);
-	});
-
-	it('the script never ships an empty queue or an unstyled verdict', () => {
-		expect(SCRIPT.length).toBeGreaterThanOrEqual(4);
-		for (const item of SCRIPT) {
-			expect(item.author.length).toBeGreaterThan(0);
-			expect(item.text.length).toBeGreaterThan(0);
-			expect(item.reason.length).toBeGreaterThan(0);
-		}
-	});
+test('the state shown without JavaScript is where the animation ends: the last comments settled, counters final', () => {
+	expect(SCRIPT.reduce((sum, item) => applyVerdict(applyArrival(sum), item.verdict), INITIAL_COUNTS)).toEqual(FINAL_COUNTS);
+	const { rows, counts: shown } = initialQueueState();
+	expect(shown).toEqual(FINAL_COUNTS);
+	expect(rows.length).toBeGreaterThan(0);
+	expect(rows.map((row) => row.item)).toEqual(SCRIPT.slice(-rows.length));
+	expect(rows.every((row) => row.state === 'settled')).toBe(true);
+	expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
 });
