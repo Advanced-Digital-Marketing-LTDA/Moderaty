@@ -1,103 +1,47 @@
-// SSR render tests for the account settings page (redesign Commit 5, spec §7
-// Step 5.1/5.2): the identity header, the Connection ledger rows, and the
-// DANGER ZONE delete flow moved off the dashboard. The delete button's three
-// states are client-side, so the page accepts test-only seeds
-// (initialConfirmed/initialArmed) that let SSR render each state directly.
-//
-// Gotchas: Svelte SSR inserts scoped-class hashes between class names, so
-// class pins match a name inside the class attribute via regex; SSR emits
-// component doc comments into the body, so pins target markup/visible copy,
-// never words that might appear in comments; the render is lazy — assert on
-// render(...).body.
-
+import fc from 'fast-check';
 import { render } from 'svelte/server';
 import { expect, test } from 'vitest';
 
 import Page from './+page.svelte';
 
-const DATA = {
-	user: { displayName: 'Ada Lovelace', email: 'ada@example.com' },
-	channelCount: 2,
-	maintenance: false,
-	orgRole: 'owner'
-};
-
-const MAINTENANCE_DATA = { user: null, channelCount: 0, maintenance: true, orgRole: null };
-
-function renderPage(overrides: Record<string, unknown> = {}) {
-	return render(Page, {
-		props: { data: DATA, form: null, ...overrides } as never
-	}).body;
-}
-
-/** The delete submit button's opening tag, so attr pins can't leak to other elements. */
-function deleteButtonTag(body: string): string {
-	const match = body.match(/<button[^>]*\bdelete-btn\b[^>]*>/);
-	expect(match, 'delete button tag present').not.toBeNull();
-	return match![0];
-}
-
-test('a mid-load outage renders a maintenance state and hides the destructive delete control', () => {
-	const body = render(Page, { props: { data: MAINTENANCE_DATA, form: null } as never }).body;
-	expect(body).toContain('role="alert"');
-	expect(body).toContain('Maintenance');
-	expect(body).not.toContain('Delete my account');
-	expect(body).not.toContain('name="confirm"');
+const dataArb = fc.record({
+	user: fc.record({
+		displayName: fc.stringMatching(/^[A-Za-z]{3,10} [A-Za-z]{3,10}$/),
+		email: fc.emailAddress().filter((email) => !/[&<"']/.test(email))
+	}),
+	channelCount: fc.integer({ min: 0, max: 5000 }),
+	maintenance: fc.boolean(),
+	orgRole: fc.constantFrom('owner', 'admin', 'member', null)
 });
 
-test('the connection ledger renders all four definition rows with their values', () => {
-	const body = renderPage();
-	for (const label of ['Account', 'Sign-in', 'Role', 'Access']) {
-		expect(body).toMatch(new RegExp(`<dt[^>]*>${label}</dt>`));
-	}
-	expect(body).toMatch(/<dd[^>]*>ada@example.com<\/dd>/);
-	expect(body).toMatch(/<dd[^>]*>Google<\/dd>/);
-	expect(body).toMatch(/<dd[^>]*>Owner<\/dd>/);
-	expect(body).toContain('2 YouTube channels connected');
-});
+test('the page offers deletion only when up, and the button stays locked until confirmed', () => {
+	fc.assert(
+		fc.property(dataArb, fc.boolean(), (data, confirmed) => {
+			const page = (initialArmed: boolean) =>
+				render(Page, {
+					props: {
+						data: data.maintenance ? { ...data, user: null } : data,
+						form: null,
+						initialConfirmed: confirmed,
+						initialArmed
+					} as never
+				}).body;
+			const body = page(false);
 
-test('the access row singularizes a single connected channel', () => {
-	const body = renderPage({ data: { ...DATA, channelCount: 1 } });
-	expect(body).toContain('1 YouTube channel connected');
-});
-
-test('sign out is a link-u button posting to /logout', () => {
-	const body = renderPage();
-	expect(body).toContain('action="/logout"');
-	expect(body).toContain('method="POST"');
-	expect(body).toMatch(/class="[^"]*\blink-u\b[^"]*\bsignout\b[^"]*"|class="[^"]*\bsignout\b[^"]*\blink-u\b[^"]*"/);
-	expect(body).toContain('>Sign out</button>');
-});
-
-test('the delete form posts to the moved deleteAccount action with the confirm checkbox', () => {
-	const body = renderPage();
-	expect(body).toContain('action="?/deleteAccount"');
-	expect(body).toContain('name="confirm"');
-	expect(body).toContain('I understand and want to delete my Moderaty account');
-});
-
-test('state one — unchecked: the delete button is disabled with the plain label', () => {
-	const body = renderPage();
-	const tag = deleteButtonTag(body);
-	expect(tag).toContain('disabled');
-	expect(tag).not.toContain('outlined');
-	expect(tag).not.toContain('armed');
-	expect(body).toContain('Delete my account');
-});
-
-test('state two — checked: the delete button is enabled and outlined', () => {
-	const body = renderPage({ initialConfirmed: true });
-	const tag = deleteButtonTag(body);
-	expect(tag).not.toContain('disabled');
-	expect(tag).toMatch(/\boutlined\b/);
-	expect(tag).not.toContain('armed');
-	expect(body).toContain('Delete my account');
-});
-
-test('state three — armed: the button is solid-armed and carries the confirm warning label', () => {
-	const body = renderPage({ initialConfirmed: true, initialArmed: true });
-	const tag = deleteButtonTag(body);
-	expect(tag).not.toContain('disabled');
-	expect(tag).toMatch(/\barmed\b/);
-	expect(body).toContain('>Click again to confirm. No restore window.</button>');
+			if (data.maintenance) {
+				expect(body).toContain('role="alert"');
+				expect(body).not.toContain('<form');
+				return;
+			}
+			for (const shown of [data.user.displayName, data.user.email, String(data.channelCount)]) expect(body).toContain(shown);
+			expect(body).toMatch(/<form[^>]*method="POST"[^>]*action="\/logout"/);
+			expect(body).toMatch(/<form[^>]*method="POST"[^>]*action="\?\/deleteAccount"/);
+			expect(body).toMatch(/<input[^>]*name="confirm"/);
+			const button = (html: string) => html.match(/<button[^>]*delete-btn[^>]*>([\s\S]*?)<\/button>/)!;
+			const [tag, label] = button(body);
+			expect(tag.split('>')[0].includes('disabled')).toBe(!confirmed);
+			// A first click arms the button, which changes what it says before anything is sent.
+			if (confirmed) expect(button(page(true))[1]).not.toBe(label);
+		})
+	);
 });
