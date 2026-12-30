@@ -23,7 +23,7 @@ export function compileComponent(
 	}
 ) {
 	const source = readFileSync(file, 'utf8');
-	const script = parse(source, { modern: true }).instance?.content as unknown as Script | undefined;
+	const script = parse(source, { modern: true }).instance?.content as Script | undefined;
 	if (!script) throw new Error(`${file.pathname} has no script`);
 	const key = `__component_${crypto.randomUUID().replaceAll('-', '')}`;
 	const state: Record<string, unknown> = {};

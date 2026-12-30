@@ -68,7 +68,10 @@ test('the root layout keeps html lang in step with the page as the visitor navig
 	const source = page('./+layout.svelte');
 	const script = parse(source, { modern: true }).instance!.content.body
 		.filter((node) => node.type !== 'ImportDeclaration')
-		.map((node) => source.slice((node as unknown as { start: number }).start, (node as unknown as { end: number }).end))
+		.map((node) => {
+			const { start, end } = node as { start?: number; end?: number };
+			return source.slice(start, end);
+		})
 		.join('\n');
 	const run = new Function('$props', '$effect', 'document', transpileModule(script, {}).outputText);
 	fc.assert(

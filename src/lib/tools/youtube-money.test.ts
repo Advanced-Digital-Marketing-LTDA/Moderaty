@@ -221,9 +221,10 @@ test("a bug inside the calculator is not passed off as the visitor's mistake", (
 			const explode = () => {
 				throw bug;
 			};
-			const broken = { contentType: 'long-form', get longFormViews() { return explode(); } } as unknown as CalculatorForm;
+			const form: CalculatorForm = { contentType: 'long-form', longFormViews: '', longFormRpm: '', shortsViews: '', shortsRpm: '', goalUsd: '' };
+			const broken = Object.defineProperty(form, 'longFormViews', { get: explode });
 			expect(() => runCalculator(broken)).toThrow(bug);
-			expect(() => runNiche({ trim: explode } as unknown as string, 1, 2)).toThrow(bug);
+			expect(() => runNiche(Object.assign('', { trim: explode }), 1, 2)).toThrow(bug);
 		})
 	);
 });

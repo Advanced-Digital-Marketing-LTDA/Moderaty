@@ -23,8 +23,10 @@ const flags = declarations.flatMap(({ id, init }) =>
 const onWindow = ast.fragment.nodes.flatMap((node) => (node.type === 'SvelteWindow' ? node.attributes : []));
 /** The handler the window calls for an event, found through its binding. */
 function windowHandler(event: 'onclick' | 'onkeydown') {
-	const { value } = onWindow.find((one) => one.type === 'Attribute' && one.name === event) as unknown as { value: { expression: { name: string } } };
-	const bound = declarations.find((node) => node.id.type === 'Identifier' && node.id.name === value.expression.name);
+	const binding = onWindow.find((one) => one.type === 'Attribute' && one.name === event);
+	const value = binding?.type === 'Attribute' ? binding.value : undefined;
+	const expression = typeof value === 'object' && !Array.isArray(value) ? value.expression : undefined;
+	const bound = declarations.find((node) => node.id.type === 'Identifier' && expression?.type === 'Identifier' && node.id.name === expression.name);
 	return code(bound?.init);
 }
 /** Types are stripped so the expression can run as plain script. */

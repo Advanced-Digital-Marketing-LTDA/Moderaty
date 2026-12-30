@@ -27,7 +27,7 @@ const address = (path: string, query: [string, string][], hash = '', base = ORIG
 	return url;
 };
 
-/** A sensitive key as it might arrive: any casing, and possibly with a letter percent-encoded. */
+/** A sensitive key as it might arrive, in any casing and possibly with a letter percent-encoded. */
 const secretKey = fc.tuple(fc.constantFrom(...SECRET_KEYS), fc.nat(100), fc.nat(100), fc.boolean()).map(([key, upper, encoded, encode]) => {
 	const letters = [...key];
 	letters[upper % letters.length] = letters[upper % letters.length].toUpperCase();
