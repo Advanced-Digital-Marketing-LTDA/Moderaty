@@ -1,339 +1,594 @@
+import * as fc from 'fast-check';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { createAnalyticsClient, getAnalyticsOptOut, setAnalyticsOptOut, readMarketingClick } from './analytics';
+import { createAnalyticsClient, getAnalyticsOptOut, readMarketingClick, setAnalyticsOptOut } from './analytics';
+import { parseMarketingClick, type MarketingEvent, type MarketingPlacement } from './analytics-policy';
 
-const config = { umamiUrl: 'https://collector.example', websiteId: '11111111-2222-4333-8444-555555555555', hostname: 'moderaty.example' };
-let browser: { location: URL; localStorage: Storage; dispatchEvent: (event: Event) => boolean; doNotTrack?: string };
-let referrer: string;
-let requests: { url: string; options: RequestInit; body?: Record<string, unknown> }[];
-let configBody: unknown;
-let collector: () => Promise<Response>;
-let failure: ReturnType<typeof vi.fn<() => void>>;
-beforeEach(() => {
+const HOST = 'moderaty.example';
+const ORIGIN = `https://${HOST}`;
+const COLLECTOR = 'https://collector.example';
+const OPT_OUT_KEY = 'moderaty.analytics.optOut';
+const UNAVAILABLE = 'Optional usage measurement is unavailable.';
+const SITE = '11111111-2222-4333-8444-555555555555';
+const OTHER_SITE = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+const good = { umamiUrl: COLLECTOR, websiteId: SITE, hostname: HOST };
+
+type Request = { url: string; options: RequestInit };
+type Reply = (request: Request) => Promise<Response>;
+
+/** A fresh browser with a scripted server and collector, for one client. */
+function browser(at = '/', referrer = '', privacy = 'none', origin = ORIGIN) {
+	vi.mocked(console.error).mockClear();
 	const storage = new Map<string, string>();
-	browser = { location: new URL('https://moderaty.example/'), localStorage: {
-		getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => { storage.set(key, value); }, removeItem: (key: string) => { storage.delete(key); }
-	} as Storage, dispatchEvent: vi.fn().mockReturnValue(true) };
-	vi.stubGlobal('navigator', { doNotTrack: null, globalPrivacyControl: false });
-	referrer = ''; requests = []; configBody = config;
-	collector = async () => Response.json({ cache: 'memory-token', sessionId: 'ignored', visitId: 'ignored' });
-	failure = vi.fn<() => void>();
-	vi.stubGlobal('window', browser);
-	vi.stubGlobal('document', { get referrer() { return referrer; }, createElement: vi.fn() });
-	vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
-		requests.push({ url, options, ...(options.body ? { body: JSON.parse(options.body as string) } : {}) });
-		if (url.startsWith(config.umamiUrl)) return collector();
-		return options.method === 'POST' ? new Response(null, { status: 204 }) : Response.json(configBody);
-	}));
-	vi.spyOn(console, 'error').mockImplementation(vi.fn());
-});
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
-const sent = () => requests.filter((request) => request.url.startsWith(config.umamiUrl));
-const client = () => createAnalyticsClient({ onFailure: failure });
-const view = (instance: ReturnType<typeof client>) => instance.pageview(new URL(browser.location));
-const navigate = (path: string) => { browser.location = new URL(path, 'https://moderaty.example'); };
-const expectedPayload = (url = '/', title = 'Home', extra = {}) => ({ website: config.websiteId, hostname: config.hostname, url, title, referrer: '', ...extra });
-const logs = () => vi.mocked(console.error).mock.calls.flat().join(' ');
-
-test.each([
-	['/blogs/', 'YouTube comment moderation blog'],
-	['/blogs/how-to-deal-with-hate-comments-on-youtube/', 'How to deal with hate comments on YouTube']
-])('a direct public blog landing at %s measures approved clicks and later public navigation', async (path, title) => {
-	navigate(`${path}?utm_source=youtube&discard=secret#section`);
-	const instance = client();
-	expect(await view(instance)).toBe('sent');
-	expect(await instance.click('pricing_click', 'footer')).toBe('sent');
-	navigate('/pricing');
-	expect(await view(instance)).toBe('sent');
-	const landing = `${path}?utm_source=youtube`;
-	expect(sent().map((request) => request.body?.payload)).toEqual([
-		expectedPayload(landing, title),
-		expectedPayload(landing, title, { name: 'pricing_click', data: { placement: 'footer' } }),
-		expectedPayload('/pricing', 'Pricing')
-	]);
-	expect(JSON.stringify(sent())).not.toContain('secret');
-});
-
-test.each([null, { ...config, hostname: 'fork.example' }, { ...config, hostname: 'www.moderaty.example' }])('disabled/copied configuration makes no collector request: %j', async (body) => {
-	configBody = body; expect(await view(client())).toBe('skipped'); expect(sent()).toEqual([]);
-	expect(document.createElement).not.toHaveBeenCalled(); expect(browser).not.toHaveProperty('dataLayer'); expect(failure).not.toHaveBeenCalled();
-});
-test('constructs the complete permitted request with no cookies, referrer or identity fields', async () => {
-	navigate('/pricing?utm_source=google&utm_medium=cpc&gclid=secret#section'); referrer = 'https://ref.example/private?email=secret';
-	expect(await view(client())).toBe('sent');
-	expect(requests[0]).toEqual({ url: 'https://moderaty.example/api/analytics?hostname=moderaty.example', options: {
-		cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: expect.any(AbortSignal)
-	} });
-	const body = { type: 'event', payload: expectedPayload('/pricing?utm_source=google&utm_medium=cpc', 'Pricing', { referrer: 'https://ref.example' }) };
-	expect(sent()).toEqual([{ url: 'https://collector.example/api/send', body, options: {
-		method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer', keepalive: true,
-		headers: { 'content-type': 'application/json' }, signal: expect.any(AbortSignal), body: JSON.stringify(body)
-	} }]);
-	expect(document.createElement).not.toHaveBeenCalled();
-});
-test('counts initially and per changed canonical public URL, including Back, without duplicates', async () => {
-	const instance = client(); expect(await Promise.all([view(instance), view(instance)])).toEqual(['sent', 'skipped']);
-	for (const path of ['/#section', '/?ignored=secret', '/pricing', '/pricing#section', '/', '/?utm_medium=email&utm_source=newsletter', '/?utm_source=newsletter&utm_medium=email']) {
-		navigate(path); await view(instance);
-	}
-	expect(sent().map((request) => (request.body?.payload as { url: string }).url)).toEqual(['/', '/pricing', '/', '/?utm_source=newsletter&utm_medium=email']);
-});
-
-test('attributes only the first pageview to the landing referrer across SPA navigation and Back', async () => {
-	referrer = 'https://ref.example/private?email=secret';
-	const instance = client(); await view(instance);
-	navigate('/pricing'); await view(instance); navigate('/'); await view(instance);
-	expect(sent().map((request) => request.body?.payload)).toEqual([
-		expectedPayload('/', 'Home', { referrer: 'https://ref.example' }), expectedPayload('/pricing', 'Pricing'), expectedPayload()
-	]);
-});
-test.each(['/login', '/contact/verify?token=secret', '/?%74OKEN=secret'])('a document starting on or visiting %s never reactivates', async (path) => {
-	navigate(path); const startedPrivate = client(); await view(startedPrivate); navigate('/'); await view(startedPrivate); expect(requests).toEqual([]);
-	const startedPublic = client(); await view(startedPublic); navigate(path); await view(startedPublic); navigate('/pricing'); await view(startedPublic); expect(sent()).toHaveLength(1);
-});
-test('a private same-origin referrer suppresses the entire document', async () => {
-	referrer = 'https://moderaty.example/consent?state=secret'; await view(client()); expect(requests).toEqual([]);
-});
-test.each([false, true])('late configuration never starts collection after private navigation (cancelled: %s)', async (cancelled) => {
-	const signal = new AbortController();
-	vi.stubGlobal('fetch', vi.fn(async () => { navigate('/login'); if (cancelled) signal.abort(); return Response.json(config); }));
-	expect(await client().pageview(new URL('https://moderaty.example/'), signal.signal)).toBe('skipped'); expect(fetch).toHaveBeenCalledOnce(); expect(failure).not.toHaveBeenCalled();
-});
-test.each([{}, [], false, { ...config, websiteId: 'not-uuid' }, { ...config, hostname: 'moderaty.example.' }, { ...config, hostname: 'a'.repeat(101) },
-	{ ...config, umamiUrl: 'http://collector.example' }, { ...config, umamiUrl: 'https://user:password@collector.example' },
-	{ ...config, umamiUrl: 'https://collector.example/private' }, { ...config, umamiUrl: 'https://collector.example/?token=secret' }])('malformed configuration cannot contact a collector: %j', async (body) => {
-	configBody = body; await expect(view(client())).rejects.toThrow('Optional usage measurement is unavailable.'); expect(sent()).toEqual([]); expect(failure).toHaveBeenCalled(); expect(logs()).not.toContain('password');
-});
-test.each(['http', 'network', 'json'])('configuration %s failures remain generic', async (mode) => {
-	vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
-		if (options.method === 'POST') return new Response(null, { status: 204 });
-		if (mode === 'network') throw new Error('token=private');
-		return mode === 'http' ? new Response('private', { status: 503 }) : new Response('private');
-	}));
-	await expect(view(client())).rejects.toThrow('Optional usage measurement is unavailable.'); expect(failure).toHaveBeenCalled(); expect(logs()).not.toContain('private');
-});
-test.each(['http', 'network', 'json'])('a %s configuration refresh failure discards old settings and cache before later clicks', async (mode) => {
-	const instance = client(); await view(instance); const original = fetch;
-	vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
-		if (!url.includes('/api/analytics') || options.method === 'POST') return original(url, options);
-		if (mode === 'network') throw new Error('private runtime details');
-		return mode === 'http' ? new Response(null, { status: 503 }) : Response.json({ ...config, websiteId: 'invalid' });
-	}));
-	navigate('/pricing'); await expect(view(instance)).rejects.toThrow('Optional usage measurement is unavailable.');
-	expect(await instance.click('source_click', 'nav')).toBe('skipped'); expect(sent()).toHaveLength(1);
-	vi.stubGlobal('fetch', original); navigate('/privacy'); expect(await view(instance)).toBe('sent');
-	expect(sent().at(-1)?.options.headers).toEqual({ 'content-type': 'application/json' });
-});
-test('a copied-host configuration refresh cannot retain old settings for later clicks', async () => {
-	const instance = client(); await view(instance);
-	configBody = { ...config, hostname: 'fork.example' }; navigate('/pricing');
-	expect(await view(instance)).toBe('skipped'); expect(await instance.click('source_click', 'nav')).toBe('skipped');
-	expect(sent()).toHaveLength(1);
-	configBody = config; navigate('/privacy'); expect(await view(instance)).toBe('sent');
-	expect(sent().at(-1)?.options.headers).toEqual({ 'content-type': 'application/json' });
-});
-test('uses only bounded in-memory cache and clears it when runtime configuration changes', async () => {
-	const instance = client(); await view(instance); navigate('/pricing'); await view(instance);
-	expect(sent()[1].options.headers).toEqual({ 'content-type': 'application/json', 'x-umami-cache': 'memory-token' });
-	configBody = { ...config, websiteId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' }; navigate('/privacy'); await view(instance);
-	expect(sent()[2].options.headers).toEqual({ 'content-type': 'application/json' }); expect((sent()[2].body?.payload as { website: string }).website).toBe('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
-});
-test('an older concurrent response cannot replace the cache accepted from a later send', async () => {
-	const instance = client(); await view(instance);
-	let finishOld!: (response: Response) => void; let finishNew!: (response: Response) => void;
-	collector = () => new Promise((resolve) => { finishOld = resolve; });
-	const older = instance.click('source_click', 'nav');
-	collector = () => new Promise((resolve) => { finishNew = resolve; });
-	const newer = instance.click('source_click', 'nav');
-	finishNew(Response.json({ cache: 'newer-token' })); expect(await newer).toBe('sent');
-	finishOld(Response.json({ cache: 'older-token' })); expect(await older).toBe('sent');
-	collector = async () => Response.json({ cache: 'next-token' }); await instance.click('source_click', 'nav');
-	expect(sent().at(-1)?.options.headers).toEqual({ 'content-type': 'application/json', 'x-umami-cache': 'newer-token' });
-});
-test.each(['failed', 'bot'])('a later %s send cannot prevent an earlier valid cache response being accepted', async (mode) => {
-	const instance = client(); await view(instance);
-	let finish!: (response: Response) => void;
-	collector = () => new Promise((resolve) => { finish = resolve; });
-	const older = instance.click('source_click', 'nav');
-	collector = async () => mode === 'bot' ? Response.json({ beep: 'boop' }) : new Response(null, { status: 500 });
-	const newer = instance.click('source_click', 'nav');
-	if (mode === 'bot') expect(await newer).toBe('skipped');
-	else await expect(newer).rejects.toThrow('Optional usage measurement is unavailable.');
-	finish(Response.json({ cache: 'valid-token' })); expect(await older).toBe('sent');
-	collector = async () => Response.json({ cache: 'next-token' }); await instance.click('source_click', 'nav');
-	expect(sent().at(-1)?.options.headers).toEqual({ 'content-type': 'application/json', 'x-umami-cache': 'valid-token' });
-});
-test('bot suppression is a deliberate skip', async () => {
-	collector = async () => Response.json({ beep: 'boop' }); expect(await view(client())).toBe('skipped'); expect(failure).not.toHaveBeenCalled();
-});
-test.each([{}, [], { cache: '' }, { cache: 'x'.repeat(4097) }, { cache: 12 }, { sessionId: 'not-a-cache' }, { cache: 'unsafe\r\nheader' }, { cache: 'unsafe\u0000value' }, { cache: 'private\u2603' }])('malformed collector success rejects without retry: %j', async (body) => {
-	collector = async () => Response.json(body); const instance = client(); await expect(view(instance)).rejects.toThrow('Optional usage measurement is unavailable.');
-	expect(await view(instance)).toBe('skipped'); expect(sent()).toHaveLength(1); expect(failure).toHaveBeenCalled();
-});
-test.each(['http', 'network', 'json'])('collector %s failure sends a payload-free diagnostic', async (mode) => {
-	collector = async () => {
-		if (mode === 'network') throw new Error('cache=secret');
-		return mode === 'http' ? new Response('cache=secret', { status: 500 }) : new Response('cache=secret');
+	const events: string[] = [];
+	const listeners: (() => void)[] = [];
+	const window = {
+		location: new URL(at, origin),
+		localStorage: {
+			getItem: (key: string) => storage.get(key) ?? null,
+			setItem: (key: string, value: string) => void storage.set(key, value),
+			removeItem: (key: string) => void storage.delete(key)
+		},
+		dispatchEvent: (event: Event) => {
+			events.push(event.type);
+			for (const listener of listeners) listener();
+			return true;
+		},
+		doNotTrack: privacy === 'window' ? 'yes' : undefined
 	};
-	await expect(view(client())).rejects.toThrow('Optional usage measurement is unavailable.');
-	expect(requests.filter((request) => request.url.includes('/api/analytics') && request.options.method === 'POST')).toEqual([
-		{ url: 'https://moderaty.example/api/analytics?hostname=moderaty.example', options: { method: 'POST', cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: expect.any(AbortSignal) } }
-	]);
-	expect(logs()).not.toContain('secret');
-});
-test('a connect click freezes the public payload and its request survives login navigation and stop', async () => {
-	const instance = client(); await view(instance); let finish!: (response: Response) => void;
-	collector = () => new Promise((resolve) => { finish = resolve; }); const click = instance.click('connect_click', 'hero');
-	navigate('/login?state=secret'); instance.stop(); expect(sent()).toHaveLength(2);
-	expect(sent()[1].body).toEqual({ type: 'event', payload: expectedPayload('/', 'Home', { name: 'connect_click', data: { placement: 'hero' } }) });
-	expect(sent()[1].options.keepalive).toBe(true); expect(sent()[1].options.signal?.aborted).toBe(false);
-	finish(Response.json({ cache: 'late-token' })); expect(await click).toBe('sent'); navigate('/');
-	expect(await view(instance)).toBe('skipped'); expect(await instance.click('connect_click', 'hero')).toBe('skipped'); expect(sent()).toHaveLength(2);
-});
-test('stop aborts pending configuration and permanently prevents revival', async () => {
-	let finish!: (response: Response) => void; let requestSignal: AbortSignal | undefined;
-	vi.stubGlobal('fetch', vi.fn((_url, options) => { requestSignal = options.signal; return new Promise((resolve) => { finish = resolve; }); }));
-	const instance = client(); const pending = view(instance); instance.stop(); expect(requestSignal?.aborted).toBe(true);
-	finish(Response.json(config)); expect(await pending).toBe('skipped'); expect(await view(instance)).toBe('skipped'); expect(failure).not.toHaveBeenCalled();
-});
-test('validates event pairs even when the caller bypasses TypeScript', async () => {
-	const instance = client(); await view(instance); expect(await instance.click('connect_click', 'footer')).toBe('skipped');
-	expect(await instance.click('email=secret' as never, 'hero')).toBe('skipped'); expect(sent()).toHaveLength(1);
-});
-
-test('waits for pending initial configuration before sending a frozen approved click', async () => {
-	const original = fetch; let configure!: (response: Response) => void;
-	vi.stubGlobal('fetch', vi.fn((url: string, options: RequestInit) => url.includes('/api/analytics') && options.method !== 'POST'
-		? new Promise<Response>((resolve) => { configure = resolve; }) : original(url, options)));
-	const instance = client(); const pageview = view(instance); const click = instance.click('source_click', 'nav');
-	let settled = false; void click.then(() => { settled = true; }); await Promise.resolve();
-	expect(settled).toBe(false); expect(sent()).toEqual([]);
-	configure(Response.json(config)); expect(await pageview).toBe('sent'); expect(await click).toBe('sent');
-	expect(sent().map((request) => request.body?.payload)).toEqual([expectedPayload(), expectedPayload('/', 'Home', { name: 'source_click', data: { placement: 'nav' } })]);
-});
-
-test('a pending click survives canceled configuration on public navigation with its original safe payload', async () => {
-	const original = fetch; let configure!: (response: Response) => void; let initial = true;
-	vi.stubGlobal('fetch', vi.fn((url: string, options: RequestInit) => {
-		if (url.includes('/api/analytics') && options.method !== 'POST' && initial) {
-			initial = false; return new Promise<Response>((resolve) => { configure = resolve; });
-		}
-		return original(url, options);
+	const world = {
+		window,
+		storage,
+		events,
+		listeners,
+		requests: [] as Request[],
+		failure: vi.fn(),
+		configure: (async () => Response.json(good)) as Reply,
+		collect: (async () => Response.json({ cache: 'token' })) as Reply,
+		go(path: string) {
+			window.location = new URL(path, origin);
+		},
+		/** What reached the collector. */
+		sent: () => world.requests.filter((request) => request.url.startsWith(COLLECTOR)).map((request) => ({ ...request, payload: JSON.parse(request.options.body as string).payload })),
+		reports: () => world.requests.filter((request) => request.url.startsWith(ORIGIN) && request.options.method === 'POST'),
+		lastCache: () => (world.sent().at(-1)!.options.headers as Record<string, string>)['x-umami-cache'],
+		client: () => createAnalyticsClient({ onFailure: world.failure }),
+		view: (client: ReturnType<typeof createAnalyticsClient>, signal?: AbortSignal) => client.pageview(new URL(window.location.href), signal)
+	};
+	vi.stubGlobal('window', window);
+	vi.stubGlobal('document', { referrer });
+	vi.stubGlobal('navigator', { doNotTrack: privacy === 'dnt' ? '1' : '0', globalPrivacyControl: privacy === 'gpc' });
+	vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+		const request = { url, options };
+		world.requests.push(request);
+		if (url.startsWith(COLLECTOR)) return world.collect(request);
+		return options.method === 'POST' ? new Response(null, { status: 204 }) : world.configure(request);
 	}));
-	const instance = client(); const controller = new AbortController();
-	const first = instance.pageview(new URL(browser.location), controller.signal);
-	const click = instance.click('pricing_click', 'nav'); controller.abort(); navigate('/pricing');
-	expect(await view(instance)).toBe('sent'); expect(await click).toBe('sent');
-	configure(Response.json(config)); expect(await first).toBe('skipped');
-	expect(sent().map((request) => request.body?.payload)).toEqual([
-		expectedPayload('/pricing', 'Pricing'), expectedPayload('/', 'Home', { name: 'pricing_click', data: { placement: 'nav' } })
-	]);
-});
-
-test.each(['stop', 'disabled'])('a pending click is skipped when %s prevents configuration activation', async (mode) => {
-	const original = fetch; let configure!: (response: Response) => void;
-	vi.stubGlobal('fetch', vi.fn((url: string, options: RequestInit) => url.includes('/api/analytics') && options.method !== 'POST'
-		? new Promise<Response>((resolve) => { configure = resolve; }) : original(url, options)));
-	const instance = client(); const pageview = view(instance); const click = instance.click('connect_click', 'hero');
-	if (mode === 'stop') { navigate('/login'); instance.stop(); }
-	configure(Response.json(mode === 'disabled' ? null : config));
-	expect(await pageview).toBe('skipped'); expect(await click).toBe('skipped'); expect(sent()).toEqual([]);
-});
-
-test('pending clicks expire after five seconds and cannot be released by late configuration', async () => {
-	vi.useFakeTimers(); const original = fetch; let configure!: (response: Response) => void;
-	vi.stubGlobal('fetch', vi.fn((url: string, options: RequestInit) => url.includes('/api/analytics') && options.method !== 'POST'
-		? new Promise<Response>((resolve) => { configure = resolve; }) : original(url, options)));
-	const instance = client(); const pageview = view(instance); const click = instance.click('source_click', 'nav');
-	await vi.advanceTimersByTimeAsync(5000); expect(await click).toBe('skipped');
-	configure(Response.json(config)); expect(await pageview).toBe('sent'); expect(sent()).toHaveLength(1);
-});
-
-test('pending clicks are bounded at 32 and overflow reports generically without dropping accepted clicks', async () => {
-	const original = fetch; let configure!: (response: Response) => void;
-	vi.stubGlobal('fetch', vi.fn((url: string, options: RequestInit) => url.includes('/api/analytics') && options.method !== 'POST'
-		? new Promise<Response>((resolve) => { configure = resolve; }) : original(url, options)));
-	const instance = client(); const pageview = view(instance);
-	const clicks = Array.from({ length: 32 }, () => instance.click('source_click', 'nav'));
-	await expect(instance.click('source_click', 'nav')).rejects.toThrow('Optional usage measurement is unavailable.');
-	expect(failure).toHaveBeenCalledOnce(); expect(sent()).toEqual([]);
-	configure(Response.json(config)); expect(await pageview).toBe('sent'); expect(await Promise.all(clicks)).toEqual(Array(32).fill('sent'));
-	expect(sent()).toHaveLength(33);
-});
-
-test.each(['dnt', 'gpc', 'stored'])('%s preference prevents configuration and collector requests', async (preference) => {
-	if (preference === 'dnt') vi.stubGlobal('navigator', { doNotTrack: '1' });
-	if (preference === 'gpc') vi.stubGlobal('navigator', { globalPrivacyControl: true });
-	if (preference === 'stored') browser.localStorage.setItem('moderaty.analytics.optOut', '1');
-	const instance = client(); expect(await view(instance)).toBe('skipped'); expect(await instance.click('connect_click', 'hero')).toBe('skipped'); expect(requests).toEqual([]);
-});
-test.each(['1', 'yes'])('a positive window DNT signal %s overrides a negative navigator signal', async (signal) => {
-	vi.stubGlobal('navigator', { doNotTrack: '0' }); browser.doNotTrack = signal;
-	expect(await view(client())).toBe('skipped'); expect(requests).toEqual([]);
-});
-test('storage read failure remains disabled and reports a generic visible failure', async () => {
-	browser.localStorage.getItem = () => { throw new Error('private storage details'); };
-	const instance = client(); expect(await view(instance)).toBe('skipped');
-	expect(requests).toEqual([{ url: 'https://moderaty.example/api/analytics?hostname=moderaty.example', options: {
-		method: 'POST', cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: expect.any(AbortSignal)
-	} }]);
-	expect(failure).toHaveBeenCalled(); expect(logs()).not.toContain('private');
-});
-test.each(['/login', '/?token=secret'])('storage failure on %s cannot send a diagnostic', async (path) => {
-	navigate(path); browser.localStorage.getItem = () => { throw new Error('private storage details'); };
-	expect(await view(client())).toBe('skipped'); expect(requests).toEqual([]);
-});
-test('storage write failure blocks an already active client', async () => {
-	const instance = client(); await view(instance);
-	browser.localStorage.setItem = () => { throw new Error('private storage details'); };
-	expect(() => setAnalyticsOptOut(true)).toThrow('Audience measurement preference is unavailable.');
-	navigate('/pricing'); expect(await view(instance)).toBe('skipped'); expect(sent()).toHaveLength(1);
-});
-test('a same-tab preference failure reports once and remains blocked after storage recovers', async () => {
-	const instance = client(); await view(instance);
-	browser.dispatchEvent = () => { instance.preferenceChanged(); return true; };
-	browser.localStorage.setItem = () => { throw new Error('private storage details'); };
-	expect(() => setAnalyticsOptOut(true)).toThrow('Audience measurement preference is unavailable.');
-	instance.preferenceChanged();
-	expect(requests.filter((request) => request.options.method === 'POST' && request.url.includes('/api/analytics'))).toHaveLength(1);
-	expect(failure).toHaveBeenCalled(); expect(await instance.click('connect_click', 'hero')).toBe('skipped');
-	expect(logs()).not.toContain('private');
-});
-test('preference stores only the opt-out key and broadcasts successful same-tab changes', () => {
-	expect(getAnalyticsOptOut()).toBe(false); setAnalyticsOptOut(true); expect(getAnalyticsOptOut()).toBe(true);
-	expect(browser.localStorage.getItem('moderaty.analytics.optOut')).toBe('1');
-	setAnalyticsOptOut(false); expect(getAnalyticsOptOut()).toBe(false); expect(browser.localStorage.getItem('moderaty.analytics.optOut')).toBeNull();
-	expect(browser.dispatchEvent).toHaveBeenCalledTimes(2);
-});
-test('opt-out during pending configuration prevents a send and later opt-in cannot revive the document', async () => {
-	let finish!: (response: Response) => void;
-	vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => { finish = resolve; })));
-	const instance = client(); const loading = view(instance); setAnalyticsOptOut(true); finish(Response.json(config));
-	expect(await loading).toBe('skipped'); setAnalyticsOptOut(false); navigate('/pricing'); expect(await view(instance)).toBe('skipped'); expect(fetch).toHaveBeenCalledOnce();
-});
-test('a late old-configuration response cannot replace the new-configuration cache', async () => {
-	const instance = client(); await view(instance);
-	let finish!: (response: Response) => void;
-	collector = () => new Promise((resolve) => { finish = resolve; }); const click = instance.click('connect_click', 'hero');
-	collector = async () => Response.json({ cache: 'new-config-token' });
-	configBody = { ...config, websiteId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' }; navigate('/pricing'); await view(instance);
-	finish(Response.json({ cache: 'old-config-token' })); await click; navigate('/privacy'); await view(instance);
-	expect(sent().at(-1)?.options.headers).toEqual({ 'content-type': 'application/json', 'x-umami-cache': 'new-config-token' });
-});
-function markedClick(type: string, button: number) {
-	class Marker {
-		closest(selector: string) { expect(selector).toBe('a[data-moderaty-event][data-moderaty-placement]'); return this; }
-		getAttribute(name: string) { return name === 'data-moderaty-event' ? 'connect_click' : 'hero'; }
-		get textContent() { throw new Error('DOM text must not be read'); }
-		get href() { throw new Error('Destination must not be read'); }
-	}
-	vi.stubGlobal('Element', Marker);
-	return { type, button, target: new Marker(), ctrlKey: true, metaKey: true, detail: 0, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+	return world;
 }
-test.each([['click', 0], ['auxclick', 1]])('nested %s activation uses only the approved marker pair', (type, button) => {
-	const event = markedClick(type, button);
-	expect(readMarketingClick(event as unknown as MouseEvent)).toEqual({ name: 'connect_click', placement: 'hero' });
-	expect(event.preventDefault).not.toHaveBeenCalled(); expect(event.stopPropagation).not.toHaveBeenCalled();
+
+const logs = () => vi.mocked(console.error).mock.calls.flat().map(String).join(' ');
+
+beforeEach(() => {
+	vi.spyOn(console, 'error').mockImplementation(() => {});
 });
-test.each([['click', 1], ['auxclick', 0], ['auxclick', 2], ['contextmenu', 2]])('ignores %s button %s', (type, button) => {
-	expect(readMarketingClick(markedClick(type, button) as unknown as MouseEvent)).toBeNull();
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+});
+
+/** Places a visitor can be, with what is measured there (null when nothing may be). */
+const PLACES: { path: string; url: string | null }[] = [
+	{ path: '/', url: '/' },
+	{ path: '/#regulars', url: '/' },
+	{ path: '/?ignored=secret', url: '/' },
+	{ path: '/pricing', url: '/pricing' },
+	{ path: '/pricing?utm_source=google&gclid=secret', url: '/pricing?utm_source=google' },
+	{ path: '/?utm_medium=email&utm_source=newsletter', url: '/?utm_source=newsletter&utm_medium=email' },
+	{ path: '/?utm_source=newsletter&utm_medium=email', url: '/?utm_source=newsletter&utm_medium=email' },
+	{ path: '/blogs/', url: '/blogs/' },
+	{ path: '/login', url: null },
+	{ path: '/consent?state=secret', url: null },
+	{ path: '/?%74OKEN=secret', url: null }
+];
+/** Where the visitor came from, and what the first pageview may say about it. */
+const REFERRERS: { from: string; shown: string | null }[] = [
+	{ from: '', shown: '' },
+	{ from: 'https://ref.example/private?email=secret', shown: 'https://ref.example' },
+	{ from: `${ORIGIN}/pricing`, shown: '' },
+	{ from: `${ORIGIN}/consent?state=secret`, shown: null }
+];
+/** What the server can answer when asked for the measurement settings. */
+const SETTINGS = {
+	same: good,
+	trailingSlash: { ...good, umamiUrl: `${COLLECTOR}/`, websiteId: SITE.toUpperCase() },
+	otherSite: { ...good, websiteId: OTHER_SITE },
+	off: null,
+	otherHost: { ...good, hostname: 'fork.example' }
+};
+
+const PAIRS = ['connect_click', 'pricing_click', 'source_click', 'contact_click', 'login'];
+const SPOTS = ['nav', 'hero', 'footer', 'pricing_contact', 'email=secret'];
+
+type Step =
+	| { kind: 'go'; place: (typeof PLACES)[number] }
+	| { kind: 'view'; stale?: (typeof PLACES)[number] }
+	| { kind: 'click'; name: string; placement: string }
+	| { kind: 'settings'; to: keyof typeof SETTINGS }
+	| { kind: 'optOut' | 'optIn' | 'preferenceChanged' | 'stop' };
+
+// Weighted so that most runs stay on public pages long enough to send something.
+const place = fc.oneof({ arbitrary: fc.constantFrom(...PLACES.filter((p) => p.url !== null)), weight: 6 }, { arbitrary: fc.constantFrom(...PLACES.filter((p) => p.url === null)), weight: 1 });
+const go = fc.record({ kind: fc.constant('go' as const), place });
+const view = fc.record({ kind: fc.constant('view' as const), stale: fc.option(fc.constantFrom(...PLACES), { nil: undefined, freq: 8 }) });
+const click = fc.record({ kind: fc.constant('click' as const), name: fc.constantFrom(...PAIRS), placement: fc.constantFrom(...SPOTS) });
+const settings = fc.record({ kind: fc.constant('settings' as const), to: fc.constantFrom(...(Object.keys(SETTINGS) as (keyof typeof SETTINGS)[])) });
+const control = fc.record({ kind: fc.constantFrom('optOut' as const, 'optIn' as const, 'preferenceChanged' as const, 'stop' as const) });
+/** A visit is mostly page loads and clicks, with a change of settings or preference now and then. */
+const steps: fc.Arbitrary<Step[]> = fc
+	.array(
+		fc.oneof(
+			{ arbitrary: fc.tuple(go, view, click), weight: 6 },
+			{ arbitrary: fc.tuple(settings, go, view, click), weight: 3 },
+			{ arbitrary: fc.tuple(control, view, click), weight: 2 },
+			{ arbitrary: fc.tuple(fc.oneof(go, view, click, settings, control)), weight: 3 }
+		),
+		{ maxLength: 6 }
+	)
+	.map((chunks) => chunks.flat());
+const visit = fc.record({
+	start: place,
+	referrer: fc.oneof({ arbitrary: fc.constantFrom(...REFERRERS.slice(0, 3)), weight: 6 }, { arbitrary: fc.constant(REFERRERS[3]), weight: 1 }),
+	privacy: fc.oneof({ arbitrary: fc.constant('none'), weight: 8 }, { arbitrary: fc.constantFrom('dnt', 'gpc', 'window'), weight: 1 }),
+	steps
+});
+
+test('across a whole visit, only allowed pages and clicks are sent, each pageview once, until the document is ruled out', async () => {
+	await fc.assert(
+		fc.asyncProperty(visit, async ({ start, referrer, privacy, steps }) => {
+			const world = browser(start.path, referrer.from, privacy);
+			let token = 0;
+			let answer: (typeof SETTINGS)[keyof typeof SETTINGS] = good;
+			world.configure = async () => Response.json(answer);
+			world.collect = async () => Response.json({ cache: `token-${++token}` });
+
+			// What the client should remember.
+			let at = start;
+			let dead = false;
+			let optedOut = false;
+			let measuring: string | null = null; // the website ID clicks are sent to
+			let cache: string | undefined;
+			let lastUrl: string | undefined;
+			let viewed = false;
+			let asked = 0;
+			const expected: { payload: object; cache: string | undefined }[] = [];
+			const allowed = () => {
+				dead ||= at.url === null || referrer.shown === null || privacy !== 'none' || optedOut;
+				return !dead;
+			};
+			const deliver = (payload: object) => {
+				expected.push({ payload, cache });
+				cache = `token-${expected.length}`;
+			};
+			const titles: Record<string, string> = { '/': 'Home', '/pricing': 'Pricing', '/blogs/': 'YouTube comment moderation blog' };
+			const page = (website: string, from: string) => ({ website, hostname: HOST, url: at.url!, title: titles[at.url!.split('?')[0]], referrer: from });
+
+			const client = world.client();
+			allowed();
+			for (const next of steps) {
+				if (next.kind === 'go') {
+					at = next.place;
+					world.go(at.path);
+				} else if (next.kind === 'settings') answer = SETTINGS[next.to];
+				else if (next.kind === 'view') {
+					let outcome = 'skipped';
+					const asking = next.stale ?? at;
+					if (allowed() && asking.url === at.url && at.url !== lastUrl) {
+						lastUrl = at.url!;
+						asked++;
+						const website = answer && answer.hostname === HOST ? answer.websiteId.toLowerCase() : null;
+						if (website !== measuring) cache = undefined;
+						measuring = website;
+						if (website) {
+							deliver(page(website, viewed ? '' : referrer.shown!));
+							viewed = true;
+							outcome = 'sent';
+						}
+					}
+					expect(await client.pageview(new URL(asking.path, ORIGIN))).toBe(outcome);
+				} else if (next.kind === 'click') {
+					const reviewed = parseMarketingClick(next.name, next.placement);
+					let outcome = 'skipped';
+					if (allowed() && reviewed && measuring) {
+						// A click carries the page it happened on, with that page's own referrer.
+						deliver({ ...page(measuring, referrer.shown!), name: next.name, data: { placement: next.placement } });
+						outcome = 'sent';
+					}
+					expect(await client.click(next.name as MarketingEvent, next.placement as MarketingPlacement)).toBe(outcome);
+				} else if (next.kind === 'stop') {
+					client.stop();
+					dead = true;
+					measuring = null;
+				} else if (next.kind === 'preferenceChanged') {
+					client.preferenceChanged();
+					allowed();
+				} else {
+					optedOut = next.kind === 'optOut';
+					setAnalyticsOptOut(optedOut);
+				}
+			}
+
+			const sent = world.sent();
+			expect(sent.map((request) => request.payload)).toStrictEqual(expected.map((one) => one.payload));
+			expect(sent.map((request) => (request.options.headers as Record<string, string>)['x-umami-cache'])).toEqual(expected.map((one) => one.cache));
+			expect(world.requests.filter((request) => !request.url.startsWith(COLLECTOR)).map((request) => request.url)).toEqual(
+				Array(asked).fill(`${ORIGIN}/api/analytics?hostname=${HOST}`)
+			);
+			for (const request of world.requests) {
+				expect(request.options).toMatchObject({ credentials: 'omit', referrerPolicy: 'no-referrer', signal: expect.any(AbortSignal) });
+				if (request.url.startsWith(COLLECTOR)) {
+					expect(request.url).toBe(`${COLLECTOR}/api/send`);
+					expect(request.options).toMatchObject({ method: 'POST', keepalive: true, headers: { 'content-type': 'application/json' } });
+					expect(JSON.parse(request.options.body as string).type).toBe('event');
+					expect(request.options.body).not.toContain('secret');
+				} else expect(request.options.cache).toBe('no-store');
+			}
+			expect(world.failure).not.toHaveBeenCalled();
+			vi.unstubAllGlobals();
+		}),
+		{ numRuns: 1000 }
+	);
+});
+
+/** A response that fails in one of the ways a server can. */
+const transport = fc.constantFrom('network', 'status', 'not-json') as fc.Arbitrary<'network' | 'status' | 'not-json'>;
+const failing = (mode: 'network' | 'status' | 'not-json', usable: unknown = good): Reply => async () => {
+	if (mode === 'network') throw new Error('token=secret');
+	return mode === 'status' ? Response.json(usable, { status: 503 }) : new Response('token=secret');
+};
+const badSettings = fc.oneof(
+	fc.constantFrom<unknown>({}, [], false, 'secret', 3),
+	fc.record({
+		websiteId: fc.constantFrom('not-uuid', `${SITE}0`, `0${SITE}`, SITE.replace('4333', '9333'), 7)
+	}).map((broken) => ({ ...good, ...broken })),
+	fc.constantFrom('', `${HOST}.`, 'a'.repeat(101), `-${HOST}`, `${HOST}-`, 'Moderaty.example', 7).map((hostname) => ({ ...good, hostname })),
+	fc.constantFrom('http://collector.example', 'https://user:secret@collector.example', 'https://:secret@collector.example', 'https://user@collector.example',
+		`${COLLECTOR}/private`, `${COLLECTOR}/?token=secret`, `${COLLECTOR}/#secret`, ` ${COLLECTOR}`, 'collector', 7, [COLLECTOR]).map((umamiUrl) => ({ ...good, umamiUrl }))
+);
+const badReceipt = fc.constantFrom<unknown>(
+	null, [], 3, 'secret', {}, { cache: '' }, { cache: 'x'.repeat(4097) }, { cache: 12 }, { cache: ['secret'] }, { sessionId: 'secret' },
+	{ cache: 'secret\r\nheader' }, { cache: 'secret\u0000' }, { cache: 'secret\u2603' }, { cache: ' secret' }, { beep: 'boop', cache: '' }
+);
+
+test('settings that cannot be fetched or trusted send nothing, are reported once, and are forgotten', async () => {
+	const broken = fc.oneof(transport.map((mode) => failing(mode)), badSettings.map((body): Reply => async () => Response.json(body)));
+	await fc.assert(
+		fc.asyncProperty(fc.boolean(), broken, broken, async (measuredBefore, first, second) => {
+			const world = browser();
+			const client = world.client();
+			if (measuredBefore) await world.view(client);
+			const before = world.sent().length;
+			for (const [path, reply] of [['/pricing', first], ['/blogs/', second]] as const) {
+				world.configure = reply;
+				world.go(path);
+				await expect(world.view(client)).rejects.toThrow(UNAVAILABLE);
+				expect(await client.click('source_click', 'nav')).toBe('skipped');
+			}
+			expect(world.sent()).toHaveLength(before);
+			expect(world.failure).toHaveBeenCalled();
+			expect(world.reports().map((request) => [request.url, request.options.body])).toEqual([[`${ORIGIN}/api/analytics?hostname=${HOST}`, undefined]]);
+			expect(logs()).not.toContain('secret');
+			expect(logs()).not.toContain('reporting failed');
+			world.configure = async () => Response.json(good);
+			world.go('/privacy');
+			expect(await world.view(client)).toBe('sent');
+			expect(world.lastCache()).toBeUndefined();
+			vi.unstubAllGlobals();
+		}),
+		{ numRuns: 200 }
+	);
+});
+
+test('settings are honoured for a site name of up to 100 characters and refused beyond', async () => {
+	const length = fc.oneof(fc.integer({ min: 70, max: 124 }), fc.constantFrom(100, 101));
+	await fc.assert(
+		fc.asyncProperty(length, async (size) => {
+			const hostname = `${'a'.repeat(60)}.${'b'.repeat(size - 61)}`;
+			const world = browser('/', '', 'none', `https://${hostname}`);
+			world.configure = async () => Response.json({ ...good, hostname });
+			const view = world.view(world.client());
+			if (size <= 100) expect(await view).toBe('sent');
+			else await expect(view).rejects.toThrow(UNAVAILABLE);
+			vi.unstubAllGlobals();
+		})
+	);
+});
+
+test('a collector that fails or answers nonsense is reported once, never retried, and its answer is not kept', async () => {
+	const broken = fc.oneof(transport.map((mode) => failing(mode, { cache: 'secret' })), badReceipt.map((body): Reply => async () => Response.json(body)));
+	const longest = 'x'.repeat(4096);
+	await fc.assert(
+		fc.asyncProperty(broken, broken, async (first, second) => {
+			const world = browser();
+			const client = world.client();
+			world.collect = async () => Response.json({ cache: longest });
+			expect(await world.view(client)).toBe('sent');
+			for (const [path, reply] of [['/pricing', first], ['/blogs/', second]] as const) {
+				world.collect = reply;
+				world.go(path);
+				await expect(world.view(client)).rejects.toThrow(UNAVAILABLE);
+				expect(await world.view(client)).toBe('skipped');
+			}
+			expect(world.sent()).toHaveLength(3);
+			expect(world.failure).toHaveBeenCalledTimes(2);
+			expect(world.reports()).toHaveLength(1);
+			expect(logs()).not.toContain('secret');
+			// A collector that declines a visitor it takes for a bot is not a failure.
+			world.collect = async () => Response.json({ beep: 'boop' });
+			world.go('/privacy');
+			expect(await world.view(client)).toBe('skipped');
+			expect(world.lastCache()).toBe(longest);
+			expect(world.failure).toHaveBeenCalledTimes(2);
+			vi.unstubAllGlobals();
+		}),
+		{ numRuns: 200 }
+	);
+});
+
+test('a report that the server cannot take is logged and the original failure still reaches the caller', async () => {
+	await fc.assert(
+		fc.asyncProperty(transport.filter((mode) => mode !== 'not-json'), async (mode) => {
+			const world = browser();
+			world.collect = failing('status', { cache: 'secret' });
+			const original = fetch;
+			vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) =>
+				url.startsWith(ORIGIN) && options.method === 'POST' ? failing(mode)({ url, options }) : original(url, options)));
+			await expect(world.view(world.client())).rejects.toThrow(UNAVAILABLE);
+			expect(logs()).toContain('reporting failed');
+			expect(logs()).not.toContain('secret');
+			vi.unstubAllGlobals();
+		})
+	);
+});
+
+/** A promise settled from outside. */
+function held() {
+	let settle!: (response: Response) => void;
+	const reply = new Promise<Response>((resolve) => { settle = resolve; });
+	return { reply, settle };
+}
+
+test('whatever order answers arrive in, the next send carries the cache of the latest send that succeeded under the same settings', async () => {
+	const outcomes = fc.array(fc.constantFrom('ok', 'failed', 'bot'), { minLength: 1, maxLength: 5 });
+	await fc.assert(
+		fc.asyncProperty(outcomes, fc.constantFrom('same', 'changed', 'changed-bot'), fc.scheduler(), async (list, settings, scheduler) => {
+			const world = browser();
+			const client = world.client();
+			world.collect = async () => Response.json({ cache: 'first' });
+			await world.view(client);
+			let i = 0;
+			world.collect = () => {
+				const index = i++;
+				return scheduler.schedule(
+					Promise.resolve(
+						list[index] === 'failed' ? new Response(null, { status: 500 }) : Response.json(list[index] === 'bot' ? { beep: 'boop' } : { cache: `click-${index}` })
+					)
+				);
+			};
+			const clicks = list.map(() => client.click('source_click', 'nav').catch(() => 'failed'));
+			let expected: string | undefined = 'first';
+			list.forEach((outcome, index) => {
+				if (outcome === 'ok') expected = `click-${index}`;
+			});
+			if (settings !== 'same') {
+				world.configure = async () => Response.json(SETTINGS.otherSite);
+				world.collect = async () => Response.json(settings === 'changed' ? { cache: 'new-settings' } : { beep: 'boop' });
+				world.go('/pricing');
+				await world.view(client);
+				expected = settings === 'changed' ? 'new-settings' : undefined;
+			}
+			await scheduler.waitAll();
+			expect(await Promise.all(clicks)).toEqual(list.map((outcome) => ({ ok: 'sent', failed: 'failed', bot: 'skipped' })[outcome]));
+			world.collect = async () => Response.json({ cache: 'last' });
+			await client.click('source_click', 'nav');
+			expect(world.lastCache()).toBe(expected);
+			vi.unstubAllGlobals();
+		}),
+		{ numRuns: 200 }
+	);
+});
+
+test('clicks made while the settings load wait for them, up to 32 and five seconds, and keep the page they happened on', async () => {
+	const clickCount = fc.oneof(fc.integer({ min: 1, max: 40 }), fc.constantFrom(31, 32, 33));
+	const wait = fc.oneof(fc.integer({ min: 0, max: 8000 }), fc.constantFrom(4999, 5000));
+	const outcome = fc.constantFrom('on', 'off', 'otherHost', 'failed', 'stopped');
+	await fc.assert(
+		fc.asyncProperty(clickCount, wait, outcome, fc.boolean(), async (count, delay, settings, movedOn) => {
+			vi.useFakeTimers();
+			const world = browser();
+			const client = world.client();
+			const settingsReply = held();
+			world.configure = () => settingsReply.reply;
+			const firstView = new AbortController();
+			const first = world.view(client, firstView.signal).catch(() => 'failed');
+			const results: string[] = [];
+			expect(await client.click('login' as MarketingEvent, 'nav')).toBe('skipped');
+			const clicks = Array.from({ length: count }, (_, index) =>
+				client.click('source_click', 'nav').then((result) => void (results[index] = result), () => void (results[index] = 'refused'))
+			);
+			await vi.advanceTimersByTimeAsync(delay);
+			const kept = Math.min(count, 32);
+			const expired = delay >= 5000;
+			expect(results.filter(Boolean)).toHaveLength(count - kept + (expired ? kept : 0));
+			expect(world.sent()).toEqual([]);
+
+			const answer = settings === 'failed' ? new Response(null, { status: 503 }) : Response.json(settings === 'off' ? null : settings === 'otherHost' ? SETTINGS.otherHost : good);
+			const sends = (settings === 'on' || (movedOn && settings !== 'stopped')) && !expired;
+			if (settings === 'stopped') client.stop();
+			else if (movedOn) {
+				// The first load is cancelled and a later page brings its own settings.
+				firstView.abort();
+				world.configure = async () => answer;
+				world.go('/pricing');
+				await world.view(client).catch(() => {});
+			}
+			settingsReply.settle(movedOn && settings !== 'stopped' ? Response.json(good) : answer);
+			await first;
+			await Promise.all(clicks);
+
+			const released = sends && (settings === 'on');
+			expect(results).toEqual(Array.from({ length: count }, (_, index) => (index >= kept ? 'refused' : released ? 'sent' : 'skipped')));
+			const clicked = world.sent().filter((request) => request.payload.name);
+			expect(clicked).toHaveLength(released ? kept : 0);
+			for (const request of clicked) expect(request.payload).toMatchObject({ url: '/', name: 'source_click', data: { placement: 'nav' } });
+			// A later load with good settings releases nothing a second time, and nothing that was dropped.
+			world.configure = async () => Response.json(good);
+			world.go('/privacy');
+			await world.view(client);
+			expect(world.sent().filter((request) => request.payload.name)).toHaveLength(clicked.length);
+			vi.useRealTimers();
+			vi.unstubAllGlobals();
+		}),
+		{ numRuns: 200 }
+	);
+});
+
+test('stopping cancels what is loading, but not a click already on its way', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('/login', '/consent?state=secret'), fc.boolean(), async (away, fails) => {
+			const world = browser();
+			const loading = world.client();
+			const settings = held();
+			let signal: AbortSignal | undefined;
+			world.configure = (request) => {
+				signal = request.options.signal!;
+				return settings.reply;
+			};
+			const view = world.view(loading);
+			loading.stop();
+			expect(signal!.aborted).toBe(true);
+			settings.settle(Response.json(good));
+			expect(await view).toBe('skipped');
+			expect(world.sent()).toEqual([]);
+
+			world.configure = async () => Response.json(good);
+			const client = world.client();
+			await world.view(client);
+			const receipt = held();
+			world.collect = () => receipt.reply;
+			const click = client.click('connect_click', 'hero');
+			world.go(away);
+			client.stop();
+			const request = world.sent().at(-1)!;
+			expect(request.payload).toMatchObject({ url: '/', name: 'connect_click' });
+			expect(request.options.signal!.aborted).toBe(false);
+			receipt.settle(fails ? new Response(null, { status: 500 }) : Response.json({ cache: 'late' }));
+			if (fails) await expect(click).rejects.toThrow(UNAVAILABLE);
+			else expect(await click).toBe('sent');
+			world.go('/');
+			expect(await world.view(client)).toBe('skipped');
+			expect(world.sent()).toHaveLength(2);
+			expect(world.failure).not.toHaveBeenCalled();
+			vi.unstubAllGlobals();
+		})
+	);
+});
+
+test('a pageview the caller cancels is skipped without being treated as a failure', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('before', 'settings', 'send'), async (when) => {
+			const world = browser();
+			const client = world.client();
+			const caller = new AbortController();
+			const cancel = (request: Request) => {
+				caller.abort();
+				expect(request.options.signal!.aborted).toBe(true);
+				return Promise.reject(new DOMException('Aborted', 'AbortError'));
+			};
+			if (when === 'before') caller.abort();
+			if (when === 'settings') world.configure = cancel;
+			if (when === 'send') world.collect = cancel;
+			expect(await world.view(client, caller.signal)).toBe('skipped');
+			expect(world.requests).toHaveLength({ before: 0, settings: 1, send: 2 }[when]!);
+			expect(world.failure).not.toHaveBeenCalled();
+			vi.unstubAllGlobals();
+		})
+	);
+});
+
+test('storage that cannot be read or written stops measurement, says so once, and keeps its details to itself', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('read', 'write'), place, async (broken, start) => {
+			const world = browser(start.path);
+			const fail = () => {
+				throw new Error('secret storage details');
+			};
+			if (broken === 'read') world.window.localStorage.getItem = fail;
+			const client = world.client();
+			if (broken === 'write') {
+				await world.view(client);
+				world.listeners.push(() => client.preferenceChanged());
+				world.window.localStorage.setItem = fail;
+				expect(() => setAnalyticsOptOut(true)).toThrow('preference is unavailable');
+				// The client hears of it at once, not at its next action.
+				await vi.waitFor(() => expect(world.reports()).toHaveLength(start.url === null ? 0 : 1));
+				world.window.localStorage.setItem = () => {};
+				expect(() => getAnalyticsOptOut()).toThrow('preference is unavailable');
+			}
+			const before = world.sent().length;
+			world.go('/privacy');
+			expect(await world.view(client)).toBe('skipped');
+			expect(await client.click('connect_click', 'hero')).toBe('skipped');
+			await vi.waitFor(() => expect(world.reports()).toHaveLength(start.url === null ? 0 : 1));
+			expect(world.failure).toHaveBeenCalledTimes(start.url === null ? 0 : 1);
+			expect(world.sent()).toHaveLength(before);
+			expect(logs()).not.toContain('secret');
+			vi.unstubAllGlobals();
+		})
+	);
+});
+
+test('the preference is the one opt-out key, read back as last set and announced on each change', () => {
+	fc.assert(
+		fc.property(fc.array(fc.boolean(), { minLength: 1, maxLength: 6 }), (choices) => {
+			const world = browser();
+			expect(getAnalyticsOptOut()).toBe(false);
+			for (const [index, disabled] of choices.entries()) {
+				setAnalyticsOptOut(disabled);
+				expect(getAnalyticsOptOut()).toBe(disabled);
+				expect([...world.storage]).toEqual(disabled ? [[OPT_OUT_KEY, '1']] : []);
+				expect(world.events).toHaveLength(index + 1);
+			}
+			vi.unstubAllGlobals();
+		})
+	);
+});
+
+test('a link activation is read from its two markers alone, for a primary or middle click only', () => {
+	// Weighted towards the two activations that count, on a link that names a reviewed pair.
+	const activation = fc.oneof({ arbitrary: fc.constantFrom('click', 'auxclick'), weight: 4 }, { arbitrary: fc.constantFrom('contextmenu', 'keydown'), weight: 1 });
+	const button = fc.oneof({ arbitrary: fc.constantFrom(0, 1), weight: 4 }, { arbitrary: fc.integer({ min: 2, max: 4 }), weight: 1 });
+	const pair = fc.oneof({ arbitrary: fc.constantFrom(['connect_click', 'hero'], ['source_click', 'nav']), weight: 2 }, { arbitrary: fc.tuple(fc.constantFrom(...PAIRS), fc.constantFrom(...SPOTS)), weight: 1 });
+	const target = fc.oneof({ arbitrary: fc.constant('link'), weight: 4 }, { arbitrary: fc.constantFrom('no-link', 'not-element'), weight: 1 });
+	fc.assert(
+		fc.property(activation, button, pair, target, (type, pressed, [name, placement], on) => {
+			class Marker {
+				closest(selector: string) {
+					expect(selector).toBe('a[data-moderaty-event][data-moderaty-placement]');
+					return on === 'link' ? this : null;
+				}
+				getAttribute(attribute: string) {
+					return attribute === 'data-moderaty-event' ? name : attribute === 'data-moderaty-placement' ? placement : null;
+				}
+				get textContent(): string { throw new Error('page text must not be read'); }
+				get href(): string { throw new Error('the destination must not be read'); }
+			}
+			vi.stubGlobal('Element', Marker);
+			const event = { type, button: pressed, target: on === 'not-element' ? {} : new Marker() } as unknown as MouseEvent;
+			const activates = (type === 'click' && pressed === 0) || (type === 'auxclick' && pressed === 1);
+			expect(readMarketingClick(event)).toStrictEqual(activates && on === 'link' ? parseMarketingClick(name, placement) : null);
+			vi.unstubAllGlobals();
+		}),
+		{ numRuns: 500 }
+	);
 });
