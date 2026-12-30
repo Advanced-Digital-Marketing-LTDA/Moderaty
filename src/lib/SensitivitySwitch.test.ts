@@ -55,6 +55,8 @@ test('the switch shows its level to the eye, to a screen reader and in what it p
 			const slider = /<div[^>]*role="slider"[^>]*>/.exec(body)![0];
 			expect(slider).toContain('tabindex="0"');
 			expect(slider).toContain(name);
+			expect(slider).toContain('aria-valuemin="0"');
+			expect(slider).toContain('aria-valuemax="100"');
 			expect(slider).toContain(`aria-valuenow="${strict ? 100 : 0}"`);
 			const stop = visibleText(/<span class="mode-stop[^"]*">([\s\S]*?)<\/span>/.exec(body)![1]).trim();
 			const mode = /<span class="caps-label mode-name[^"]*">([\s\S]*?)<\/span>/.exec(body)?.[1];
@@ -64,9 +66,14 @@ test('the switch shows its level to the eye, to a screen reader and in what it p
 			expect(mode === undefined).toBe(spoken === stop);
 			expect(hidden(body)).toEqual({ channelId: id, toneLevel: strict ? '2' : '1' });
 			expect(body).toContain('action="?/setToneLevel"');
-			const ends = [...body.matchAll(/<button[^>]*class="endpoint (chill|strict)[^"]*"[^>]*>/g)];
-			expect(ends.filter(([tag]) => /\binactive\b/.test(tag)).map((match) => match[1])).toEqual([strict ? 'chill' : 'strict']);
-			for (const [tag] of ends) expect(tag).toContain('aria-label="');
+			const ends = [...body.matchAll(/(<button[^>]*class="endpoint (chill|strict)[^"]*"[^>]*>)([\s\S]*?)<\/button>/g)];
+			expect(ends.filter(([, tag]) => /\binactive\b/.test(tag)).map((match) => match[2])).toEqual([strict ? 'chill' : 'strict']);
+			const words = (text: string) => text.toLowerCase().match(/[a-z]+/g)!;
+			for (const [, tag, , inner] of ends) {
+				// A button's spoken name carries the words printed on it.
+				const label = words(/aria-label="([^"]*)"/.exec(tag)![1]);
+				for (const word of words(visibleText(inner))) expect(label).toContain(word);
+			}
 			expect(announced(body, 'alert')).toBeUndefined();
 			expect(announced(body, 'status')).toBeUndefined();
 		})
@@ -156,7 +163,7 @@ test('a knob being dragged ignores a stray click on the track, and a pointer jus
 const event = fc.oneof(
 	{ weight: 5, arbitrary: fc.record({ kind: fc.constant('choose' as const), to: level }) },
 	{ weight: 4, arbitrary: fc.record({ kind: fc.constant('wait' as const), ms: fc.constantFrom(100, DEBOUNCE_MS - 1, DEBOUNCE_MS, APPLIED_MS, INTENT_RELEASE_MS) }) },
-	{ weight: 4, arbitrary: fc.record({ kind: fc.constant('settle' as const), ok: fc.boolean(), fresh: fc.boolean() }) },
+	{ weight: 4, arbitrary: fc.record({ kind: fc.constant('settle' as const), ok: fc.boolean(), fresh: fc.boolean(), why: fc.stringMatching(/^[a-z]{8,12}$/) }) },
 	{ weight: 1, arbitrary: fc.record({ kind: fc.constant('refresh' as const) }) },
 	{ weight: 1, arbitrary: fc.record({ kind: fc.constant('elsewhere' as const), to: level }) }
 );
@@ -197,12 +204,12 @@ test('the newest choice is what gets saved, one save at a time, and the knob end
 				await vi.advanceTimersByTimeAsync(ms);
 				flush();
 			};
-			async function settle(ok: boolean, fresh: boolean) {
+			async function settle(ok: boolean, fresh: boolean, why = 'no answer') {
 				const { sent, done } = saving!;
 				saving = null;
 				if (ok) server = sent;
 				const before = { shown: shown(), applied: read().appliedNow };
-				await done({ result: { type: ok ? 'success' : 'failure' }, update: async () => void (fresh && load()) });
+				await done({ result: ok ? { type: 'success' } : { type: 'failure', data: { error: why } }, update: async () => void (fresh && load()) });
 				flush();
 				if (waiting) {
 					// The answer is about an older choice: it changes nothing on screen.
@@ -211,7 +218,8 @@ test('the newest choice is what gets saved, one save at a time, and the knob end
 					expect([shown(), read().appliedNow, read().saveError]).toEqual([sent, true, null]);
 				} else {
 					expect(shown()).toBe(loaded);
-					expect(read().saveError).toEqual(expect.any(String));
+					// The person is told what went wrong.
+					expect(read().saveError).toContain(why);
 				}
 			}
 			flush();
@@ -228,7 +236,7 @@ test('the newest choice is what gets saved, one save at a time, and the knob end
 						expect(read().saveError).toBeNull();
 					}
 				} else if (step.kind === 'settle') {
-					if (saving) await settle(step.ok, step.fresh);
+					if (saving) await settle(step.ok, step.fresh, step.why);
 				} else {
 					if (step.kind === 'elsewhere') server = step.to;
 					if (step.kind !== 'wait') load();

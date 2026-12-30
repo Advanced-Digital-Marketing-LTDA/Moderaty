@@ -11,7 +11,7 @@ import { ModuleKind, transpileModule } from 'typescript';
 
 type Span = { start: number; end: number };
 type Declarator = { id: Span & { type: string; name: string }; init?: (Span & { type: string; arguments?: Span[] }) | null };
-type Statement = { type: string; declarations?: Declarator[]; expression?: { type: string; callee?: Span & { name?: string } } };
+type Statement = Span & { type: string; declarations?: Declarator[]; expression?: { type: string; callee?: Span & { name?: string } } };
 type Script = Span & { body: Statement[] };
 type TemplateNode = Span & { type: string; name?: string; expression?: Span | null } & Record<string, unknown>;
 
@@ -89,7 +89,7 @@ export function compileComponent(
 		const replaced = isRune ? (found.init.arguments?.[0] ?? { start: empty, end: empty }) : found.init;
 		return { start: replaced.start, end: replaced.end, text: value, after: false };
 	});
-	const [first] = script.body as unknown as Span[];
+	const [first] = script.body;
 	edits.push({ start: first.start, end: first.start, text: `globalThis.${key}.start();\n`, after: false });
 	for (const statement of script.body) {
 		const callee = statement.expression?.type === 'CallExpression' ? statement.expression.callee : undefined;

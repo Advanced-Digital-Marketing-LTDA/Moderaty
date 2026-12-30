@@ -114,9 +114,12 @@ test('blocked comments are all shown, and only an owner gets a confirmed restore
 test('a pending write says whether to wait or to get help', () => {
 	fc.assert(
 		fc.property(commentId, phrase, (id, text) => {
-			const [waiting, unknown] = ['in_flight', 'uncertain'].map((state) =>
-				visibleText(/<p class="error-box[^"]*" role="alert">([\s\S]*?)<\/p>/.exec(draw({ dispatches: [{ id, text, state }] }))![1])
-			);
+			const [waiting, unknown] = ['in_flight', 'uncertain'].map((state) => {
+				const body = draw({ dispatches: [{ id, text, state }], canRecover: true });
+				// Even an owner gets no restore form while a write is unsettled.
+				expect(forms(body).map((form) => form.action)).not.toContain('?/recoverRestore');
+				return visibleText(/<p class="error-box[^"]*" role="alert">([\s\S]*?)<\/p>/.exec(body)![1]);
+			});
 			expect(waiting).not.toBe(unknown);
 		})
 	);

@@ -1,5 +1,5 @@
 import * as fc from 'fast-check';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { TEST_OWNER, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { channels, comments, moderationActions } from '$lib/server/db/schema';
 
@@ -80,10 +80,13 @@ test('another team’s channel reads as not found, and an outage asks the databa
 		}),
 		{ numRuns: 4 }
 	);
+	const select = vi.spyOn(testDb().db, 'select');
 	await fc.assert(
 		fc.asyncProperty(fc.string(), async (id) => {
-			const result = await load({ params: { id }, locals: { user: null, dbDown: true } } as never);
+			const result = await load({ params: { id }, locals: { user: TEST_OWNER, dbDown: true } } as never);
 			expect(result).toEqual({ ch: { id, title: '' }, pending: [], maintenance: true });
 		})
 	);
+	expect(select).not.toHaveBeenCalled();
+	select.mockRestore();
 });

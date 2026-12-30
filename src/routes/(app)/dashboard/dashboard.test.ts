@@ -142,7 +142,7 @@ test('a database failure part-way degrades to maintenance and is logged, while a
 		fc.asyncProperty(fc.integer({ min: 1, max: 3 }), fc.integer({ min: 400, max: 599 }), async (nth, status) => {
 			log.mockClear();
 			const spy = failFrom(nth, () => error(status, 'deliberate'));
-			await expect(open()).rejects.toMatchObject({ status });
+			await expect(open()).rejects.toMatchObject({ status, body: { message: 'deliberate' } });
 			spy.mockRestore();
 			expect(log).not.toHaveBeenCalled();
 		}),

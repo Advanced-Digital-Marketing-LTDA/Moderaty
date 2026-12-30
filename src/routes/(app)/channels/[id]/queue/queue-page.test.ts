@@ -10,7 +10,6 @@ import { visibleText, withoutHtmlComments } from '../../../../blogs/article-text
 
 const queue = compileComponent(new URL('./+page.svelte', import.meta.url), {
 	values: ['confirming', 'flash', 'exiting', 'gone'],
-	functions: ['decide'],
 	modules: {
 		'$app/forms': { enhance: () => {} },
 		'$lib/Skeleton.svelte': { default: Skeleton },
@@ -41,8 +40,8 @@ function reset() {
 	Object.assign(queue.state, { confirming: null, flash: {}, exiting: {}, gone: {} });
 }
 
-function draw(pending: Comment[] | undefined) {
-	const body = withoutHtmlComments(render(queue.Component, { props: { data: { pending }, form: null } as never }).body);
+function draw(pending: Comment[] | undefined, form: unknown = null) {
+	const body = withoutHtmlComments(render(queue.Component, { props: { data: { pending }, form } as never }).body);
 	const chunks = body.split(/<div class="row-wrap/).slice(1);
 	return { body, chunks };
 }
@@ -130,9 +129,12 @@ test('a decision locks its row at once, removes it when it succeeds, and brings 
 			const locked = (chunk: string) => (chunk.match(/<button\b[^>]*class="row-action[^>]*\bdisabled\b/g) ?? []).length;
 			expect(before.map(locked)).toEqual(pending.map(() => 0));
 
-			const submit = queue.handles.decide(chosen.id, kind) as () => (answer: unknown) => Promise<void>;
+			// What the row's own form submits: approve then reject, row by row.
+			const submit = queue.enhanced[at * 2 + (kind === 'approve' ? 0 : 1)] as () => (answer: unknown) => Promise<void>;
 			const answer = submit();
 			expect(draw(pending).chunks.map(locked)).toEqual(pending.map((_, index) => (index === at ? 2 : 0)));
+			// The row shows the decision that was made.
+			expect(draw(pending).chunks.map((chunk) => /\bflash-(approve|reject)\b/.exec(chunk)?.[1])).toEqual(pending.map((_, index) => (index === at ? kind : undefined)));
 
 			await vi.advanceTimersByTimeAsync(delay);
 			const update = vi.fn(async () => {});
@@ -148,5 +150,16 @@ test('a decision locks its row at once, removes it when it succeeds, and brings 
 			vi.useRealTimers();
 		}),
 		{ numRuns: 100 }
+	);
+});
+
+test('the outcome of a decision is announced, a failure as an alert and a success as a status', () => {
+	fc.assert(
+		fc.property(rows, fc.array(word, { minLength: 2, maxLength: 6 }).map((words) => words.join(' ')), fc.constantFrom('error', 'success'), (pending, message, field) => {
+			reset();
+			const { body } = draw(pending, { [field]: message });
+			const role = field === 'error' ? 'alert' : 'status';
+			expect(visibleText(new RegExp(`<div[^>]*role="${role}"[^>]*>([\\s\\S]*?)</div>`).exec(body)![1]).trim()).toBe(message);
+		})
 	);
 });

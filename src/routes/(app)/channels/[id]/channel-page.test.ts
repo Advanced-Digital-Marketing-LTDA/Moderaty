@@ -353,7 +353,9 @@ test('the boxes keep the person’s choice while it saves, send one save at a ti
 				const state = overview.handles.read();
 				return { protectLgbtqia: state.lgbtqiaChecked as boolean, protectWomen: state.womenChecked as boolean };
 			};
-			let saving: { sent: Row; done: (settled: unknown) => Promise<void> } | null = null;
+			type InFlight = { sent: Row; done: (settled: unknown) => Promise<void> };
+			let saving: InFlight | null = null;
+			const inFlight = (): InFlight | null => saving;
 			overview.state.protectionsForm = {
 				requestSubmit: () => {
 					expect(saving).toBeNull();
@@ -403,7 +405,7 @@ test('the boxes keep the person’s choice while it saves, send one save at a ti
 					flush();
 					expect(shown()).toEqual({ ...before, [step.name]: value });
 					expect(saving).not.toBeNull();
-					if (!busy) expect((saving as unknown as { sent: Row }).sent).toEqual(shown());
+					if (!busy) expect(inFlight()?.sent).toEqual(shown());
 				} else if (step.kind === 'settle') {
 					if (saving) await settle(step.ok, step.fresh);
 				} else if (step.kind === 'navigate') {

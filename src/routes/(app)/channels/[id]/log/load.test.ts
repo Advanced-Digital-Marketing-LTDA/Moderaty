@@ -282,7 +282,7 @@ test('the log is readable by the channel’s team only, and an outage asks the d
 			await wipeTables(TABLES);
 			await testDb().db.insert(channels).values({ id: 'UC1', userId: connectedBy, orgId: channelOrg, title: 'Ch', refreshTokenEnc: 'enc' });
 			const read = load({ params: { id: 'UC1' }, locals: { user: { ...TEST_OWNER, orgId: callerOrg } }, url: LOG_URL } as never);
-			if (callerOrg === channelOrg) await expect(read).resolves.toMatchObject({ ch: { id: 'UC1' } });
+			if (callerOrg === channelOrg) expect(((await read) as { ch: unknown }).ch).toEqual({ id: 'UC1', title: 'Ch' });
 			else await expect(read).rejects.toMatchObject({ status: 404 });
 		}),
 		{ numRuns: 20 }
