@@ -229,9 +229,9 @@ test('a running scan or preview is announced for as long as the server says so',
 			const statuses = (over: Partial<Channel>) => announced(draw({ ...ch, scanning: false, dryRunScanning: false, ...over }), 'status');
 			const quiet = statuses({});
 			// Nothing scans a paused channel; a saved preview window outlives the pause.
-			expect(statuses({ scanning: true }).length).toBe(quiet.length + ch.active);
+			expect(statuses({ scanning: true })).toHaveLength(quiet.length + ch.active);
 			const preview = (active: number) => announced(draw({ ...ch, active, scanning: false, dryRunScanning: true }), 'status').at(-1);
-			expect(statuses({ dryRunScanning: true }).length).toBe(quiet.length + 1);
+			expect(statuses({ dryRunScanning: true })).toHaveLength(quiet.length + 1);
 			expect(preview(1)).not.toBe(preview(0));
 		})
 	);
@@ -252,7 +252,7 @@ test('a failed action shows its message where the person can act on it', () => {
 				const shown = !(scanControl && ch.active === 0) && !(scope === 'disconnect' && orgRole === 'member');
 				const alerts = announced(body, 'alert').filter((text) => text.includes(error));
 				// Pause renders its control once for narrow and once for wide screens.
-				expect(alerts.length).toBe(shown ? (scope === 'pause' ? 2 : 1) : 0);
+				expect(alerts).toHaveLength(shown ? (scope === 'pause' ? 2 : 1) : 0);
 				const links = all(/<a href="(\/usage|\/org)"/g, body);
 				const help = historyAccess === 'purchase' ? ['/usage'] : historyAccess === 'key' ? ['/org'] : [];
 				expect(links).toEqual(shown && scope === 'history' ? help : []);

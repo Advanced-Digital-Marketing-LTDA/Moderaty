@@ -109,10 +109,12 @@ export function compileComponent(
 			? { start: node.start, end: node.start, text: `{@html globalThis.${key}.keyed(${expression})}`, after: false }
 			: { start: node.start, end: node.end, text: `data-enhanced={globalThis.${key}.enhance(${expression})}`, after: false });
 	}
+	const setters = props.map((name) => `${assigner(name)}: (next) => { ${name} = next; }`);
+	const read = `read: () => ({ ${[...values, ...derived].join(', ')} })`;
 	edits.push({
 		start: script.end,
 		end: script.end,
-		text: `;Object.assign(globalThis.${key}.handles, { ${functions.join(', ')}${functions.length ? ', ' : ''}${props.map((name) => `${assigner(name)}: (next) => { ${name} = next; }, `).join('')}read: () => ({ ${[...values, ...derived].join(', ')} }) });\n`,
+		text: `;Object.assign(globalThis.${key}.handles, { ${[...functions, ...setters, read].join(', ')} });\n`,
 		after: false
 	});
 	// A variable without a value may carry a type annotation, which the new value has to follow.

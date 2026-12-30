@@ -234,7 +234,7 @@ test('following the cursor visits every entry once, newest first, even while new
 				for (let number = 0; ; number++) {
 					const result = await loadPage(url);
 					expect(result.hasPrev).toBe(number > 0);
-					expect(result.entries.length).toBe(Math.min(200, count - seen.length));
+					expect(result.entries).toHaveLength(Math.min(200, count - seen.length));
 					seen.push(...result.entries.map((entry): [number, string | null] => [entry.id, entry.undoable]));
 					// A cursor exactly while older entries remain: no empty last page.
 					expect(result.nextCursor === null).toBe(seen.length === count);
