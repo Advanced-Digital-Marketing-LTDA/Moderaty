@@ -1,12 +1,12 @@
-import { beforeEach, expect, test, vi } from 'vitest';
-import { error } from '@sveltejs/kit';
+import { error, redirect } from '@sveltejs/kit';
 import { DrizzleQueryError } from 'drizzle-orm';
-import errorTemplate from './error.html?raw';
+import * as fc from 'fast-check';
+import { beforeEach, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
 	getSessionUser: vi.fn(),
 	assertMigrationsCurrent: vi.fn(),
-	cookieSecure: vi.fn(() => false)
+	cookieSecure: vi.fn()
 }));
 
 vi.mock('$lib/server/session', () => ({
@@ -23,882 +23,54 @@ vi.mock('$lib/server/migrationGuard', () => ({
 }));
 
 import { LOCALE_COOKIE } from '$lib/i18n/locale';
+import { PUBLIC_BLOG_ROUTE_IDS } from '$lib/server/siteIndex';
 import { handle, handleError } from './hooks.server';
 
-beforeEach(() => {
-	// Drop lingering console.error spies so per-test call assertions are clean.
-	vi.restoreAllMocks();
-	mocks.getSessionUser.mockReset();
+const logs = { info: vi.spyOn(console, 'info'), warn: vi.spyOn(console, 'warn'), error: vi.spyOn(console, 'error') };
+
+function reset() {
+	mocks.getSessionUser.mockReset().mockResolvedValue(null);
 	mocks.assertMigrationsCurrent.mockReset().mockResolvedValue(undefined);
 	mocks.cookieSecure.mockReset().mockReturnValue(false);
-});
-
-function makeEvent() {
-	return {
-		cookies: { get: () => 'session-token', set: vi.fn() },
-		locals: {} as { user: unknown; dbDown?: boolean },
-		url: new URL('http://localhost/'),
-		route: { id: '/' }
-	};
+	for (const spy of Object.values(logs)) spy.mockReset().mockImplementation(() => {});
 }
+beforeEach(reset);
 
-test.each(['/how-it-works', '/blogs', '/blogs/how-to-deal-with-hate-comments-on-youtube', '/blogs/how-to-stop-spam-and-scam-comments-on-youtube', '/guides/youtube-comment-moderation', '/privacy', '/terms', '/dpa'])(
-	'public page %s stays available without database migrations or a valid session',
-	async (routeId) => {
-		mocks.assertMigrationsCurrent.mockImplementation(async () => error(503, 'Migrations pending'));
-		mocks.getSessionUser.mockImplementation(async () => error(500, 'Session integrity failure'));
-		const event = {
-			...makeEvent(),
-			route: { id: routeId },
-			url: new URL(`https://preview.example${routeId}/`)
-		};
-		const response = Promise.resolve(handle({
-			event,
-			resolve: async (_event: unknown, opts?: { transformPageChunk?: (input: { html: string; done: boolean }) => string }) =>
-				new Response(opts?.transformPageChunk?.({ html: '<html lang="en"><head><title>Moderaty</title></head><body>Public article</body></html>', done: true }))
-		} as never));
-		await expect(response.then((value) => value.text())).resolves.toBe('<html lang="en"><head><title>Moderaty</title></head><body>Public article</body></html>');
-		expect((await response).headers.get('x-robots-tag')).toBeNull();
-		expect(mocks.assertMigrationsCurrent).not.toHaveBeenCalled();
-		expect(mocks.getSessionUser).not.toHaveBeenCalled();
+const logged = () => Object.values(logs).flatMap((spy) => spy.mock.calls);
+const events = () => logged().map(([line]) => JSON.parse(line as string) as Record<string, unknown>);
+const secret = fc.stringMatching(/^[a-z]{6,12}$/).map((tail) => `private-${tail}`);
+const message = fc.stringMatching(/^[A-Za-z <>&"]{1,20}$/).map((text) => `said ${text}`);
+const HttpFailure = (status: number, text: string) => {
+	try {
+		error(status, text);
+	} catch (thrown) {
+		return thrown;
 	}
-);
-
-test('analytics configuration remains available without the database or session and stays noindex', async () => {
-	mocks.assertMigrationsCurrent.mockRejectedValue(new Error('database unavailable'));
-	vi.spyOn(console, 'error').mockImplementation(() => {});
-	mocks.getSessionUser.mockRejectedValue(new Error('database unavailable'));
-	const event = { ...makeEvent(), route: { id: '/api/analytics' } };
-	const response = await handle({ event, resolve: async () => new Response('null') } as never);
-	expect(await response.text()).toBe('null');
-	expect(response.headers.get('x-robots-tag')).toBe('noindex');
-	expect(mocks.assertMigrationsCurrent).not.toHaveBeenCalled();
-	expect(mocks.getSessionUser).not.toHaveBeenCalled();
-});
-
-test.each(['/api/csp-report', '/.well-known/mta-sts.txt'])('%s remains available without the database or session', async (routeId) => {
-	mocks.assertMigrationsCurrent.mockRejectedValue(new Error('database unavailable'));
-	mocks.getSessionUser.mockRejectedValue(new Error('database unavailable'));
-	const event = { ...makeEvent(), route: { id: routeId } };
-	const response = await handle({ event, resolve: async () => new Response(null, { status: 204 }) } as never);
-	expect(response.status).toBe(204);
-	expect(mocks.assertMigrationsCurrent).not.toHaveBeenCalled();
-	expect(mocks.getSessionUser).not.toHaveBeenCalled();
-});
-
-test('the locale is read from the exported LOCALE_COOKIE and applied to the html lang', async () => {
-	// The cookie name must come from $lib/i18n/locale's LOCALE_COOKIE, not a
-	// hardcoded string that can drift from the writer in /api/locale (cubic).
-	mocks.getSessionUser.mockResolvedValue(null);
-	const event = {
-		cookies: { get: (name: string) => (name === LOCALE_COOKIE ? 'pt-BR' : undefined), set: vi.fn() },
-		locals: {} as { user: unknown; dbDown?: boolean },
-		url: new URL('http://localhost/login'),
-		route: { id: '/login' }
-	};
-	const resolve = vi.fn(
-		async (_event: unknown, opts?: { transformPageChunk?: (input: { html: string; done: boolean }) => string }) =>
-			new Response(opts?.transformPageChunk?.({ html: '<html lang="en"><head><title>Moderaty</title></head><body></body></html>', done: true }))
-	);
-
-	const response = await handle({ event, resolve } as never);
-
-	expect(await response.text()).toContain('<html lang="pt-BR">');
-});
-
-type Chunk = { html: string; done: boolean };
-const renderWith = (html: string | Chunk[], done = true) => {
-	const chunks = typeof html === 'string' ? [{ html, done }] : html;
-	mocks.getSessionUser.mockResolvedValue(null);
-	const event = {
-		cookies: { get: () => undefined, set: vi.fn() },
-		locals: {} as { user: unknown; dbDown?: boolean },
-		url: new URL('http://localhost/login'),
-		route: { id: '/login' },
-		request: new Request('http://localhost/login')
-	};
-	const resolve = vi.fn(
-		async (_event: unknown, opts?: { transformPageChunk?: (input: { html: string; done: boolean }) => string }) =>
-			new Response(chunks.map((chunk) => opts?.transformPageChunk?.(chunk)).join(''))
-	);
-	return handle({ event, resolve } as never);
 };
 
-test('a document with exactly one <title> is served unchanged (MSG-4)', async () => {
-	const html = '<html lang="en"><head><title>Sign in | Moderaty</title></head><body></body></html>';
-	expect(await (await renderWith(html)).text()).toBe(html);
-});
-
-test('a document with two <title> elements fails loudly instead of being served (MSG-4)', async () => {
-	const html = '<html lang="en"><head><title>Sign in | Moderaty</title><title>Moderaty</title></head><body></body></html>';
-	const response = await renderWith(html);
-	expect(response.status).toBe(500);
-	expect(await response.text()).not.toContain('<title>Sign in | Moderaty</title><title>Moderaty</title>');
-});
-
-test('the first streamed chunk is checked for its <title> before the stream completes (MSG-4)', async () => {
-	const response = await renderWith('<html lang="en"><head></head><body>', false);
-	expect(response.status).toBe(500);
-	expect(await response.text()).not.toContain('<head></head>');
-});
-
-test('a later streamed chunk without a head passes through (MSG-4)', async () => {
-	const head = '<html lang="en"><head><title>Sign in | Moderaty</title></head><body>';
-	const response = await renderWith([
-		{ html: head, done: false },
-		{ html: '<script>later()</script></body></html>', done: true }
-	]);
-	expect(await response.text()).toBe(`${head}<script>later()</script></body></html>`);
-});
-
-test('a first chunk without </head> fails loudly instead of skipping the title check (MSG-4)', async () => {
-	const response = await renderWith([
-		{ html: '<html lang="en"><head><title>A</title>', done: false },
-		{ html: '<title>B</title></head><body></body></html>', done: true }
-	]);
-	expect(response.status).toBe(500);
-	expect(await response.text()).not.toContain('<title>A</title>');
-});
-
-test('a pt-BR cookie cannot mark an English-only surface pt-BR (MOD-11)', async () => {
-	// The html lang must describe the actual content: on the English-only app
-	// surface a stored pt-BR preference would otherwise claim a translation
-	// that does not exist.
-	mocks.getSessionUser.mockResolvedValue(null);
-	const event = {
-		cookies: { get: (name: string) => (name === LOCALE_COOKIE ? 'pt-BR' : undefined), set: vi.fn() },
-		locals: {} as { user: unknown; dbDown?: boolean },
-		url: new URL('http://localhost/dashboard'),
-		route: { id: '/(app)/dashboard' }
-	};
-	const resolve = vi.fn(
-		async (_event: unknown, opts?: { transformPageChunk?: (input: { html: string; done: boolean }) => string }) =>
-			new Response(opts?.transformPageChunk?.({ html: '<html lang="en"><head><title>Moderaty</title></head><body></body></html>', done: true }))
-	);
-
-	const response = await handle({ event, resolve } as never);
-
-	expect(await response.text()).toContain('<html lang="en">');
-});
-
-test('a database failure during session lookup degrades to maintenance mode, never a bare 500', async () => {
-	mocks.getSessionUser.mockRejectedValue(new Error('database is locked'));
-	vi.spyOn(console, 'error').mockImplementation(() => {});
-	const event = makeEvent();
-	const resolve = vi.fn(async () => new Response('ok'));
-
-	await handle({ event, resolve } as never);
-
-	expect(resolve).toHaveBeenCalled();
-	expect(event.locals.user).toBeNull();
-	expect(event.locals.dbDown).toBe(true);
-	// Loud on the server even though the user gets a maintenance page.
-	expect(console.error).toHaveBeenCalled();
-});
-
-test.each([new Error('SQLITE_UNKNOWN: S3 storage returned HTTP 500'), undefined])('session query failures log a safe category without the provider cause or cookie token: %s', async (cause) => {
-	const token = 'synthetic-session-cookie';
-	mocks.getSessionUser.mockRejectedValue(new DrizzleQueryError('select * from sessions where id = ?', [token], cause));
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	const event = { ...makeEvent(), cookies: { get: () => token, set: vi.fn() } };
-
-	await handle({ event, resolve: async () => new Response('maintenance') } as never);
-
-	expect(mocks.getSessionUser).toHaveBeenCalledWith(token);
-	expect(event.locals.dbDown).toBe(true);
-	expect(event.locals.user).toBeNull();
-	expect(event.cookies.set).not.toHaveBeenCalled();
-	expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({ type: 'session_lookup_failed', severity: 'error', category: 'database', route: '/' });
-	if (cause) expect(JSON.stringify(log.mock.calls)).not.toContain(cause.message);
-	expect(JSON.stringify(log.mock.calls)).not.toContain(token);
-});
-
-test('a resolved session user populates locals.user', async () => {
-	mocks.getSessionUser.mockResolvedValue({
-		user: { id: 'user-1', email: 'one@example.com', displayName: 'One', plan: 'free' },
-		renewed: false,
-		expiresAt: '2026-08-01T00:00:00.000Z'
-	});
-	const event = makeEvent();
-	const resolve = vi.fn(async () => new Response('ok'));
-
-	await handle({ event, resolve } as never);
-
-	expect(event.locals.user).toMatchObject({ id: 'user-1' });
-});
-
-test('a renewed session refreshes the cookie with the new expiry and security attributes', async () => {
-	// Mutation audit: deleting the whole renewal branch stayed green — renewed
-	// in the DB but stale in the browser logs active users out at the original
-	// expiry. Attribute flips (httpOnly/sameSite) were equally invisible, and
-	// hard-coding `secure` instead of calling cookieSecure() passed too — so
-	// the test also asserts the helper is consulted.
-	mocks.cookieSecure.mockReturnValue(true);
-	mocks.getSessionUser.mockResolvedValue({
-		user: { id: 'user-1', email: 'one@example.com', displayName: 'One', plan: 'free' },
-		renewed: true,
-		expiresAt: '2026-09-01T00:00:00.000Z'
-	});
-	const event = makeEvent();
-	const resolve = vi.fn(async () => new Response('ok'));
-
-	await handle({ event, resolve } as never);
-
-	expect(mocks.cookieSecure).toHaveBeenCalled();
-	expect(event.cookies.set).toHaveBeenCalledWith('moderaty_session', 'session-token', {
-		path: '/',
-		httpOnly: true,
-		sameSite: 'lax',
-		secure: true,
-		expires: new Date('2026-09-01T00:00:00.000Z')
-	});
-});
-
-test('a database behind the code fails an internal route with the guard 503 before any session work', async () => {
-	// error() throws by design — capture the HttpError it produces so the mock
-	// rejects with the same instanceof the real guard throws.
-	let guardError: unknown;
-	try {
-		error(503, 'the service is being upgraded — please retry in a few minutes');
-	} catch (e) {
-		guardError = e;
-	}
-	mocks.assertMigrationsCurrent.mockRejectedValue(guardError);
-	const event = {
-		...makeEvent(),
-		url: new URL('http://localhost/dashboard'),
-		route: { id: '/(app)/dashboard' }
-	};
-	const resolve = vi.fn(async () => new Response('ok'));
-
-	expect((await handle({ event, resolve } as never)).status).toBe(503);
-	expect(mocks.getSessionUser).not.toHaveBeenCalled();
-	expect(resolve).not.toHaveBeenCalled();
-});
-
-test('a database failure inside the guard check degrades to maintenance mode, never a bare 500', async () => {
-	mocks.assertMigrationsCurrent.mockRejectedValue(new Error('database is locked'));
-	vi.spyOn(console, 'error').mockImplementation(() => {});
-	const event = makeEvent();
-	const resolve = vi.fn(async () => new Response('ok'));
-
-	await handle({ event, resolve } as never);
-
-	expect(resolve).toHaveBeenCalled();
-	// The session lookup is skipped — it would fail the same way.
-	expect(mocks.getSessionUser).not.toHaveBeenCalled();
-	expect(event.locals.user).toBeNull();
-	expect(event.locals.dbDown).toBe(true);
-	expect(console.error).toHaveBeenCalled();
-});
-
-test('/login still renders during a database outage (signed-out view, maintenance flagged)', async () => {
-	mocks.getSessionUser.mockRejectedValue(new Error('database is locked'));
-	vi.spyOn(console, 'error').mockImplementation(() => {});
-	const event = { ...makeEvent(), url: new URL('http://localhost/login'), route: { id: '/login' } };
-	const resolve = vi.fn(async () => new Response('ok'));
-
-	await handle({ event, resolve } as never);
-
-	expect(resolve).toHaveBeenCalled();
-	expect(event.locals.user).toBeNull();
-	expect(event.locals.dbDown).toBe(true);
-});
-
-test('/api/health bypasses the guard and session so a database outage still reaches the probe', async () => {
-	// The probe's whole job is to report database health itself (issue #82):
-	// the guard or the session lookup would convert an outage into a 500
-	// before the endpoint could answer with its documented 503.
-	mocks.assertMigrationsCurrent.mockRejectedValue(new Error('database is locked'));
-	const event = { ...makeEvent(), url: new URL('http://localhost/api/health'), route: { id: '/api/health' } };
-	const resolve = vi.fn(async () => new Response('ok'));
-
-	await handle({ event, resolve } as never);
-
-	expect(resolve).toHaveBeenCalled();
-	expect(mocks.assertMigrationsCurrent).not.toHaveBeenCalled();
-	expect(mocks.getSessionUser).not.toHaveBeenCalled();
-});
-
-test.each([
-	['/robots.txt', '/robots.txt', 'User-agent: *'],
-	['/sitemap.xml', '/sitemap.xml', '<?xml version="1.0" encoding="UTF-8"?>'],
-	['/llms.txt', '/llms.txt', '# Moderaty']
-])('%s bypasses the migration guard and session lookup', async (routeId, pathname, content) => {
-	let guardError: unknown;
-	try {
-		error(503, 'the service is being upgraded — please retry in a few minutes');
-	} catch (e) {
-		guardError = e;
-	}
-	mocks.assertMigrationsCurrent.mockRejectedValue(guardError);
-	mocks.getSessionUser.mockRejectedValue(new Error('session lookup should not run'));
-	const event = { ...makeEvent(), url: new URL(`http://localhost${pathname}`), route: { id: routeId } };
-	const resolve = vi.fn(async () => new Response(content));
-
-	const response = await handle({ event, resolve } as never);
-
-	expect(response.status).toBe(200);
-	expect(await response.text()).toBe(content);
-	expect(mocks.assertMigrationsCurrent).not.toHaveBeenCalled();
-	expect(mocks.getSessionUser).not.toHaveBeenCalled();
-	expect(response.headers.get('x-robots-tag')).toBeNull();
-});
-
-test('a deliberate HttpError from session resolution propagates — integrity failures are not outages', async () => {
-	// getSessionUser throws error(500) for data-integrity failures (an account
-	// with no organization). Degrading those to maintenance would mask
-	// corruption as an outage and sign the user out; they must fail loudly.
-	let integrity: unknown;
-	try {
-		error(500, 'account has no organization — contact support');
-	} catch (e) {
-		integrity = e;
-	}
-	mocks.getSessionUser.mockRejectedValue(integrity);
-	const event = makeEvent();
-	const resolve = vi.fn(async () => new Response('ok'));
-
-	expect((await handle({ event, resolve } as never)).status).toBe(500);
-	expect(event.locals.dbDown).toBeUndefined();
-	expect(resolve).not.toHaveBeenCalled();
-});
-
-test('no session resolves to signed-out without tripping the maintenance flag', async () => {
-	// Mutation audit: dropping the optional chaining on `resolution?.user` /
-	// `resolution?.renewed` turns a signed-out visitor into a TypeError that
-	// the catch swallows as dbDown — every signed-out page would render the
-	// maintenance overlay. Assert dbDown stays unset for the null resolution.
-	mocks.getSessionUser.mockResolvedValue(null);
-	const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	const event = makeEvent();
-	const resolve = vi.fn(async () => new Response('ok'));
-
-	await handle({ event, resolve } as never);
-
-	expect(resolve).toHaveBeenCalled();
-	expect(event.locals.user).toBeNull();
-	expect(event.locals.dbDown).toBeUndefined();
-	expect(errSpy).not.toHaveBeenCalled();
-	expect(event.cookies.set).not.toHaveBeenCalled();
-});
-
-test('a non-renewed session does not rewrite the cookie', async () => {
-	// Mutation audit: forcing the renewal condition true (or swapping && for
-	// ||) re-sets the cookie on every request — harmless-looking but it
-	// defeats the renewal-window design and hides real expiry behavior.
-	mocks.getSessionUser.mockResolvedValue({
-		user: { id: 'user-1', email: 'one@example.com', displayName: 'One', plan: 'free' },
-		renewed: false,
-		expiresAt: '2026-08-01T00:00:00.000Z'
-	});
-	const event = makeEvent();
-	const resolve = vi.fn(async () => new Response('ok'));
-
-	await handle({ event, resolve } as never);
-
-	expect(resolve).toHaveBeenCalled();
-	expect(event.cookies.set).not.toHaveBeenCalled();
-});
-
-test('a renewed session without a cookie token does not rewrite the cookie', async () => {
-	// The renewal branch must also require a token to write back — without a
-	// cookie there is nothing to refresh.
-	mocks.getSessionUser.mockResolvedValue({
-		user: { id: 'user-1', email: 'one@example.com', displayName: 'One', plan: 'free' },
-		renewed: true,
-		expiresAt: '2026-09-01T00:00:00.000Z'
-	});
-	const event = {
-		cookies: { get: () => undefined, set: vi.fn() },
-		locals: {} as { user: unknown; dbDown?: boolean },
-		url: new URL('http://localhost/'),
-		route: { id: '/' }
-	};
-	const resolve = vi.fn(async () => new Response('ok'));
-
-	await handle({ event, resolve } as never);
-
-	expect(resolve).toHaveBeenCalled();
-	expect(event.cookies.set).not.toHaveBeenCalled();
-});
-
-test('a guard-check outage is logged with its identifiable message', async () => {
-	// Mutation audit: blanking the log prefix makes ops pages ungreppable —
-	// assert the exact loud message, not just that something was logged.
-	mocks.assertMigrationsCurrent.mockRejectedValue(new Error('database is locked'));
-	const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	const event = makeEvent();
-	const resolve = vi.fn(async () => new Response('ok'));
-
-	await handle({ event, resolve } as never);
-
-	expect(JSON.parse(errSpy.mock.calls[0][0])).toMatchObject({ type: 'migration_check_failed', category: 'database' });
-});
-
-test('a session-lookup outage is logged with its identifiable message', async () => {
-	mocks.getSessionUser.mockRejectedValue(new Error('database is locked'));
-	const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	const event = makeEvent();
-	const resolve = vi.fn(async () => new Response('ok'));
-
-	await handle({ event, resolve } as never);
-
-	expect(JSON.parse(errSpy.mock.calls[0][0])).toMatchObject({ type: 'session_lookup_failed', category: 'database' });
-});
-
-test.each([
-	'/(app)/dashboard',
-	'/(app)/org/switch',
-	'/api/cron',
-	'/invite/[token]',
-	'/consent',
-	'/connect-channel',
-	'/logout',
-	'/account-deleted',
-	'/contact/verify'
-])('a response on internal route %s carries X-Robots-Tag: noindex', async (routeId) => {
-	mocks.getSessionUser.mockResolvedValue(null);
-	const event = { ...makeEvent(), route: { id: routeId } };
-	const resolve = vi.fn(async () => new Response('ok'));
-
-	const response = await handle({ event, resolve } as never);
-
-	expect(response.headers.get('x-robots-tag')).toBe('noindex');
-});
-
-test.each(['/', '/login', '/pricing', '/contact'])(
-	'a response on public route %s stays indexable — no X-Robots-Tag',
-	async (routeId) => {
-		mocks.getSessionUser.mockResolvedValue(null);
-		const event = { ...makeEvent(), route: { id: routeId } };
-		const resolve = vi.fn(async () => new Response('ok'));
-
-		const response = await handle({ event, resolve } as never);
-
-		expect(response.headers.get('x-robots-tag')).toBeNull();
-	}
-);
-
-test('the noindex header marks auth-gate redirects, not just rendered pages', async () => {
-	// The 302 an anonymous crawler gets from /dashboard is the ONLY response
-	// that URL ever produces — if the header skipped redirects, the internal
-	// surface would be unmarked exactly where crawlers reach it.
-	mocks.getSessionUser.mockResolvedValue(null);
-	const event = {
-		...makeEvent(),
-		url: new URL('http://localhost/dashboard'),
-		route: { id: '/(app)/dashboard' }
-	};
-	const resolve = vi.fn(async () => new Response(null, { status: 302, headers: { location: '/login' } }));
-
-	const response = await handle({ event, resolve } as never);
-
-	expect(response.status).toBe(302);
-	expect(response.headers.get('x-robots-tag')).toBe('noindex');
-});
-
-function abortedRequestEvent(aborted: boolean) {
-	const controller = new AbortController();
-	if (aborted) controller.abort();
+type Init = { route?: string | null; path?: string; method?: string; headers?: Record<string, string>; cookies?: Record<string, string>; isDataRequest?: boolean };
+function makeEvent({ route = '/', path = '/', method = 'GET', headers = {}, cookies = { moderaty_session: 'session-token' }, isDataRequest = false }: Init = {}) {
 	return {
-		request: new Request('http://localhost/channels/UC1/feedback', { method: 'POST', signal: controller.signal }),
-		url: new URL('http://localhost/channels/UC1/feedback'),
-		route: { id: '/(app)/channels/[id]/feedback' },
-		locals: { requestId: '7d70bcd5-3d71-4a32-9d25-5bbf322de95c' }
+		cookies: { get: (name: string) => cookies[name], set: vi.fn() },
+		locals: {} as { user?: unknown; dbDown?: boolean; requestId?: string },
+		url: new URL(path, 'https://preview.example'),
+		route: { id: route },
+		request: new Request(new URL(path, 'https://preview.example'), { method, headers }),
+		isDataRequest
 	};
 }
+type Chunk = { html: string; done: boolean };
+type Transform = { transformPageChunk?: (input: Chunk) => string };
+const run = (event: ReturnType<typeof makeEvent>, respond: (event: unknown, options?: Transform) => Response | Promise<Response>) => {
+	const resolve = vi.fn(async (resolved: unknown, options?: Transform) => respond(resolved, options));
+	return { resolve, response: Promise.resolve(handle({ event, resolve } as never)) };
+};
 
-test('a client that disconnects mid-request logs a warn line, not a fake 500', async () => {
-	// 2026-10-01 dev log: a socket close during a form POST surfaced as
-	// `[500] POST /channels/…/feedback — Error: aborted` via the default
-	// handleError. A gone client is not a server defect — demote it so real
-	// 500s stay greppable.
-	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-	const result = await handleError({ kind: 'unknown', error: new Error('aborted'), event: abortedRequestEvent(true) as never });
-
-	expect(JSON.parse(warn.mock.calls[0][0])).toMatchObject({ type: 'request_disconnected', severity: 'warn', category: 'client_disconnect', route: '/(app)/channels/[id]/feedback' });
-	expect(err).not.toHaveBeenCalled();
-	expect(result).toEqual({ message: 'Internal Error' });
-});
-
-test('a real unexpected error emits a loud safe category instead of the raw stack', async () => {
-	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-	const boom = new TypeError('db exploded');
-
-	const result = await handleError({ kind: 'unknown', error: boom, event: abortedRequestEvent(false) as never });
-
-	expect(JSON.parse(err.mock.calls[0][0])).toMatchObject({ type: 'unexpected_server_error', severity: 'error', category: 'unexpected', route: '/(app)/channels/[id]/feedback' });
-	expect(JSON.parse(err.mock.calls[0][0])).toMatchObject({ errorKind: 'TypeError', errorFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
-	expect(JSON.stringify(err.mock.calls)).not.toContain(boom.message);
-	expect(warn).not.toHaveBeenCalled();
-	expect(result).toEqual({ message: 'Internal Error', supportReference: '7d70bcd5-3d71-4a32-9d25-5bbf322de95c' });
-});
-
-test('a framework 404 logs a short warn line, not an error with a stack', async () => {
-	// Unmatched routes and missing data requests reach handleError as
-	// SvelteKitError(status 404) — scanner hits like /wp-admin would print a
-	// stack on the error channel every time (gitar). The default logger prints
-	// only the request line for them; the override must not regress that.
-	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-	const result = await handleError({ kind: 'framework', error: { status: 404, message: 'Not Found' }, event: abortedRequestEvent(false) as never });
-
-	expect(JSON.parse(warn.mock.calls[0][0])).toMatchObject({ type: 'request_not_found', severity: 'warn', category: 'not_found' });
-	expect(err).not.toHaveBeenCalled();
-	expect(result).toEqual({ message: 'Not Found' });
-});
-
-test('a deliberate error() response passes through unlogged', async () => {
-	// Kind 'app' is the route's own answer (error(403|409|...)). Kit 2 never sent
-	// these to this hook, so logging them would bury real defects.
-	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-	const result = await handleError({
-		kind: 'app',
-		error: { status: 403, message: 'Channel not found' },
-		event: abortedRequestEvent(false) as never
-	});
-
-	expect(err).not.toHaveBeenCalled();
-	expect(warn).not.toHaveBeenCalled();
-	expect(result).toEqual({ status: 403, message: 'Channel not found' });
-});
-
-test('a non-404 framework error still logs as an unexpected server error', async () => {
-	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-	const result = await handleError({
-		kind: 'framework',
-		error: { status: 405, message: 'Method Not Allowed' },
-		event: abortedRequestEvent(false) as never
-	});
-
-	expect(JSON.parse(err.mock.calls[0][0])).toMatchObject({ type: 'unexpected_server_error', severity: 'error', category: 'unexpected', errorKind: 'Error', errorCauses: [{ kind: 'Error', code: null, httpStatus: 405 }] });
-	expect(warn).not.toHaveBeenCalled();
-	expect(result).toEqual({ message: 'Method Not Allowed', supportReference: '7d70bcd5-3d71-4a32-9d25-5bbf322de95c' });
-});
-
-test('an unknown error that carries status 404 is not demoted to a warn line', async () => {
-	// Only SvelteKit's own 404 (kind "framework") is scanner noise. An HTTP client error
-	// thrown by our code (for example an upstream 404) is a real defect.
-	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-	await handleError({
-		kind: 'unknown',
-		error: Object.assign(new Error('upstream not found'), { status: 404 }),
-		event: abortedRequestEvent(false) as never
-	});
-
-	expect(JSON.parse(err.mock.calls[0][0])).toMatchObject({ type: 'unexpected_server_error', severity: 'error', category: 'unexpected' });
-	expect(warn).not.toHaveBeenCalled();
-});
-
-test('an abort-shaped error on a live connection still logs as a 500', async () => {
-	// The request-signal guard distinguishes a client disconnect from an
-	// abort raised by our own code (e.g. a fetch timeout inside an action) —
-	// only a dead request demotes.
-	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-	await handleError({ kind: 'unknown', error: new Error('aborted'), event: abortedRequestEvent(false) as never });
-
-	expect(err).toHaveBeenCalled();
-	expect(warn).not.toHaveBeenCalled();
-});
-
-test('the /api/health early return also carries the noindex header', async () => {
-	// Health bypasses resolveLocalized via plain resolve() — the wrapping
-	// must happen on that path too or the probe endpoint stays unmarked.
-	const event = {
-		...makeEvent(),
-		url: new URL('http://localhost/api/health'),
-		route: { id: '/api/health' }
-	};
-	const resolve = vi.fn(async () => new Response('{"status":"ok"}'));
-
-	const response = await handle({ event, resolve } as never);
-
-	expect(response.headers.get('x-robots-tag')).toBe('noindex');
-});
-
-test.each(['/', '/api/health', '/(app)/dashboard'])('server correlation reaches %s response and locals before checks', async (routeId) => {
-	const event = { ...makeEvent(), route: { id: routeId }, request: new Request('http://localhost/?token=synthetic-private-value', { headers: { 'X-Request-ID': 'client-controlled-secret' } }) };
-	const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-	mocks.assertMigrationsCurrent.mockImplementation(async () => {
-		expect((event.locals as Record<string, unknown>).requestId).toMatch(/^[0-9a-f-]{36}$/);
-	});
-	mocks.getSessionUser.mockResolvedValue(null);
-	const resolve = vi.fn(async (resolvedEvent) => {
-		expect(resolvedEvent.locals.requestId).toMatch(/^[0-9a-f-]{36}$/);
-		return new Response('original response', { status: routeId === '/api/health' ? 503 : 200 });
-	});
-	const response = await handle({ event, resolve } as never);
-	expect(await response.text()).toBe('original response');
-	expect(response.status).toBe(routeId === '/api/health' ? 503 : 200);
-	expect(response.headers.get('x-request-id')).toBe((event.locals as Record<string, unknown>).requestId);
-	expect(response.headers.get('x-request-id')).not.toBe('client-controlled-secret');
-	expect(errorLog).not.toHaveBeenCalled();
-});
-
-test.each(['migration', 'session'])('%s outage uses a safe event with the response correlation and unchanged maintenance outcome', async (boundary) => {
-	const secret = 'synthetic-private-value';
-	const cause = new DrizzleQueryError('select * from sessions where token=?', [secret], new Error('https://private.invalid/?token=' + secret + ' person@example.invalid comment-body payment-data'));
-	(boundary === 'migration' ? mocks.assertMigrationsCurrent : mocks.getSessionUser).mockRejectedValue(cause);
-	const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-	const event = { ...makeEvent(), route: { id: '/(app)/channels/[id]' }, url: new URL('http://localhost/channels/private-id?token=' + secret) };
-	const response = await handle({ event, resolve: async () => new Response('maintenance', { status: 200 }) } as never);
-	expect(await response.text()).toBe('maintenance');
-	expect(event.locals.dbDown).toBe(true);
-	expect(event.locals.user).toBeNull();
-	expect(response.headers.get('x-robots-tag')).toBe('noindex');
-	const logged = JSON.stringify(errorLog.mock.calls);
-	for (const sample of [secret, 'person@example.invalid', 'comment-body', 'payment-data', 'private-id', 'select *']) expect(logged).not.toContain(sample);
-	expect(JSON.parse(errorLog.mock.calls[0][0])).toMatchObject({ requestId: response.headers.get('x-request-id'), route: '/(app)/channels/[id]', category: 'database', severity: 'error' });
-});
-
-test('broken logging sinks preserve a maintenance response', async () => {
-	mocks.getSessionUser.mockRejectedValue(new Error('synthetic-private-value'));
-	vi.spyOn(console, 'error').mockImplementation(() => { throw new Error('sink failed'); });
-	const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-	const event = makeEvent();
-	const response = await handle({ event, resolve: async () => new Response('maintenance') } as never);
-	expect(await response.text()).toBe('maintenance');
-	expect(event.locals.dbDown).toBe(true);
-	expect(stderr).toHaveBeenCalledWith('operational logging failed\n');
-});
-
-test.each([['migration', 503], ['session', 500]])('deliberate %s failures retain status, safe message, noindex and request header', async (boundary, status) => {
-	const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-	let failure;
-	try { error(status as number, 'Controlled failure'); } catch (e) { failure = e; }
-	(boundary === 'migration' ? mocks.assertMigrationsCurrent : mocks.getSessionUser).mockRejectedValue(failure);
-	const event = { ...makeEvent(), route: { id: '/(app)/dashboard' }, request: new Request('http://localhost/dashboard', { headers: { accept: 'application/json' } }) };
-	const resolve = vi.fn();
-	const response = await handle({ event, resolve } as never);
-	expect(response.status).toBe(status);
-	expect(await response.json()).toEqual({ status, message: 'Controlled failure' });
-	expect(response.headers.get('x-request-id')).toBe((event.locals as Record<string, unknown>).requestId);
-	expect(response.headers.get('x-robots-tag')).toBe('noindex');
-	expect(event.locals.dbDown).toBeUndefined();
-	expect(resolve).not.toHaveBeenCalled();
-	expect(errorLog).toHaveBeenCalledTimes(1);
-	expect(JSON.parse(errorLog.mock.calls[0][0])).toMatchObject({
-		type: boundary === 'migration' ? 'migration_check_failed' : 'session_lookup_failed',
-		severity: 'error', category: boundary === 'migration' ? 'deployment' : 'integrity', route: '/(app)/dashboard',
-		requestId: response.headers.get('x-request-id')
-	});
-	expect(JSON.stringify(errorLog.mock.calls)).not.toContain('Controlled failure');
-});
-
-test('concurrent requests get distinct server IDs and leave authentication redirects intact', async () => {
-	mocks.getSessionUser.mockResolvedValue(null);
-	const responses = await Promise.all(Array.from({ length: 8 }, () => handle({ event: { ...makeEvent(), route: { id: '/(app)/dashboard' } }, resolve: async () => new Response(null, { status: 302, headers: { location: '/login' } }) } as never)));
-	expect(new Set(responses.map((r) => r.headers.get('x-request-id'))).size).toBe(8);
-	for (const response of responses) {
-		expect(response.status).toBe(302);
-		expect(response.headers.get('location')).toBe('/login');
-		expect(response.headers.get('x-robots-tag')).toBe('noindex');
-	}
-});
-
-test('unexpected resolve errors retain a generic outcome and correlated event even with hostile error metadata', async () => {
-	const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-	const hostile = Object.defineProperty({}, 'message', { get() { throw new Error('synthetic-private-value'); } });
-	const event = { ...makeEvent(), request: new Request('http://localhost/?token=synthetic-private-value', { headers: { accept: 'application/json' } }) };
-	const response = await handle({ event, resolve: async () => { throw hostile; } } as never);
-	expect(response.status).toBe(500);
-	const body = await response.json();
-	expect(body).toEqual({ status: 500, message: 'Internal Error', supportReference: response.headers.get('x-request-id') });
-	expect(JSON.parse(errorLog.mock.calls[0][0])).toMatchObject({ requestId: response.headers.get('x-request-id'), type: 'unexpected_server_error', category: 'unexpected' });
-	expect(JSON.stringify(errorLog.mock.calls)).not.toContain('synthetic-private-value');
-});
-
-test('unexpected HTML errors show the same opaque support reference without exposing the thrown error', async () => {
-	const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-	const privateError = new Error('<script>private server detail</script>');
-	const event = { ...makeEvent(), request: new Request('http://localhost/', { headers: { accept: 'text/html' } }) };
-	const response = await handle({ event, resolve: async () => { throw privateError; } } as never);
-	const html = await response.text();
-	const reference = response.headers.get('x-request-id');
-	expect(reference).toMatch(/^[0-9a-f-]{36}$/);
-	expect(html).toContain(reference);
-	expect(html).not.toContain('<!-- support-reference -->');
-	expect(html).not.toContain(privateError.message);
-	expect(JSON.parse(errorLog.mock.calls[0][0])).toMatchObject({ requestId: reference, type: 'unexpected_server_error' });
-});
-
-test('the static SvelteKit fallback uses only native placeholders and an inert support-reference marker', () => {
-	expect([...new Set([...errorTemplate.matchAll(/%sveltekit[^%]*%/g)].map(([placeholder]) => placeholder))].sort()).toEqual([
-		'%sveltekit.status%',
-		'%sveltekit.error.message%'
-	].sort());
-	expect(errorTemplate).toContain('<!-- support-reference -->');
-});
-
-test.each(['/login', '/account-deleted'])('English fallback errors on %s keep English language and escape messages', async (path) => {
-	let failure;
-	try { error(503, '<script>synthetic-private-value</script>'); } catch (e) { failure = e; }
-	mocks.assertMigrationsCurrent.mockRejectedValue(failure);
-	const event = { ...makeEvent(), route: { id: path }, url: new URL('http://localhost' + path), cookies: { get: () => 'pt-BR', set: vi.fn() }, request: new Request('http://localhost' + path) };
-	const response = await handle({ event, resolve: vi.fn() } as never);
-	const html = await response.text();
-	expect(response.status).toBe(503);
-	expect(html).toContain('<html lang="en">');
-	expect(html).toContain('&lt;script&gt;synthetic-private-value&lt;/script&gt;');
-	expect(html).not.toContain('<script>');
-	expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
-	expect(response.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/);
-});
-
-test('immutable redirect headers and existing cookies survive correlation', async () => {
-	mocks.getSessionUser.mockResolvedValue(null);
-	const redirected = await handle({ event: makeEvent(), resolve: async () => Response.redirect('http://localhost/login', 302) } as never);
-	expect(redirected.status).toBe(302);
-	expect(redirected.headers.get('location')).toBe('http://localhost/login');
-	const response = await handle({ event: makeEvent(), resolve: async () => new Response('ok', { headers: [['set-cookie', 'one=synthetic; HttpOnly'], ['set-cookie', 'two=synthetic; HttpOnly'], ['X-Request-ID', 'client-controlled-secret']] }) } as never);
-	expect(response.headers.getSetCookie()).toEqual(['one=synthetic; HttpOnly', 'two=synthetic; HttpOnly']);
-	expect(response.headers.get('x-request-id')).not.toBe('client-controlled-secret');
-});
-
-test.each([
-	'application/json;q=0, text/html',
-	'text/html, application/json;q=0.2',
-	'application/json;q=0, application/*;q=1, text/html;q=0.5',
-	'application/json;q=0.2, application/*;q=1, text/html;q=0.5'
-])('controlled errors honor HTML preference: %s', async (accept) => {
-	let failure;
-	try { error(503, 'Controlled failure'); } catch (e) { failure = e; }
-	mocks.assertMigrationsCurrent.mockRejectedValue(failure);
-	const event = { ...makeEvent(), request: new Request('http://localhost/', { headers: { accept } }) };
-	const response = await handle({ event, resolve: vi.fn() } as never);
-	expect(response.status).toBe(503);
-	expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
-});
-
-test.each(['*/*', 'application/*', 'application/json;q=0.8, text/html;q=0.2', 'application/json ; q=0.8, text/html;q=0.2', 'text/html;q=0, text/*;q=1, application/json;q=0.5'])('controlled errors honor JSON preference: %s', async (accept) => {
-	let failure;
-	try { error(503, 'Controlled failure'); } catch (e) { failure = e; }
-	mocks.assertMigrationsCurrent.mockRejectedValue(failure);
-	const event = { ...makeEvent(), request: new Request('http://localhost/', { headers: { accept } }) };
-	const response = await handle({ event, resolve: vi.fn() } as never);
-	expect(response.status).toBe(503);
-	expect(response.headers.get('content-type')).toBe('application/json');
-	expect(await response.json()).toEqual({ status: 503, message: 'Controlled failure' });
-});
-
-test('data requests keep controlled errors as JSON despite an HTML Accept header', async () => {
-	let failure;
-	try { error(503, 'Controlled failure'); } catch (e) { failure = e; }
-	mocks.assertMigrationsCurrent.mockRejectedValue(failure);
-	const event = { ...makeEvent(), isDataRequest: true, request: new Request('http://localhost/', { headers: { accept: 'text/html' } }) };
-	const response = await handle({ event, resolve: vi.fn() } as never);
-	expect(response.status).toBe(503);
-	expect(await response.json()).toEqual({ status: 503, message: 'Controlled failure' });
-	expect(response.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/);
-});
-
-test.each(['"same-page"', 'W/"same-page"', '*', '"other", "same-page"', 'W/"other", W/"same-page"'])('conditional responses preserve correlation and noindex: %s', async (ifNoneMatch) => {
-	mocks.getSessionUser.mockResolvedValue(null);
-	const event = { ...makeEvent(), route: { id: '/(app)/dashboard' }, request: new Request('http://localhost/dashboard', { headers: { 'if-none-match': ifNoneMatch } }) };
-	const response = await handle({ event, resolve: async () => new Response('unchanged page', { headers: { etag: '"same-page"', 'cache-control': 'private, max-age=0', 'set-cookie': 'one=synthetic; HttpOnly', 'content-type': 'text/html' } }) } as never);
-	expect(response.status).toBe(304);
-	expect(await response.text()).toBe('');
-	expect(response.headers.get('x-request-id')).toBe((event.locals as Record<string, unknown>).requestId);
-	expect(response.headers.get('x-robots-tag')).toBe('noindex');
-	expect(response.headers.get('etag')).toBe('"same-page"');
-	expect(response.headers.get('cache-control')).toBe('private, max-age=0');
-	expect(response.headers.get('set-cookie')).toBe('one=synthetic; HttpOnly');
-	expect(response.headers.get('content-type')).toBeNull();
-});
-
-test.each(['"other"', '"same-page-extra"', '"prefix,same-page"'])('nonmatching conditional tags keep the response body: %s', async (ifNoneMatch) => {
-	mocks.getSessionUser.mockResolvedValue(null);
-	const event = { ...makeEvent(), request: new Request('http://localhost/', { headers: { 'if-none-match': ifNoneMatch } }) };
-	const response = await handle({ event, resolve: async () => new Response('changed page', { headers: { etag: '"same-page"' } }) } as never);
-	expect(response.status).toBe(200);
-	expect(await response.text()).toBe('changed page');
-	expect(response.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/);
-});
-
-test('data-request auth redirects preserve the framework redirect payload and correlation', async () => {
-	mocks.getSessionUser.mockResolvedValue(null);
-	const event = { ...makeEvent(), route: { id: '/(app)/dashboard' }, isDataRequest: true, request: new Request('http://localhost/dashboard', { headers: { 'if-none-match': '"old"' } }) };
-	const response = await handle({ event, resolve: async () => new Response(null, { status: 302, headers: { location: '/login', 'content-type': 'text/html', 'content-length': '99', 'cache-control': 'public, max-age=3600', etag: '"old"' } }) } as never);
-	expect(response.status).toBe(200);
-	const payload = await response.text();
-	expect(JSON.parse(payload)).toEqual({ type: 'redirect', location: '/login' });
-	expect(response.headers.get('content-type')).toBe('application/json');
-	expect(response.headers.get('content-length')).toBe(String(Buffer.byteLength(payload)));
-	expect(response.headers.get('cache-control')).toBe('private, no-store');
-	expect(response.headers.get('etag')).toBeNull();
-	expect(response.headers.get('x-request-id')).toBe((event.locals as Record<string, unknown>).requestId);
-	expect(response.headers.get('x-robots-tag')).toBe('noindex');
-});
-
-
-test.each(['migration', 'session'])('real %s outages retain safe diagnostics while degrading to maintenance', async (boundary) => {
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	const failure = new TypeError('synthetic-private-value');
-	(boundary === 'migration' ? mocks.assertMigrationsCurrent : mocks.getSessionUser).mockRejectedValue(failure);
-	const event = makeEvent();
-	const response = await handle({ event, resolve: async () => new Response('maintenance') } as never);
-	expect(await response.text()).toBe('maintenance');
-	expect(event.locals.dbDown).toBe(true);
-	expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
-		type: boundary === 'migration' ? 'migration_check_failed' : 'session_lookup_failed',
-		category: 'database', errorKind: 'TypeError', errorFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/)
-	});
-	expect(JSON.stringify(log.mock.calls)).not.toContain('synthetic-private-value');
-});
-
-
-test.each(['POST', 'PUT', 'PATCH', 'DELETE'])('matching ETags preserve successful %s outcomes', async (method) => {
-	mocks.getSessionUser.mockResolvedValue(null);
-	const event = { ...makeEvent(), request: new Request('http://localhost/', { method, headers: { 'if-none-match': '*' } }) };
-	const resolve = vi.fn(async () => new Response('mutation completed', { headers: { etag: '"same-page"' } }));
-	const response = await handle({ event, resolve } as never);
-	expect(resolve).toHaveBeenCalledOnce();
-	expect(response.status).toBe(200);
-	expect(await response.text()).toBe('mutation completed');
-	expect(response.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/);
-});
-
-test.each([503, 500])('enhanced form hook failures return usable ActionResults (%s)', async (status) => {
-	let failure: unknown = new Error('synthetic-private-value');
-	if (status === 503) {
-		try { error(503, 'Deployment requires migrations'); } catch (e) { failure = e; }
-	}
-	mocks.assertMigrationsCurrent.mockRejectedValue(failure);
-	// Unexpected migration outages intentionally degrade; throw at resolve for the 500 case.
-	if (status === 500) mocks.assertMigrationsCurrent.mockResolvedValue(undefined);
-	mocks.getSessionUser.mockResolvedValue(null);
-	const event = { ...makeEvent(), request: new Request('http://localhost/login', { method: 'POST', headers: { accept: 'application/json', 'x-sveltekit-action': 'true' } }) };
-	const response = await handle({ event, resolve: async () => { throw failure; } } as never);
-	const result = await response.json();
-	expect(response.status).toBe(status);
-	expect(result).toEqual({
-		type: 'error',
-		error: status === 503
-			? { status: 503, message: 'Deployment requires migrations' }
-			: { status: 500, message: 'Internal Error', supportReference: response.headers.get('x-request-id') }
-	});
-	expect(response.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/);
-	expect(JSON.stringify(result)).not.toContain('synthetic-private-value');
-});
-
-// FirstSited scan 2026-12-06: the live site sent no security headers after the
-// move from Netlify to Coolify. Every response that leaves handle() must carry
-// them: rendered pages, auth redirects, bypassed endpoints, 304s, data
-// redirects and the controlled error pages built outside resolve().
-const EXPECTED_SECURITY_HEADERS = {
+const metadata = ['/api/health', '/api/analytics', '/api/csp-report', '/.well-known/mta-sts.txt', '/robots.txt', '/sitemap.xml', '/llms.txt'];
+const databaseFree = fc.constantFrom(...metadata, ...PUBLIC_BLOG_ROUTE_IDS);
+const internal = fc.constantFrom('/(app)/dashboard', '/(app)/org/switch', '/(app)/channels/[id]', '/api/cron', '/api/analytics', '/api/health', '/invite/[token]', '/demo/queue', '/consent', '/connect-channel', '/logout', '/account-deleted', '/contact/verify');
+const indexable = fc.constantFrom('/', '/login', '/pricing', '/contact', '/blogs', '/privacy', '/robots.txt', '/sitemap.xml');
+const SECURITY = {
 	'strict-transport-security': 'max-age=31536000',
 	'x-content-type-options': 'nosniff',
 	'referrer-policy': 'strict-origin-when-cross-origin',
@@ -906,43 +78,353 @@ const EXPECTED_SECURITY_HEADERS = {
 	'content-security-policy': "frame-ancestors 'none'",
 	'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()'
 };
+const securityOf = (response: Response) => Object.fromEntries(Object.keys(SECURITY).map((name) => [name, response.headers.get(name)]));
 
-function expectSecurityHeaders(response: Response) {
-	expect(Object.fromEntries(Object.keys(EXPECTED_SECURITY_HEADERS).map((name) => [name, response.headers.get(name)]))).toEqual(EXPECTED_SECURITY_HEADERS);
+test('public metadata and articles answer without the database, whatever state it is in', async () => {
+	await fc.assert(
+		fc.asyncProperty(databaseFree, fc.boolean(), message, async (route, broken, body) => {
+			reset();
+			if (broken) {
+				mocks.assertMigrationsCurrent.mockRejectedValue(HttpFailure(503, 'behind'));
+				mocks.getSessionUser.mockRejectedValue(new Error('database is locked'));
+			}
+			const { response } = run(makeEvent({ route }), () => new Response(body));
+			expect(await (await response).text()).toBe(body);
+			expect(mocks.assertMigrationsCurrent).not.toHaveBeenCalled();
+			expect(mocks.getSessionUser).not.toHaveBeenCalled();
+			expect(logged()).toEqual([]);
+		})
+	);
+});
+
+test('every response gets the security headers, its own request id, and noindex exactly on internal surfaces', async () => {
+	const seen = new Set<string>();
+	const outcome = fc.constantFrom('page', 'redirect', 'thrown redirect', 'unchanged', 'refused', 'crashed');
+	await fc.assert(
+		fc.asyncProperty(fc.oneof(internal.map((route) => [route, true] as const), indexable.map((route) => [route, false] as const)), outcome, fc.boolean(), async ([route, hidden], kind, dataRequest) => {
+			reset();
+			const event = makeEvent({ route, headers: { 'if-none-match': '"same"', 'x-request-id': 'client-chosen' }, isDataRequest: dataRequest });
+			mocks.assertMigrationsCurrent.mockImplementation(async () => void expect(event.locals.requestId).toBeTruthy());
+			const { response: answering } = run(event, () => {
+				if (kind === 'refused') throw HttpFailure(403, 'refused');
+				if (kind === 'crashed') throw new Error('crash');
+				if (kind === 'thrown redirect') redirect(307, '/login');
+				if (kind === 'redirect') return Response.redirect('https://preview.example/login', 302);
+				return new Response('body', {
+					headers: [
+						['set-cookie', 'one=1; HttpOnly'],
+						['set-cookie', 'two=2; HttpOnly'],
+						['x-request-id', 'client-chosen'],
+						['x-frame-options', 'ALLOWALL'],
+						['referrer-policy', 'unsafe-url'],
+						['etag', kind === 'unchanged' ? '"same"' : '"new"']
+					]
+				});
+			});
+			const response = await answering;
+			const id = response.headers.get('x-request-id')!;
+			expect(id).toBe(event.locals.requestId);
+			expect(id).toMatch(/^[0-9a-f-]{36}$/);
+			expect(seen.has(id)).toBe(false);
+			seen.add(id);
+			expect(securityOf(response)).toEqual(SECURITY);
+			expect(response.headers.get('x-robots-tag')).toBe(hidden ? 'noindex' : null);
+			if (kind === 'page' || kind === 'unchanged') expect(response.headers.getSetCookie()).toEqual(['one=1; HttpOnly', 'two=2; HttpOnly']);
+			if (kind === 'redirect' || kind === 'thrown redirect') {
+				const target = kind === 'redirect' ? 'https://preview.example/login' : '/login';
+				if (dataRequest) expect(await response.json()).toEqual({ type: 'redirect', location: target });
+				else expect([response.status, response.headers.get('location')]).toEqual([kind === 'redirect' ? 302 : 307, target]);
+			}
+		}),
+		{ numRuns: 200 }
+	);
+});
+
+const lookup = fc.oneof(
+	fc.constant({ kind: 'nobody' as const }),
+	fc.record({ kind: fc.constant('person' as const), renewed: fc.boolean(), expires: fc.date({ min: new Date('2026-01-01'), max: new Date('2030-01-01'), noInvalidDate: true }) }),
+	fc.record({ kind: fc.constant('refused' as const), status: fc.constantFrom(500, 503) }),
+	fc.record({ kind: fc.constant('outage' as const), wrapped: fc.boolean() })
+);
+const migrations = fc.oneof({ weight: 3, arbitrary: fc.constant('current' as const) }, { weight: 1, arbitrary: fc.constantFrom('behind' as const, 'outage' as const) });
+
+test('the session decides who is asking; a database outage degrades to maintenance and a refusal fails loudly', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			migrations,
+			lookup,
+			fc.option(secret, { nil: undefined }),
+			secret,
+			fc.boolean(),
+			fc.boolean(),
+			async (schema, session, token, leak, secure, sinkBroken) => {
+				reset();
+				const outage = (wrapped: boolean) => (wrapped ? new DrizzleQueryError('select * from sessions where id = ?', [leak], new Error(leak)) : new TypeError(leak));
+				mocks.cookieSecure.mockReturnValue(secure);
+				if (schema === 'behind') mocks.assertMigrationsCurrent.mockRejectedValue(HttpFailure(503, leak));
+				if (schema === 'outage') mocks.assertMigrationsCurrent.mockRejectedValue(outage(false));
+				const person = { id: leak };
+				if (session.kind === 'person') mocks.getSessionUser.mockResolvedValue({ user: person, renewed: session.renewed, expiresAt: session.expires.toISOString() });
+				if (session.kind === 'refused') mocks.getSessionUser.mockRejectedValue(HttpFailure(session.status, leak));
+				if (session.kind === 'outage') mocks.getSessionUser.mockRejectedValue(outage(session.wrapped));
+				const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+				if (sinkBroken) logs.error.mockImplementation(() => { throw new Error('sink failed'); });
+				const event = makeEvent({ route: '/(app)/dashboard', cookies: token === undefined ? {} : { moderaty_session: token } });
+
+				const { response: answering, resolve } = run(event, () => new Response('page'));
+				const response = await answering;
+				const complaints = stderr.mock.calls.length;
+				stderr.mockRestore();
+
+				const asked = schema === 'current';
+				const refused = schema === 'behind' || (asked && session.kind === 'refused');
+				const down = schema === 'outage' || (asked && session.kind === 'outage');
+				expect(mocks.getSessionUser.mock.calls).toEqual(asked ? [[token]] : []);
+				expect(response.status).toBe(refused ? (session.kind === 'refused' && asked ? session.status : 503) : 200);
+				expect(resolve.mock.calls.length).toBe(refused ? 0 : 1);
+				expect(event.locals.dbDown).toBe(down ? true : undefined);
+				if (!refused) expect(event.locals.user).toBe(!down && session.kind === 'person' ? person : null);
+
+				const renewed = asked && session.kind === 'person' && session.renewed && token !== undefined;
+				expect(event.cookies.set.mock.calls).toEqual(
+					renewed ? [['moderaty_session', token, { path: '/', httpOnly: true, sameSite: 'lax', secure, expires: session.expires }]] : []
+				);
+
+				// A failure is logged once, by category, without the token or the cause.
+				const failed = refused || down;
+				expect(logs.error.mock.calls.length).toBe(failed ? 1 : 0);
+				expect(complaints).toBe(failed && sinkBroken ? 1 : 0);
+				expect(JSON.stringify(logged())).not.toContain(leak);
+				if (failed && !sinkBroken) {
+					const [record] = events();
+					expect(record).toMatchObject({
+						type: schema === 'current' ? 'session_lookup_failed' : 'migration_check_failed',
+						severity: 'error',
+						category: down ? 'database' : schema === 'behind' ? 'deployment' : 'integrity',
+						route: '/(app)/dashboard',
+						requestId: event.locals.requestId
+					});
+					// Only an unexpected failure carries diagnostics.
+					expect('errorFingerprint' in record).toBe(down);
+				}
+			}
+		),
+		{ numRuns: 300 }
+	);
+});
+
+// How much a client wants each representation, per its most specific matching range.
+const range = fc.record({
+	media: fc.oneof({ weight: 3, arbitrary: fc.constantFrom('application/json', 'text/html') }, { weight: 2, arbitrary: fc.constantFrom('application/*', 'text/*', '*/*') }),
+	// Few distinct weights, so ties and near-ties come up often.
+	q: fc.oneof({ weight: 3, arbitrary: fc.constantFrom(undefined, '0.5', '1') }, { weight: 1, arbitrary: fc.constantFrom('0', '0.2', '1.5', '-1', 'high') }),
+	spaced: fc.boolean()
+});
+type Range = { media: string; q?: string };
+function prefersJson(ranges: Range[]): boolean {
+	const usable = ranges.map((one, order) => ({ ...one, order, quality: one.q === undefined ? 1 : Number(one.q) }))
+		.filter((one) => one.quality >= 0 && one.quality <= 1);
+	const rank = (type: string) => {
+		const exact = [type, `${type.split('/')[0]}/*`, '*/*'];
+		const best = usable.filter((one) => exact.includes(one.media)).toSorted((a, b) => exact.indexOf(a.media) - exact.indexOf(b.media))[0];
+		return best && best.quality > 0 ? [best.quality, 2 - exact.indexOf(best.media), -best.order] : null;
+	};
+	const [json, html] = [rank('application/json'), rank('text/html')];
+	if (!json) return false;
+	if (!html) return true;
+	const first = json.findIndex((value, index) => value !== html[index]);
+	return first === -1 || json[first] > html[first];
 }
 
-test.each([
-	['rendered page', '/', undefined, async () => new Response('ok', { headers: { 'content-type': 'text/html' } })],
-	['auth redirect', '/(app)/dashboard', undefined, async () => new Response(null, { status: 302, headers: { location: '/login' } })],
-	['bypassed health endpoint', '/api/health', undefined, async () => new Response('{"ok":true}')],
-	['public blog page', '/blogs', undefined, async () => new Response('article')],
-	['demo page', '/demo', undefined, async () => new Response('demo')],
-	['conditional 304', '/', '"same-page"', async () => new Response('unchanged', { headers: { etag: '"same-page"' } })]
-])('security headers reach the %s response', async (_label, routeId, ifNoneMatch, resolve) => {
-	mocks.getSessionUser.mockResolvedValue(null);
-	const request = new Request('http://localhost/', { headers: ifNoneMatch ? { 'if-none-match': ifNoneMatch } : {} });
-	const response = await handle({ event: { ...makeEvent(), route: { id: routeId }, request }, resolve } as never);
-	if (ifNoneMatch) expect(response.status).toBe(304);
-	expectSecurityHeaders(response);
+test('a failure is answered in the form the client asked for, and never with the thrown detail', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.option(fc.uniqueArray(range, { minLength: 1, maxLength: 4, selector: (one) => one.media }), { nil: undefined }),
+			fc.oneof({ weight: 4, arbitrary: fc.constant('navigation') }, { weight: 1, arbitrary: fc.constantFrom('data', 'enhanced form') }),
+			fc.constantFrom('refused', 'crashed', 'hostile'),
+			message,
+			secret,
+			fc.constantFrom('/login', '/account-deleted', '/(app)/dashboard'),
+			async (accept, client, kind, text, leak, path) => {
+				reset();
+				const headers: Record<string, string> = accept ? { accept: accept.map(({ media, q, spaced }) => media + (q === undefined ? '' : `${spaced ? ' ; ' : ';'}q=${q}`)).join(', ') } : {};
+				if (client === 'enhanced form') headers['x-sveltekit-action'] = 'true';
+				const hostile = Object.defineProperty({}, 'message', { get() { throw new Error(leak); } });
+				const failure = kind === 'refused' ? HttpFailure(409, text) : kind === 'crashed' ? new Error(leak) : hostile;
+				const event = makeEvent({ route: path, path, method: client === 'enhanced form' ? 'POST' : 'GET', headers, cookies: { [LOCALE_COOKIE]: 'pt-BR' }, isDataRequest: client === 'data' });
+
+				const response = await run(event, () => { throw failure; }).response;
+
+				const status = kind === 'refused' ? 409 : 500;
+				const body = kind === 'refused' ? { message: text } : { status, message: 'Internal Error', supportReference: event.locals.requestId };
+				expect(response.status).toBe(status);
+				expect(securityOf(response)).toEqual(SECURITY);
+				const type = response.headers.get('content-type');
+				const rendered = await response.text();
+				expect(rendered).not.toContain(leak);
+				expect(JSON.stringify(logged())).not.toContain(leak);
+				const wantsJson = client === 'data' || prefersJson(accept ?? [{ media: 'text/html' }]);
+				if (client === 'enhanced form') expect(JSON.parse(rendered)).toEqual({ type: 'error', error: expect.objectContaining(body) });
+				else if (wantsJson) expect([type, JSON.parse(rendered)]).toEqual(['application/json', expect.objectContaining(body)]);
+				else {
+					expect(type).toBe('text/html; charset=utf-8');
+					expect(rendered).toContain('<html lang="en">');
+					expect(rendered).toContain(String(status));
+					const escaped = (kind === 'refused' ? text : 'Internal Error').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+					expect(rendered).toContain(escaped);
+					expect(rendered.includes(event.locals.requestId!)).toBe(kind !== 'refused');
+					expect(rendered).not.toContain('%sveltekit');
+				}
+			}
+		),
+		{ numRuns: 1000 }
+	);
 });
 
-test('security headers reach data-request redirects and controlled hook errors', async () => {
-	mocks.getSessionUser.mockResolvedValue(null);
-	const dataEvent = { ...makeEvent(), route: { id: '/(app)/dashboard' }, isDataRequest: true, request: new Request('http://localhost/dashboard/__data.json') };
-	const dataRedirect = await handle({ event: dataEvent, resolve: async () => new Response(null, { status: 302, headers: { location: '/login' } }) } as never);
-	expect(await dataRedirect.json()).toEqual({ type: 'redirect', location: '/login' });
-	expectSecurityHeaders(dataRedirect);
+const tag = fc.constantFrom('"a"', 'W/"a"', '"a-extra"', '"b,a"', '"b"');
+const opaque = (value: string) => value.replace(/^W\//, '');
 
-	let failure;
-	try { error(503, 'Migrations pending'); } catch (e) { failure = e; }
-	mocks.assertMigrationsCurrent.mockRejectedValue(failure);
-	const errorPage = await handle({ event: { ...makeEvent(), request: new Request('http://localhost/', { headers: { accept: 'text/html' } }) }, resolve: vi.fn() } as never);
-	expect(errorPage.status).toBe(503);
-	expectSecurityHeaders(errorPage);
+test('an unchanged page is answered 304 only for a successful read whose tag matches', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.constantFrom('GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'),
+			fc.constantFrom(200, 201, 404),
+			fc.option(tag),
+			fc.option(fc.oneof(fc.constant(['*']), fc.array(tag, { minLength: 1, maxLength: 3 }))),
+			async (method, status, etag, wanted) => {
+				reset();
+				const headers: Record<string, string> = wanted ? { 'if-none-match': wanted.join(', ') } : {};
+				const event = makeEvent({ method, headers });
+				const sent = new Headers({ 'cache-control': 'private, max-age=0', 'content-type': 'text/html', vary: 'cookie', 'set-cookie': 'one=1' });
+				if (etag !== null) sent.set('etag', etag);
+
+				const response = await run(event, () => new Response(method === 'HEAD' ? null : 'the page', { status, headers: sent })).response;
+
+				const unchanged = (method === 'GET' || method === 'HEAD') && status === 200 && etag !== null && wanted !== null && (wanted[0] === '*' || wanted.some((one) => opaque(one) === opaque(etag)));
+				expect(response.status).toBe(unchanged ? 304 : status);
+				expect(await response.text()).toBe(unchanged || method === 'HEAD' ? '' : 'the page');
+				expect(response.headers.get('content-type')).toBe(unchanged ? null : 'text/html');
+				expect([response.headers.get('etag'), response.headers.get('cache-control'), response.headers.get('vary'), response.headers.get('set-cookie')]).toEqual([etag, 'private, max-age=0', 'cookie', 'one=1']);
+			}
+		),
+		{ numRuns: 300 }
+	);
 });
 
-test('a route cannot weaken the security headers', async () => {
-	mocks.getSessionUser.mockResolvedValue(null);
-	const response = await handle({ event: makeEvent(), resolve: async () => new Response('ok', { headers: { 'x-frame-options': 'ALLOWALL', 'referrer-policy': 'unsafe-url' } }) } as never);
-	expectSecurityHeaders(response);
+test('a data request gets a redirect as data the browser can follow, and nothing else is rewritten', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(200, 299, 300, 302, 303, 307, 308, 400), fc.boolean(), fc.boolean(), async (status, located, dataRequest) => {
+			reset();
+			const headers = new Headers({ 'content-type': 'text/html', 'content-length': '4', 'content-encoding': 'identity', etag: '"a"', 'cache-control': 'public, max-age=3600' });
+			if (located) headers.set('location', '/login');
+			const event = makeEvent({ isDataRequest: dataRequest });
+
+			const response = await run(event, () => new Response('body', { status, headers })).response;
+
+			const rewritten = dataRequest && located && status >= 300 && status <= 308;
+			expect(response.status).toBe(rewritten ? 200 : status);
+			const payload = await response.text();
+			if (rewritten) {
+				expect(JSON.parse(payload)).toEqual({ type: 'redirect', location: '/login' });
+				expect(response.headers.get('content-type')).toBe('application/json');
+				expect(response.headers.get('cache-control')).toBe('private, no-store');
+				expect([response.headers.get('location'), response.headers.get('etag'), response.headers.get('content-encoding')]).toEqual([null, null, null]);
+				expect(response.headers.get('content-length')).toBe(String(Buffer.byteLength(payload)));
+			} else {
+				expect(payload).toBe('body');
+				expect([response.headers.get('content-type'), response.headers.get('etag'), response.headers.get('cache-control')]).toEqual(['text/html', '"a"', 'public, max-age=3600']);
+			}
+		})
+	);
+});
+
+const titles = fc.integer({ min: 0, max: 2 }).map((count) => Array.from({ length: count }, (_, index) => `<title>t${index}</title>`).join(''));
+
+test('a page is served in the reader’s language only where it is translated, and only with exactly one title', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.constantFrom(['/login', true], ['/login/', true], ['/account-deleted', true], ['/dashboard', false], ['/', false]),
+			fc.constantFrom('pt-BR', 'en', 'fr', undefined),
+			fc.constantFrom('pt-BR,pt;q=0.9', 'en-US,en;q=0.9', undefined),
+			titles,
+			fc.boolean(),
+			fc.boolean(),
+			async ([path, translated], cookie, accepted, head, closed, streamed) => {
+				reset();
+				const first = `<html lang="en"><head>${head}${closed ? '</head>' : ''}<body>`;
+				const later = '<svg><title>icon</title></svg></body></html>';
+				const event = makeEvent({ route: '/login', path: String(path), headers: accepted ? { 'accept-language': accepted } : {}, cookies: cookie ? { [LOCALE_COOKIE]: cookie } : {} });
+
+				const response = await run(event, (_resolved, options) => {
+					const chunks = streamed ? [{ html: first, done: false }, { html: later, done: true }] : [{ html: first + later, done: true }];
+					return new Response(chunks.map((chunk) => options!.transformPageChunk!(chunk)).join(''));
+				}).response;
+
+				const served = closed && head.split('<title>').length === 2;
+				expect(response.status).toBe(served ? 200 : 500);
+				const html = await response.text();
+				// A broken document is never passed on.
+				if (!served) {
+					expect(html).not.toContain(later);
+					return;
+				}
+				const chosen = cookie === 'pt-BR' || cookie === 'en' ? cookie : accepted?.startsWith('pt') ? 'pt-BR' : 'en';
+				if (!streamed) expect(html).toBe((first + later).replace('lang="en"', `lang="${translated ? chosen : 'en'}"`));
+				else expect(html).toContain(later);
+			}
+		),
+		{ numRuns: 300 }
+	);
+});
+
+const thrown = fc.oneof(
+	secret.map((text) => ({ error: new TypeError(text), abortLike: false, hidden: text })),
+	secret.map((text) => ({ error: Object.assign(new Error(text), { status: 404 }), abortLike: false, hidden: text })),
+	fc.constantFrom(
+		{ error: new Error('aborted') as unknown, abortLike: true, hidden: 'no-such' },
+		{ error: Object.assign(new Error('gone'), { name: 'AbortError' }), abortLike: true, hidden: 'no-such' },
+		{ error: { code: 'ECONNRESET' }, abortLike: true, hidden: 'no-such' },
+		{ error: Object.defineProperty({}, 'message', { get() { throw new Error('private-getter'); } }), abortLike: false, hidden: 'private-getter' },
+		{ error: null, abortLike: false, hidden: 'no-such' },
+		{ error: 'aborted', abortLike: false, hidden: 'no-such' }
+	)
+);
+const failureArb = fc.oneof(
+	fc.record({ kind: fc.constant('app' as const), status: fc.constantFrom(403, 404, 500), text: message }),
+	fc.record({ kind: fc.constant('framework' as const), status: fc.constantFrom(404, 405, 413, 500), text: message }),
+	thrown.map((one) => ({ kind: 'unknown' as const, ...one }))
+);
+
+test('only real defects are logged as errors, with a support reference and no thrown detail', async () => {
+	await fc.assert(
+		fc.asyncProperty(failureArb, fc.boolean(), fc.uuid({ version: 4 }), async (failure, disconnected, requestId) => {
+			reset();
+			const controller = new AbortController();
+			if (disconnected) controller.abort();
+			const event = { request: new Request('https://preview.example/', { signal: controller.signal }), route: { id: '/(app)/channels/[id]/feedback' }, locals: { requestId } };
+			const input = failure.kind === 'unknown'
+				? { kind: 'unknown' as const, error: failure.error, event }
+				: { kind: failure.kind, error: { status: failure.status, message: failure.text }, event };
+
+			const result = await handleError(input as never);
+
+			if (failure.kind === 'app') {
+				expect(result).toBe(input.error);
+				expect(logged()).toEqual([]);
+				return;
+			}
+			const shown = failure.kind === 'framework' ? failure.text : 'Internal Error';
+			const gone = disconnected && failure.kind === 'unknown' && failure.abortLike;
+			const missing = !gone && failure.kind === 'framework' && failure.status === 404;
+			expect(result).toEqual(gone || missing ? { message: shown } : { message: shown, supportReference: requestId });
+			const [type, level, category] = gone
+				? ['request_disconnected', 'warn', 'client_disconnect']
+				: missing ? ['request_not_found', 'warn', 'not_found'] : ['unexpected_server_error', 'error', 'unexpected'];
+			expect(events()).toEqual([expect.objectContaining({ type, severity: level, category, route: '/(app)/channels/[id]/feedback', requestId })]);
+			expect(logs[level as 'warn' | 'error']).toHaveBeenCalledOnce();
+			if (failure.kind === 'unknown') expect(JSON.stringify(logged())).not.toContain(failure.hidden);
+			else if (level === 'error') expect(events()[0].errorCauses).toEqual([{ kind: 'Error', code: null, httpStatus: failure.status }]);
+		}),
+		{ numRuns: 300 }
+	);
 });
