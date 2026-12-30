@@ -2,13 +2,11 @@
 import { createServer, loadEnv } from 'vite';
 import { sveltekit } from '@sveltejs/kit/vite';
 import appOptions from '../../sveltekit.options.js';
-import { createClient } from '@libsql/client';
-import { drizzle } from 'drizzle-orm/libsql';
-import { migrate } from 'drizzle-orm/libsql/migrator';
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, realpath } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { authorChannels, banKeyword, channelId, commentPage, otherChannelId } from './youtube-fixtures.mjs';
+import { createMigratedDb } from './migrated-db.mjs';
 
 if (!process.send || !process.env.MODERATY_E2E_DIRECTORY) throw new Error('Launch only through the Playwright fixture');
 const root = process.cwd();
@@ -71,9 +69,7 @@ globalThis.fetch = async (input, init) => {
 	throw new Error(`E2E blocked unexpected external request: ${method} ${url.origin}${url.pathname}`);
 };
 
-const client = createClient({ url: databaseUrl });
-await client.executeMultiple(await readFile(new URL('./legacy-base-schema.sql', import.meta.url), 'utf8'));
-await migrate(drizzle(client), { migrationsFolder: join(root, 'drizzle') });
+const client = await createMigratedDb(databaseUrl);
 const journal = JSON.parse(await readFile(join(root, 'drizzle/meta/_journal.json'), 'utf8'));
 const applied = await client.execute('SELECT COUNT(*) AS n FROM __drizzle_migrations');
 if (Number(applied.rows[0].n) !== journal.entries.length) throw new Error('Disposable database migration verification failed');

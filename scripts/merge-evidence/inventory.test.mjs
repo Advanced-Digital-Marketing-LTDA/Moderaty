@@ -154,7 +154,7 @@ function playwrightReport(tests, root, attempts) {
 		const spec = { title: titles.at(-1), file: t.file, tests: [
 			{ projectName: t.project, status: 'expected', results: attempts }
 		] };
-		return titles.slice(0, -1).reduceRight((child, title) => ({ title: t.file, specs: [], suites: [{ ...child, title }] }),
+		return titles.slice(0, -1).reduceRight((child, title) => ({ title: t.file, specs: [], suites: [Object.assign(child, { title })] }),
 			{ title: t.file, specs: [spec] });
 	});
 	return { config: { rootDir }, errors: [], suites };

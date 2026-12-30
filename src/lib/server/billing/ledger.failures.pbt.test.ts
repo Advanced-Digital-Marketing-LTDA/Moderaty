@@ -7,7 +7,7 @@ import { drizzle } from 'drizzle-orm/libsql';
 import fc from 'fast-check';
 import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 import * as schema from '$lib/server/db/schema';
-import { createMigratedDb } from '$lib/server/db/migratedDb';
+import { createMigratedDb } from '../../../../e2e/support/migrated-db.mjs';
 import { withBusyRetry } from '$lib/server/db';
 import { CREDIT_BUNDLES, bundleById } from '$lib/server/stripe/bundles';
 import { handleStripeEvent } from '$lib/server/stripe/webhooks';
@@ -186,7 +186,7 @@ function createWorld(purchases: Purchase[]) {
 		expect(charged.length, 'charged comments').toBe(balance === null ? 0 : Math.min(unpaid.size, balance));
 		expect(new Set(charged).size, 'one comment charged twice').toBe(charged.length);
 		expect(charged.filter((id) => !unpaid.has(id)), 'an already paid comment was charged').toEqual([]);
-		charged.forEach((id) => anchored[op.org].add(id));
+		for (const id of charged) anchored[op.org].add(id);
 		if (balance !== null) balances[op.org] = balance - charged.length;
 	}
 

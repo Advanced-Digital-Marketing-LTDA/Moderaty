@@ -86,7 +86,10 @@ function crashableDatabase() {
 			return original(...args);
 		}) as never);
 	});
-	return { state, restore: () => spies.forEach((spy) => spy.mockRestore()) };
+	const restore = () => {
+		for (const spy of spies) spy.mockRestore();
+	};
+	return { state, restore };
 }
 
 function createWorld(generated: readonly Fault[], database: ReturnType<typeof crashableDatabase>) {
@@ -125,7 +128,9 @@ function createWorld(generated: readonly Fault[], database: ReturnType<typeof cr
 		}
 		const fault = faults[faultsUsed] ?? { kind: 'ok' };
 		faultsUsed += 1;
-		const unknown = () => owned.forEach((id) => paused.add(id));
+		const unknown = () => {
+			for (const id of owned) paused.add(id);
+		};
 		const gone = ids.some((id) => remote.get(id) === 'deleted');
 		const succeed = () => {
 			if (gone) return new Response(null, { status: 404 });
@@ -151,8 +156,10 @@ function createWorld(generated: readonly Fault[], database: ReturnType<typeof cr
 	youtube.handlers.moderation = (params) => {
 		const ids = (params.get('id') as string).split(',');
 		const status = params.get('moderationStatus') as Remote;
-		if (params.get('banAuthor') === 'true') ids.forEach((id) => irreversible.push({ id, verb: 'ban' }));
-		return write(ids, () => ids.forEach((id) => remote.set(id, status)));
+		if (params.get('banAuthor') === 'true') irreversible.push(...ids.map((id) => ({ id, verb: 'ban' as const })));
+		return write(ids, () => {
+			for (const id of ids) remote.set(id, status);
+		});
 	};
 	youtube.handlers.remove = (params) => {
 		const id = params.get('id') as string;
@@ -178,7 +185,7 @@ test('failures never repeat an unknown write, lose the owner\'s decision, strand
 		const database = crashableDatabase();
 		const world = createWorld(faults, database);
 		const ids = staged.map((_, index) => `UC1-comment-${index}`);
-		ids.forEach((id) => world.remote.set(id, 'published'));
+		for (const id of ids) world.remote.set(id, 'published');
 
 		async function step(current: Step) {
 			const used = world.faultsUsed();

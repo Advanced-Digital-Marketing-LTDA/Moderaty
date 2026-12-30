@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Client } from '@libsql/client';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { createMigratedDb } from './db/migratedDb';
+import { createMigratedDb } from '../../../e2e/support/migrated-db.mjs';
 import { createTestDb } from './testdb';
 
 let fixture: Client;
