@@ -240,7 +240,7 @@ test('Codex receives complete evidence as data without executing candidate strin
 test.each([
 	[{ head: 'b'.repeat(40), changed: [], tests: [], controls: [], productionChanges: [] }, /Evidence does not match/],
 	[{ head: 'a'.repeat(40), changed: [], tests: [] }, /Incomplete evidence/]
-])('invalid evidence aborts before altering the Codex prompt', (context, error) => {
+])('case %#: invalid evidence aborts before altering the Codex prompt', (context, error) => {
 	const attached = attachEvidence(context, 'a'.repeat(40));
 	expect(attached.run).toThrow(error);
 	expect(attached.prompt()).toBe('Trusted review instructions');

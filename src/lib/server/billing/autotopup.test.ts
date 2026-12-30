@@ -115,7 +115,7 @@ const pausedFailureFixtures = [
 	{ cause: cyclicRecoveryError, expected: { category: 'unknown', service: 'billing' } }
 ];
 
-test.each(pausedFailureFixtures)('paused row diagnostics safely preserve $expected.category without replay or charges', async ({ cause, expected }) => {
+test.each(pausedFailureFixtures)('paused row diagnostics safely preserve $expected.category without replay or charges (case %#)', async ({ cause, expected }) => {
 	await seedOrg({ autoTopupEnabled: 0 });
 	await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt: 'completed:pi_private', paymentIntentId: 'pi_private' });
 	mocks.paymentIntentsRetrieve.mockRejectedValueOnce(cause);
@@ -1990,7 +1990,7 @@ test('an earlier refund arriving during the provider lookup keeps recovery pendi
 	expect((await orgRow()).creditsRemaining).toBe(50);
 });
 
-test.each([Number.MAX_SAFE_INTEGER, Math.floor(Date.now() / 1000) + 86_400])('recovery rejects an out-of-range charge timestamp %s before refunding', async (created) => {
+test.each([Number.MAX_SAFE_INTEGER, Math.floor(Date.now() / 1000) + 86_400])('recovery rejects an out-of-range charge timestamp (case %#) before refunding', async (created) => {
 	await seedOrg();
 	const pi = { id: 'pi_bad_charge_time', status: 'succeeded', latest_charge: 'ch_bad_charge_time', metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } };
 	await grantAutoTopupCredits('org-1', pi);

@@ -129,7 +129,7 @@ describe('refusals and failures', () => {
 		[new Response('oops', { status: 503 }), 'failed'],
 		[new Response('not json', { status: 200 }), 'failed'],
 		[json({ kind: 'youtube#commentThreadListResponse' }), 'failed']
-	])('maps a %s response to %s and logs it', async (response, kind) => {
+	])('maps a %s response to %s and logs it (case %#)', async (response, kind) => {
 		fetchWithRetry.mockResolvedValue(response);
 		expect(await failureKind(searchVideoComments({ videoId: VIDEO, query: 'zoo', pageToken: null }, 'k', DEADLINE))).toBe(kind);
 		expect(console.error).toHaveBeenCalledWith(expect.stringContaining(`video ${VIDEO}`));

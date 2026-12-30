@@ -421,7 +421,7 @@ describe('optional contact message', () => {
 		expect(parseContactForm(form(message))).toMatchObject({ ok: true, message });
 		expect(parseContactForm(form('x'.repeat(2000)))).toMatchObject({ ok: true, message: 'x'.repeat(2000) });
 	});
-	test.each(['x'.repeat(2001), ' '.repeat(2001)])('rejects all over-limit values without trimming', (message) => {
+	test.each(['x'.repeat(2001), ' '.repeat(2001)])('rejects all over-limit values without trimming (case %#)', (message) => {
 		expect(parseContactForm(form(message))).toMatchObject({ ok: false, error: expect.stringContaining('2000'), message });
 	});
 	test('rejects multipart file values', () => {
