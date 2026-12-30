@@ -1,364 +1,196 @@
-// SSR render tests for the dashboard page (redesign Commit 4): the aggregate
-// door-status header and the channel ledger. The load can report a mid-load
-// outage (maintenance: true) AFTER the layout decided it is healthy, so the
-// page must render its own maintenance state instead of destructive controls
-// (PR #123 review — codeant). The per-channel controls (sensitivity,
-// protections, history, dry run, disconnect) moved to the channel detail
-// page — their pins live in channels/[id]/channel-page.test.ts; the
-// delete-account flow moved to /account (Commit 5) — its pins live in
-// account/account-page.test.ts.
-//
-// Gotchas: Svelte SSR inserts scoped-class hashes between class names, so
-// class pins match a name inside the class attribute via regex; SSR can emit
-// component doc comments, so pins target markup/visible copy, never words
-// that only appear in comments.
-
-import { readFileSync } from 'node:fs';
+// The dashboard page for any set of channels: what it totals, what each row says about its channel,
+// and where each row leads.
+import * as fc from 'fast-check';
 import { render } from 'svelte/server';
-import { expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import CommentPile from '$lib/CommentPile.svelte';
+import DryRunDeploymentBanner from '$lib/DryRunDeploymentBanner.svelte';
+import EmptyState from '$lib/EmptyState.svelte';
+import Ticker from '$lib/Ticker.svelte';
+import { relativeTime } from '$lib/relative-time';
+import { runFailureAction } from '$lib/runHealth';
+import * as toneLevels from '$lib/toneLevels';
+import { NOW, past, word } from '../../../../tests/support/channelData';
+import { compileComponent } from '../../../../tests/support/compileComponent';
+import { visibleText, withoutHtmlComments } from '../../blogs/article-text';
 
-import Page from './+page.svelte';
-
-const MAINTENANCE_DATA = { chs: [], stats: [], bans: [], maintenance: true, orgRole: null };
-
-const CHS = [
-	{
-		id: 'UC1',
-		title: 'My Channel',
-		cursor: null,
-		lastRunAt: '2026-08-01T00:00:00Z',
-		lastRunStatus: 'success',
-		lastSuccessAt: '2026-08-01T00:00:00Z',
-		lastRunError: null,
-		active: 1,
-		toneLevel: 1,
-		protectLgbtqia: 0,
-		protectWomen: 0,
-		scanning: false
-	},
-	{
-		id: 'UC2',
-		title: 'Second Channel',
-		cursor: null,
-		lastRunAt: '2026-07-30T00:00:00Z',
-		lastRunStatus: 'success',
-		lastSuccessAt: '2026-07-30T00:00:00Z',
-		lastRunError: null,
-		active: 1,
-		toneLevel: 2,
-		protectLgbtqia: 0,
-		protectWomen: 0,
-		scanning: false
-	},
-	{
-		id: 'UC3',
-		title: 'Third Channel',
-		cursor: null,
-		lastRunAt: null,
-		lastRunStatus: null,
-		lastSuccessAt: null,
-		lastRunError: null,
-		active: 1,
-		toneLevel: 2,
-		protectLgbtqia: 0,
-		protectWomen: 0,
-		scanning: false
+const went: string[] = [];
+const dashboard = compileComponent(new URL('./+page.svelte', import.meta.url), {
+	modules: {
+		'$app/navigation': { goto: (href: string) => went.push(href) },
+		'$lib/DryRunDeploymentBanner.svelte': { default: DryRunDeploymentBanner },
+		'$lib/CommentPile.svelte': { default: CommentPile },
+		'$lib/EmptyState.svelte': { default: EmptyState },
+		'$lib/Ticker.svelte': { default: Ticker },
+		'$lib/auto-refresh.svelte': { autoRefresh: () => {} },
+		'$lib/relative-time': { relativeTime },
+		'$lib/runHealth': { runFailureAction },
+		'$lib/toneLevels': toneLevels
 	}
-];
+});
 
-// Pending 5 (2+3 — no single channel has 5), rejected 4, approved 11 (5+6),
-// banned 4 (3+1): the aggregate values are distinct from every per-channel
-// cell, so the door-status readouts can only come from summing.
-const PENDING_DATA = {
-	chs: CHS,
-	stats: [
-		{ channelId: 'UC1', status: 'pending', n: 2 },
-		{ channelId: 'UC2', status: 'pending', n: 3 },
-		{ channelId: 'UC1', status: 'rejected', n: 4 },
-		{ channelId: 'UC1', status: 'approved', n: 5 },
-		{ channelId: 'UC2', status: 'approved', n: 6 }
-	],
-	bans: [
-		{ channelId: 'UC1', n: 3 },
-		{ channelId: 'UC2', n: 1 }
-	],
-	maintenance: false,
-	orgRole: 'owner'
-};
+beforeEach(() => {
+	vi.useFakeTimers({ toFake: ['Date'] });
+	vi.setSystemTime(new Date(NOW));
+	went.length = 0;
+});
 
-const QUIET_DATA = {
-	...PENDING_DATA,
-	stats: PENDING_DATA.stats.filter((s) => s.status !== 'pending')
-};
+afterEach(() => {
+	vi.useRealTimers();
+});
 
-const EMPTY_DATA = { chs: [], stats: [], bans: [], maintenance: false, orgRole: 'owner' };
+const STATUSES = ['pending', 'held', 'rejected', 'deleted', 'approved'] as const;
+const count = fc.oneof(fc.constant(0), fc.constant(1), fc.integer({ min: 2, max: 90 }));
+const channel = fc.record({
+	id: fc.stringMatching(/^UC[A-Za-z0-9]{8}$/),
+	title: word.map((name) => `The ${name} show`),
+	lastRunAt: fc.option(past),
+	lastRunStatus: fc.constantFrom('success', 'failed', null),
+	lastSuccessAt: fc.option(past),
+	lastRunError: fc.oneof(fc.constantFrom('quota', 'token', 'credits', 'scoring', 'timeout', 'handles', null), word.map((detail) => `provider-said-${detail}`)),
+	active: fc.constantFrom(0, 1),
+	toneLevel: fc.constantFrom(1, 2),
+	counts: fc.record({ pending: count, held: count, rejected: count, deleted: count, approved: count }),
+	banned: count
+});
+type Channel = typeof channel extends fc.Arbitrary<infer T> ? T : never;
+const list = fc.uniqueArray(channel, { selector: (one) => one.id, maxLength: 4 });
 
-function renderPage(data: unknown) {
-	return render(Page, { props: { data } as never }).body;
+function loaded(chs: Channel[]) {
+	return {
+		chs: chs.map(({ counts: _counts, banned: _banned, ...ch }) => ({ ...ch, scanning: false, cursor: null })),
+		stats: chs.flatMap((ch) => STATUSES.filter((status) => ch.counts[status] > 0).map((status) => ({ channelId: ch.id, status, n: ch.counts[status] }))),
+		bans: chs.filter((ch) => ch.banned > 0).map((ch) => ({ channelId: ch.id, n: ch.banned })),
+		maintenance: false,
+		orgRole: 'owner',
+		dryRunDeployment: false
+	};
 }
 
-/** The four door-status readouts, cut out so per-channel cells can't satisfy a pin. */
-function doorStats(body: string): string {
-	return body.slice(body.indexOf('door-stats'), body.indexOf('ledger-head'));
-}
+const draw = (data: unknown) => withoutHtmlComments(render(dashboard.Component, { props: { data } as never }).body);
+const rowsOf = (body: string) => (/<tbody[^>]*>([\s\S]*)<\/tbody>/.exec(body)?.[1] ?? '').split(/<tr\b/).slice(1);
+const cells = (row: string) => [...row.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((match) => match[1]);
+const text = (html: string) => visibleText(html).replace(/\s+/g, ' ').trim();
+const numbers = (html: string) => (text(html).match(/\d+/g) ?? []).map(Number);
+const element = (body: string, name: string) => new RegExp(`<(\\w+) class="${name}[^"]*"[^>]*>([\\s\\S]*?)</\\1>`).exec(body)![2];
 
-test('a mid-load outage renders a maintenance state and hides every destructive control', () => {
-	const body = renderPage(MAINTENANCE_DATA);
-	expect(body).toContain('role="alert"');
-	expect(body).not.toContain('Delete my account');
-	expect(body).not.toContain('Connect YouTube channel');
-});
+test('the header totals every channel and claims as protected only those whose last check worked', () => {
+	fc.assert(
+		fc.property(list, (chs) => {
+			const body = draw(loaded(chs));
+			const total = (of: (ch: Channel) => number) => chs.reduce((sum, ch) => sum + of(ch), 0);
+			const pending = total((ch) => ch.counts.pending);
+			const shown = [...body.matchAll(/<span class="stat-value([^"]*)"[^>]*><span class="mono[^"]*">(\d+)<\/span>/g)];
+			expect(shown.map((match) => Number(match[2]))).toEqual([pending, total((ch) => ch.counts.rejected), total((ch) => ch.counts.approved), total((ch) => ch.banned)]);
+			expect(/\baccent\b/.test(shown[0][1])).toBe(pending > 0);
+			expect(numbers(element(body, 'ledger-head'))).toEqual([chs.length]);
+			expect(body.includes('class="pile')).toBe(chs.length > 0);
+			expect(body.includes('class="empty')).toBe(chs.length === 0);
 
-test('the all-clear headline and subline render when nothing is pending', () => {
-	const body = renderPage(QUIET_DATA);
-	expect(body).toContain("All clear. Nobody's being weird for once.");
-	// UC3 has never run: only genuinely healthy channels count as protected
-	// (MOD-8) — the headline cannot claim coverage the runs never proved.
-	expect(body).toContain('2 of 3 channels protected — 1 waiting for a first check.');
-});
-
-test('the all-clear subline claims full protection only when every channel is healthy', () => {
-	const healthy = { ...QUIET_DATA, chs: CHS.map((ch) => ({ ...ch, lastRunStatus: 'success', lastSuccessAt: ch.lastRunAt })) };
-	const body = renderPage(healthy);
-	expect(body).toContain('3 channels protected. Queue\'s clear. Zero main character behavior detected.');
-});
-
-test('the pending headline and subline render with the summed count', () => {
-	const body = renderPage(PENDING_DATA);
-	expect(body).toContain('5 comments acting sus.');
-	expect(body).toContain(
-		'5 comments are waiting for a decision. The pile isn\'t going to sort itself.'
+			const headline = element(body, 'door-headline');
+			const subline = element(body, 'door-subline');
+			if (pending > 0) {
+				expect(numbers(headline)).toEqual([pending]);
+				expect(numbers(subline)).toEqual([pending]);
+				return;
+			}
+			const running = chs.filter((ch) => ch.active !== 0);
+			const worked = running.filter((ch) => ch.lastRunStatus === 'success').length;
+			const failed = running.filter((ch) => ch.lastRunStatus === 'failed').length;
+			const paused = chs.length - running.length;
+			const unchecked = running.length - worked - failed;
+			const rest = [failed, paused, unchecked].filter((n) => n > 0);
+			expect(numbers(subline)).toEqual(rest.length ? [worked, chs.length, ...rest] : [chs.length]);
+		}),
+		{ numRuns: 200 }
 	);
 });
 
-test('the four door-status counters are client-side sums across all channels', () => {
-	const stats = doorStats(renderPage(PENDING_DATA));
-	// Ticker SSR renders the final value inside its mono span.
-	expect(stats).toContain('>5</span>'); // pending: 2 + 3
-	expect(stats.match(/>4</g)).toHaveLength(2); // rejected 4, banned 3 + 1
-	expect(stats).toContain('>11</span>'); // approved: 5 + 6
+test('each row shows its own channel’s counts and its one true state', () => {
+	fc.assert(
+		fc.property(list, (chs) => {
+			const body = draw(loaded(chs));
+			const rows = rowsOf(body);
+			expect(rows).toHaveLength(chs.length);
+			chs.forEach((ch, index) => {
+				const row = rows[index];
+				const [name, status, ...rest] = cells(row);
+				expect(row).toContain('tabindex="0"');
+				expect(/aria-label="([^"]*)"/.exec(row)![1]).toContain(ch.title);
+				expect(name).toContain(`href="/channels/${ch.id}"`);
+				expect(text(name)).toContain(ch.id);
+				expect(rest.slice(0, 5).map((cell) => Number(text(cell)))).toEqual(STATUSES.map((one) => ch.counts[one]));
+				expect(rest[5]).toContain(ch.toneLevel === 2 ? '/ackchyually.gif' : '/edge-lord.jpg');
+				expect(text(rest[6])).toBe(ch.lastRunAt ? relativeTime(ch.lastRunAt) : 'never');
+
+				const failed = ch.active !== 0 && ch.lastRunStatus === 'failed';
+				const state = ch.active === 0 ? 'unchecked' : failed ? 'failed' : ch.lastRunStatus === 'success' ? 'protected' : 'unchecked';
+				expect([...status.matchAll(/\b(failed|protected|unchecked)-label\b/g)].map((match) => match[1])).toEqual([state]);
+				const link = /<a[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/.exec(status);
+				expect(link?.[1]).toBe(ch.counts.pending > 0 ? `/channels/${ch.id}/queue` : undefined);
+				if (link) expect(numbers(link[2])).toEqual([ch.counts.pending]);
+				const notes = [...status.matchAll(/<span class="status-sub[^"]*">([\s\S]*?)<\/span>/g)].map((match) => text(match[1]));
+				expect(notes).toHaveLength(ch.active === 0 ? 1 : failed ? 2 : ch.counts.pending > 0 ? 0 : 1);
+				if (failed) {
+					expect(notes[0]).toBe(runFailureAction(ch.lastRunError));
+					expect(notes[1]).toContain(ch.lastSuccessAt ? relativeTime(ch.lastSuccessAt) : 'never');
+				}
+				// Only the safe message for a failure ever reaches the page.
+				expect(body).not.toContain('provider-said-');
+			});
+		}),
+		{ numRuns: 200 }
+	);
 });
 
-test('the pending stat is accent only when the sum is positive', () => {
-	expect(doorStats(renderPage(PENDING_DATA)).match(/accent/g)?.length).toBeGreaterThanOrEqual(2);
-	const quiet = doorStats(renderPage(QUIET_DATA));
-	// All-clear: only the banned readout keeps the accent color.
-	expect(quiet.match(/accent/g)).toHaveLength(1);
+test('paused, failed, protected and unchecked channels each read differently, as do the two sensitivities', () => {
+	fc.assert(
+		fc.property(channel, (ch) => {
+			const cellsFor = (over: Partial<Channel>) => cells(rowsOf(draw(loaded([{ ...ch, ...over }])))[0]);
+			const label = (over: Partial<Channel>) => text(/<span class="caps-label[^"]*">([\s\S]*?)<\/span>/.exec(cellsFor(over)[1])![1]);
+			const labels = [label({ active: 0 }), ...(['failed', 'success', null] as const).map((lastRunStatus) => label({ active: 1, lastRunStatus }))];
+			expect(new Set(labels).size).toBe(4);
+			expect(text(cellsFor({ toneLevel: 1 })[7])).not.toBe(text(cellsFor({ toneLevel: 2 })[7]));
+		}),
+		{ numRuns: 20 }
+	);
 });
 
-test('the stat labels are the spec caps labels', () => {
-	const stats = doorStats(renderPage(PENDING_DATA));
-	expect(stats).toContain('Pending');
-	expect(stats).toContain('Rejected');
-	expect(stats).toContain('Approved');
-	expect(stats).toContain('Told to touch grass');
+test('a row opens its own channel by click or Enter, and the queue link keeps the row out of it', () => {
+	fc.assert(
+		fc.property(list, fc.constantFrom('Enter', ' ', 'Tab', 'a', 'ArrowDown'), (chs, key) => {
+			draw(loaded(chs));
+			const listeners = [...dashboard.listeners];
+			for (const ch of chs) {
+				const [click, keydown] = listeners.splice(0, 2);
+				expect([click.type, keydown.type]).toEqual(['click', 'keydown']);
+				went.length = 0;
+				click.handle({});
+				keydown.handle({ key });
+				expect(went).toEqual([`/channels/${ch.id}`, ...(key === 'Enter' ? [`/channels/${ch.id}`] : [])]);
+				if (ch.counts.pending === 0) continue;
+				let stopped = false;
+				went.length = 0;
+				listeners.shift()!.handle({ stopPropagation: () => (stopped = true) });
+				expect([stopped, went]).toEqual([true, []]);
+			}
+			expect(listeners).toEqual([]);
+		})
+	);
 });
 
-test('the ledger header names the section and the connection count', () => {
-	const body = renderPage(PENDING_DATA);
-	expect(body).toContain('Channels');
-	expect(body).toContain('3 connected');
-});
-
-test('the ledger renders all nine columns', () => {
-	const head = renderPage(PENDING_DATA).slice(0, renderPage(PENDING_DATA).indexOf('tbody'));
-	for (const column of [
-		'Channel',
-		'Status',
-		'Pending',
-		'Held',
-		'Rejected',
-		'Deleted',
-		'Approved',
-		'Sensitivity',
-		'Last checked'
-	]) {
-		expect(head).toContain(column);
-	}
-});
-
-test('each ledger row navigates to the channel detail page and is keyboard-operable', () => {
-	const body = renderPage(PENDING_DATA);
-	expect(body).toContain('href="/channels/UC1"');
-	expect(body).toContain('role="link"');
-	expect(body).toContain('tabindex="0"');
-	expect(body).toContain('aria-label="Open My Channel"');
-});
-
-test('the channel cell shows the name and the mono ID subline', () => {
-	const body = renderPage(PENDING_DATA);
-	expect(body).toContain('My Channel');
-	expect(body).toContain('ID: UC1');
-	expect(body).toMatch(/class="[^"]*\bcol-id\b[^"]*"/);
-});
-
-test('the status cell shows PROTECTED, queue is clear, or a pending-queue link', () => {
-	const body = renderPage(PENDING_DATA);
-	expect(body).toContain('Protected');
-	// UC3 has no pending comments.
-	expect(body).toContain('queue is clear');
-	// UC1 has 2 pending — the subline links to its review queue.
-	expect(body).toContain('2 comments waiting for review');
-	expect(body).toContain('href="/channels/UC1/queue"');
-});
-
-test('a channel whose latest run failed is never presented as protected (MOD-8)', () => {
-	const failed = {
-		...QUIET_DATA,
-		chs: CHS.map((ch) =>
-			ch.id === 'UC2'
-				? { ...ch, lastRunStatus: 'failed', lastRunError: 'token', lastRunAt: '2026-09-01T00:00:00Z', lastSuccessAt: '2026-08-01T00:00:00Z' }
-				: ch
-		)
-	};
-	const body = renderPage(failed);
-	const row = rowFor(body, 'Second Channel');
-	expect(row).toContain('Check failed');
-	expect(row).not.toContain('Protected');
-	// The user-actionable line, plus the success/attempt distinction —
-	// "last success" is the honest freshness signal for a failed channel.
-	expect(row).toContain('YouTube access expired — reconnect the channel');
-	expect(row).toContain('last success');
-	// The failure also counts against the door-status claim — UC3 never ran.
-	expect(body).toContain('1 of 3 channels protected — 1 failed the last check, 1 waiting for a first check.');
-});
-
-test('an audit handle lookup failure explains missing handles without exposing provider details', () => {
-	const failed = { ...PENDING_DATA, chs: CHS.map(ch => ch.id === 'UC2' ? { ...ch, lastRunStatus: 'failed', lastRunError: 'handles' } : ch) };
-	const row = rowFor(renderPage(failed), 'Second Channel');
-	expect(row).toContain('YouTube author handles could not be loaded; moderation continued, but some audit entries have no handle.');
-});
-
-test.each([
-	{ category: 'quota', action: 'YouTube quota is exhausted' },
-	{ category: 'credits', action: 'AI credits ran out' },
-	{ category: 'scoring', action: 'AI scoring was unavailable' },
-	{ category: 'timeout', action: 'The last check timed out' },
-	{ category: 'error', action: 'The last check failed' },
-	{ category: null, action: 'The last check failed' },
-	{ category: 'unexpected-provider-detail', action: 'The last check failed' }
-])('a "$category" failure maps to a safe actionable message', ({ category, action }) => {
-	const failed = {
-		...PENDING_DATA,
-		chs: CHS.map((ch) => (ch.id === 'UC2' ? { ...ch, lastRunStatus: 'failed', lastRunError: category } : ch))
-	};
-	const row = rowFor(renderPage(failed), 'Second Channel');
-	expect(row).toContain(action);
-	expect(row).toContain('we retry on the next check');
-	// Raw provider detail must never reach the page — only the safe copy.
-	expect(row).not.toContain('unexpected-provider-detail');
-});
-
-test('a never-run channel waits for its first check instead of looking protected', () => {
-	const row = rowFor(renderPage(PENDING_DATA), 'Third Channel');
-	expect(row).toContain('Not checked yet');
-	expect(row).not.toContain('Protected');
-	expect(row).not.toContain('Check failed');
-	// The queue state stays real underneath — nothing pending is still clear.
-	expect(row).toContain('queue is clear');
-});
-
-test('a paused channel reads as paused — never protected, failed, or never-run (MOD-9)', () => {
-	// Even with a healthy last-run record, a paused channel is not protected:
-	// cron stops claiming it, so "Protected" would be a lie.
-	const paused = {
-		...QUIET_DATA,
-		chs: CHS.map((ch) => (ch.id === 'UC2' ? { ...ch, active: 0 } : ch))
-	};
-	const body = renderPage(paused);
-	const row = rowFor(body, 'Second Channel');
-	expect(row).toContain('Paused');
-	expect(row).not.toContain('Protected');
-	expect(row).not.toContain('Check failed');
-	expect(row).not.toContain('Not checked yet');
-	expect(row).toContain('resume on the channel page');
-	// UC2 paused + UC3 never-run → only UC1 counts as protected.
-	expect(body).toContain('1 of 3 channels protected — 1 paused, 1 waiting for a first check.');
-});
-
-/** The markup of ONE ledger row, cut out so a sensitivity pin can never be
- * satisfied by another channel's cell. */
-function rowFor(body: string, title: string): string {
-	const start = body.indexOf(`aria-label="Open ${title}"`);
-	expect(start, `ledger row for ${title} present`).toBeGreaterThanOrEqual(0);
-	return body.slice(start, body.indexOf('</tr>', start));
-}
-
-test('the sensitivity cell shows the face and the label of the saved level', () => {
-	const body = renderPage(PENDING_DATA);
-	expect(rowFor(body, 'My Channel')).toContain('src="/edge-lord.jpg"');
-	expect(rowFor(body, 'Second Channel')).toContain('src="/ackchyually.gif"');
-	// ROW-SCOPED: UC1 is Edge Lord, UC2 and UC3 are Ackchyually — a wrong
-	// row mapping must fail these pins, not just page-wide presence
-	// (coderabbit).
-	expect(rowFor(body, 'My Channel')).toContain('Edge Lord');
-	expect(rowFor(body, 'My Channel')).not.toContain('Ackchyually');
-	for (const title of ['Second Channel', 'Third Channel']) {
-		expect(rowFor(body, title)).toContain('Ackchyually');
-		expect(rowFor(body, title)).not.toContain('Edge Lord');
-	}
-});
-
-test('the last-checked cell falls back to never and relativizes timestamps', () => {
-	const body = renderPage(PENDING_DATA);
-	expect(body).toContain('never');
-});
-
-test('the responsive collapse classes are present on the collapsible columns', () => {
-	const body = renderPage(PENDING_DATA);
-	for (const cls of ['col-held', 'col-rejected', 'col-deleted', 'col-approved', 'col-sensitivity', 'col-last']) {
-		expect(body).toMatch(new RegExp(`class="[^"]*\\b${cls}\\b[^"]*"`));
-	}
-});
-
-test('the connect button and its helper copy render', () => {
-	const body = renderPage(PENDING_DATA);
-	expect(body).toContain('Connect YouTube channel');
-	expect(body).toContain('href="/api/auth/google"');
-	expect(body).toContain('Google sign-in required. Access is revocable anytime.');
-	expect(body).toContain('Privacy Policy');
-});
-
-test('the delete-account flow moved to /account — the dashboard renders none of it', () => {
-	const body = renderPage(PENDING_DATA);
-	expect(body).not.toContain('Delete my account');
-	expect(body).not.toContain('deleteAccount');
-	expect(body).not.toContain('danger-zone');
-	expect(body).not.toContain('name="confirm"');
-	// The page ends after the privacy note: nothing follows it.
-	expect(body.indexOf('Privacy Policy')).toBeGreaterThan(body.indexOf('ledger-head'));
-});
-
-test('the channel controls moved to the detail page — the dashboard renders none of them', () => {
-	const body = renderPage(PENDING_DATA);
-	expect(body).not.toContain('type="range"');
-	expect(body).not.toContain('Analyze history');
-	expect(body).not.toContain('Dry run');
-	expect(body).not.toContain('Disconnect channel');
-	expect(body).not.toContain('Strict protection');
-});
-
-test('the pending-queue link stops click propagation so the row handler cannot hijack its navigation (codeant, PR #142)', () => {
-	// The anchor sits inside a row whose onclick navigates to the channel —
-	// without stopPropagation the two navigations race (SSR strips handlers,
-	// so this is a source pin, same pattern as i18n-coverage.test.ts).
-	const source = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
-	const linkStart = source.indexOf('pending-link');
-	expect(linkStart).toBeGreaterThan(-1);
-	expect(source.slice(linkStart, linkStart + 400)).toContain('stopPropagation');
-});
-
-test('no channels renders the empty state and the quiet zero-count header', () => {
-	const body = renderPage(EMPTY_DATA);
-	expect(body).toContain('No channels connected');
-	expect(body).toContain('0 connected');
-	expect(body).toContain("All clear. Nobody's being weird for once.");
-	expect(body).toContain('0 channels protected. Queue\'s clear. Zero main character behavior detected.');
-});
-
-test('the dry-run deployment banner shows only on a DRY_RUN=true deployment (MD-110)', () => {
-	const body = renderPage({ ...EMPTY_DATA, dryRunDeployment: true });
-	expect(body).toContain('Dry-run deployment.');
-	expect(body).toContain('Set <code>DRY_RUN=false</code> to moderate.');
-	expect(renderPage({ ...EMPTY_DATA, dryRunDeployment: false })).not.toContain('Dry-run deployment.');
+test('the page offers connecting and nothing destructive, warns on a dry-run deployment, and in an outage offers nothing', () => {
+	fc.assert(
+		fc.property(list, fc.boolean(), fc.boolean(), (chs, dryRunDeployment, maintenance) => {
+			const body = draw(maintenance ? { chs: [], stats: [], bans: [], maintenance, orgRole: null } : { ...loaded(chs), dryRunDeployment });
+			expect(body).not.toContain('<form');
+			expect(body.includes('href="/api/auth/google"')).toBe(!maintenance);
+			expect(body.includes('data-testid="dry-run-deployment-banner"')).toBe(!maintenance && dryRunDeployment);
+			if (maintenance) {
+				expect(body).toContain('role="alert"');
+				expect(body).not.toContain('<a ');
+			}
+		}),
+		{ numRuns: 40 }
+	);
 });

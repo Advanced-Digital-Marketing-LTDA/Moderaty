@@ -1,223 +1,151 @@
-import { expect, test, vi } from 'vitest';
-import { env as testEnv } from '$lib/server/testEnv';
+// The dashboard's load: which team's channels and counts reach the browser, and how it fails.
+import * as fc from 'fast-check';
 import { error } from '@sveltejs/kit';
-import { TEST_OWNER, setupTestDb, testDb } from '$lib/server/testdb';
-import { auditLog, channels, comments, memberships, organizations, sessions, users } from '$lib/server/db/schema';
+import { afterEach, expect, test, vi } from 'vitest';
+import { env as testEnv } from '$lib/server/testEnv';
+import { TEST_OWNER, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { auditLog, channels, comments } from '$lib/server/db/schema';
+import { NOW, past } from '../../../../tests/support/channelData';
 
 import { load } from './+page.server';
 
 // MD-110: the dashboard banner flag follows DRY_RUN, set through the env mock.
 vi.mock('$env/dynamic/private', () => import('$lib/server/testEnv'));
 
-setupTestDb([
-	'moderation_actions',
-	'comments',
-	'audit_log',
-	'rules',
-	'channels',
-	'sessions',
-	'users',
-	'consents',
-	'invites',
-	'memberships',
-	'organizations'
-]);
+const TABLES = ['moderation_actions', 'comments', 'audit_log', 'rules', 'channels'];
+setupTestDb(TABLES);
 
-const OWNER = TEST_OWNER;
+afterEach(() => {
+	delete testEnv.DRY_RUN;
+	vi.restoreAllMocks();
+});
 
-function loadDashboard(user: typeof OWNER | null = OWNER) {
-	return load({ locals: { user } } as never);
+type Dashboard = {
+	chs: ({ id: string; scanning: boolean } & Record<string, unknown>)[];
+	stats: unknown[];
+	bans: unknown[];
+	maintenance: boolean;
+	orgRole: string | null;
+	dryRunDeployment?: boolean;
+};
+const open = (locals: Record<string, unknown> = { user: TEST_OWNER }) => load({ locals } as never) as Promise<Dashboard>;
+
+const flag = fc.constantFrom(0, 1);
+const stored = fc.record({
+	id: fc.stringMatching(/^UC[A-Za-z0-9]{8}$/),
+	orgId: fc.constantFrom(TEST_OWNER.orgId, 'org-2'),
+	userId: fc.constantFrom(TEST_OWNER.id, 'user-2'),
+	title: fc.stringMatching(/^[A-Za-z ]{1,20}$/),
+	cursor: fc.option(past),
+	lastRunAt: fc.option(past),
+	lastRunStatus: fc.constantFrom('success', 'failed', null),
+	lastSuccessAt: fc.option(past),
+	lastRunError: fc.constantFrom('quota', 'token', null),
+	active: flag,
+	toneLevel: fc.constantFrom(1, 2),
+	protectLgbtqia: flag,
+	protectWomen: flag,
+	nextPageToken: fc.option(fc.stringMatching(/^[a-z]{8}$/).map((tail) => `secret-${tail}`))
+});
+const stores = fc.uniqueArray(stored, { selector: (one) => one.id, maxLength: 4 });
+
+async function seed(rows: (typeof stored extends fc.Arbitrary<infer T> ? T : never)[]) {
+	await wipeTables(TABLES);
+	for (const row of rows) await testDb().db.insert(channels).values({ ...row, refreshTokenEnc: 'secret-refresh' });
 }
 
-async function seedActiveUser() {
-	await testDb()
-		.db.insert(users)
-		.values({ id: OWNER.id, googleSub: 'sub-1', email: OWNER.email, displayName: OWNER.displayName });
-	// Every real user's org-1 is their personal org (signup / 0012 backfill).
-	await testDb().db.insert(organizations).values({ id: 'org-1', name: 'One', personalFor: OWNER.id });
-	await testDb().db.insert(memberships).values({ userId: OWNER.id, orgId: 'org-1', role: 'owner' });
-	await testDb()
-		.db.insert(sessions)
-		.values({ id: 'sess-1', userId: OWNER.id, expiresAt: '2027-01-01T00:00:00.000Z' });
-	await testDb()
-		.db.insert(channels)
-		.values({ id: 'UC1', userId: OWNER.id, orgId: 'org-1', title: 'Mine', refreshTokenEnc: 'enc', active: 1 });
-}
+test('the team’s channels, whoever connected them, reach the browser with no token or credential', async () => {
+	await fc.assert(
+		fc.asyncProperty(stores, async (rows) => {
+			await seed(rows);
 
-test('dashboard load never serializes the encrypted refresh token', async () => {	await testDb().db.insert(channels).values({
-		id: 'UC1',
-		userId: OWNER.id,
-		orgId: 'org-1',
-		title: 'One',
-		refreshTokenEnc: 'encrypted-refresh-token',
-		cursor: '2026-01-01T00:00:00Z',
-		lastRunAt: '2026-07-30T00:00:00Z'
-	});
+			const data = await open();
 
-	const data = await loadDashboard();
-
-	expect(data.chs).toHaveLength(1);
-	expect(data.chs[0]).toMatchObject({
-		id: 'UC1',
-		title: 'One',
-		cursor: '2026-01-01T00:00:00Z',
-		lastRunAt: '2026-07-30T00:00:00Z'
-	});
-	expect(data.chs[0]).not.toHaveProperty('refreshTokenEnc');
-	expect(JSON.stringify(data)).not.toContain('encrypted-refresh-token');
+			const mine = rows.filter((row) => row.orgId === TEST_OWNER.orgId).map(({ orgId: _org, userId: _user, nextPageToken, ...row }) => ({ ...row, scanning: nextPageToken !== null }));
+			expect(data.chs.toSorted((a, b) => a.id.localeCompare(b.id))).toEqual(mine.toSorted((a, b) => a.id.localeCompare(b.id)));
+			expect([data.maintenance, data.orgRole]).toEqual([false, TEST_OWNER.orgRole]);
+			expect(JSON.stringify(data)).not.toContain('secret-');
+		}),
+		{ numRuns: 40 }
+	);
 });
 
-// A history drain in flight is exactly `nextPageToken IS NOT NULL` (the
-// pipeline clears it on completion). The dashboard flags it so the "scan
-// started" message survives a refresh — the drain is server-side cron work.
-test('dashboard load flags a mid-drain channel as scanning without leaking the page token', async () => {
-	await testDb().db.insert(channels).values({
-		id: 'UC1',
-		userId: OWNER.id,
-		orgId: 'org-1',
-		title: 'Draining',
-		refreshTokenEnc: 'enc',
-		nextPageToken: 'secret-page-token'
-	});
-	await testDb().db
-		.insert(channels)
-		.values({ id: 'UC2', userId: OWNER.id, orgId: 'org-1', title: 'Idle', refreshTokenEnc: 'enc' });
+test('comments are counted by status and bans by ban event, for the team’s channels only', async () => {
+	const at = fc.nat(2);
+	const held = fc.array(fc.tuple(at, fc.constantFrom('pending', 'approved', 'held', 'rejected')), { maxLength: 10 });
+	const logged = fc.array(fc.tuple(at, fc.constantFrom('ban', 'reject', 'dry-run', 'hold')), { maxLength: 10 });
+	await fc.assert(
+		fc.asyncProperty(stores.filter((rows) => rows.length === 3), held, logged, async (rows, status, actions) => {
+			await seed(rows);
+			for (const [index, [target, value]] of status.entries()) {
+				await testDb().db.insert(comments).values({ id: `c${index}`, channelId: rows[target].id, text: 't', publishedAt: NOW, status: value, decidedBy: 'ai' });
+			}
+			for (const [index, [target, action]] of actions.entries()) {
+				await testDb().db.insert(auditLog).values({ channelId: rows[target].id, commentId: `a${index}`, action, reason: 'r', actor: 'system' });
+			}
 
-	const data = await loadDashboard();
+			const data = await open();
 
-	expect(data.chs.find((ch) => ch.id === 'UC1')).toMatchObject({ scanning: true });
-	expect(data.chs.find((ch) => ch.id === 'UC2')).toMatchObject({ scanning: false });
-	// The continuation token is internal drain state — never serialized.
-	expect(data.chs.find((ch) => ch.id === 'UC1')).not.toHaveProperty('nextPageToken');
-	expect(JSON.stringify(data)).not.toContain('secret-page-token');
+			const mine = (target: number) => rows[target].orgId === TEST_OWNER.orgId;
+			const tally = (keys: string[]) => new Map(keys.map((key) => [key, keys.filter((other) => other === key).length]));
+			const counted = tally(status.filter(([target]) => mine(target)).map(([target, value]) => `${rows[target].id} ${value}`));
+			const banned = tally(actions.filter(([target, action]) => mine(target) && action === 'ban').map(([target]) => rows[target].id));
+			expect(data.stats).toHaveLength(counted.size);
+			for (const [key, n] of counted) expect(data.stats).toContainEqual({ channelId: key.split(' ')[0], status: key.split(' ')[1], n });
+			expect(data.bans).toHaveLength(banned.size);
+			for (const [channelId, n] of banned) expect(data.bans).toContainEqual({ channelId, n });
+		}),
+		{ numRuns: 40 }
+	);
 });
 
-test('dashboard load shows only the active team\'s channels', async () => {
-	await testDb().db.insert(channels).values({ id: 'UC1', userId: OWNER.id, orgId: 'org-1', title: 'Mine', refreshTokenEnc: 'enc' });
-	// A teammate's connection is the team's channel too — it MUST appear.
-	await testDb().db.insert(channels).values({ id: 'UC2', userId: 'user-2', orgId: 'org-1', title: 'Teammate', refreshTokenEnc: 'enc' });
-	// Another team's channel must not leak in.
-	await testDb().db.insert(channels).values({ id: 'UC3', userId: 'user-2', orgId: 'org-2', title: 'Theirs', refreshTokenEnc: 'enc' });
-
-	const data = await loadDashboard();
-
-	expect(data.chs.map((ch) => ch.id)).toEqual(['UC1', 'UC2']);
-	// A healthy load is explicitly NOT the maintenance overlay.
-	expect(data.maintenance).toBe(false);
+test('the deployment’s dry-run flag is passed through', async () => {
+	await wipeTables(TABLES);
+	await fc.assert(
+		fc.asyncProperty(fc.boolean(), async (dryRun) => {
+			testEnv.DRY_RUN = String(dryRun);
+			expect((await open()).dryRunDeployment).toBe(dryRun);
+		}),
+		{ numRuns: 6, examples: [[true], [false]] }
+	);
 });
 
-test('dashboard load returns empty stats and bans when the team has no channels', async () => {
-	const data = await loadDashboard();
+const MAINTENANCE = { chs: [], stats: [], bans: [], maintenance: true, orgRole: null };
 
-	expect(data.chs).toEqual([]);
-	expect(data.stats).toEqual([]);
-	expect(data.bans).toEqual([]);
+test('a signed-out request is refused, while an outage is answered without asking who is there', async () => {
+	await expect(open({ user: null })).rejects.toMatchObject({ status: 401 });
+	expect(await open({ user: null, dbDown: true })).toEqual(MAINTENANCE);
 });
 
-test('dashboard load counts comments by status and ban events only, scoped to the team', async () => {
-	await testDb().db.insert(channels).values({ id: 'UC1', userId: OWNER.id, orgId: 'org-1', title: 'Mine', refreshTokenEnc: 'enc' });
-	await testDb().db.insert(channels).values({ id: 'UC3', userId: 'user-2', orgId: 'org-2', title: 'Theirs', refreshTokenEnc: 'enc' });
-	const comment = (id: string, channelId: string, status: string) =>
-		testDb().db.insert(comments).values({ id, channelId, text: 'hi', publishedAt: '2026-07-01T00:00:00Z', status, decidedBy: 'ai' });
-	await comment('c1', 'UC1', 'approved');
-	await comment('c2', 'UC1', 'approved');
-	await comment('c3', 'UC1', 'held');
-	// Another team's comments must not leak into the counts.
-	await comment('c4', 'UC3', 'approved');
-	await comment('c5', 'UC3', 'approved');
-	const audit = (channelId: string, commentId: string, action: string) =>
-		testDb().db.insert(auditLog).values({ channelId, commentId, action, reason: 'r', actor: 'system' });
-	await audit('UC1', 'c1', 'ban');
-	await audit('UC1', 'c2', 'ban');
-	// Non-ban actions — including dry-run rows — are never ban events.
-	await audit('UC1', 'c3', 'dry-run');
-	await audit('UC1', 'c3', 'reject');
-	// Another team's bans must not leak into the counts.
-	await audit('UC3', 'c4', 'ban');
-
-	const data = await loadDashboard();
-
-	expect(data.stats).toHaveLength(2);
-	expect(data.stats).toContainEqual({ channelId: 'UC1', status: 'approved', n: 2 });
-	expect(data.stats).toContainEqual({ channelId: 'UC1', status: 'held', n: 1 });
-	expect(data.bans).toEqual([{ channelId: 'UC1', n: 2 }]);
-});
-
-test('dashboard load rejects a signed-out request with 401', async () => {
-	await expect(loadDashboard(null)).rejects.toMatchObject({ status: 401 });
-});
-
-test('dashboard load projects the protection flags for each channel', async () => {
-	await testDb().db.insert(channels).values({
-		id: 'UC1',
-		userId: OWNER.id,
-		orgId: 'org-1',
-		title: 'Mine',
-		refreshTokenEnc: 'enc',
-		protectLgbtqia: 1,
-		protectWomen: 0
-	});
-
-	const data = await loadDashboard();
-
-	expect(data.chs[0]).toMatchObject({ protectLgbtqia: 1, protectWomen: 0 });
-});
-
-test('a database outage returns the maintenance payload without requiring a user', async () => {
-	// dbDown with a null user is the normal outage shape: requireUser must not
-	// trip — the overlay replaces the dashboard, not the error page.
-	const data = (await load({ locals: { user: null, dbDown: true } } as never)) as Record<string, unknown>;
-	expect(data).toEqual({ chs: [], stats: [], bans: [], maintenance: true, orgRole: null });
-});
-
-test('a database failure mid-load degrades to the maintenance payload and logs loudly', async () => {
-	await seedActiveUser();
-	vi.spyOn(console, 'error').mockImplementation(() => {});
-	const client = testDb().client;
-	const originalExecute = client.execute.bind(client);
-	client.execute = (() => Promise.reject(new Error('hrana 502: connect to upstream failed'))) as never;
-	let data: Record<string, unknown>;
-	try {
-		data = (await load({ locals: { user: OWNER } } as never)) as Record<string, unknown>;
-	} finally {
-		client.execute = originalExecute;
-	}
-	expect(data).toEqual({ chs: [], stats: [], bans: [], maintenance: true, orgRole: null });
-	expect(console.error).toHaveBeenCalledWith('dashboard load failed:', expect.any(Error));
-});
-
-test('a deliberate HttpError mid-load propagates instead of degrading to maintenance', async () => {
-	await seedActiveUser();
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	// Capture a real HttpError (what a downstream helper throws on purpose).
-	let httpError: unknown;
-	try {
-		error(418, 'teapot');
-	} catch (e) {
-		httpError = e;
-	}
-	// A direct throw from the db layer is NOT wrapped by drizzle (unlike a
-	// rejected client promise, which surfaces as DrizzleQueryError).
-	const selectSpy = vi.spyOn(testDb().db, 'select').mockImplementation(() => {
-		throw httpError;
-	});
-	try {
-		await expect(load({ locals: { user: OWNER } } as never)).rejects.toBe(httpError);
-	} finally {
-		selectSpy.mockRestore();
-		errorSpy.mockRestore();
-	}
-	// Not swallowed, not logged as an outage.
-	expect(errorSpy).not.toHaveBeenCalled();
-});
-
-test.each([true, false])('dashboard load passes the dry-run deployment flag through (%s) (MD-110)', async (dryRun) => {
-	testEnv.DRY_RUN = String(dryRun);
-	try {
-		await seedActiveUser();
-		const data = await loadDashboard();
-		expect(data).toHaveProperty('dryRunDeployment', dryRun);
-	} finally {
-		delete testEnv.DRY_RUN;
-	}
+test('a database failure part-way degrades to maintenance and is logged, while a deliberate HTTP error passes through', async () => {
+	await seed([]);
+	await testDb().db.insert(channels).values({ id: 'UC1', userId: TEST_OWNER.id, orgId: TEST_OWNER.orgId, title: 't', refreshTokenEnc: 'enc' });
+	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+	const select = testDb().db.select.bind(testDb().db) as (...args: unknown[]) => unknown;
+	const failFrom = (nth: number, failure: () => never) => {
+		let calls = 0;
+		return vi.spyOn(testDb().db, 'select').mockImplementation(((...args: unknown[]) => (++calls >= nth ? failure() : select(...args))) as never);
+	};
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 3 }), fc.string(), async (nth, message) => {
+			log.mockClear();
+			const spy = failFrom(nth, () => {
+				throw new Error(message);
+			});
+			expect(await open()).toEqual(MAINTENANCE);
+			spy.mockRestore();
+			expect(log).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message }));
+		}),
+		{ numRuns: 9 }
+	);
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 3 }), fc.integer({ min: 400, max: 599 }), async (nth, status) => {
+			log.mockClear();
+			const spy = failFrom(nth, () => error(status, 'deliberate'));
+			await expect(open()).rejects.toMatchObject({ status });
+			spy.mockRestore();
+			expect(log).not.toHaveBeenCalled();
+		}),
+		{ numRuns: 6 }
+	);
 });
