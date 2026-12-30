@@ -23,6 +23,12 @@ One agent works the full stack. There are no per-layer agent boundaries.
 - NEVER write fallbacks that are silent.
 - ALWAYS write fallbacks that are loud, log to the server, and show to the user.
 - Every test must fail if the real logic is wrong. If a test still passes when the function returns garbage, rewrite the test.
+- Test core behavior, not examples.
+  - Test each function or feature on its own, over many generated inputs.
+  - Check invariants (rules that must always hold) and metamorphic properties (change one input, check that the result moves the right way).
+  - Never tie a test to one specific example, record, date, seed or exact output.
+  - Every test must fail when the behavior it covers is broken.
+  - Write a few tests that cover a behavior, not many that each cover one case.
 - DO NOT copy and paste code. DO create reusable code.
 - When I say "triage", review every PR comment for validity for the open PR on the branch you're working on - NO OTHER. Fix each valid issue. Post a triage comment. Reply to every bot comment, whether or not you make a code change.
 - Work only in the branch/worktree the user specifies. Default-branch work is
