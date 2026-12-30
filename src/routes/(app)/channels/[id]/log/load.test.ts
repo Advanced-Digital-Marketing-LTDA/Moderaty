@@ -145,9 +145,13 @@ test('pending writes and unverified claims stay visible, and only an owner may r
 	await fc.assert(
 		fc.asyncProperty(history.stored, history.entries, fc.constantFrom('owner', 'member'), async (stored, entries, role) => {
 			const { known } = await seedHistory(stored, entries);
+			const storedComments = () => testDb().db.select().from(comments).all();
+			const before = await storedComments();
 
 			const result = await loadPage(LOG_URL, role);
 
+			// Looking at the log settles nothing.
+			expect(await storedComments()).toEqual(before);
 			const all = [...known];
 			const dispatching = ([, c]: (typeof all)[number]) => c.token !== null || c.state !== null;
 			expect(result.dispatches).toEqual(all.filter(dispatching).map(([id, c]) => ({ id, text: c.text, state: c.state === 'in_flight' ? 'in_flight' : 'uncertain' })));
