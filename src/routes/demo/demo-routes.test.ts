@@ -41,6 +41,7 @@ beforeEach(() => vi.spyOn(console, 'error').mockImplementation(() => {}));
 afterEach(() => vi.restoreAllMocks());
 
 test('a demo load serves data only when the flag is on away from production', () => {
+	expect(loads.length).toBeGreaterThan(0);
 	const flag = fc.option(fc.oneof(fc.constant('true'), fc.constant('false'), fc.constant(''), fc.string()), { nil: undefined });
 	const deployment = fc.record({
 		DEMO_PAGES_ENABLED: flag,
@@ -74,6 +75,7 @@ test('the data a demo load serves is all fictional fixtures for the one demo cha
 	fc.assert(
 		fc.property(devUrl, fc.constantFrom(...tabs), (APP_URL, tab) => {
 			setEnv({ DEMO_PAGES_ENABLED: 'true', APP_URL });
+			const seen = { ids: 0, queued: 0, entries: 0, tabs: 0 };
 			for (const [file, load] of loads) {
 				const data = load(event(tab)) as {
 					ch?: { id: string };
@@ -83,12 +85,25 @@ test('the data a demo load serves is all fictional fixtures for the one demo cha
 					tab?: string;
 				};
 				for (const id of [data.ch?.id, ...(data.chs ?? []).map((ch) => ch.id), ...channelIds(data)]) {
-					if (id !== undefined) expect(id, file).toBe(DEMO_CHANNEL_ID);
+					if (id === undefined) continue;
+					expect(id, file).toBe(DEMO_CHANNEL_ID);
+					seen.ids++;
 				}
-				if (Array.isArray(data.pending)) for (const row of data.pending) expect(texts, file).toContain(row.text);
-				if (data.entries) expect(data.entries).toHaveLength(texts.length);
-				if (data.tab !== undefined) expect(tab).toBe(data.tab === 'overview' ? '/demo/channel' : `/demo/channel/${data.tab}`);
+				if (Array.isArray(data.pending)) {
+					for (const row of data.pending) expect(texts, file).toContain(row.text);
+					seen.queued += data.pending.length;
+				}
+				if (data.entries) {
+					expect(data.entries).toHaveLength(texts.length);
+					seen.entries += data.entries.length;
+				}
+				if (data.tab !== undefined) {
+					expect(tab).toBe(data.tab === 'overview' ? '/demo/channel' : `/demo/channel/${data.tab}`);
+					seen.tabs++;
+				}
 			}
+			// The pages have something to show, so none of the checks above passed on nothing.
+			for (const [what, count] of Object.entries(seen)) expect(count, what).toBeGreaterThan(0);
 		}),
 		{ numRuns: 30 }
 	);
@@ -100,8 +115,8 @@ test('the demo channel layout serves no other path', () => {
 	fc.assert(
 		fc.property(fc.webPath(), (suffix) => {
 			const path = `/demo/channel${suffix}`;
-			const served = 'data' in outcome(() => load(event(path)));
-			expect(served).toBe(tabs.includes(new URL(path, 'http://localhost').pathname));
+			const result = outcome(() => load(event(path)));
+			expect('status' in result ? result.status : null).toBe(tabs.includes(new URL(path, 'http://localhost').pathname) ? null : 404);
 		})
 	);
 });

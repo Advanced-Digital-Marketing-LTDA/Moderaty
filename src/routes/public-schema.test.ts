@@ -6,6 +6,7 @@ import PricingPage from './pricing/+page.svelte';
 import { MONTHLY_PLAN_USD } from '$lib/landing/cost';
 import { HOMEPAGE_FAQ_ENTRIES } from '$lib/landing/faq';
 import { PRICING_FAQ_ENTRIES } from '$lib/landing/pricing-faq';
+import { publicSoftwareSchema } from '$lib/landing/public-schema';
 
 const OFFICIAL = 'https://moderaty.com';
 const state = vi.hoisted(() => ({ origin: '' }));
@@ -43,12 +44,22 @@ const otherOrigin = fc.oneof(
 	fc.integer({ min: 1024, max: 65535 }).map((port) => `http://localhost:${port}`)
 );
 
+/** Profiles, ratings and live availability we have no evidence for. */
+const UNVERIFIED = ['sameAs', 'aggregateRating', 'review', 'ratingValue', 'availability', 'inventoryLevel', 'priceValidUntil'];
+const keys = (value: unknown): string[] =>
+	value && typeof value === 'object' ? Object.entries(value).flatMap(([key, inner]) => [key, ...keys(inner)]) : [];
+
 test('every deployment describes the software at its own address with the visible FAQ', () => {
 	fc.assert(
 		fc.property(fc.oneof(fc.constant(OFFICIAL), otherOrigin), (origin) => {
 			for (const [renderPage, entries] of pages) {
-				const { only, body } = read(renderPage, origin);
-				expect(only('SoftwareApplication').url).toBe(new URL('/', origin).href);
+				const { documents, only, body } = read(renderPage, origin);
+				const stated = keys(documents);
+				expect(stated.filter((key) => UNVERIFIED.includes(key))).toEqual([]);
+				const software = only('SoftwareApplication');
+				expect(software.url).toBe(new URL('/', origin).href);
+				// The page publishes the shared description of the software, nothing added or dropped.
+				expect(documents).toContainEqual(publicSoftwareSchema(origin, software.description as string));
 				expect(only('FAQPage').mainEntity).toEqual(entries.map(({ q, a }) => ({ '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: a } })));
 				for (const { q } of entries) expect(body).toContain(q);
 			}
@@ -95,8 +106,12 @@ test('on the official site every reference resolves and every offer matches what
 			expect(offer.seller).toEqual({ '@id': organization['@id'] });
 			expect(offer.url).toBe(`${OFFICIAL}/pricing`);
 			expect(pricing).toContain(`$${offer.price}`);
-			const unit = offer.priceSpecification as { price: string } | undefined;
-			if (unit) expect([offer.price, unit.price]).toEqual([String(MONTHLY_PLAN_USD), String(MONTHLY_PLAN_USD)]);
+			const unit = offer.priceSpecification as { price: string; referenceQuantity: object } | undefined;
+			if (unit) {
+				expect([offer.price, unit.price]).toEqual([String(MONTHLY_PLAN_USD), String(MONTHLY_PLAN_USD)]);
+				// Billed per month.
+				expect(unit.referenceQuantity).toMatchObject({ value: 1, unitCode: 'MON' });
+			}
 		}
 		expect(offers.filter((offer) => offer.priceSpecification)).toHaveLength(1);
 	}

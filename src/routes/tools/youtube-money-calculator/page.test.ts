@@ -3,7 +3,7 @@ import * as svelte from 'svelte';
 import { render } from 'svelte/server';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { compileComponent } from '../../../../tests/support/compileComponent';
-import { withoutHtmlComments } from '../../blogs/article-text';
+import { visibleText, withoutHtmlComments } from '../../blogs/article-text';
 import EmptyState from '$lib/EmptyState.svelte';
 import ArticleContents from '$lib/components/blogs/ArticleContents.svelte';
 import BlogMeta from '$lib/components/blogs/BlogMeta.svelte';
@@ -87,8 +87,8 @@ async function submit(fields: Typed) {
 test('nothing is judged before the visitor submits', () => {
 	fc.assert(
 		fc.property(typed, (fields) => {
-			const { results } = draw(fields);
-			expect(results).not.toContain('role="alert"');
+			const { form, results } = draw(fields);
+			expect(form + results).not.toContain('role="alert"');
 			expect(results).not.toContain('<dl');
 		}),
 		{ numRuns: 50 }
@@ -157,6 +157,12 @@ test('every field has its own label, whichever content type is chosen', () => {
 		expect(new Set(ids).size).toBe(ids.length);
 		for (const id of ids) expect(labelled).toContain(id);
 		for (const id of labelled) expect(ids).toContain(id);
+		const radios = [...form.matchAll(/<input\b[^>]*type="radio"[^>]*>/g)];
+		const wrapped = [...form.matchAll(/<label[^>]*>\s*<input\b[^>]*type="radio"[^>]*>([\s\S]*?)<\/label>/g)].map(([, name]) => visibleText(name).trim());
+		expect(radios.length).toBeGreaterThan(0);
+		expect(wrapped).toHaveLength(radios.length);
+		expect(wrapped.every(Boolean)).toBe(true);
+		expect(new Set(wrapped).size).toBe(wrapped.length);
 	}
 });
 

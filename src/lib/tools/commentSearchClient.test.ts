@@ -134,6 +134,7 @@ test('a copy succeeds only when the clipboard takes the text; otherwise it is re
 			expect(await copyText(text, { writeText: () => Promise.reject(refusal) }, what)).toBe(false);
 			expect(console.error).toHaveBeenLastCalledWith(expect.stringContaining(what), refusal);
 			expect(await copyText(text, undefined, what)).toBe(false);
+			expect(console.error).toHaveBeenLastCalledWith(expect.stringContaining(what), expect.any(Error));
 			expect(logged()).toBe(before + 2);
 		})
 	);

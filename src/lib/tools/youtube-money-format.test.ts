@@ -42,7 +42,8 @@ test('an amount is shown to the nearest cent, and earnings above zero never read
 test('a count keeps its value, grouped in threes', () => {
 	fc.assert(
 		fc.property(fc.integer({ min: 0, max: Number.MAX_SAFE_INTEGER }), (n) => {
-			expect(formatCount(n)).toMatch(GROUPED);
+			// A count is whole and is not money.
+			expect(formatCount(n)).toMatch(/^\d{1,3}(,\d{3})*$/);
 			expect(read(formatCount(n))).toBe(n);
 		})
 	);
