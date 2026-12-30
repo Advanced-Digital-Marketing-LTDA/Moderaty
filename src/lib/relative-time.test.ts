@@ -1,29 +1,51 @@
-import { describe, expect, it } from 'vitest';
+import * as fc from 'fast-check';
+import { expect, test, vi } from 'vitest';
 import { relativeTime } from './relative-time';
 
-const NOW = new Date('2026-07-30T12:00:00Z');
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+/** Each unit starts where the one before it ends. */
+const UNITS = [
+	['minute', MINUTE],
+	['hour', 60 * MINUTE],
+	['day', DAY],
+	['week', 7 * DAY],
+	['month', 30 * DAY],
+	['year', 365 * DAY]
+] as const;
 
-describe('relativeTime', () => {
-	it('renders each bucket with correct pluralization', () => {
-		expect(relativeTime('2026-07-30T11:59:40Z', NOW)).toBe('just now');
-		expect(relativeTime('2026-07-30T11:59:00Z', NOW)).toBe('1 minute ago');
-		expect(relativeTime('2026-07-30T10:00:00Z', NOW)).toBe('2 hours ago');
-		expect(relativeTime('2026-07-29T12:00:00Z', NOW)).toBe('1 day ago');
-		expect(relativeTime('2026-07-16T12:00:00Z', NOW)).toBe('2 weeks ago');
-		expect(relativeTime('2026-06-30T12:00:00Z', NOW)).toBe('1 month ago');
-		expect(relativeTime('2026-05-31T12:00:00Z', NOW)).toBe('2 months ago');
-		expect(relativeTime('2025-07-30T12:00:00Z', NOW)).toBe('1 year ago');
-		expect(relativeTime('2021-07-30T12:00:00Z', NOW)).toBe('5 years ago');
-	});
+const now = fc.date({ min: new Date('1990-01-01'), max: new Date('2100-01-01'), noInvalidDate: true });
+// Ages from the future to decades old; each run also tries both sides of every unit boundary.
+const age = fc.integer({ min: -DAY, max: 40 * 365 * DAY });
+const EDGES = UNITS.flatMap(([, size]) => [size - 1, size, 2 * size]);
 
-	it('places exact bucket boundaries in the next bucket up', () => {
-		// diff === HOUR must render hours, not "60 minutes"
-		expect(relativeTime('2026-07-30T11:00:00Z', NOW)).toBe('1 hour ago');
-		// diff === WEEK must render weeks, not "7 days"
-		expect(relativeTime('2026-07-23T12:00:00Z', NOW)).toBe('1 week ago');
-	});
+test('an age reads as whole units of the largest unit it has reached', () => {
+	fc.assert(
+		fc.property(now, age, (at, random) => {
+			for (const elapsed of [random, ...EDGES]) expectAge(at, elapsed);
+		})
+	);
+});
 
-	it('returns unparseable input unchanged instead of crashing', () => {
-		expect(relativeTime('not-a-date', NOW)).toBe('not-a-date');
-	});
+function expectAge(at: Date, elapsed: number) {
+	const reached = UNITS.filter(([, size]) => elapsed >= size).at(-1);
+	const count = reached ? Math.floor(elapsed / reached[1]) : 0;
+	const expected = reached ? `${count} ${reached[0]}${count === 1 ? '' : 's'} ago` : 'just now';
+	const iso = new Date(at.getTime() - elapsed).toISOString();
+	expect(relativeTime(iso, at)).toBe(expected);
+	// Without a reference time, the age is measured from the present.
+	vi.useFakeTimers({ now: at });
+	try {
+		expect(relativeTime(iso)).toBe(expected);
+	} finally {
+		vi.useRealTimers();
+	}
+}
+
+test('text that is not a date comes back unchanged', () => {
+	fc.assert(
+		fc.property(fc.string().filter((text) => Number.isNaN(new Date(text).getTime())), now, (text, at) => {
+			expect(relativeTime(text, at)).toBe(text);
+		})
+	);
 });

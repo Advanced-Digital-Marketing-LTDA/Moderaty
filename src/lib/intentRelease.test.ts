@@ -3,40 +3,39 @@
 // normal path, but a concurrent write can mean no echo ever lands — these
 // pin the timer semantics both components rely on (codex, PR #147).
 
+import * as fc from 'fast-check';
 import { expect, test, vi } from 'vitest';
 
 import { INTENT_RELEASE_MS, armIntentRelease } from './intentRelease';
 
-test('the release fires once the bound elapses — never before', () => {
-	vi.useFakeTimers();
-	try {
-		const release = vi.fn();
-		armIntentRelease(release);
-		vi.advanceTimersByTime(INTENT_RELEASE_MS - 1);
-		expect(release).not.toHaveBeenCalled();
-		vi.advanceTimersByTime(1);
-		expect(release).toHaveBeenCalledTimes(1);
-	} finally {
-		vi.useRealTimers();
-	}
+test('the release fires once, when the bound elapses, unless it was cancelled first', () => {
+	const moment = fc.oneof(fc.integer({ min: 0, max: INTENT_RELEASE_MS * 2 }), fc.constantFrom(INTENT_RELEASE_MS - 1, INTENT_RELEASE_MS));
+	fc.assert(
+		fc.property(moment, fc.option(moment, { nil: undefined }), (waited, cancelledAt) => {
+			vi.useFakeTimers();
+			try {
+				const release = vi.fn();
+				const cancel = armIntentRelease(release);
+				const cancelled = cancelledAt !== undefined && cancelledAt < waited;
+				if (cancelled) {
+					vi.advanceTimersByTime(cancelledAt);
+					cancel();
+					cancel();
+					vi.advanceTimersByTime(waited - cancelledAt);
+				} else {
+					vi.advanceTimersByTime(waited);
+				}
+				const due = waited >= INTENT_RELEASE_MS && !(cancelled && cancelledAt < INTENT_RELEASE_MS);
+				expect(release).toHaveBeenCalledTimes(due ? 1 : 0);
+			} finally {
+				vi.useRealTimers();
+			}
+		})
+	);
 });
 
 test('the bound outlives at least one auto-refresh cycle', () => {
 	// autoRefresh invalidates every 15s — a bound shorter than that could drop
 	// the mask before the echo had any chance to land.
 	expect(INTENT_RELEASE_MS).toBeGreaterThan(15_000);
-});
-
-test('cancelling prevents the release — a stale timer must never drop a newer mask', () => {
-	vi.useFakeTimers();
-	try {
-		const release = vi.fn();
-		const cancel = armIntentRelease(release);
-		cancel();
-		cancel();
-		vi.advanceTimersByTime(INTENT_RELEASE_MS * 2);
-		expect(release).not.toHaveBeenCalled();
-	} finally {
-		vi.useRealTimers();
-	}
 });
