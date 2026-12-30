@@ -41,6 +41,23 @@ jobs:
         with:
           node-version: '24.19.0'
       - run: npm ci --ignore-scripts
+      # The required list comes from the merge base, before anything from the
+      # candidate's test run exists.
+      - name: List the tests of the base revision
+        id: required
+        run: |
+          base="$RUNNER_TEMP/base"
+          git clone --quiet --no-checkout "$GITHUB_WORKSPACE/candidate" "$base"
+          git -C "$base" checkout --quiet "$(git merge-base "$MEG_BASE_SHA" "$MEG_HEAD_SHA")"
+          (
+            cd "$base"
+            npm ci --ignore-scripts
+            npx --no-install svelte-kit sync
+            npx --no-install vitest list --staticParse=false --json="$RUNNER_TEMP/vitest-list.json"
+            PLAYWRIGHT_JSON_OUTPUT_NAME="$RUNNER_TEMP/playwright-list.json" npx --no-install playwright test --list --reporter=json
+          )
+          digest=$(node scripts/merge-evidence/inventory.mjs required "$base" "$RUNNER_TEMP/vitest-list.json" "$RUNNER_TEMP/playwright-list.json" "$RUNNER_TEMP/required-tests.json")
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
       - run: node --test scripts/merge-evidence/tests/verify.mjs
       - name: Validate gate against real passing and misleading examples
         id: examples
@@ -68,6 +85,18 @@ jobs:
         env:
           MEG_RECEIPT_SHA256: ${{ steps.gate.outputs.receipt-sha256 }}
         run: node scripts/merge-evidence/verify.mjs "$GITHUB_WORKSPACE/receipt.json" .merge-evidence/vitest-results.json "$GITHUB_WORKSPACE/merge-evidence-start.txt"
+      - name: Run the browser tests
+        if: ${{ always() && steps.required.outcome == 'success' }}
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: .merge-evidence/playwright-results.json
+        run: |
+          npx --no-install playwright install --with-deps chromium
+          npx --no-install playwright test --reporter=list,json
+      - name: Require every listed test to have run exactly once
+        if: ${{ always() && steps.required.outcome == 'success' }}
+        env:
+          MEG_REQUIRED_SHA256: ${{ steps.required.outputs.sha256 }}
+        run: node scripts/merge-evidence/inventory.mjs verify "$RUNNER_TEMP/required-tests.json" .merge-evidence/vitest-results.json .merge-evidence/playwright-results.json "$GITHUB_WORKSPACE/merge-evidence-start.txt"
       - name: Preserve execution evidence even on rejection
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -77,6 +106,7 @@ jobs:
             receipt.json
             merge-evidence-start.txt
             candidate/.merge-evidence/vitest-results.json
+            candidate/.merge-evidence/playwright-results.json
             ${{ steps.examples.outputs.results-path }}
           include-hidden-files: true
           if-no-files-found: error
