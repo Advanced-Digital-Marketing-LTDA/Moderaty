@@ -184,6 +184,7 @@ test('failures never repeat an unknown write, lose the owner\'s decision, strand
 		const before = await otherCustomerRows();
 		const database = crashableDatabase();
 		const world = createWorld(faults, database);
+		const grantToken = youtube.handlers.token;
 		const ids = staged.map((_, index) => `UC1-comment-${index}`);
 		for (const id of ids) world.remote.set(id, 'published');
 
@@ -191,7 +192,7 @@ test('failures never repeat an unknown write, lose the owner\'s decision, strand
 			const used = world.faultsUsed();
 			youtube.handlers.token = current.kind === 'owner' && current.tokenRefused
 				? () => refusal(400, 'invalid_grant')
-				: () => ({ access_token: 'access-token', expires_in: 3599, token_type: 'Bearer' });
+				: grantToken;
 			try {
 				if (current.kind === 'run') {
 					try {

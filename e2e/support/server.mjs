@@ -41,9 +41,8 @@ globalThis.fetch = async (input, init) => {
 		return Response.json({ access_token: 'synthetic-access-token', expires_in: 3600 });
 	}
 	if (url.origin === 'https://www.googleapis.com' && method === 'GET') {
-		const listed = url.searchParams.get('allThreadsRelatedToChannelId');
-		if (url.pathname === '/youtube/v3/commentThreads' && (listed === channelId || listed === otherChannelId)) {
-			return Response.json(commentPage(listed));
+		if (url.pathname === '/youtube/v3/commentThreads' && url.searchParams.get('allThreadsRelatedToChannelId') === channelId) {
+			return Response.json(commentPage());
 		}
 		if (url.pathname === '/youtube/v3/channels' && url.searchParams.get('part') === 'snippet') {
 			const ids = url.searchParams.get('id')?.split(',') ?? [];
@@ -56,6 +55,9 @@ globalThis.fetch = async (input, init) => {
 		if (url.pathname === '/youtube/v3/channels' && url.searchParams.get('part') === 'id' && url.searchParams.get('forHandle')) {
 			const handle = url.searchParams.get('forHandle').replace(/^@/, '').toLowerCase();
 			return Response.json({ items: authorChannels.items.filter((item) => item.snippet.customUrl.slice(1).toLowerCase() === handle).map(({ id }) => ({ id })) });
+		}
+		if (url.pathname === '/youtube/v3/commentThreads' && url.searchParams.get('allThreadsRelatedToChannelId') === otherChannelId) {
+			return Response.json(commentPage(otherChannelId));
 		}
 	}
 	if (url.origin === 'https://www.googleapis.com' && url.pathname === '/youtube/v3/comments/setModerationStatus' && method === 'POST') {
