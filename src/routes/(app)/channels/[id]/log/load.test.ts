@@ -90,7 +90,10 @@ const history = {
 	entries: fc.array(logged, { maxLength: 12 })
 };
 
-async function seedHistory(stored: (fc.RecordValue<typeof storedComment> | null)[], entries: fc.RecordValue<typeof logged>[]) {
+type Stored = typeof storedComment extends fc.Arbitrary<infer T> ? T : never;
+type Entry = typeof logged extends fc.Arbitrary<infer T> ? T : never;
+
+async function seedHistory(stored: (Stored | null)[], entries: Entry[]) {
 	await seedChannels();
 	const rows = await seedAudit(entries.map(({ target, channel, action, actor, minute, text }) => ({
 		channelId: channel, commentId: `c${target}`, action, actor, reason: 'test', text, createdAt: at(minute)

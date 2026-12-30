@@ -7,7 +7,7 @@ export const word = fc.stringMatching(/^[a-z]{3,8}$/);
 export const phrase = fc.array(word, { minLength: 1, maxLength: 4 }).map((words) => words.join(' '));
 export const past = fc.integer({ min: 1, max: 1000 }).map((hours) => new Date(Date.parse(NOW) - hours * 3_600_000).toISOString());
 export const role = fc.constantFrom('owner', 'admin', 'member');
-const flag = fc.constantFrom(0, 1);
+const flag = fc.constantFrom<number>(0, 1);
 
 export const channel = fc.record({
 	id: fc.stringMatching(/^UC[A-Za-z0-9]{10}$/),
