@@ -1,131 +1,132 @@
-// SSR render pins for the audit-log pagination nav: the links are the only
-// way past page 1, so their presence/absence and href shape are the contract.
-
+// What the audit log page lets an owner see and do, for any page of data.
+import * as fc from 'fast-check';
 import { render } from 'svelte/server';
 import { expect, test } from 'vitest';
+import { visibleText, withoutHtmlComments } from '../../../../blogs/article-text';
 
 import Page from './+page.svelte';
 
-const ENTRY = {
-	id: 7,
-	channelId: 'UC1',
-	commentId: 'c-1',
-	action: 'approve',
-	reason: 'test',
-	actor: 'system',
-	text: null,
-	authorHandle: null,
-	createdAt: '2026-01-01T00:00:00.000Z',
-	undoable: null
-};
+const word = fc.stringMatching(/^[a-z]{3,10}$/);
+const phrase = fc.array(word, { minLength: 1, maxLength: 4 }).map((words) => words.join(' '));
+// Shaped like YouTube comment ids.
+const commentId = fc.stringMatching(/^Ug[A-Za-z0-9]{8}$/);
 
-function renderLog(overrides: Record<string, unknown> = {}) {
-	return render(Page, {
+const entry = fc.record({
+	commentId,
+	action: fc.constantFrom('hold', 'reject', 'ban', 'delete', 'approve', 'queue', 'dry-run', 'restore'),
+	reason: phrase.map((text) => `why ${text}`),
+	actor: fc.constantFrom('system', 'user'),
+	text: fc.option(phrase.map((text) => `said ${text}`)),
+	authorHandle: fc.option(fc.stringMatching(/^[a-z]{5,10}\.[a-z]{3}$/)),
+	createdAt: fc.constant('2026-01-01T00:00:00.000Z'),
+	undoable: fc.constantFrom('full', 'comment-only', null),
+	isReply: fc.boolean()
+});
+const entries = (minLength: number) => fc.uniqueArray(entry, { selector: (one) => one.commentId, minLength, maxLength: 4 });
+
+function draw(data: Record<string, unknown>, form: unknown = null) {
+	return withoutHtmlComments(render(Page, {
 		props: {
-			data: {
-				ch: { id: 'UC1', title: 'Ch' },
-				entries: [ENTRY],
-				recovery: [],
-				dispatches: [],
-				canRecover: true,
-				nextCursor: null,
-				hasPrev: false,
-				...overrides
-			},
-			form: null
+			data: { ch: { id: 'UC1', title: 'Ch' }, entries: [], recovery: [], dispatches: [], canRecover: false, nextCursor: null, hasPrev: false, ...data },
+			form
 		} as never
-	}).body;
+	}).body);
 }
 
-test('a single page of entries renders no pagination nav', () => {
-	const body = renderLog();
-	expect(body).not.toContain('<nav class="pager"');
-	expect(body).not.toContain('Older');
-	expect(body).not.toContain('Newest');
+const all = (pattern: RegExp, html: string) => [...html.matchAll(pattern)].map((match) => match[1]);
+const tableRows = (html: string) => (/<tbody[^>]*>([\s\S]*)<\/tbody>/.exec(html)?.[1] ?? '').split(/<tr\b/).slice(1);
+const cell = (row: string, label: string) => new RegExp(`<td[^>]*data-label="${label}"[^>]*>([\\s\\S]*?)</td>`).exec(row)![1];
+const forms = (html: string) =>
+	[...html.matchAll(/<form\b[^>]*action="([^"]*)"[^>]*>([\s\S]*?)<\/form>/g)].map(([, action, inner]) => ({
+		action,
+		inner,
+		fields: Object.fromEntries([...inner.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)"/g)].map((match) => [match[1], match[2]])),
+		name: /<button[^>]*aria-label="([^"]*)"/.exec(inner)?.[1]
+	}));
+
+test('each entry is one row with its own comment, handle, reason and reply mark, and an Undo only when one is offered', () => {
+	fc.assert(
+		fc.property(entries(0), (list) => {
+			const body = draw({ entries: list.map((one, id) => ({ ...one, id })) });
+			const rows = tableRows(body);
+			expect(rows).toHaveLength(list.length);
+			list.forEach((one, index) => {
+				const row = rows[index];
+				const comment = cell(row, 'Comment');
+				expect(comment).toContain(one.commentId);
+				expect(visibleText(comment).includes(one.text ?? 'said')).toBe(one.text !== null);
+				expect(comment.includes('data-reply="true"')).toBe(one.isReply);
+				expect(visibleText(cell(row, 'Handle')).trim()).toBe(one.authorHandle ?? '—');
+				expect(visibleText(cell(row, 'Reason')).trim()).toBe(one.reason);
+				const undo = forms(row);
+				expect(undo.map(({ action, fields }) => ({ action, fields }))).toEqual(one.undoable ? [{ action: '?/undo', fields: { commentId: one.commentId } }] : []);
+				for (const { name } of undo) expect(name).toContain(one.commentId);
+			});
+			// Handles can be erased at any time, an empty log included.
+			const erase = forms(body).filter((form) => form.action === '?/eraseHandles');
+			expect(erase).toHaveLength(1);
+			expect(erase[0].name).toBeTruthy();
+		})
+	);
 });
 
-test('a continuation cursor renders an Older link whose href carries the encoded cursor', () => {
-	const body = renderLog({ nextCursor: '2026-01-01T00:00:00.000Z|7' });
-	expect(body).toContain('href="/channels/UC1/log?before=2026-01-01T00%3A00%3A00.000Z%7C7"');
-	// Still on page 1 — no way "back" to newest.
-	expect(body).not.toContain('href="/channels/UC1/log"');
+test('the page links to exactly the neighbouring pages it was given', () => {
+	const href = word.map((tail) => `/channels/UC1/log?at=${tail}`);
+	fc.assert(
+		fc.property(
+			entries(1),
+			fc.boolean(),
+			fc.option(fc.tuple(fc.date({ min: new Date(0), max: new Date('2100-01-01'), noInvalidDate: true }), fc.nat()).map(([date, id]) => `${date.toISOString()}|${id}`)),
+			fc.record({ firstDispatchHref: fc.option(href), nextDispatchHref: fc.option(href), firstRecoveryHref: fc.option(href), nextRecoveryHref: fc.option(href) }),
+			(list, hasPrev, nextCursor, pending) => {
+				const links = all(/<a\b[^>]*href="([^"]*)"/g, draw({ entries: list.map((one, id) => ({ ...one, id })), hasPrev, nextCursor, ...pending }));
+				expect(links).toEqual([
+					...[pending.firstDispatchHref, pending.nextDispatchHref, pending.firstRecoveryHref, pending.nextRecoveryHref, hasPrev ? '/channels/UC1/log' : null].filter((link) => link !== null),
+					...(nextCursor ? [`/channels/UC1/log?before=${encodeURIComponent(nextCursor)}`] : [])
+				]);
+			}
+		)
+	);
 });
 
-test('a deep page renders a Newest link whose href is exactly the bare log URL', () => {
-	const body = renderLog({ hasPrev: true, nextCursor: '2026-01-01T00:00:00.000Z|7' });
-	expect(body).toContain('href="/channels/UC1/log"');
-	expect(body).toContain('href="/channels/UC1/log?before=2026-01-01T00%3A00%3A00.000Z%7C7"');
+test('blocked comments are all shown, and only an owner gets a confirmed restore for exactly that claim', () => {
+	const claim = fc.record({ id: commentId, text: phrase.map((text) => `claim ${text}`), restoreIntentId: fc.option(fc.nat()) });
+	const dispatch = fc.record({ id: commentId, text: phrase.map((text) => `sent ${text}`), state: fc.constantFrom('in_flight', 'uncertain') });
+	const byId = <T extends { id: string }>(arbitrary: fc.Arbitrary<T>) => fc.uniqueArray(arbitrary, { selector: (one) => one.id, maxLength: 3 });
+	fc.assert(
+		fc.property(byId(claim), byId(dispatch), fc.boolean(), (recovery, dispatches, canRecover) => {
+			const body = draw({ recovery, dispatches, canRecover });
+			for (const { text } of [...recovery, ...dispatches]) expect(visibleText(body)).toContain(text);
+			const restores = forms(body).filter((form) => form.action === '?/recoverRestore');
+			expect(restores.map((form) => form.fields)).toEqual(
+				canRecover ? recovery.map((one) => ({ commentId: one.id, expectedIntentId: String(one.restoreIntentId ?? '') })) : []
+			);
+			restores.forEach((form, index) => {
+				expect(form.inner).toMatch(/<input type="checkbox" name="confirmRestore" value="yes" required/);
+				expect(form.name).toContain(recovery[index].id);
+			});
+			// Nothing on the page acts on a write that is still pending.
+			for (const form of forms(body)) expect(dispatches.map((one) => one.id).filter((id) => !recovery.some((one) => one.id === id))).not.toContain(form.fields.commentId);
+		})
+	);
 });
 
-test('the table head has a Handle column between Comment and Reason', () => {
-	const body = renderLog();
-	expect(body).toContain('<th>Handle</th>');
-	expect(body.indexOf('<th>Comment</th>')).toBeLessThan(body.indexOf('<th>Handle</th>'));
-	expect(body.indexOf('<th>Handle</th>')).toBeLessThan(body.indexOf('<th>Reason</th>'));
+test('a pending write says whether to wait or to get help', () => {
+	fc.assert(
+		fc.property(commentId, phrase, (id, text) => {
+			const [waiting, unknown] = ['in_flight', 'uncertain'].map((state) =>
+				visibleText(/<p class="error-box[^"]*" role="alert">([\s\S]*?)<\/p>/.exec(draw({ dispatches: [{ id, text, state }] }))![1])
+			);
+			expect(waiting).not.toBe(unknown);
+		})
+	);
 });
 
-test('a row with an author handle renders it in the Handle cell', () => {
-	const body = renderLog({ entries: [{ ...ENTRY, authorHandle: 'some.user' }] });
-	expect(body).toContain('data-label="Handle"');
-	expect(body).toContain('some.user');
-});
-
-test('a row without an author handle renders the em-dash fallback', () => {
-	// Manual/pre-migration rows carry no handle — the cell shows '—', not blank.
-	const body = renderLog({ entries: [{ ...ENTRY, authorHandle: null }] });
-	expect(body).toContain('data-label="Handle">—</td>');
-});
-
-test('the danger zone renders the erase-handles explanation and a labeled button', () => {
-	const body = renderLog();
-	expect(body).toContain('kept for 30 days, then erased automatically');
-	expect(body).toContain('action="?/eraseHandles"');
-	expect(body).toContain('aria-label="Erase all stored commenter handles for this channel now"');
-});
-
-test('the danger zone renders even with an empty log', () => {
-	const body = renderLog({ entries: [] });
-	expect(body).toContain('aria-label="Erase all stored commenter handles for this channel now"');
-});
-
-test('a blocked comment with no audit entry renders a visible error and a confirmed new restore action', () => {
-	const body = renderLog({ entries: [], recovery: [{ id: 'blocked', text: 'blocked text', restoreIntentId: 7 }] });
-	expect(body).toContain('class="error-box"');
-	expect(body).toContain('Automatic recovery is paused');
-	expect(body).toContain('blocked text');
-	expect(body).toContain('action="?/recoverRestore"');
-	expect(body).toContain('name="expectedIntentId" value="7"');
-	expect(body).toContain('name="confirmRestore"');
-	expect(body).toContain('required');
-	expect(body).toContain('publish this comment');
-	expect(body).toContain('aria-label="Restore blocked comment blocked"');
-});
-
-test('members see an owner recovery instruction without a recovery form', () => {
-	const body = renderLog({ recovery: [{ id: 'blocked', text: 'blocked text', restoreIntentId: null }], canRecover: false });
-	expect(body).toContain('Ask your organization owner');
-	expect(body).not.toContain('action="?/recoverRestore"');
-});
-
-test.each(['in_flight', 'uncertain'])('a %s write displays its paused-action explanation without a restore form', (state) => {
-	const body = renderLog({ entries: [], dispatches: [{ id: 'blocked', text: 'Pending remote result', state }] });
-	expect(body).toContain('Pending YouTube actions');
-	expect(body).toContain('Pending remote result');
-	expect(body).toContain('Further actions are paused');
-	expect(body).toContain(state === 'uncertain' ? 'Contact support' : 'Check again shortly');
-	expect(body).not.toContain('action="?/recoverRestore"');
-});
-
-test('the reply tag marks only the live reply row, inside its comment cell', () => {
-	const body = renderLog({
-		entries: [
-			{ ...ENTRY, id: 1, commentId: 'c-reply', action: 'approve', isReply: true },
-			{ ...ENTRY, id: 2, commentId: 'c-top', action: 'approve', isReply: false },
-			{ ...ENTRY, id: 3, commentId: 'c-dry', action: 'dry-run', isReply: false }
-		]
-	});
-
-	expect(body.match(/data-reply="true"/g)).toHaveLength(1);
-	const replyRow = body.split('<tr>').find((row) => row.includes('c-reply')) ?? '';
-	expect(replyRow).toMatch(/data-label="Comment">[\s\S]*data-reply="true"[\s\S]*data-label="Handle"/);
+test('the outcome of an action is announced, a failure as an alert and a success as a status', () => {
+	fc.assert(
+		fc.property(phrase.map((text) => `outcome ${text}`), fc.constantFrom(['error', 'alert'], ['success', 'status']), (message, [key, role]) => {
+			const body = draw({}, { [key]: message });
+			expect(visibleText(new RegExp(`<p[^>]*role="${role}"[^>]*>([\\s\\S]*?)</p>`).exec(body)![1]).trim()).toBe(message);
+		})
+	);
 });
