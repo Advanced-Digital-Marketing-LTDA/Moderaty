@@ -2,29 +2,61 @@
 // fully translated for every supported locale may offer the selector and
 // resolve the stored preference.
 
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import * as fc from 'fast-check';
-import { expect, test } from 'vitest';
+import { render } from 'svelte/server';
+import { expect, test, vi } from 'vitest';
 
-import { BILINGUAL_PATHS, isBilingualPath } from '$lib/i18n/locale';
+import { isBilingualPath, SUPPORTED_LOCALES } from '$lib/i18n/locale';
+import { t } from '$lib/i18n/messages';
+
+// The pages mount LanguageSwitcher, which reads page.url for its return path.
+vi.mock('$app/state', () => ({ page: { url: new URL('https://moderaty.example/login') } }));
+
+import AccountDeleted from './account-deleted/+page.svelte';
+import Login from './login/+page.svelte';
 
 const page = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
-const path = fc
-	.array(fc.stringMatching(/^[a-z0-9-]{1,12}$/), { maxLength: 4 })
-	.map((segments) => `/${segments.join('/')}`);
+// The pages the render test below proves translated: only these may resolve a locale.
+const TRANSLATED = {
+	'/login': { Page: Login, title: 'signInTitle' },
+	'/account-deleted': { Page: AccountDeleted, title: 'accountDeletedTitle' }
+} as const;
 
-test('the bilingual allowlist covers exactly the fully translated account pages', () => {
-	const listed = fc.constantFrom(...BILINGUAL_PATHS);
+// Every route that has a page, so an English-only one can never slip into the allowlist.
+const routes = readdirSync(new URL('.', import.meta.url), { recursive: true, encoding: 'utf8' })
+	.filter((file) => file.endsWith('+page.svelte'))
+	.map((file) => `/${file.split('/').slice(0, -1).filter((part) => !part.startsWith('(')).join('/')}`);
+
+const segment = fc.stringMatching(/^[a-z0-9-]{1,12}$/);
+const path = fc.array(segment, { maxLength: 4 }).map((segments) => `/${segments.join('/')}`);
+
+test('only the translated pages are bilingual, with or without a trailing slash', () => {
 	fc.assert(
-		fc.property(fc.oneof(path, listed), fc.boolean(), (pathname, trailingSlash) => {
-			// A stray trailing slash must not silently flip a bilingual page English.
-			const asked = trailingSlash && pathname !== '/' ? `${pathname}/` : pathname;
-			expect(isBilingualPath(asked)).toBe(BILINGUAL_PATHS.has(pathname));
+		fc.property(path, segment, fc.boolean(), (unknown, param, trailingSlash) => {
+			for (const route of [...routes, unknown]) {
+				const pathname = route.replace(/\[\w+\]/g, param);
+				// A stray trailing slash must not silently flip a bilingual page English.
+				const asked = trailingSlash && pathname !== '/' ? `${pathname}/` : pathname;
+				expect(isBilingualPath(asked), asked).toBe(Object.hasOwn(TRANSLATED, pathname));
+			}
 		})
 	);
-	// The consent flow is English-only: its legally operative sentence is logged verbatim.
-	expect(isBilingualPath('/consent')).toBe(false);
+});
+
+test('each bilingual page renders in the requested locale and offers the selector', () => {
+	fc.assert(
+		fc.property(
+			fc.constantFrom(...Object.values(TRANSLATED)),
+			fc.constantFrom(...SUPPORTED_LOCALES),
+			({ Page, title }, locale) => {
+				const body = render(Page, { props: { data: { locale } } as never }).body;
+				expect(body).toContain(t(locale, title));
+				expect(body).toContain('action="/api/locale"');
+			}
+		)
+	);
 });
 
 test('the root layout keeps html lang in sync on client-side navigation', () => {

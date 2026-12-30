@@ -149,6 +149,8 @@ test('the page shows exactly the sentence that will be logged, unticked, and ann
 			const label = body.match(/<input type="checkbox" name="consent"[^>]*\/?>\s*<span[^>]*>(.*?)<\/span>/s);
 			expect(label?.[1].split(/<[^>]*>/).join('')).toBe(consentText);
 			expect(body).not.toMatch(/<input[^>]*name="consent"[^>]*checked/);
+			// English-only: its legal sentence is logged verbatim, so no language selector.
+			expect(body).not.toContain('action="/api/locale"');
 			expect(body.match(/role="alert"[^>]*>([^<]*)</)?.[1] ?? null).toBe(error);
 			expect(body).toContain(refundText);
 			expect(body).toContain(privacyText);
