@@ -24,8 +24,8 @@ test('the state shown without JavaScript is where the animation ends: the last c
 	expect(SCRIPT.reduce((sum, item) => applyVerdict(applyArrival(sum), item.verdict), INITIAL_COUNTS)).toEqual(FINAL_COUNTS);
 	const { rows, counts: shown } = initialQueueState();
 	expect(shown).toEqual(FINAL_COUNTS);
-	expect(rows.length).toBeGreaterThan(0);
-	expect(rows.map((row) => row.item)).toEqual(SCRIPT.slice(-rows.length));
+	// The live panel holds four comments.
+	expect(rows.map((row) => row.item)).toEqual(SCRIPT.slice(-4));
 	expect(rows.every((row) => row.state === 'settled')).toBe(true);
 	expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
 });
