@@ -23,20 +23,22 @@ export function compileComponent(
 	}
 ) {
 	const source = readFileSync(file, 'utf8');
-	const script = parse(source, { modern: true }).instance!.content as unknown as Script;
+	const script = parse(source, { modern: true }).instance?.content as unknown as Script | undefined;
+	if (!script) throw new Error(`${file.pathname} has no script`);
 	const key = `__component_${crypto.randomUUID().replaceAll('-', '')}`;
 	const state: Record<string, unknown> = {};
 	const handles = {} as { read: () => Record<string, unknown> } & Record<string, (...args: unknown[]) => unknown>;
 	(globalThis as Record<string, unknown>)[key] = { state, handles };
 
-	const declarations = script.body.flatMap((node) => (node.type === 'VariableDeclaration' ? node.declarations! : []));
+	const declarations = script.body.flatMap((node) => (node.type === 'VariableDeclaration' && node.declarations) || []);
 	const edits = values.map((name) => {
 		const found = declarations.find((node) => node.id.type === 'Identifier' && node.id.name === name);
 		if (!found) throw new Error(`No variable named ${name} in ${file.pathname}`);
 		const value = `globalThis.${key}.state.${name}`;
 		if (!found.init) return { start: found.id.end, end: found.id.end, text: ` = ${value}`, after: true };
 		// A rune keeps its call; only what it starts from is replaced.
-		const replaced = found.init.type === 'CallExpression' ? found.init.arguments![0] : found.init;
+		const replaced = found.init.type === 'CallExpression' ? found.init.arguments?.[0] : found.init;
+		if (!replaced) throw new Error(`${name} starts from nothing in ${file.pathname}`);
 		return { start: replaced.start, end: replaced.end, text: value, after: false };
 	});
 	edits.push({
@@ -62,5 +64,6 @@ export function compileComponent(
 		return provided[id];
 	}, exported);
 
-	return { Component: exported.default!, state, handles };
+	if (!exported.default) throw new Error(`${file.pathname} compiled to no component`);
+	return { Component: exported.default, state, handles };
 }

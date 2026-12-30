@@ -5,6 +5,7 @@ import { expect, test, vi } from 'vitest';
 vi.mock('$app/state', () => ({ navigating: { to: null }, page: { url: new URL('https://preview.example/tools/youtube-comment-searcher/') } }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
+import { withoutHtmlComments } from '../../blogs/article-text';
 import Page from './+page@.svelte';
 import { minutesLabel } from '$lib/tools/commentSearchFormat';
 import { COMMENT_SEARCH_VIDEO_ALLOWANCE } from '$lib/tools/commentSearchLimits';
@@ -40,8 +41,8 @@ const has = (body: string, pattern: RegExp) => pattern.test(body);
 test('the finder offers exactly what the search and the allowance call for, and works without JavaScript', () => {
 	fc.assert(
 		fc.property(fc.option(fc.oneof(withVideo, withoutVideo)), allowance, (search, left) => {
-			const body = render(Page, { props: { data: { siteOrigin: 'https://preview.example', canonical: null, locale: 'en' as const, search: search as never, allowance: left } } })
-				.body.replace(/<!--.*?-->/g, '').split('<section class="promo')[0];
+			const drawn = render(Page, { props: { data: { siteOrigin: 'https://preview.example', canonical: null, locale: 'en' as const, search: search as never, allowance: left } } }).body;
+			const body = withoutHtmlComments(drawn).split('<section class="promo')[0];
 			const loaded = search?.video ?? null;
 			const refused = search?.failure?.kind === 'video_limit';
 			const exhausted = left.ok && (refused || left.allowance.used >= left.allowance.limit);

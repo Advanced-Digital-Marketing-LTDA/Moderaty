@@ -2,6 +2,7 @@ import * as fc from 'fast-check';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
 import type { RuleDraft, SampleComment } from '$lib/tools/ruleTesterContract';
+import { visibleText, withoutHtmlComments } from '../../blogs/article-text';
 import RuleTester from './+page.svelte';
 
 const form = vi.hoisted(() => ({ rules: [] as unknown[], comments: [] as unknown[] }));
@@ -18,7 +19,7 @@ const rule = fc.record({
 	action: fc.constantFrom('hold', 'reject', 'delete', 'ban')
 }) as fc.Arbitrary<RuleDraft>;
 const comment = fc.record({ text: fc.stringMatching(/^[a-z ]{0,10}$/), authorChannelId: fc.constant('') }) as fc.Arbitrary<SampleComment>;
-const text = (html: string) => html.replace(/<!--.*?-->/g, '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+const text = (html: string) => visibleText(withoutHtmlComments(html)).replace(/\s+/g, ' ').trim();
 
 test('however many rules and comments there are, every field and button has its own name', () => {
 	fc.assert(

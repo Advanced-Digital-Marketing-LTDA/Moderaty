@@ -182,7 +182,7 @@ test('the calculator reads only the chosen content types, names the first field 
 			}
 			const read = rows.map(([label, views, rpm]) => ({ label, views: Number(views), rpm: Number(rpm) }));
 			const target = input.goalUsd.trim() === '' ? null : Number(input.goalUsd);
-			let outputs;
+			let outputs: ReturnType<typeof calculate>;
 			try {
 				outputs = calculate(read, target);
 			} catch {

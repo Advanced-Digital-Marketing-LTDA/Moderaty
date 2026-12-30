@@ -2,6 +2,7 @@ import * as fc from 'fast-check';
 import { render } from 'svelte/server';
 import { expect, test } from 'vitest';
 
+import { visibleText } from '../routes/blogs/article-text';
 import SharpCheckbox from './SharpCheckbox.svelte';
 import Ticker from './Ticker.svelte';
 
@@ -39,7 +40,7 @@ test('a checkbox is always named, by its visible label or else an accessible one
 			for (const flag of ['checked', 'disabled', 'required'] as const) {
 				expect(new RegExp(`\\s${flag}(=""|[\\s/>])`).test(input)).toBe(given[flag]);
 			}
-			const visible = body.replace(/<[^>]*>/g, '');
+			const visible = visibleText(body);
 			if (given.label) expect(visible).toContain(given.label);
 			else expect(input).toContain(`aria-label="${given.ariaLabel}"`);
 		})

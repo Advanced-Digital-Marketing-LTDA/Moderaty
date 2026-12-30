@@ -11,6 +11,8 @@ const UNAVAILABLE = 'Optional usage measurement is unavailable.';
 const SITE = '11111111-2222-4333-8444-555555555555';
 const OTHER_SITE = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const good = { umamiUrl: COLLECTOR, websiteId: SITE, hostname: HOST };
+/** Whether a request went to this origin. */
+const wentTo = (url: string, origin: string) => new URL(url, ORIGIN).origin === origin;
 
 type Request = { url: string; options: RequestInit };
 type Reply = (request: Request) => Promise<Response>;
@@ -48,8 +50,8 @@ function browser(at = '/', referrer = '', privacy = 'none', origin = ORIGIN) {
 			window.location = new URL(path, origin);
 		},
 		/** What reached the collector. */
-		sent: () => world.requests.filter((request) => request.url.startsWith(COLLECTOR)).map((request) => ({ ...request, payload: JSON.parse(request.options.body as string).payload })),
-		reports: () => world.requests.filter((request) => request.url.startsWith(ORIGIN) && request.options.method === 'POST'),
+		sent: () => world.requests.filter((request) => wentTo(request.url, COLLECTOR)).map((request) => ({ ...request, payload: JSON.parse(request.options.body as string).payload })),
+		reports: () => world.requests.filter((request) => wentTo(request.url, ORIGIN) && request.options.method === 'POST'),
 		lastCache: () => (world.sent().at(-1)!.options.headers as Record<string, string>)['x-umami-cache'],
 		client: () => createAnalyticsClient({ onFailure: world.failure }),
 		view: (client: ReturnType<typeof createAnalyticsClient>, signal?: AbortSignal) => client.pageview(new URL(window.location.href), signal)
@@ -60,7 +62,7 @@ function browser(at = '/', referrer = '', privacy = 'none', origin = ORIGIN) {
 	vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
 		const request = { url, options };
 		world.requests.push(request);
-		if (url.startsWith(COLLECTOR)) return world.collect(request);
+		if (wentTo(url, COLLECTOR)) return world.collect(request);
 		return options.method === 'POST' ? new Response(null, { status: 204 }) : world.configure(request);
 	}));
 	return world;
@@ -221,12 +223,12 @@ test('across a whole visit, only allowed pages and clicks are sent, each pagevie
 			const sent = world.sent();
 			expect(sent.map((request) => request.payload)).toStrictEqual(expected.map((one) => one.payload));
 			expect(sent.map((request) => (request.options.headers as Record<string, string>)['x-umami-cache'])).toEqual(expected.map((one) => one.cache));
-			expect(world.requests.filter((request) => !request.url.startsWith(COLLECTOR)).map((request) => request.url)).toEqual(
+			expect(world.requests.filter((request) => !wentTo(request.url, COLLECTOR)).map((request) => request.url)).toEqual(
 				Array(asked).fill(`${ORIGIN}/api/analytics?hostname=${HOST}`)
 			);
 			for (const request of world.requests) {
 				expect(request.options).toMatchObject({ credentials: 'omit', referrerPolicy: 'no-referrer', signal: expect.any(AbortSignal) });
-				if (request.url.startsWith(COLLECTOR)) {
+				if (wentTo(request.url, COLLECTOR)) {
 					expect(request.url).toBe(`${COLLECTOR}/api/send`);
 					expect(request.options).toMatchObject({ method: 'POST', keepalive: true, headers: { 'content-type': 'application/json' } });
 					expect(JSON.parse(request.options.body as string).type).toBe('event');
@@ -342,7 +344,7 @@ test('a report that the server cannot take is logged and the original failure st
 			world.collect = failing('status', { cache: 'secret' });
 			const original = fetch;
 			vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) =>
-				url.startsWith(ORIGIN) && options.method === 'POST' ? failing(mode)({ url, options }) : original(url, options)));
+				wentTo(url, ORIGIN) && options.method === 'POST' ? failing(mode)({ url, options }) : original(url, options)));
 			await expect(world.view(world.client())).rejects.toThrow(UNAVAILABLE);
 			expect(logs()).toContain('reporting failed');
 			expect(logs()).not.toContain('secret');
@@ -414,7 +416,7 @@ test('clicks made while the settings load wait for them, up to 32 and five secon
 			const results: string[] = [];
 			expect(await client.click('login' as MarketingEvent, 'nav')).toBe('skipped');
 			const clicks = Array.from({ length: count }, (_, index) =>
-				client.click('source_click', 'nav').then((result) => void (results[index] = result), () => void (results[index] = 'refused'))
+				client.click('source_click', 'nav').then((result) => { results[index] = result; }, () => { results[index] = 'refused'; })
 			);
 			await vi.advanceTimersByTimeAsync(delay);
 			const kept = Math.min(count, 32);

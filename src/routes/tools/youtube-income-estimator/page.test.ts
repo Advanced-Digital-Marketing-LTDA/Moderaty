@@ -1,6 +1,7 @@
 import * as fc from 'fast-check';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
+import { withoutHtmlComments } from '../../blogs/article-text';
 import Page from './+page.svelte';
 import Calculator from '../youtube-money-calculator/+page.svelte';
 import { YOUTUBE_MONEY_CALCULATOR } from '$lib/tools/youtube-money-content';
@@ -18,7 +19,7 @@ test('the retired estimator URL serves the calculator, naming the calculator URL
 			const data = { siteOrigin: env.APP_URL, canonical: null, locale: 'en' as const };
 			const retired = render(Page, { props: { data } });
 			const current = render(Calculator, { props: { data } });
-			expect(retired.body.replace(/<!--.*?-->/g, '')).toBe(current.body.replace(/<!--.*?-->/g, ''));
+			expect(withoutHtmlComments(retired.body)).toBe(withoutHtmlComments(current.body));
 			expect(retired.head).toContain(`<link rel="canonical" href="${env.APP_URL}${YOUTUBE_MONEY_CALCULATOR.path}"`);
 			expect(retired.head).not.toContain(ESTIMATOR_PATH);
 			expect(sitemapXml()).not.toContain(ESTIMATOR_PATH);

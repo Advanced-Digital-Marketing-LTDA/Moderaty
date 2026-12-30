@@ -20,7 +20,7 @@ const flags = declarations.flatMap(({ id, init }) =>
 	id.type === 'Identifier' && init?.type === 'CallExpression' && init.arguments[0] !== undefined && code(init.arguments[0]) === 'false' ? [id.name] : []
 );
 const outside = declarations.find((node) => node.id.type === 'Identifier' && node.id.name === 'closeToolsOnOutsideClick')!;
-const escape = declarations.find((node) => node.id.type === 'Identifier' && node.id.name === 'closeToolsOnEscape')!;
+const onEscape = declarations.find((node) => node.id.type === 'Identifier' && node.id.name === 'closeToolsOnEscape')!;
 /** Types are stripped so the expression can run as plain script. */
 const script = (expression: string) => transpileModule(`const handler = ${expression};`, {}).outputText;
 
@@ -92,7 +92,7 @@ test('each menu opens and closes as its controls, links, Escape and outside clic
 				if (action === 'mobile-link') expected.open = false;
 				if (action === 'panel mobile-link') expected.open = expected.mobileToolsOpen = false;
 
-				if (action === 'escape' || action === 'other-key') run(code(escape.init), state, { key: action === 'escape' ? 'Escape' : 'Enter' });
+				if (action === 'escape' || action === 'other-key') run(code(onEscape.init), state, { key: action === 'escape' ? 'Escape' : 'Enter' });
 				else if (action === 'click-inside' || action === 'click-outside') run(code(outside.init), state, { target: action === 'click-inside' ? inside : {} });
 				else run(clicks.get(action)!, state);
 
