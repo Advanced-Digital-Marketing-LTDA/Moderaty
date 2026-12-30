@@ -147,7 +147,7 @@ test('the page shows exactly the sentence that will be logged, unticked, and ann
 			const data = { locale: 'en' as const, kind, displayName, consentText, marketingText: '', refundText, privacyText };
 			const body = withoutHtmlComments(render(Page, { props: { data, form: error === null ? null : { error } } as never }).body);
 			const label = body.match(/<input type="checkbox" name="consent"[^>]*\/?>\s*<span[^>]*>(.*?)<\/span>/s);
-			expect(label?.[1].replace(/<[^>]*>/g, '')).toBe(consentText);
+			expect(label?.[1].split(/<[^>]*>/).join('')).toBe(consentText);
 			expect(body).not.toMatch(/<input[^>]*name="consent"[^>]*checked/);
 			expect(body.match(/role="alert"[^>]*>([^<]*)</)?.[1] ?? null).toBe(error);
 			expect(body).toContain(refundText);
