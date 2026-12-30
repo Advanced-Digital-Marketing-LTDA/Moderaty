@@ -1,15 +1,16 @@
+import * as fc from 'fast-check';
 import { render } from 'svelte/server';
 import { expect, test } from 'vitest';
 import CommentPile from './CommentPile.svelte';
 
-const slips = (count: number) => render(CommentPile, { props: { count } }).body.match(/<g /g)?.length ?? 0;
+const draw = (count: number) => render(CommentPile, { props: { count } }).body;
 
-test('the pile has one slip per pending comment and stops at 55', () => {
-	for (const count of [1, 2, 6, 54, 55]) expect(slips(count)).toBe(count);
-	expect(slips(56)).toBe(55);
-	expect(slips(5000)).toBe(55);
-});
-
-test('an empty queue has no slips', () => {
-	expect(slips(0)).toBe(0);
+test('the pile draws one slip per waiting comment, up to 55, the same way every time', () => {
+	fc.assert(
+		fc.property(fc.oneof(fc.integer({ min: 0, max: 80 }), fc.integer({ min: 0, max: 100_000 }), fc.constantFrom(0, 1, 54, 55, 56)), (count) => {
+			const drawn = draw(count);
+			expect(drawn.match(/<g /g)?.length ?? 0).toBe(Math.min(count, 55));
+			expect(draw(count)).toBe(drawn);
+		})
+	);
 });

@@ -3,56 +3,65 @@
 // English-only surfaces get 'en' no matter what the cookie says — a pt-BR
 // preference must not half-translate the app shell around English content.
 
-import { expect, test } from 'vitest';
+import * as fc from 'fast-check';
+import { expect, test, vi } from 'vitest';
 
-import { LOCALE_COOKIE } from '$lib/i18n/locale';
-import { vi } from 'vitest';
+import { BILINGUAL_PATHS, LOCALE_COOKIE, SUPPORTED_LOCALES, resolveLocale } from '$lib/i18n/locale';
+import { PUBLIC_PAGES, canonicalUrl } from '$lib/server/siteIndex';
 import { load } from './+layout.server';
 
-function loadLocale(pathname: string, cookie?: string, acceptLanguage = 'en') {
-	const result = load({
+const env = vi.hoisted(() => ({ APP_URL: 'https://moderaty.example' }));
+vi.mock('$env/dynamic/private', () => ({ env }));
+
+function run(address: string, cookie?: string, acceptLanguage: string | null = null) {
+	return load({
 		cookies: { get: (name: string) => (name === LOCALE_COOKIE ? cookie : undefined) },
-		request: { headers: { get: () => acceptLanguage } },
-		url: new URL(`https://moderaty.example${pathname}`)
-	} as never) as { locale: string };
-	return result.locale;
+		request: { headers: { get: (name: string) => (name === 'accept-language' ? acceptLanguage : null) } },
+		url: new URL(address)
+	} as never) as { locale: string; canonical: string | null };
 }
 
-test.each(['/login', '/account-deleted'])(
-	'%s resolves the stored pt-BR preference',
-	(pathname) => {
-		expect(loadLocale(pathname, 'pt-BR')).toBe('pt-BR');
-	}
+const slashless = (path: string) => path.replace(/(.)\/$/, '$1');
+const bilingual = [...BILINGUAL_PATHS];
+const path = fc.oneof(
+	fc.tuple(fc.constantFrom(...bilingual, ...PUBLIC_PAGES), fc.constantFrom('', '/')).map(([known, slash]) => (slashless(known) === '/' ? '/' : slashless(known) + slash)),
+	fc.constantFrom('/dashboard', '/consent', '/org', '/login/extra'),
+	fc.webPath().map((made) => made || '/')
 );
-
-test.each(['/', '/dashboard', '/channels/UC1', '/org', '/consent'])(
-	'%s stays English even with a pt-BR cookie — the surface is not translated',
-	(pathname) => {
-		expect(loadLocale(pathname, 'pt-BR')).toBe('en');
-	}
-);
-
-test('the browser language only resolves on bilingual paths', () => {
-	expect(loadLocale('/login', undefined, 'pt-BR,pt;q=0.9')).toBe('pt-BR');
-	expect(loadLocale('/dashboard', undefined, 'pt-BR,pt;q=0.9')).toBe('en');
+const preference = fc.record({
+	cookie: fc.option(fc.oneof(fc.constantFrom(...SUPPORTED_LOCALES), fc.string()), { nil: undefined }),
+	acceptLanguage: fc.option(fc.oneof(fc.constantFrom('pt-BR,pt;q=0.9', 'pt', 'en-US', 'fr', '*'), fc.string()))
 });
 
-vi.mock('$env/dynamic/private', () => ({ env: { APP_URL: 'https://moderaty.example' } }));
-
-test('public pages publish a canonical built from the configured origin and path only', () => {
-	const result = load({
-		cookies: { get: () => undefined },
-		request: { headers: { get: () => 'en' } },
-		url: new URL('https://other-host.example/pricing?utm_source=x#top')
-	} as never) as { canonical: string | null };
-	expect(result.canonical).toBe('https://moderaty.example/pricing');
+test('only the translated pages follow the visitor’s language preference', () => {
+	fc.assert(
+		fc.property(path, preference, (pathname, { cookie, acceptLanguage }) => {
+			const address = new URL(`https://moderaty.example${pathname}`);
+			const { locale } = run(address.href, cookie, acceptLanguage);
+			const translated = bilingual.includes(slashless(address.pathname));
+			expect(locale).toBe(translated ? resolveLocale({ cookie, acceptLanguage }) : 'en');
+		}),
+		{ numRuns: 500 }
+	);
+	// The preference really does reach a translated page.
+	for (const pathname of bilingual) expect(run(`https://moderaty.example${pathname}`, 'pt-BR').locale).toBe('pt-BR');
 });
 
-test('non-public pages publish no canonical', () => {
-	const result = load({
-		cookies: { get: () => undefined },
-		request: { headers: { get: () => 'en' } },
-		url: new URL('https://moderaty.example/dashboard')
-	} as never) as { canonical: string | null };
-	expect(result.canonical).toBeNull();
+test('a canonical is built from the configured origin and the path alone', () => {
+	fc.assert(
+		fc.property(path, fc.domain(), fc.webQueryParameters(), fc.webFragments(), (pathname, host, query, fragment) => {
+			const bare = new URL(`https://moderaty.example${pathname}`);
+			const decorated = new URL(`http://${host}${bare.pathname}?${query}#${fragment}`);
+			const { canonical } = run(decorated.href);
+			expect(canonical).toBe(run(bare.href).canonical);
+			expect(canonical).toBe(canonicalUrl(bare.pathname));
+			if (canonical !== null) {
+				expect(new URL(canonical).origin).toBe(env.APP_URL);
+				expect(slashless(new URL(canonical).pathname)).toBe(slashless(bare.pathname));
+				expect(PUBLIC_PAGES.map(slashless)).toContain(slashless(bare.pathname));
+			}
+		}),
+		{ numRuns: 300 }
+	);
+	for (const pathname of ['/pricing', '/how-it-works/']) expect(run(`https://moderaty.example${pathname}`).canonical).not.toBeNull();
 });

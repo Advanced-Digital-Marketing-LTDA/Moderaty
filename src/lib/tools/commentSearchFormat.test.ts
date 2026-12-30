@@ -1,64 +1,73 @@
-import { describe, expect, test } from 'vitest';
+import * as fc from 'fast-check';
+import { expect, test } from 'vitest';
+import { relativeTime as siteRelativeTime } from '$lib/relative-time';
 import { avatarInitial, formatCount, isTruncated, minutesLabel, relativeTime, revealDelaySeconds } from './commentSearchFormat';
+import { formatCount as calculatorFormatCount } from './youtube-money-format';
 
-const NOW = Date.parse('2026-12-07T12:00:00Z');
-const ago = (seconds: number) => new Date(NOW - seconds * 1000).toISOString();
+const now = fc.integer({ min: Date.parse('2001-01-01T00:00:00Z'), max: Date.parse('2099-01-01T00:00:00Z') });
+const DAY = 86_400;
+// Ages in seconds from the future to decades old; each run also tries both sides of every unit boundary.
+const age = fc.integer({ min: -DAY, max: 40 * 365 * DAY });
+const EDGES = [60, 3600, DAY, 7 * DAY, 30 * DAY, 365 * DAY].flatMap((size) => [size - 1, size, 2 * size]);
 
-describe('relativeTime', () => {
-	test.each([
-		[0, 'just now'],
-		[59, 'just now'],
-		[60, '1 minute ago'],
-		[9 * 3600 + 1200, '9 hours ago'],
-		[2 * 86400, '2 days ago'],
-		[8 * 86400, '1 week ago'],
-		[45 * 86400, '1 month ago'],
-		[3 * 365 * 86400, '3 years ago']
-	])('%i seconds old reads "%s"', (seconds, text) => {
-		expect(relativeTime(ago(seconds), NOW)).toBe(text);
-	});
-
-	test('a date ahead of the clock reads "just now"', () => {
-		expect(relativeTime(ago(-600), NOW)).toBe('just now');
-	});
+test("a comment's age reads the same way the rest of the site reads an age", () => {
+	fc.assert(
+		fc.property(now, age, (nowMs, random) => {
+			for (const seconds of [random, ...EDGES]) {
+				const iso = new Date(nowMs - seconds * 1000).toISOString();
+				expect(relativeTime(iso, nowMs)).toBe(siteRelativeTime(iso, new Date(nowMs)));
+			}
+		})
+	);
 });
 
-describe('formatCount', () => {
-	test('groups thousands', () => {
-		expect(formatCount(450409076)).toBe('450,409,076');
-		expect(formatCount(7)).toBe('7');
-	});
+test('a count is written the same way everywhere on the tools', () => {
+	fc.assert(
+		fc.property(fc.integer({ min: 0, max: Number.MAX_SAFE_INTEGER }), (n) => {
+			expect(formatCount(n)).toBe(calculatorFormatCount(n));
+		})
+	);
 });
 
-describe('avatarInitial', () => {
-	test.each([
-		['@larsvinterqvist3342', 'L'],
-		['ricky', 'R'],
-		['@ñandu', 'Ñ'],
-		['@__42x', '4'],
-		['@!!!', '?'],
-		['ßeta', 'ß']
-	])('%s shows %s', (author, initial) => {
-		expect(avatarInitial(author)).toBe(initial);
-	});
+test('the avatar shows the first letter or digit of a name as one capital, or a question mark', () => {
+	const symbols = fc.string({ unit: fc.constantFrom('@', '_', '!', '.', '-', ' ', '💀'), maxLength: 4 });
+	// ß and ŉ have no single capital letter.
+	const letter = fc.constantFrom('a', 'q', 'Z', 'ñ', 'é', 'ж', '中', '4', 'ß', 'ŉ');
+	fc.assert(
+		fc.property(symbols, letter, fc.string(), symbols, (before, first, rest, only) => {
+			const capital = first.toUpperCase();
+			expect(avatarInitial(before + first + rest)).toBe([...capital].length === 1 ? capital : first);
+			expect(avatarInitial(only)).toBe('?');
+		})
+	);
 });
 
-describe('revealDelaySeconds', () => {
-	test('steps 0.05s for the first ten cards, then holds at the tenth card\'s delay so cards never appear out of order', () => {
-		expect([0, 1, 9, 10, 25].map(revealDelaySeconds)).toEqual([0, 0.05, 0.45, 0.45, 0.45]);
-	});
+test('cards fade in one step apart and stop stepping at the tenth, so none appears out of order', () => {
+	fc.assert(
+		fc.property(fc.integer({ min: 0, max: 200 }), (index) => {
+			expect(revealDelaySeconds(index)).toBeCloseTo(Math.min(index, 9) * 0.05, 10);
+		})
+	);
 });
 
-describe('minutesLabel', () => {
-	test('rounds up to whole minutes and never shows zero', () => {
-		expect([1, 59, 60, 61, 599].map(minutesLabel)).toEqual(['1 minute', '1 minute', '1 minute', '2 minutes', '10 minutes']);
-	});
+test('a wait is the fewest whole minutes that cover it, never zero', () => {
+	fc.assert(
+		fc.property(fc.oneof(fc.integer({ min: 0, max: 100_000 }), fc.constantFrom(0, 1, 59, 60, 61, 120, 121)), (seconds) => {
+			const [, count, unit] = /^(\d+) (minutes?)$/.exec(minutesLabel(seconds))!;
+			const minutes = Number(count);
+			expect(minutes).toBeGreaterThanOrEqual(1);
+			expect(minutes * 60).toBeGreaterThanOrEqual(seconds);
+			if (minutes > 1) expect((minutes - 1) * 60).toBeLessThan(seconds);
+			expect(unit).toBe(minutes === 1 ? 'minute' : 'minutes');
+		})
+	);
 });
 
-describe('isTruncated', () => {
-	test('a clamped text taller than its box is truncated; one that fits, or rounds up by a pixel, is not', () => {
-		expect(isTruncated({ scrollHeight: 160, clientHeight: 96 })).toBe(true);
-		expect(isTruncated({ scrollHeight: 96, clientHeight: 96 })).toBe(false);
-		expect(isTruncated({ scrollHeight: 97, clientHeight: 96 })).toBe(false);
-	});
+test('a clamped text counts as cut off only when it overflows its box by more than a rounding pixel', () => {
+	const height = fc.integer({ min: 0, max: 2000 });
+	fc.assert(
+		fc.property(height, fc.oneof(fc.integer({ min: -50, max: 500 }), fc.constantFrom(0, 1, 2)), (clientHeight, overflow) => {
+			expect(isTruncated({ clientHeight, scrollHeight: clientHeight + overflow })).toBe(overflow >= 2);
+		})
+	);
 });

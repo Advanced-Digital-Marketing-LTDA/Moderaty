@@ -1,44 +1,52 @@
 // Runs the whole chain: page load, search service, rate limit on a test database and the YouTube client.
 // Only the network call to YouTube is faked.
 import { isRedirect } from '@sveltejs/kit';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { setupTestDb } from '$lib/server/testdb';
+import * as fc from 'fast-check';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { setupTestDb, wipeTables } from '$lib/server/testdb';
 
 const env = vi.hoisted(() => ({ APP_URL: 'https://preview.example', YOUTUBE_API_KEY: 'test-key', ENCRYPTION_KEY: 'test-encryption-key', MODERATY_DEPLOYMENT: 'official-hosted', UNLIMITED_ACCESS_EMAILS: '' }));
 vi.mock('$env/dynamic/private', () => ({ env }));
 const fetchWithRetry = vi.hoisted(() => vi.fn<(input: URL, init?: RequestInit, deadline?: number) => Promise<Response>>());
 vi.mock('$lib/server/http', () => ({ fetchWithRetry }));
 
-import { TEST_VIDEO_ID as ID, threadItem, threadList, videoList, youtubeError } from '$lib/server/testyoutube';
+import { threadItem, threadList, videoList, youtubeError } from '$lib/server/testyoutube';
+import { COMMENT_SEARCH_VIDEO_ALLOWANCE } from '$lib/tools/commentSearchLimits';
+import { parseYoutubeVideoId } from '$lib/tools/youtubeVideoId';
 import { load } from './+page.server';
 
-setupTestDb(['memberships', 'organizations', 'public_tool_rate_limits', 'public_tool_video_uses', 'stripe_subscription_periods', 'users']);
+const TABLES = ['memberships', 'organizations', 'public_tool_rate_limits', 'public_tool_video_uses', 'stripe_subscription_periods', 'users'];
+setupTestDb(TABLES);
 
-const VIDEO = {
-	id: ID,
-	title: 'Me at the zoo',
-	channelTitle: 'jawed',
-	thumbnailUrl: 'https://i.ytimg.com/vi/jNQXAC9IVRw/mqdefault.jpg',
-	viewCount: 450409076,
-	commentCount: 10642830,
-	commentsDisabled: false
+type Loaded = {
+	siteOrigin: string;
+	search: { input: string; query: string | null; video: { id: string; commentsDisabled: boolean } | null; results: { comments: { id: string; text: string }[]; nextPageToken: string | null } | null; failure: { kind: string } | null } | null;
+	allowance: { ok: boolean; allowance: { used: number; limit: number; tier: string } };
 };
 
 type Route = (url: URL) => Response;
 let videos: Route;
 let threads: Route;
 
-function run(search: string, user: { id: string } | null = null) {
+function run(params: Record<string, string>, user: { id: string } | null = null, address = '203.0.113.7') {
 	const setHeaders = vi.fn<(headers: Record<string, string>) => void>();
-	const event = { url: new URL(`https://preview.example/tools/youtube-comment-searcher/${search}`), getClientAddress: () => '203.0.113.7', setHeaders, locals: { user } };
-	return { result: load(event as never) as Promise<Record<string, unknown>>, setHeaders };
+	const url = new URL('https://preview.example/tools/youtube-comment-searcher/');
+	for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value);
+	const event = { url, getClientAddress: () => address, setHeaders, locals: { user } };
+	return { result: load(event as never) as Promise<Loaded>, setHeaders };
 }
 
-const calledEndpoints = () => fetchWithRetry.mock.calls.map(([url]) => url.pathname);
+const calls = () => fetchWithRetry.mock.calls.map(([url]) => url);
+const healthyVideos: Route = (url) => videoList({ id: url.searchParams.get('id') });
+const healthyThreads: Route = () => threadList([threadItem('c1', 'the zoo is great')], 'P2');
+async function fresh() {
+	await wipeTables(TABLES);
+	fetchWithRetry.mockClear();
+	videos = healthyVideos;
+	threads = healthyThreads;
+}
 
 beforeEach(() => {
-	videos = () => videoList();
-	threads = () => threadList([threadItem('c1', 'the zoo is great')], 'P2');
 	fetchWithRetry.mockImplementation(async (url) => (url.pathname.endsWith('/videos') ? videos(url) : threads(url)));
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -47,103 +55,122 @@ afterEach(() => {
 	fetchWithRetry.mockReset();
 });
 
-describe('the comment searcher load', () => {
-	test('the bare page calls nothing and stays indexable', async () => {
-		const { result, setHeaders } = run('');
-		expect(await result).toEqual({ siteOrigin: 'https://preview.example', search: null, allowance: { ok: true, allowance: { used: 0, limit: 3, tier: 'visitor' } } });
-		expect(setHeaders).not.toHaveBeenCalled();
-		expect(fetchWithRetry).not.toHaveBeenCalled();
-	});
+const videoId = fc.stringMatching(/^[A-Za-z0-9_-]{11}$/);
+const query = fc.stringMatching(/^[ ]{0,2}[a-z0-9&=#? ]{0,12}[ ]{0,2}$/);
 
-	test('text that is not a link fails at once, without calling YouTube, and is shown back', async () => {
-		const { result, setHeaders } = run('?v=hello+world');
-		expect((await result).search).toEqual({ input: 'hello world', video: null, query: null, results: null, failure: { kind: 'invalid_link' } });
-		expect(setHeaders).toHaveBeenCalledWith({ 'X-Robots-Tag': 'noindex' });
-		expect(fetchWithRetry).not.toHaveBeenCalled();
-	});
-
-	test('a full link redirects to the short ?v= address, keeping the search', async () => {
-		const { result } = run(`?v=${encodeURIComponent(`https://youtu.be/${ID}`)}&q=zoo`);
-		const thrown = await result.then(() => null, (error: unknown) => error);
-		expect(isRedirect(thrown)).toBe(true);
-		expect(thrown).toMatchObject({ status: 308, location: `/tools/youtube-comment-searcher/?v=${ID}&q=zoo` });
-		expect(fetchWithRetry).not.toHaveBeenCalled();
-	});
-
-	test('?v= alone loads the parsed video from YouTube and marks the page noindex', async () => {
-		const { result, setHeaders } = run(`?v=${ID}`);
-		expect((await result).search).toEqual({ input: ID, video: VIDEO, query: null, results: null, failure: null });
-		expect(calledEndpoints()).toEqual(['/youtube/v3/videos']);
-		expect(fetchWithRetry.mock.calls[0][0].searchParams.get('id')).toBe(ID);
-		expect(setHeaders).toHaveBeenCalledWith({ 'X-Robots-Tag': 'noindex' });
-	});
-
-	test('&q= runs the first page of the search with the trimmed text', async () => {
-		const { result } = run(`?v=${ID}&q=%20zoo%20`);
-		const search = (await result).search as { query: string; results: { comments: { id: string; text: string }[]; nextPageToken: string } };
-		expect(search.query).toBe('zoo');
-		expect(search.results.nextPageToken).toBe('P2');
-		expect(search.results.comments.map(({ id, text }) => ({ id, text }))).toEqual([{ id: 'c1', text: 'the zoo is great' }]);
-		expect(calledEndpoints()).toEqual(['/youtube/v3/videos', '/youtube/v3/commentThreads']);
-		const searchUrl = fetchWithRetry.mock.calls[1][0];
-		expect(searchUrl.searchParams.get('searchTerms')).toBe('zoo');
-		expect(searchUrl.searchParams.has('pageToken')).toBe(false);
-	});
-
-	test('a blank q is no search', async () => {
-		const { result } = run(`?v=${ID}&q=%20%20`);
-		expect((await result).search).toMatchObject({ query: null, results: null });
-		expect(calledEndpoints()).toEqual(['/youtube/v3/videos']);
-	});
-
-	test('a video whose comments are off fails without a search call', async () => {
-		videos = () => videoList({ statistics: { viewCount: '12' } });
-		const { result } = run(`?v=${ID}&q=zoo`);
-		expect((await result).search).toMatchObject({ video: { commentsDisabled: true }, failure: { kind: 'comments_disabled' }, results: null });
-		expect(calledEndpoints()).toEqual(['/youtube/v3/videos']);
-	});
-
-	test('a video YouTube cannot find is shown as unavailable, with no video', async () => {
-		videos = () => youtubeError(404, 'videoNotFound');
-		const { result } = run(`?v=${ID}&q=zoo`);
-		expect((await result).search).toEqual({ input: ID, video: null, query: 'zoo', results: null, failure: { kind: 'video_unavailable' } });
-	});
-
-	test('a refused search keeps the video and shows the failure', async () => {
-		threads = () => youtubeError(403, 'forbidden');
-		const { result } = run(`?v=${ID}&q=zoo`);
-		expect((await result).search).toMatchObject({ video: VIDEO, results: null, failure: { kind: 'youtube_refused' } });
-	});
+test('only an address naming a video is kept out of search engines, and only a video link reaches YouTube', async () => {
+	const notALink = fc.string({ maxLength: 40 }).filter((text) => parseYoutubeVideoId(text) === null);
+	await fc.assert(
+		fc.asyncProperty(fc.option(notALink), query, async (input, q) => {
+			await fresh();
+			const { result, setHeaders } = run(input === null ? { q } : { v: input, q });
+			const { siteOrigin, search } = await result;
+			expect(siteOrigin).toBe(env.APP_URL);
+			expect(search).toEqual(input === null ? null : { input, video: null, query: q.trim() || null, results: null, failure: { kind: 'invalid_link' } });
+			expect(setHeaders.mock.calls).toEqual(input === null ? [] : [[{ 'X-Robots-Tag': 'noindex' }]]);
+			expect(calls()).toEqual([]);
+		}),
+		{ numRuns: 50 }
+	);
 });
 
-describe('the daily video allowance', () => {
-	const OTHER = ['aaaaaaaaaa1', 'aaaaaaaaaa2', 'aaaaaaaaaa3', 'aaaaaaaaaa4'];
-	beforeEach(() => {
-		videos = (url) => videoList({ id: url.searchParams.get('id') });
-	});
+test('any other way of writing a video redirects to the short address, keeping the search', async () => {
+	const written = fc.constantFrom(
+		(id: string) => `https://youtu.be/${id}`,
+		(id: string) => `https://www.youtube.com/watch?v=${id}&t=4`,
+		(id: string) => `youtube.com/shorts/${id}`,
+		(id: string) => `  ${id} `
+	);
+	await fc.assert(
+		fc.asyncProperty(videoId, written, query, async (id, write, q) => {
+			await fresh();
+			const thrown = await run({ v: write(id), q }).result.then(() => null, (error: unknown) => error);
+			expect(isRedirect(thrown)).toBe(true);
+			const { status, location } = thrown as { status: number; location: string };
+			expect(status).toBe(308);
+			const target = new URL(location, env.APP_URL);
+			expect(target.pathname).toBe('/tools/youtube-comment-searcher/');
+			expect(Object.fromEntries(target.searchParams)).toEqual(q.trim() ? { v: id, q: q.trim() } : { v: id });
+			expect(calls()).toEqual([]);
+		}),
+		{ numRuns: 40 }
+	);
+});
 
-	test('the third video uses up the allowance; a fourth is refused without calling YouTube', async () => {
-		for (const id of OTHER.slice(0, 2)) await run(`?v=${id}`).result;
-		const third = await run(`?v=${OTHER[2]}`).result;
-		expect(third.search).toMatchObject({ failure: null, video: { id: OTHER[2] } });
-		expect(third.allowance).toEqual({ ok: true, allowance: { used: 3, limit: 3, tier: 'visitor' } });
-		fetchWithRetry.mockClear();
-		const fourth = await run(`?v=${OTHER[3]}`).result;
-		expect(fourth.search).toMatchObject({ video: null, failure: { kind: 'video_limit' } });
-		expect(fetchWithRetry).not.toHaveBeenCalled();
-		expect((await run('').result).allowance).toEqual({ ok: true, allowance: { used: 3, limit: 3, tier: 'visitor' } });
-	});
+test('the address loads that video, and a non-blank q runs the first page of the search for it', async () => {
+	const comments = fc.uniqueArray(fc.record({ id: fc.stringMatching(/^[a-z0-9]{1,8}$/), text: fc.stringMatching(/^[a-z ]{1,20}$/) }), { selector: (one) => one.id, maxLength: 4 });
+	await fc.assert(
+		fc.asyncProperty(videoId, query, comments, fc.option(fc.stringMatching(/^[A-Za-z0-9]{1,10}$/)), async (id, q, found, next) => {
+			await fresh();
+			threads = () => threadList(found.map((one) => threadItem(one.id, one.text)), next ?? undefined);
+			const { search } = await run({ v: id, q }).result;
+			const wanted = q.trim();
+			expect(search).toMatchObject({ input: id, video: { id }, query: wanted || null, failure: null });
+			const [videoCall, searchCall, ...more] = calls();
+			expect(videoCall.searchParams.get('id')).toBe(id);
+			expect(more).toEqual([]);
+			if (!wanted) {
+				expect(search!.results).toBeNull();
+				expect(searchCall).toBeUndefined();
+				return;
+			}
+			expect(search!.results!.comments.map(({ id, text }) => ({ id, text }))).toEqual(found);
+			expect(search!.results!.nextPageToken).toBe(next);
+			expect(searchCall.searchParams.get('videoId')).toBe(id);
+			expect(searchCall.searchParams.get('searchTerms')).toBe(wanted);
+			expect(searchCall.searchParams.has('pageToken')).toBe(false);
+		}),
+		{ numRuns: 40 }
+	);
+});
 
-	test('a search on a video already loaded today still runs at the limit', async () => {
-		for (const id of OTHER.slice(0, 3)) await run(`?v=${id}`).result;
-		const again = await run(`?v=${OTHER[1]}&q=zoo`).result;
-		expect(again.search).toMatchObject({ failure: null, results: { nextPageToken: 'P2' } });
-	});
+test('each YouTube failure is shown, keeping the video when it was found', async () => {
+	const failures = fc.constantFrom(
+		{ name: 'comments off', videos: (url: URL) => videoList({ id: url.searchParams.get('id'), statistics: { viewCount: '12' } }), kind: 'comments_disabled', found: true, calls: 1 },
+		{ name: 'unknown video', videos: () => youtubeError(404, 'videoNotFound'), kind: 'video_unavailable', found: false, calls: 1 },
+		{ name: 'refused search', threads: () => youtubeError(403, 'forbidden'), kind: 'youtube_refused', found: true, calls: 2 }
+	);
+	await fc.assert(
+		fc.asyncProperty(videoId, failures, async (id, failure) => {
+			await fresh();
+			videos = failure.videos ?? healthyVideos;
+			threads = failure.threads ?? healthyThreads;
+			const { search } = await run({ v: id, q: 'zoo' }).result;
+			expect(search).toMatchObject({ query: 'zoo', results: null, failure: { kind: failure.kind } });
+			expect(search!.video?.id ?? null).toBe(failure.found ? id : null);
+			expect(calls()).toHaveLength(failure.calls);
+		}),
+		{ numRuns: 15 }
+	);
+});
 
-	test('signing up after the visitor limit loads the next video on a free account allowance of 3', async () => {
-		for (const id of OTHER.slice(0, 3)) await run(`?v=${id}`).result;
-		const signedIn = await run(`?v=${OTHER[3]}`, { id: 'user-1' }).result;
-		expect(signedIn.search).toMatchObject({ failure: null, video: { id: OTHER[3] } });
-		expect(signedIn.allowance).toEqual({ ok: true, allowance: { used: 1, limit: 3, tier: 'free' } });
+test('each visitor or account loads up to its allowance of different videos a day, and reloads them freely', async () => {
+	const pool = ['aaaaaaaaaa1', 'aaaaaaaaaa2', 'aaaaaaaaaa3', 'aaaaaaaaaa4', 'aaaaaaaaaa5'];
+	const visit = fc.record({
+		id: fc.constantFrom(...pool),
+		who: fc.constantFrom({ address: '203.0.113.7', user: null }, { address: '203.0.113.8', user: null }, { address: '203.0.113.7', user: { id: 'user-1' } }),
+		q: fc.constantFrom('', 'zoo')
 	});
+	await fc.assert(
+		fc.asyncProperty(fc.array(visit, { minLength: 4, maxLength: 12 }), async (visits) => {
+			await fresh();
+			const loaded = new Map<string, Set<string>>();
+			for (const { id, who, q } of visits) {
+				const key = who.user?.id ?? who.address;
+				const tier = who.user ? 'free' : 'visitor';
+				const limit = COMMENT_SEARCH_VIDEO_ALLOWANCE[tier];
+				const seen = loaded.get(key) ?? new Set<string>();
+				loaded.set(key, seen);
+				const allowed = seen.has(id) || seen.size < limit;
+				if (allowed) seen.add(id);
+				fetchWithRetry.mockClear();
+				const { search, allowance } = await run({ v: id, q }, who.user, who.address).result;
+				expect(search!.failure?.kind ?? null).toBe(allowed ? null : 'video_limit');
+				expect(search!.video?.id ?? null).toBe(allowed ? id : null);
+				expect(calls().length > 0).toBe(allowed);
+				expect(allowance).toEqual({ ok: true, allowance: { used: seen.size, limit, tier } });
+			}
+		}),
+		{ numRuns: 40 }
+	);
 });

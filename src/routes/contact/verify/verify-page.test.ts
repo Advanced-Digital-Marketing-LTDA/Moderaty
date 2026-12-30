@@ -1,15 +1,13 @@
-import { beforeEach, expect, test, vi } from 'vitest';
+import * as fc from 'fast-check';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 const mail = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock('$lib/server/protonMail', async (importOriginal) => ({
 	...(await importOriginal<typeof import('$lib/server/protonMail')>()),
 	sendProtonMailEmail: mail.send
 }));
-beforeEach(() => { mail.send.mockReset(); mail.send.mockResolvedValue({ messageId: '<test@example.com>' }); });
 
-import { eq } from 'drizzle-orm';
-
-import { setupTestDb, testDb } from '$lib/server/testdb';
+import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { contactSubmissions } from '$lib/server/db/schema';
 import { CONTACT_OPT_IN_TEXT } from '$lib/server/contact';
 
@@ -17,94 +15,123 @@ import { actions, load } from './+page.server';
 
 setupTestDb(['contact_submissions']);
 
-async function seedRow(token: string, overrides: { status?: string; expiresAt?: string } = {}) {
-	const inserted = await testDb()
-		.db.insert(contactSubmissions)
-		.values({
-			email: 'fan@example.com',
-			name: 'Fan',
-			status: 'pending',
-			verificationToken: token,
-			expiresAt: overrides.expiresAt ?? new Date(Date.now() + 86_400_000).toISOString(),
-			consentText: CONTACT_OPT_IN_TEXT,
-			ip: '127.0.0.1',
-			userAgent: 'test'
-		})
-		.returning();
-	if (overrides.status) {
-		await testDb()
-			.db.update(contactSubmissions)
-			.set({ status: overrides.status, verifiedAt: overrides.status === 'verified' ? new Date().toISOString() : null })
-			.where(eq(contactSubmissions.id, inserted[0].id));
-	}
-	return inserted[0];
-}
+const DAY = 86_400_000;
+const START = Date.UTC(2030, 0, 1);
 
-function loadVerify(token: string | null) {
+beforeEach(() => {
+	vi.useFakeTimers({ toFake: ['Date'] });
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+});
+
+const address = (token: string | null) => {
 	const url = new URL('http://localhost/contact/verify');
 	if (token !== null) url.searchParams.set('token', token);
-	return load({ url } as never);
-}
+	return url;
+};
+const view = (token: string | null) => load({ url: address(token) } as never) as Promise<unknown>;
+const post = (token: string | null, confirm: string | null) => {
+	const form = new FormData();
+	if (confirm !== null) form.set('confirm', confirm);
+	const url = address(token);
+	return actions.default!({ url, request: new Request(url, { method: 'POST', body: form }) } as never) as Promise<unknown>;
+};
+const stored = () => testDb().db.select().from(contactSubmissions);
 
-test('rejects a tokenless visit with 400', async () => {
-	try {
-		await loadVerify(null);
-		expect.unreachable('load should throw');
-	} catch (e) {
-		expect(e).toMatchObject({ status: 400 });
-	}
+const step = fc.oneof(
+	fc.constant({ kind: 'view' } as const),
+	fc.record({ kind: fc.constant('post' as const), confirm: fc.oneof({ weight: 4, arbitrary: fc.constant('yes') }, fc.option(fc.string())), delivers: fc.boolean() }),
+	fc.record({ kind: fc.constant('wait' as const), ms: fc.integer({ min: 1, max: 9 * DAY }) })
+);
+
+test('only an explicit, unexpired confirmation verifies a request, and its notice is delivered at most once', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.record({
+				email: fc.emailAddress(),
+				known: fc.boolean(),
+				// A request verified before delivery tracking existed has nothing queued.
+				seeded: fc.constantFrom('pending', 'delivered', 'historical'),
+				lifetime: fc.integer({ min: -DAY, max: 7 * DAY })
+			}),
+			fc.array(step, { minLength: 1, maxLength: 8 }),
+			async ({ email, known, seeded, lifetime }, steps) => {
+				await wipeTables(['contact_submissions']);
+				vi.setSystemTime(START);
+				mail.send.mockReset();
+				await testDb().db.insert(contactSubmissions).values({
+					email, name: 'Fan', verificationToken: 'token', consentText: CONTACT_OPT_IN_TEXT, ip: '127.0.0.1', userAgent: 'test',
+					status: seeded === 'pending' ? 'pending' : 'verified',
+					verifiedAt: seeded === 'pending' ? null : new Date(START).toISOString(),
+					notificationSentAt: seeded === 'delivered' ? new Date(START).toISOString() : null,
+					expiresAt: new Date(START + lifetime).toISOString()
+				});
+				const token = known ? 'token' : 'someone-else';
+				let verified = seeded !== 'pending';
+				let due: number | null = null;
+				let delivered = 0;
+				const read = () => {
+					if (!known) return { state: 'invalid', email: null };
+					if (verified) return { state: due === null ? 'already_verified' : 'delivery_pending', email };
+					return { state: Date.now() >= START + lifetime ? 'expired' : 'pending', email };
+				};
+				for (const action of steps) {
+					const before = await stored();
+					const sends = mail.send.mock.calls.length;
+					if (action.kind === 'wait') {
+						vi.setSystemTime(Date.now() + action.ms);
+					} else if (action.kind === 'view') {
+						expect(await view(token)).toEqual(read());
+						expect(await stored()).toEqual(before);
+						expect(mail.send).toHaveBeenCalledTimes(sends);
+					} else if (action.confirm !== 'yes') {
+						expect(await post(token, action.confirm)).toMatchObject({ status: 400 });
+						expect(await stored()).toEqual(before);
+						expect(mail.send).toHaveBeenCalledTimes(sends);
+					} else {
+						mail.send.mockImplementation(async () => {
+							if (!action.delivers) throw new Error('private provider details');
+							delivered += 1;
+							return { messageId: '<sent@example.com>' };
+						});
+						let expected = read();
+						if (known && !verified && expected.state === 'pending') {
+							verified = true;
+							due = Date.now();
+							expected = { state: 'verified', email };
+						} else if (known && verified) {
+							expected = { state: 'already_verified', email };
+						}
+						if (known && due !== null) {
+							if (due > Date.now()) expected = { state: 'delivery_pending', email };
+							else if (action.delivers) due = null;
+							else {
+								due = Date.now() + 60_000;
+								expected = { state: 'delivery_pending', email };
+							}
+						}
+						expect(await post(token, 'yes')).toEqual(expected);
+					}
+				}
+				const [row] = await stored();
+				expect(row.status).toBe(verified ? 'verified' : 'pending');
+				expect(delivered).toBeLessThanOrEqual(seeded === 'pending' ? 1 : 0);
+				for (const [message] of mail.send.mock.calls) expect(message.replyTo).toBe(email);
+			}
+		),
+		{ numRuns: 200 }
+	);
 });
 
-test('GET only displays confirmation and never verifies or sends mail', async () => {
-	await seedRow('tok-ok');
-	const data = await loadVerify('tok-ok');
-	expect(data).toEqual({ state: 'pending', email: 'fan@example.com' });
-	const row = await testDb().db.select().from(contactSubmissions).where(eq(contactSubmissions.verificationToken, 'tok-ok')).get();
-	expect(row!.status).toBe('pending');
-	expect(row!.verifiedAt).toBeNull();
-	expect(mail.send).not.toHaveBeenCalled();
-});
-
-test('is idempotent: re-opening an already verified link reports already_verified', async () => {
-	await seedRow('tok-done', { status: 'verified' });
-	const data = await loadVerify('tok-done');
-	expect(data).toEqual({ state: 'already_verified', email: 'fan@example.com' });
-});
-
-test('reports expired for an unverified token past its expiry and does not flip it', async () => {
-	await seedRow('tok-old', { expiresAt: new Date(Date.now() - 1000).toISOString() });
-	const data = await loadVerify('tok-old');
-	expect(data).toEqual({ state: 'expired', email: 'fan@example.com' });
-	const row = await testDb().db.select().from(contactSubmissions).where(eq(contactSubmissions.verificationToken, 'tok-old')).get();
-	expect(row!.status).toBe('pending');
-});
-
-test('reports invalid for an unknown token', async () => {
-	const data = await loadVerify('nope');
-	expect(data).toEqual({ state: 'invalid', email: null });
-});
-
-
-test('SMTP failure returns a safe pending state while preserving verified status', async () => {
-	await seedRow('tok-retry');
-	mail.send.mockRejectedValueOnce(new Error('private provider details'));
-	expect(await confirm('tok-retry')).toEqual({ state: 'delivery_pending', email: 'fan@example.com' });
-	const row = await testDb().db.select().from(contactSubmissions).where(eq(contactSubmissions.verificationToken, 'tok-retry')).get();
-	expect(row).toMatchObject({ status: 'verified', notificationDueAt: expect.any(String), notificationSentAt: null });
-});
-
-
-async function confirm(token: string, confirmed = true) {
-	const url = new URL('http://localhost/contact/verify'); url.searchParams.set('token', token);
-	const form = new FormData(); if (confirmed) form.set('confirm', 'yes');
-	return actions.default!({ url, request: new Request(url, { method: 'POST', body: form }) } as never);
-}
-
-test('explicit POST confirmation verifies and sends once; repeated GETs remain read-only', async () => {
-	await seedRow('post-confirm');
-	expect(await confirm('post-confirm', false)).toMatchObject({ status: 400 });
-	expect(mail.send).not.toHaveBeenCalled();
-	expect(await confirm('post-confirm')).toEqual({ state: 'verified', email: 'fan@example.com' });
-	await loadVerify('post-confirm'); await loadVerify('post-confirm'); await confirm('post-confirm');
-	expect(mail.send).toHaveBeenCalledTimes(1);
+test('a visit or confirmation without a token is refused', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.option(fc.constant('')), fc.option(fc.string()), async (token, confirm) => {
+			await expect(view(token)).rejects.toMatchObject({ status: 400 });
+			await expect(post(token, confirm)).rejects.toMatchObject({ status: 400 });
+		}),
+		{ numRuns: 20 }
+	);
 });

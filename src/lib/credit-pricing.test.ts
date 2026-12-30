@@ -1,79 +1,74 @@
-import { describe, expect, test } from 'vitest';
+import * as fc from 'fast-check';
+import { expect, test } from 'vitest';
 
-import { CREDIT_PRICE_BANDS, USD_PER_CREDIT, bundleDiscountPercent, expectedBundlePriceCents, progressiveCreditCostUsd, purchasableCreditCostUsd, purchasableCreditEstimate } from './credit-pricing';
+import { USD_PER_CREDIT, bundleDiscountPercent, expectedBundlePriceCents, progressiveCreditCostUsd, purchasableCreditCostUsd, purchasableCreditEstimate } from './credit-pricing';
 import { CREDIT_BUNDLES } from './server/stripe/bundles';
 
-describe('credit volume pricing', () => {
-	test.each([
-		[0, 0, 0], [100, 20.4, 500], [500, 20.4, 500], [501, 40.8, 1000],
-		[1500, 61.2, 1500], [1501, 64.65, 2000], [2000, 64.65, 2000],
-		[2001, 85.05, 2500], [9900, 323.25, 10000]
-	])('reports the cost and actual purchased quantity for %i required credits', (needed, costUsd, credits) => {
-		expect(purchasableCreditEstimate(needed)).toEqual({ costUsd, credits });
-		expect(purchasableCreditEstimate(needed).costUsd).toBe(purchasableCreditCostUsd(needed));
-	});
-	test('the Stripe catalog advertises exactly the table-derived cuts — no drift', () => {
-		// bundles.ts derives discountPercent from the shared table; this pins
-		// the wiring so the Usage-page buttons and the landing calculators can
-		// never disagree about what a bundle saves.
-		expect(CREDIT_BUNDLES.map((bundle) => [bundle.id, bundle.discountPercent])).toEqual([
-			['credits_100', undefined],
-			['credits_500', 18],
-			['credits_2000', 35]
-		]);
-		for (const bundle of CREDIT_BUNDLES) {
-			expect(bundleDiscountPercent(bundle.credits)).toBe(bundle.discountPercent);
-		}
-	});
+/** The published volume schedule: the rate of the n-th credit bought. */
+const rateOf = (nth: number) => 0.05 * (1 - (nth <= 100 ? 0 : nth <= 500 ? 23 : 41) / 100);
+const credits = fc.oneof(fc.integer({ min: 0, max: 6000 }), fc.constantFrom(1, 99, 100, 101, 499, 500, 501, 1999, 2000, 2001));
 
-	test('the advertised cut is the EFFECTIVE cut of the progressive price — never the marginal band rate', () => {
-		// The band rates apply per-tranche: a 500-credit bundle's deepest
-		// tranche is 23% off, but the bundle as a whole saves 18.4% — the
-		// button must advertise the effective cut or the label overstates
-		// what the buyer actually saves (codex).
-		expect(bundleDiscountPercent(500)).toBe(Math.floor((1 - progressiveCreditCostUsd(500) / (500 * USD_PER_CREDIT)) * 100));
-		expect(bundleDiscountPercent(2000)).toBe(35);
-		expect(bundleDiscountPercent(100)).toBeUndefined();
-		expect(bundleDiscountPercent(0)).toBeUndefined();
-	});
+test('every credit costs the rate of the band it falls in', () => {
+	expect(USD_PER_CREDIT).toBe(rateOf(1));
+	fc.assert(
+		fc.property(credits, (n) => {
+			expect(progressiveCreditCostUsd(n + 1) - progressiveCreditCostUsd(n)).toBeCloseTo(rateOf(n + 1), 8);
+		})
+	);
+});
 
-	test('expectedBundlePriceCents is the configured Stripe amount for each bundle', () => {
-		// The checkout validates the operator's configured Price against this
-		// catalog amount — a mismatch means the advertised discount is a lie.
-		expect(expectedBundlePriceCents(100)).toBe(500);
-		expect(expectedBundlePriceCents(500)).toBe(2040);
-		expect(expectedBundlePriceCents(2000)).toBe(6465);
-	});
+test('no credits, or fewer, cost nothing and advertise no discount', () => {
+	fc.assert(
+		fc.property(fc.integer({ min: -6000, max: 0 }), (n) => {
+			expect(progressiveCreditCostUsd(n)).toBe(0);
+			expect(bundleDiscountPercent(n)).toBeUndefined();
+		})
+	);
+});
 
-	test('purchasableCreditCostUsd prices only real bundle combinations — never unpurchasable marginal rates', () => {
-		// The progressive rate past 500 cannot actually be bought: the codex
-		// example — 1,000 credits forecast at $35.15 understates the cheapest
-		// real purchase, two 500-bundles at $40.80. Neither can the 100-bundle:
-		// it is retained only for historical grants (hiddenFromPurchase), so the forecast's
-		// purchasable set is 500/2,000 and never understates a manual buyer
-		// (codex).
-		expect(purchasableCreditCostUsd(0)).toBe(0);
-		expect(purchasableCreditCostUsd(50)).toBeCloseTo(20.4, 5); // smallest purchasable bundle covers
-		expect(purchasableCreditCostUsd(100)).toBeCloseTo(20.4, 5);
-		expect(purchasableCreditCostUsd(450)).toBeCloseTo(20.4, 5);
-		expect(purchasableCreditCostUsd(500)).toBeCloseTo(20.4, 5);
-		expect(purchasableCreditCostUsd(600)).toBeCloseTo(40.8, 5); // two 500s
-		expect(purchasableCreditCostUsd(1000)).toBeCloseTo(40.8, 5); // two 500s — NOT $35.15
-		expect(purchasableCreditCostUsd(1900)).toBeCloseTo(64.65, 5); // one 2,000 covers it cheaper than exact smalls
-		expect(purchasableCreditCostUsd(2000)).toBeCloseTo(64.65, 5);
-		expect(purchasableCreditCostUsd(2100)).toBeCloseTo(85.05, 5); // 2,000 + 500
-		expect(purchasableCreditCostUsd(2900)).toBeCloseTo(105.45, 5); // 2,000 + 500 + 500
-		expect(purchasableCreditCostUsd(10_000)).toBeCloseTo(5 * 64.65, 5); // five 2,000s
-	});
+test('a bundle advertises the largest whole percent it really saves, and charges the schedule price', () => {
+	fc.assert(
+		fc.property(credits, (n) => {
+			const cost = progressiveCreditCostUsd(n);
+			const flat = n * USD_PER_CREDIT;
+			const advertised = bundleDiscountPercent(n);
+			const percent = advertised ?? 0;
+			// Never overstated, and nothing left on the table.
+			expect(cost).toBeLessThanOrEqual(flat * (1 - percent / 100) + 1e-9);
+			if (n > 0) expect(cost).toBeGreaterThan(flat * (1 - (percent + 1) / 100) - 1e-9);
+			expect(advertised === undefined).toBe(percent < 1);
+			expect(Number.isInteger(expectedBundlePriceCents(n))).toBe(true);
+			expect(Math.abs(expectedBundlePriceCents(n) - cost * 100)).toBeLessThanOrEqual(0.5 + 1e-6);
+		})
+	);
+});
 
-	test('each tranche pays its own band rate — progressive, not flat', () => {
-		expect(progressiveCreditCostUsd(0)).toBe(0);
-		expect(progressiveCreditCostUsd(100)).toBe(100 * USD_PER_CREDIT); // 5.00 flat
-		// 500 credits: 100 at $0.05 + 400 at $0.0385 — NOT 500 × $0.0385.
-		expect(progressiveCreditCostUsd(500)).toBeCloseTo(5 + 15.4, 5);
-		// Past 500 the rate drops again; the boundary credit itself is priced.
-		expect(progressiveCreditCostUsd(501)).toBeCloseTo(5 + 15.4 + USD_PER_CREDIT * 0.59, 5);
-		// 2000 credits: +1500 × $0.0295.
-		expect(progressiveCreditCostUsd(2000)).toBeCloseTo(5 + 15.4 + 44.25, 5);
-	});
+test('a forecast is the cheapest purchase of the bundles on sale that covers the need', () => {
+	const sizes = CREDIT_BUNDLES.filter((bundle) => !bundle.hiddenFromPurchase).map((bundle) => bundle.credits);
+	expect(sizes).toHaveLength(2);
+	const [small, big] = [...sizes].sort((a, b) => a - b);
+	fc.assert(
+		// Exact multiples of a bundle are their own case.
+		fc.property(fc.oneof(fc.integer({ min: -500, max: 30_000 }), fc.integer({ min: 0, max: 40 }).map((n) => n * small)), (needed) => {
+			// Brute force over every way of buying the two bundles.
+			const options = [];
+			for (let a = 0; a <= Math.max(0, Math.ceil(needed / small)); a++) {
+				for (let b = 0; b <= Math.max(0, Math.ceil(needed / big)); b++) {
+					if (a * small + b * big >= needed) options.push({ credits: a * small + b * big, cents: a * expectedBundlePriceCents(small) + b * expectedBundlePriceCents(big) });
+				}
+			}
+			const cheapest = Math.min(...options.map((option) => option.cents));
+			const estimate = purchasableCreditEstimate(needed);
+			expect(Math.round(estimate.costUsd * 100)).toBe(cheapest);
+			expect(options).toContainEqual({ credits: estimate.credits, cents: cheapest });
+			expect(purchasableCreditCostUsd(needed)).toBe(estimate.costUsd);
+		})
+	);
+});
+
+test('the Stripe catalog advertises and charges exactly what the schedule says', () => {
+	for (const bundle of CREDIT_BUNDLES) {
+		expect(bundle.discountPercent).toBe(bundleDiscountPercent(bundle.credits));
+		expect(bundle.priceCents).toBe(expectedBundlePriceCents(bundle.credits));
+	}
 });

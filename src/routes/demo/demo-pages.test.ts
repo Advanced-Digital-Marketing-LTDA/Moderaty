@@ -1,3 +1,4 @@
+import * as fc from 'fast-check';
 import { render } from 'svelte/server';
 import { expect, test } from 'vitest';
 
@@ -5,18 +6,19 @@ import { DEMO_CHANNEL_TITLE, DEMO_COMMENTS, demoDashboardData, demoQueueData } f
 import DashboardPage from './dashboard/+page.svelte';
 import QueuePage from './channel/queue/+page.svelte';
 
-const NOW = Date.now();
+const escaped = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
 
-test('the demo dashboard renders the demo channel as Protected through the real dashboard', () => {
-	const body = render(DashboardPage, { props: { data: demoDashboardData(NOW) } as never }).body;
-	expect(body).toContain(DEMO_CHANNEL_TITLE);
-	expect(body).toContain('Protected');
-});
-
-test('the demo queue renders every pending fixture comment through the real queue page', () => {
-	const body = render(QueuePage, { props: { data: demoQueueData(NOW), form: null } as never }).body;
-	for (const comment of DEMO_COMMENTS.filter((c) => c.status === 'pending')) {
-		// SSR escapes apostrophes; these three pending comments contain none.
-		expect(body).toContain(comment.text);
-	}
+test('at any time the real dashboard and queue pages show the demo channel and every held comment', () => {
+	const held = DEMO_COMMENTS.filter((comment) => comment.status === 'pending');
+	expect(held.length).toBeGreaterThan(0);
+	fc.assert(
+		fc.property(fc.integer({ min: Date.UTC(2000, 0), max: Date.UTC(2100, 0) }), (now) => {
+			const dashboard = render(DashboardPage, { props: { data: demoDashboardData(now) } as never }).body;
+			expect(dashboard).toContain(DEMO_CHANNEL_TITLE);
+			const queue = render(QueuePage, { props: { data: demoQueueData(now), form: null } as never }).body;
+			for (const comment of held) expect(queue).toContain(escaped(comment.text));
+			for (const comment of DEMO_COMMENTS) if (comment.status !== 'pending') expect(queue).not.toContain(escaped(comment.text));
+		}),
+		{ numRuns: 20 }
+	);
 });

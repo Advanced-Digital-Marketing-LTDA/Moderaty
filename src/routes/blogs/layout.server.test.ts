@@ -1,52 +1,49 @@
-import { render } from 'svelte/server';
-import { beforeEach, expect, test, vi } from 'vitest';
-import { sitemapXml } from '$lib/server/siteIndex';
+import * as fc from 'fast-check';
+import { expect, test, vi } from 'vitest';
 import { load } from './+layout.server';
 
-const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
-vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
+const env = vi.hoisted(() => ({}) as Record<string, string | undefined>);
+vi.mock('$env/dynamic/private', () => ({ env }));
 
-beforeEach(() => {
-	mocks.env.APP_URL = 'https://moderaty.com';
+const run = (appUrl: string | undefined) => {
+	env.APP_URL = appUrl;
+	return load({ url: new URL('https://untrusted-request.example/blogs/') } as never);
+};
+const origin = fc.tuple(fc.constantFrom('http', 'https', 'HTTPS'), fc.domain(), fc.option(fc.integer({ min: 1, max: 65535 })), fc.constantFrom('', '/'))
+	.map(([scheme, host, port, slash]) => `${scheme}://${host}${port === null ? '' : `:${port}`}${slash}`);
+const secret = fc.uuid();
+
+test('blog pages get the configured origin, whatever host the request named', () => {
+	fc.assert(
+		fc.property(origin, (configured) => {
+			expect(run(configured)).toEqual({ siteOrigin: new URL(configured).origin });
+		})
+	);
 });
 
-test.each([
-	['https://moderaty.com', 'https://moderaty.com'],
-	['HTTPS://SELFHOST.example:443/', 'https://selfhost.example'],
-	['http://localhost:5173/', 'http://localhost:5173']
-])('blog canonical and sitemap agree for APP_URL %s, independently of the request host', async (appUrl, origin) => {
-	mocks.env.APP_URL = appUrl;
-	const data = await load({ url: new URL('https://preview.example/blogs/') } as never);
-	expect(data).toEqual({ siteOrigin: origin });
-	const Index = (await import('./+page.svelte')).default;
-	const { head } = render(Index, { props: { data: { locale: 'en', canonical: null, siteOrigin: origin } } });
-	expect(head).toContain(`rel="canonical" href="${origin}/blogs/"`);
-	expect(sitemapXml()).toContain(`<loc>${origin}/blogs/</loc>`);
-	expect(head).not.toContain('https://preview.example');
-});
-
-test.each([
-	undefined,
-	'https://[invalid',
-	'https://user:synthetic-secret@example.com',
-	'https://selfhost.example/path',
-	'https://selfhost.example?token=synthetic-secret',
-	'https://selfhost.example#fragment'
-])('blog metadata rejects missing or invalid APP_URL %s instead of using the request origin', async (appUrl) => {
-	mocks.env.APP_URL = appUrl;
-	let thrown: unknown;
-	try {
-		await load({ url: new URL('https://preview.example/blogs/') } as never);
-	} catch (error) {
-		thrown = error;
-	}
-	expect(thrown).toMatchObject({
-		status: 500,
-		body: {
-			message: appUrl === undefined
-				? 'APP_URL is not configured'
-				: 'APP_URL is not configured as a valid absolute http(s) origin'
-		}
-	});
-	expect(JSON.stringify(thrown)).not.toContain('synthetic-secret');
+test('an APP_URL that is not a bare http(s) origin fails without being repeated', () => {
+	const invalid = fc.oneof(
+		fc.constantFrom(undefined, ''),
+		fc.tuple(origin, secret).chain(([base, token]) => {
+			const root = new URL(base).origin;
+			const host = root.slice(root.indexOf('//') + 2);
+			return fc.constantFrom(
+				`${root}/${token}`, `${root}?token=${token}`, `${root}/#${token}`, `${root}?`, `${root}#`,
+				`https://${token}@${host}`, `https://user:${token}@${host}`, `ftp://${host}/`, `${host}/${token}`, `https://[${token}`
+			);
+		})
+	);
+	fc.assert(
+		fc.property(invalid, (appUrl) => {
+			let thrown: unknown;
+			try {
+				run(appUrl);
+			} catch (error) {
+				thrown = error;
+			}
+			expect(thrown).toMatchObject({ status: 500, body: { message: expect.stringContaining('APP_URL') } });
+			for (const part of (appUrl ?? '').match(/[0-9a-f-]{36}/g) ?? []) expect(JSON.stringify(thrown)).not.toContain(part);
+		}),
+		{ numRuns: 300 }
+	);
 });

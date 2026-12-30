@@ -1,23 +1,33 @@
+import * as fc from 'fast-check';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
+import { withoutHtmlComments } from '../../blogs/article-text';
 import Page from './+page.svelte';
+import Calculator from '../youtube-money-calculator/+page.svelte';
 import { YOUTUBE_MONEY_CALCULATOR } from '$lib/tools/youtube-money-content';
-import { PUBLIC_BLOG_ROUTE_IDS, PUBLIC_PAGES, llmsTxt } from '$lib/server/siteIndex';
+import { PUBLIC_BLOG_ROUTE_IDS, PUBLIC_PAGES, llmsTxt, sitemapXml } from '$lib/server/siteIndex';
 
-vi.mock('$env/dynamic/private', () => ({ env: { APP_URL: 'https://preview.example' } }));
+const env = vi.hoisted(() => ({ APP_URL: 'https://preview.example' }));
+vi.mock('$env/dynamic/private', () => ({ env }));
 
-const data = { siteOrigin: 'https://preview.example', canonical: null, locale: 'en' as const };
 const ESTIMATOR_PATH = '/tools/youtube-income-estimator/';
 
-test('the retired estimator URL serves the calculator with its canonical on the calculator URL', () => {
-	const { head, body } = render(Page, { props: { data } });
-	expect(head).toContain(`<link rel="canonical" href="https://preview.example${YOUTUBE_MONEY_CALCULATOR.path}"`);
-	expect(head).not.toContain(`https://preview.example${ESTIMATOR_PATH}`);
-	expect(body).toContain('Long-form monthly views');
-});
-
-test('the retired estimator URL keeps working while the database is down, but is not listed', () => {
+test('the retired estimator URL serves the calculator, naming the calculator URL as canonical, and is not listed', () => {
+	fc.assert(
+		fc.property(fc.domain(), (host) => {
+			env.APP_URL = `https://${host}`;
+			const data = { siteOrigin: env.APP_URL, canonical: null, locale: 'en' as const };
+			const retired = render(Page, { props: { data } });
+			const current = render(Calculator, { props: { data } });
+			expect(withoutHtmlComments(retired.body)).toBe(withoutHtmlComments(current.body));
+			expect(retired.head).toContain(`<link rel="canonical" href="${env.APP_URL}${YOUTUBE_MONEY_CALCULATOR.path}"`);
+			expect(retired.head).not.toContain(ESTIMATOR_PATH);
+			expect(sitemapXml()).not.toContain(ESTIMATOR_PATH);
+			expect(llmsTxt()).not.toContain(ESTIMATOR_PATH);
+		}),
+		{ numRuns: 10 }
+	);
+	// It still needs no database, so old links keep working through an outage.
 	expect(PUBLIC_BLOG_ROUTE_IDS).toContain(ESTIMATOR_PATH.slice(0, -1));
 	expect(PUBLIC_PAGES).not.toContain(ESTIMATOR_PATH);
-	expect(llmsTxt()).not.toContain(ESTIMATOR_PATH);
 });

@@ -1,27 +1,55 @@
-import { describe, expect, it } from 'vitest';
+import * as fc from 'fast-check';
+import { expect, test } from 'vitest';
 
-import { visibleText, withoutHtmlComments } from './article-text';
+import { readingText, visibleText, withoutHtmlComments } from './article-text';
 
-describe('withoutHtmlComments', () => {
-	it('removes the comment markers Svelte renders and keeps everything around them', () => {
-		expect(withoutHtmlComments('<dd><!---->$9.00<!--[--><b>x</b><!--]--></dd>')).toBe('<dd>$9.00<b>x</b></dd>');
-	});
+const text = fc.stringMatching(/^[a-z .,$]{0,12}$/);
+const words = (html: string) => html.split(/\s+/).filter(Boolean);
+const element = fc.tuple(fc.constantFrom('p', 'b', 'dd'), text).map(([tag, inner]) => ({ html: `<${tag} class="x">${inner}</${tag}>`, inner }));
 
-	it('leaves markup without comments unchanged', () => {
-		expect(withoutHtmlComments('<p>plain</p>')).toBe('<p>plain</p>');
-	});
-
-	it('removes a comment that the removal of another comment would assemble', () => {
-		expect(withoutHtmlComments('a<!<!---->-- x -->b')).toBe('ab');
-	});
-
-	it('fails loudly on a comment that never closes', () => {
-		expect(() => withoutHtmlComments('a<!-- never closed')).toThrow(/unterminated/i);
-	});
+test('visible text is the text between the tags, with tags separating words', () => {
+	fc.assert(
+		fc.property(fc.array(element), text, (elements, tail) => {
+			const html = elements.map(({ html }) => html).join('') + tail;
+			expect(words(visibleText(html))).toEqual(words([...elements.map(({ inner }) => inner), tail].join(' ')));
+		})
+	);
 });
 
-describe('visibleText', () => {
-	it('drops tags and keeps the text between them', () => {
-		expect(visibleText('<p>one<b>two</b></p>').replace(/\s+/g, ' ').trim()).toBe('one two');
-	});
+test('reading text leaves out the contents menus and keeps the rest of the article', () => {
+	const part = fc.stringMatching(/^[a-z ]{0,12}$/);
+	fc.assert(
+		fc.property(part, part, part, part, (before, rail, mobile, after) => {
+			const menus = `<aside class="contents-rail x"><p>${rail}</p></aside><details><summary>${mobile}</summary>${mobile}</details>`;
+			const around = `<p>${before}</p><p>${after}</p>`;
+			expect(words(readingText(`<p>${before}</p>${menus}<p>${after}</p>`))).toEqual(words(visibleText(around)));
+			expect(readingText(around)).toBe(visibleText(around));
+		})
+	);
+	expect(() => readingText('<aside class="contents-rail">')).toThrow(/disclosure/i);
+});
+
+test('comments are removed, even ones that only appear once another is gone, and an open one fails', () => {
+	const markup = fc.stringMatching(/^[a-z<>!\-/ ]{0,20}$/).filter((part) => !part.includes('<!--'));
+	const comment = fc.stringMatching(/^[a-z ]{0,8}$/).map((inner) => `<!--${inner}-->`);
+	// A stray "-->" in the text closes nothing.
+	const plain = fc.stringMatching(/^([a-z ]|-->){0,8}$/);
+	fc.assert(
+		fc.property(fc.array(fc.tuple(plain, comment)), plain, (pairs, tail) => {
+			expect(withoutHtmlComments(pairs.flat().join('') + tail)).toBe(pairs.map(([kept]) => kept).join('') + tail);
+		})
+	);
+	fc.assert(
+		fc.property(markup, comment, fc.stringMatching(/^[a-z ]{0,8}$/), (before, inner, after) => {
+			// Removing the inner comment assembles an outer one.
+			const nested = `${before}<!${inner}-- ${after} -->`;
+			fc.pre(!before.endsWith('<') && !before.endsWith('<!') && !before.endsWith('<!-'));
+			expect(withoutHtmlComments(nested)).toBe(before);
+		})
+	);
+	fc.assert(
+		fc.property(plain, fc.stringMatching(/^[a-z ]{0,8}$/), (before, after) => {
+			expect(() => withoutHtmlComments(`${before}<!--${after}`)).toThrow(/unterminated/i);
+		})
+	);
 });

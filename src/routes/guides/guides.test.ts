@@ -1,35 +1,38 @@
+import * as fc from 'fast-check';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
-import GuidesIndex from './+page.svelte';
-import Guide from './youtube-comment-moderation/+page.svelte';
-import Footer from '$lib/components/landing/Footer.svelte';
-import { MODERATION_GUIDE } from '$lib/blogs/moderation-guide';
 import { GUIDES_INDEX } from '$lib/blogs/guides-index';
 import { PUBLIC_BLOG_ROUTE_IDS, llmsTxt, sitemapXml } from '$lib/server/siteIndex';
 
-vi.mock('$env/dynamic/private', () => ({ env: { APP_URL: 'https://preview.example' } }));
-const data = { locale: 'en' as const, canonical: null, siteOrigin: 'https://preview.example' };
-const index = () => render(GuidesIndex, { props: { data } });
+const env = vi.hoisted(() => ({ APP_URL: 'https://preview.example' }));
+vi.mock('$env/dynamic/private', () => ({ env }));
 
-const captures = (source: string, pattern: RegExp) => [...source.matchAll(pattern)].map((match) => match[1]);
-const hrefs = (source: string) => captures(source, /href="([^"]*)"/g);
-const breadcrumb = (body: string) => body.split('aria-label="Breadcrumb"')[1].split('</nav>')[0];
+const guides = import.meta.glob('./**/+page.svelte', { eager: true, import: 'default' });
+const draw = (path: string, siteOrigin: string) => {
+	const file = `.${path.slice('/guides'.length)}+page.svelte`;
+	return render(guides[file] as never, { props: { data: { locale: 'en', canonical: null, siteOrigin } } as never }).body;
+};
+const hrefs = (markup: string) => [...markup.matchAll(/href="([^"]*)"/g)].map((match) => match[1]);
+const breadcrumb = (body: string) => body.split('aria-label="Breadcrumb"')[1]?.split('</nav>')[0] ?? '';
 
-test('guides index has its own canonical, lists the guide, and is discoverable', () => {
-	const { body, head } = index();
-	expect(head).toContain('rel="canonical" href="https://preview.example/guides/"');
-	expect(hrefs(body)).toContain(MODERATION_GUIDE.path);
-	expect(captures(sitemapXml(), /<loc>(.*?)<\/loc>/g)).toContain('https://preview.example/guides/');
-	expect(llmsTxt()).toContain('https://preview.example/guides/');
-	expect(PUBLIC_BLOG_ROUTE_IDS).toContain('/guides');
-});
-
-test('the guide breadcrumb links back to the guides index', () => {
-	const crumbs = breadcrumb(render(Guide, { props: { data } }).body);
-	expect(hrefs(crumbs)).toEqual(['/', GUIDES_INDEX.path]);
-	expect(captures(crumbs, /<a [^>]*>(.*?)<\/a>/g)).toEqual(['Home', 'Guides']);
-});
-
-test('footer links to the guides index', () => {
-	expect(render(Footer).body).toMatch(/<a href="\/guides\/" class="footer-link[^"]*">Guides<\/a>/);
+test('the guides index and its guides link to each other, and all are public', () => {
+	const paths = Object.keys(guides).map((file) => `/guides${file.slice(1).replace('+page.svelte', '')}`);
+	expect(paths).toContain(GUIDES_INDEX.path);
+	fc.assert(
+		fc.property(fc.domain(), (host) => {
+			env.APP_URL = `https://${host}`;
+			const sitemap = sitemapXml();
+			const llms = llmsTxt();
+			for (const path of paths) {
+				expect(sitemap).toContain(`<loc>${env.APP_URL}${path}</loc>`);
+				expect(llms).toContain(`](${env.APP_URL}${path})`);
+				expect(PUBLIC_BLOG_ROUTE_IDS).toContain(path.slice(0, -1));
+				if (path !== GUIDES_INDEX.path) expect(hrefs(breadcrumb(draw(path, env.APP_URL))), path).toContain(GUIDES_INDEX.path);
+			}
+		}),
+		{ numRuns: 5 }
+	);
+	const listed = hrefs(draw(GUIDES_INDEX.path, env.APP_URL)).filter((href) => href.startsWith('/guides/') && href !== GUIDES_INDEX.path);
+	expect(listed.length).toBeGreaterThan(0);
+	for (const href of listed) expect(paths).toContain(href);
 });

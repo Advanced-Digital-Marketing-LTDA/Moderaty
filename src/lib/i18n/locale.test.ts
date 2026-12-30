@@ -1,63 +1,73 @@
+import * as fc from 'fast-check';
 import { describe, expect, test } from 'vitest';
 
-import { isLocale, resolveLocale, SUPPORTED_LOCALES } from './locale';
+import { isLocale, resolveLocale, SUPPORTED_LOCALES, type Locale } from './locale';
 import { MESSAGES, t } from './messages';
 
+/** The language ranges a browser may send, and the supported locale each one names. */
+const RANGES: [string, Locale | '*' | null][] = [
+	['pt-BR', 'pt-BR'], ['pt', 'pt-BR'], ['en', 'en'], ['en-US', 'en'], ['en-GB', 'en'],
+	['de', null], ['fr-FR', null], ['pt-PT', null], ['*', '*']
+];
+const quality = fc.oneof(fc.constantFrom(undefined, '0', '1', '-1', 'abc'), fc.integer({ min: 1, max: 999 }).map((n) => `0.${String(n).padStart(3, '0')}`));
+const space = fc.constantFrom('', ' ', '  ');
+const preference = fc.record({ range: fc.constantFrom(...RANGES), q: quality, extra: fc.constantFrom('', ';level=1'), upper: fc.boolean(), a: space, b: space });
+const preferences = fc.array(preference, { maxLength: 6 });
+type Preference = typeof preference extends fc.Arbitrary<infer T> ? T : never;
+
+const header = (list: Preference[]) =>
+	list.map(({ range: [tag], q, extra, upper, a, b }) => `${a}${upper ? tag.toUpperCase() : tag}${b}${extra}${q === undefined ? '' : `;${a}q=${q}${b}`}`).join(',');
+
+/** RFC 9110 quality: absent is 1, and anything unreadable or not positive refuses the language. */
+const weight = (q: string | undefined) => (q === undefined ? 1 : Number(q) > 0 ? Number(q) : 0);
+
+/** The quality each supported locale is acceptable at; a refused or unnamed one is absent. */
+function acceptable(list: Preference[]): Map<Locale, number> {
+	const scores = new Map<Locale, number>();
+	for (const locale of SUPPORTED_LOCALES) {
+		const named = list.filter((p) => p.range[1] === locale).map((p) => weight(p.q));
+		if (named.includes(0)) continue;
+		const matches = named.length ? named : list.filter((p) => p.range[1] === '*').map((p) => weight(p.q)).filter((q) => q > 0);
+		if (matches.length) scores.set(locale, Math.max(...matches));
+	}
+	return scores;
+}
+
 describe('locale resolution', () => {
-	test('isLocale accepts exactly the supported locales, derived from SUPPORTED_LOCALES', () => {
-		// The runtime check must be derived from SUPPORTED_LOCALES — a hardcoded
-		// list silently rejects a newly added locale at every boundary (cubic).
-		for (const locale of SUPPORTED_LOCALES) {
-			expect(isLocale(locale)).toBe(true);
-		}
-		expect(isLocale('fr')).toBe(false);
-		expect(isLocale('EN')).toBe(false);
-		expect(isLocale('pt')).toBe(false);
-		expect(isLocale('')).toBe(false);
-		expect(isLocale(null)).toBe(false);
-		expect(isLocale(undefined)).toBe(false);
-	});
-	test('a valid cookie wins over the browser preference', () => {
-		expect(resolveLocale({ cookie: 'en', acceptLanguage: 'pt-BR,pt;q=0.9' })).toBe('en');
+	test('isLocale accepts exactly the supported locales', () => {
+		const candidate = fc.oneof(
+			fc.string(),
+			fc.constantFrom(...SUPPORTED_LOCALES).chain((locale) => fc.constantFrom(locale, locale.toUpperCase(), locale.slice(0, 2), ` ${locale}`)),
+			fc.constantFrom(null, undefined)
+		);
+		fc.assert(
+			fc.property(candidate, (value) => {
+				expect(isLocale(value)).toBe((SUPPORTED_LOCALES as readonly unknown[]).includes(value));
+			})
+		);
 	});
 
-	test('Portuguese browser preferences select Brazilian Portuguese', () => {
-		expect(resolveLocale({ acceptLanguage: 'pt-BR,pt;q=0.9,en;q=0.8' })).toBe('pt-BR');
+	test('the browser gets an acceptable locale of the highest quality, or English when none is', () => {
+		fc.assert(
+			fc.property(preferences, (list) => {
+				const chosen = resolveLocale({ acceptLanguage: header(list) });
+				const scores = acceptable(list);
+				if (scores.size === 0) expect(chosen).toBe('en');
+				else expect(scores.get(chosen)).toBe(Math.max(...scores.values()));
+			}),
+			{ numRuns: 1000 }
+		);
+		expect(resolveLocale({})).toBe('en');
 	});
 
-	test('whitespace around the language tag still matches', () => {
-		expect(resolveLocale({ acceptLanguage: 'pt-BR ; q=0.9' })).toBe('pt-BR');
-		expect(resolveLocale({ acceptLanguage: ' en ; q=0.9' })).toBe('en');
-	});
-
-	test('an explicit q=0 excludes the language even when a wildcard is present', () => {
-		// 'en;q=0' means "anything but English" — the wildcard must fall
-		// through to the other supported locale, never return the excluded one.
-		expect(resolveLocale({ acceptLanguage: 'en;q=0,*;q=1' })).toBe('pt-BR');
-		expect(resolveLocale({ acceptLanguage: 'pt;q=0,*;q=0.5' })).toBe('en');
-	});
-
-	test('a non-positive quality never selects the language', () => {
-		// q is 0–1 by RFC 7231; a negative or zero weight is "not acceptable",
-		// never a low-priority candidate (cubic, PR #136 round 3).
-		expect(resolveLocale({ acceptLanguage: 'pt-BR;q=-1' })).toBe('en');
-		expect(resolveLocale({ acceptLanguage: 'pt-BR;q=-1,en;q=0.5' })).toBe('en');
-	});
-
-	test('an exact q=0 exclusion also wins over a broader range that maps to the same locale', () => {
-		// 'pt-BR;q=0' excludes Brazilian Portuguese; 'pt;q=1' must not smuggle
-		// it back in through the broader range (cubic/codex, round 3).
-		expect(resolveLocale({ acceptLanguage: 'pt-BR;q=0,pt;q=1' })).toBe('en');
-	});
-
-	test('a locale matched by an explicit range keeps its own quality — the wildcard only claims the rest', () => {
-		// Most-specific match wins (RFC 7231 §5.3.1): en resolves at q=0.5, so
-		// the wildcard at q=1 selects pt-BR — not en at the wildcard's quality.
-		expect(resolveLocale({ acceptLanguage: 'en;q=0.5,*;q=1' })).toBe('pt-BR');
-	});
-
-	test('invalid or unsupported preferences fail closed to English', () => {
-		expect(resolveLocale({ cookie: 'fr', acceptLanguage: 'de-DE' })).toBe('en');
+	test('a supported cookie wins over the browser, and any other cookie is ignored', () => {
+		fc.assert(
+			fc.property(preferences, fc.constantFrom(...SUPPORTED_LOCALES), fc.string().filter((value) => !isLocale(value)), (list, saved, junk) => {
+				const acceptLanguage = header(list);
+				expect(resolveLocale({ cookie: saved, acceptLanguage })).toBe(saved);
+				expect(resolveLocale({ cookie: junk, acceptLanguage })).toBe(resolveLocale({ acceptLanguage }));
+			})
+		);
 	});
 });
 

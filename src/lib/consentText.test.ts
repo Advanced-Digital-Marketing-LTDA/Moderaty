@@ -1,3 +1,4 @@
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { segmentConsentText } from './consentText';
 import { CONSENT_CHECKBOX_TEXT } from './server/legal';
@@ -14,59 +15,37 @@ describe('segmentConsentText', () => {
 		]);
 	});
 
-	it('preserves every character of the input across the segments', () => {
-		const text = 'Agree to the Terms of Service and Privacy Policy, plus the Data Processing Agreement today.';
-		const segments = segmentConsentText(text);
-		expect(segments.map((s) => s.text).join('')).toBe(text);
-	});
+	const TITLES = [
+		{ title: 'Terms of Service', href: '/terms' },
+		{ title: 'Privacy Policy', href: '/privacy' },
+		{ title: 'Data Processing Agreement', href: '/dpa' }
+	];
+	// Words around the titles, which may name a title again later in the sentence.
+	const filler = fc.oneof(fc.constant(''), fc.stringMatching(/^[ a-z,.()-]{1,20}$/));
+	const sentence = fc.tuple(filler, filler, filler, filler, fc.option(fc.constantFrom(...TITLES), { nil: undefined }));
 
-	it('emits no empty leading text segment when the sentence starts with a document title', () => {
-		expect(
-			segmentConsentText('Terms of Service, Privacy Policy, Data Processing Agreement — read them')
-		).toEqual([
-			{ text: 'Terms of Service', href: '/terms' },
-			{ text: ', ' },
-			{ text: 'Privacy Policy', href: '/privacy' },
-			{ text: ', ' },
-			{ text: 'Data Processing Agreement', href: '/dpa' },
-			{ text: ' — read them' }
-		]);
-	});
-
-	it('keeps a trailing text segment after the last document title', () => {
-		const segments = segmentConsentText(
-			'Terms of Service / Privacy Policy / Data Processing Agreement apply.'
-		);
-		expect(segments.at(-1)).toEqual({ text: ' apply.' });
-		expect(segments.at(-1)?.href).toBeUndefined();
-	});
-
-	it.each([
-		{
-			title: 'Terms of Service',
-			text: 'I agree to the Privacy Policy and Data Processing Agreement'
-		},
-		{
-			title: 'Privacy Policy',
-			text: 'I agree to the Terms of Service and Data Processing Agreement'
-		},
-		{
-			title: 'Data Processing Agreement',
-			text: 'I agree to the Terms of Service and Privacy Policy'
-		}
-	])('fails loudly when the sentence is missing the $title link target', ({ title, text }) => {
-		expect(() => segmentConsentText(text)).toThrowError(
-			`consent sentence is missing the "${title}" link target`
+	it('links the first mention of each document and preserves every character', () => {
+		fc.assert(
+			fc.property(sentence, ([before, first, second, after, repeated]) => {
+				const tail = `${after}${repeated?.title ?? ''}`;
+				const text = `${before}${TITLES[0].title}${first}${TITLES[1].title}${second}${TITLES[2].title}${tail}`;
+				const segments = segmentConsentText(text);
+				expect(segments.map((s) => s.text).join('')).toBe(text);
+				expect(segments.every((s) => s.text.length > 0)).toBe(true);
+				expect(segments.filter((s) => s.href)).toEqual(TITLES.map(({ title, href }) => ({ text: title, href })));
+				expect(segments[0].href === undefined).toBe(before !== '');
+				if (tail) expect(segments.at(-1)).toEqual({ text: tail });
+			})
 		);
 	});
 
-	it('links a title that appears inside the trailing text', () => {
-		// Only the FIRST occurrence of each title becomes a link; later mentions
-		// stay plain text.
-		const segments = segmentConsentText(
-			'Terms of Service (the Terms of Service), Privacy Policy, Data Processing Agreement.'
+	it('fails loudly, naming the document, when a title is missing', () => {
+		fc.assert(
+			fc.property(fc.constantFrom(...TITLES), sentence, ({ title }, [before, first, second, after]) => {
+				const present = TITLES.filter((doc) => doc.title !== title);
+				const text = `${before}${present[0].title}${first}${present[1].title}${second}${after}`;
+				expect(() => segmentConsentText(text)).toThrowError(`consent sentence is missing the "${title}" link target`);
+			})
 		);
-		expect(segments[0]).toEqual({ text: 'Terms of Service', href: '/terms' });
-		expect(segments[1]).toEqual({ text: ' (the Terms of Service), ' });
 	});
 });
