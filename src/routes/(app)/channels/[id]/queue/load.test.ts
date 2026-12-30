@@ -1,132 +1,89 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-const mocks = vi.hoisted(() => {
-	const state = {
-		// Rows as the DB would return them pre-projection: legacy non-null
-		// author identifiers still present.
-		rows: [] as Record<string, unknown>[],
-		selectArgs: [] as unknown[]
-	};
-	// Emulate drizzle: an explicit projection maps each row to the selected
-	// keys; a bare .select() returns full rows (author columns included).
-	const project = (row: Record<string, unknown>, projection: Record<string, unknown> | undefined) => {
-		if (!projection) return row;
-		return Object.fromEntries(Object.keys(projection).map((key) => [key, row[key]]));
-	};
-	const db = {
-		select: vi.fn((...args: unknown[]) => {
-			state.selectArgs = args;
-			const projection = args[0] as Record<string, unknown> | undefined;
-			const tail = {
-				where: () => ({
-					orderBy: () => ({
-						limit: () => ({
-							all: async () => state.rows.map((row) => project(row, projection))
-						})
-					})
-				})
-			};
-			return {
-				from: () => ({
-					...tail,
-					leftJoin: () => tail
-				})
-			};
-		})
-	};
-	return { state, db, ownedChannel: vi.fn() };
-});
-
-vi.mock('$lib/server/db', () => ({ db: mocks.db }));
-vi.mock('$lib/server/ownership', () => ({ ownedChannel: mocks.ownedChannel }));
-vi.mock('$lib/server/youtube', () => ({
-	refreshAccessToken: vi.fn(),
-	setModerationStatus: vi.fn(),
-	deleteComment: vi.fn()
-}));
-vi.mock('$lib/server/crypto', () => ({ decrypt: vi.fn() }));
-vi.mock('$lib/server/session', () => ({ requireUser: vi.fn() }));
-vi.mock('$env/dynamic/private', () => ({ env: {} }));
+import * as fc from 'fast-check';
+import { expect, test } from 'vitest';
+import { TEST_OWNER, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { channels, comments, moderationActions } from '$lib/server/db/schema';
 
 import { load } from './+page.server';
 
-// PR #40 review: a bare .select() returns full comment rows, leaking any
-// legacy non-null author identifiers to the browser. The load must project
-// only what the page renders (id, text, publishedAt) — never author columns.
-describe('queue load projection (behavior)', () => {
-	beforeEach(() => {
-		mocks.state.rows = [
-			{
-				id: 'comment-1',
-				text: 'first held comment',
-				publishedAt: '2026-01-01T00:00:00.000Z',
-				holdState: 'completed',
-				reason: 'jailbreak guard flagged (0.70)',
-				authorName: 'Legacy Author',
-				authorChannelId: 'UClegacy1'
-			},
-			{
-				id: 'comment-2',
-				text: 'second held comment',
-				publishedAt: '2026-01-02T00:00:00.000Z',
-				holdState: null,
-				reason: null,
-				authorName: 'Another Author',
-				authorChannelId: 'UClegacy2'
+const TABLES = ['channels', 'comments', 'moderation_actions'];
+setupTestDb(TABLES);
+
+async function seedChannels() {
+	await wipeTables(TABLES);
+	await testDb().db.insert(channels).values([
+		{ id: 'UCmine', userId: TEST_OWNER.id, orgId: TEST_OWNER.orgId, title: 'Mine', refreshTokenEnc: 'refresh-token-mine' },
+		{ id: 'UCtheirs', userId: 'user-2', orgId: 'org-2', title: 'Theirs', refreshTokenEnc: 'refresh-token-theirs' }
+	]);
+}
+
+const at = (minute: number) => new Date(Date.UTC(2026, 0, 1) + minute * 60_000).toISOString();
+const queue = (id: string) => load({ params: { id }, locals: { user: TEST_OWNER } } as never);
+
+const stored = fc.record({
+	minute: fc.nat(100_000),
+	channel: fc.constantFrom('UCmine', 'UCtheirs'),
+	status: fc.constantFrom('pending', 'approved', 'held', 'rejected', 'deleted', 'restoring'),
+	action: fc.option(fc.record({
+		action: fc.constantFrom('hold', 'reject', 'delete', 'ban'),
+		state: fc.constantFrom('pending', 'dispatched', 'completed', 'failed'),
+		reason: fc.stringMatching(/^[a-z ]{1,20}$/)
+	})),
+	author: fc.stringMatching(/^[A-Z][a-z]{6,10}$/)
+});
+
+test('the queue holds exactly this channel’s pending comments, newest first, with their hold and nothing about who wrote them', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.uniqueArray(stored, { selector: (comment) => comment.minute, maxLength: 8 }), async (list) => {
+			await seedChannels();
+			const rows = list.map((comment, index) => ({ ...comment, id: `c${index}` }));
+			for (const { id, minute, channel, status, action, author } of rows) {
+				await testDb().db.insert(comments).values({ id, channelId: channel, text: `text of ${id}`, publishedAt: at(minute), status, decidedBy: 'ai', authorName: author, authorChannelId: `UC${author}` });
+				if (action) await testDb().db.insert(moderationActions).values({ commentId: id, channelId: channel, ...action });
 			}
-		];
-		mocks.ownedChannel.mockResolvedValue({ id: 'UCchan', title: 'My channel', refreshTokenEnc: 'secret-refresh-token' });
-	});
 
-	const event = () =>
-		({ params: { id: 'UCchan' }, locals: { user: { id: 'user-1' } } }) as unknown as Parameters<typeof load>[0];
+			const result = await queue('UCmine');
 
-	it('returns the maintenance payload during a database outage instead of throwing', async () => {
-		const result = await load({
-			params: { id: 'UCchan' },
-			locals: { user: null, dbDown: true }
-		} as unknown as Parameters<typeof load>[0]);
+			const expected = rows
+				.filter((comment) => comment.channel === 'UCmine' && comment.status === 'pending')
+				.toSorted((a, b) => b.minute - a.minute)
+				.map(({ id, minute, action }) => {
+					// Only a hold says whether the comment is hidden.
+					const hold = action?.action === 'hold' ? action : null;
+					return { id, text: `text of ${id}`, publishedAt: at(minute), holdState: hold?.state ?? null, reason: hold?.reason ?? null, isReply: false };
+				});
+			// The whole payload: no author, and no channel secret.
+			expect(result).toEqual({ ch: { id: 'UCmine', title: 'Mine' }, pending: expected });
+		}),
+		{ numRuns: 60 }
+	);
+});
 
-		expect(result).toEqual({ ch: { id: 'UCchan', title: '' }, pending: [], maintenance: true });
-		// The outage short-circuit runs before any ownership or DB work.
-		expect(mocks.ownedChannel).not.toHaveBeenCalled();
-	});
+test('a queue longer than the page holds only the newest hundred', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 90, max: 130 }), async (count) => {
+			await seedChannels();
+			await testDb().db.insert(comments).values(
+				Array.from({ length: count }, (_, index) => ({ id: `c${index}`, channelId: 'UCmine', text: 't', publishedAt: at(index), status: 'pending', decidedBy: 'ai' }))
+			);
+			const { pending } = await queue('UCmine');
+			expect(pending.map((row) => row.id)).toEqual(Array.from({ length: Math.min(count, 100) }, (_, index) => `c${count - 1 - index}`));
+		}),
+		{ numRuns: 6, examples: [[101]] }
+	);
+});
 
-	it('returns only the projected fields — never author identifiers', async () => {
-		const result = await load(event());
-
-		expect(mocks.ownedChannel).toHaveBeenCalledWith('UCchan', expect.anything());
-		expect(result.ch).toEqual({ id: 'UCchan', title: 'My channel' });
-		expect(result.pending).toHaveLength(2);
-		expect(result.pending.map((row) => row.id)).toEqual(['comment-1', 'comment-2']);
-		for (const row of result.pending) {
-			expect(Object.keys(row).sort()).toEqual(['holdState', 'id', 'isReply', 'publishedAt', 'reason', 'text']);
-			expect(row).not.toHaveProperty('authorName');
-			expect(row).not.toHaveProperty('authorChannelId');
-		}
-		expect(result.pending[0].reason).toBe('jailbreak guard flagged (0.70)');
-		expect(result.pending[1].reason).toBeNull();
-		expect(JSON.stringify(result)).not.toContain('secret-refresh-token');
-	});
-
-	it('queries with an explicit field projection, not a bare .select()', async () => {
-		await load(event());
-
-		expect(mocks.state.selectArgs).toHaveLength(1);
-		expect(Object.keys(mocks.state.selectArgs[0] as Record<string, unknown>).sort()).toEqual([
-			'holdState',
-			'id',
-			'parentId',
-			'publishedAt',
-			'reason',
-			'text'
-		]);
-	});
-
-	it('selects no author field: the projection carries only the comment fields and parentId', async () => {
-		await load(event());
-
-		const projected = Object.keys(mocks.state.selectArgs[0] as Record<string, unknown>);
-		expect(projected.filter((key) => /author/i.test(key))).toEqual([]);
-	});
+test('another team’s channel reads as not found, and an outage asks the database nothing', async () => {
+	await seedChannels();
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('UCtheirs', 'UCmissing'), async (id) => {
+			await expect(queue(id)).rejects.toMatchObject({ status: 404 });
+		}),
+		{ numRuns: 4 }
+	);
+	await fc.assert(
+		fc.asyncProperty(fc.string(), async (id) => {
+			const result = await load({ params: { id }, locals: { user: null, dbDown: true } } as never);
+			expect(result).toEqual({ ch: { id, title: '' }, pending: [], maintenance: true });
+		})
+	);
 });

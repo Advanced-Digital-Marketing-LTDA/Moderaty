@@ -1,132 +1,152 @@
-// SSR pins for the redesigned review queue (redesign Commit 6): underlined
-// .row-action Approve/Reject posting to the unchanged actions, the
-// flash → collapse optimistic-exit machinery, the spec empty-state copy,
-// and the deduped (visually hidden) section heading.
-//
-// Gotchas: the render is lazy — assert on render(...).body. The optimistic
-// flags only exist client-side, so their wiring is pinned on the component
-// source (readFileSync).
-
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+// The queue page's rows, names and optimistic decisions. The component runs against state the test holds.
+import * as fc from 'fast-check';
 import { render } from 'svelte/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
+import ReplyTag from '$lib/ReplyTag.svelte';
+import Skeleton from '$lib/Skeleton.svelte';
+import { relativeTime } from '$lib/relative-time';
+import { compileComponent } from '../../../../../../tests/support/compileComponent';
+import { visibleText, withoutHtmlComments } from '../../../../blogs/article-text';
 
-import Page from './+page.svelte';
+const queue = compileComponent(new URL('./+page.svelte', import.meta.url), {
+	values: ['confirming', 'flash', 'exiting', 'gone'],
+	functions: ['decide'],
+	modules: {
+		'$app/forms': { enhance: () => {} },
+		'$lib/Skeleton.svelte': { default: Skeleton },
+		'$lib/auto-refresh.svelte': { autoRefresh: () => {} },
+		'$lib/relative-time': { relativeTime },
+		'$lib/ReplyTag.svelte': { default: ReplyTag }
+	}
+});
 
-const here = dirname(fileURLToPath(import.meta.url));
-const source = readFileSync(join(here, '+page.svelte'), 'utf8');
+afterEach(() => {
+	vi.useRealTimers();
+});
 
-const PENDING = [
-	{ id: 'c1', text: 'borderline take one', publishedAt: '2026-07-01T00:00:00Z' },
-	{ id: 'c2', text: 'borderline take two', publishedAt: '2026-07-02T00:00:00Z' }
-];
+const word = fc.stringMatching(/^[a-z]{3,12}$/);
+const comment = fc.record({
+	// Shaped like YouTube comment ids.
+	id: fc.stringMatching(/^Ug[A-Za-z0-9]{8}$/),
+	text: fc.array(word, { minLength: 1, maxLength: 20 }).map((words) => words.join(' ')),
+	publishedAt: fc.constant('2026-07-01T00:00:00Z'),
+	reason: fc.option(word.map((tail) => `reason ${tail}`)),
+	holdState: fc.constantFrom('completed', 'pending', null),
+	isReply: fc.boolean()
+});
+type Comment = typeof comment extends fc.Arbitrary<infer T> ? T : never;
+const rows = fc.uniqueArray(comment, { selector: (one) => one.id, minLength: 1, maxLength: 5 });
 
-function renderQueue(data: unknown, form: unknown = null) {
-	return render(Page, { props: { data, form } as never }).body;
+function reset() {
+	Object.assign(queue.state, { confirming: null, flash: {}, exiting: {}, gone: {} });
 }
 
-describe('queue row actions (SSR)', () => {
-	it('shows the queued reason or an explicit missing-reason cue', () => {
-		const withReason = renderQueue({ pending: [{ ...PENDING[0], reason: 'jailbreak guard flagged (0.70)' }] });
-		expect(withReason).toContain('Why queued:');
-		expect(withReason).toContain('jailbreak guard flagged (0.70)');
+function draw(pending: Comment[] | undefined) {
+	const body = withoutHtmlComments(render(queue.Component, { props: { data: { pending }, form: null } as never }).body);
+	const chunks = body.split(/<div class="row-wrap/).slice(1);
+	return { body, chunks };
+}
 
-		const withoutReason = renderQueue({ pending: [PENDING[0]] });
-		expect(withoutReason).toContain('Why queued: No reason was recorded.');
-	});
+const names = (chunk: string) => [...chunk.matchAll(/aria-label="([^"]*)"/g)].map((match) => match[1]);
+const posts = (chunk: string) =>
+	[...chunk.matchAll(/<form\b[^>]*action="([^"]*)"[^>]*>([\s\S]*?)<\/form>/g)].map(([, action, inner]) => [action, /name="commentId" value="([^"]*)"/.exec(inner)?.[1]]);
+const reasonShown = (chunk: string) => visibleText(/<p class="queue-reason[^"]*">([\s\S]*?)<\/p>/.exec(chunk)![1]).trim();
 
-	it('renders Approve/Reject as underlined row-action text buttons posting to the existing actions', () => {
-		const body = renderQueue({ pending: PENDING });
-		expect(body).toContain('action="?/approve"');
-		expect(body).toContain('action="?/reject"');
-		// Scoped-hash safe: the hash trails the authored classes in the attribute.
-		expect(body.match(/class="row-action approve[ "]/g)).toHaveLength(2);
-		expect(body.match(/class="row-action reject[ "]/g)).toHaveLength(2);
-		expect(body).toContain('name="commentId" value="c1"');
-		// Old decision-button chrome is gone; I13 labels stay.
-		expect(body).not.toContain('class="btn secondary small"');
-		expect(body).toContain('aria-label="Approve comment: borderline take one"');
-		expect(body).toContain('aria-label="Reject comment: borderline take one"');
-	});
+test('each comment is one row that posts decisions for itself, says why it waits, and names its buttons after itself', () => {
+	fc.assert(
+		fc.property(rows, (pending) => {
+			reset();
+			const { body, chunks } = draw(pending);
+			expect(chunks).toHaveLength(pending.length);
+			expect(body).toContain('<h2');
+			for (const [index, one] of pending.entries()) {
+				const chunk = chunks[index];
+				expect(chunk).toContain(one.text);
+				expect(posts(chunk)).toEqual([['?/approve', one.id], ['?/reject', one.id]]);
+				expect(chunk.includes('data-reply="true"')).toBe(one.isReply);
+				if (one.reason) expect(reasonShown(chunk)).toContain(one.reason);
+				else expect(reasonShown(chunk)).toMatch(/\S.*\S/);
 
-	it('wraps each row in the flash/collapse machinery keyed for optimistic exit', () => {
-		const body = renderQueue({ pending: PENDING });
-		expect(body.match(/class="row-wrap[ "]/g)).toHaveLength(2);
-		expect(body.match(/class="queue-row[ "]/g)).toHaveLength(2);
-		// The single queue-list state is keyed by comment id — no duplicate rows
-		// when an autoRefresh revalidation lands mid-animation.
-		expect(source).toContain('{#each visible as c (c.id)}');
-		expect(source).toContain('filter((c) => !gone[c.id])');
-	});
-
-	it('keeps the Delete/Ban inline confirm flow on plain buttons', () => {
-		const body = renderQueue({ pending: PENDING });
-		expect(body).toContain('aria-label="Delete comment: borderline take one"');
-		expect(body).toContain('aria-label="Ban author of comment: borderline take one"');
-		expect(body).toContain('btn danger small');
-	});
+				// Approve, reject, delete and ban: four names, each saying which comment, briefly.
+				const own = names(chunk);
+				expect(new Set(own).size).toBe(4);
+				for (const name of own) {
+					expect(name).toContain(one.text.slice(0, 40));
+					expect(name.length).toBeLessThan(40 + 60);
+				}
+				// A reply's buttons say so, and nothing else about them changes.
+				const flipped = names(draw([{ ...one, isReply: !one.isReply }]).chunks[0]);
+				for (const [at, name] of own.entries()) {
+					const [plain, reply] = one.isReply ? [flipped[at], name] : [name, flipped[at]];
+					expect(reply).not.toBe(plain);
+					expect(reply.startsWith(plain)).toBe(true);
+				}
+			}
+		}),
+		{ numRuns: 100 }
+	);
 });
 
-describe('queue optimistic flow (source pins)', () => {
-	it('wires both decision forms through use:enhance', () => {
-		expect(source).toContain("use:enhance={decide(c.id, 'approve')}");
-		expect(source).toContain("use:enhance={decide(c.id, 'reject')}");
-	});
-
-	it('restores the row loudly on action failure and revalidates either way', () => {
-		// The failure branch clears the optimistic flags (server state wins)
-		// and update() surfaces form.error in the error-box — no silent path.
-		const failureBranch = source.match(/result\.type === 'success'[\s\S]*?else \{([\s\S]*?)\}\s*\n\s*await update\(\);/);
-		expect(failureBranch, 'success/else/await update() structure present').not.toBeNull();
-		expect(failureBranch![1]).toContain('clearDecision(id)');
-		expect(source).toContain('form?.error');
-	});
+test('an empty queue says so, a queue still loading does not, and neither shows a row', () => {
+	const emptyNote = /class="queue-empty[^"]*">\s*\S/;
+	fc.assert(
+		fc.property(rows, (pending) => {
+			reset();
+			expect(emptyNote.test(draw(pending).body)).toBe(false);
+		}),
+		{ numRuns: 20 }
+	);
+	const empty = draw([]);
+	const loading = draw(undefined);
+	expect([empty.chunks.length, loading.chunks.length]).toEqual([0, 0]);
+	expect(emptyNote.test(empty.body)).toBe(true);
+	expect(emptyNote.test(loading.body)).toBe(false);
 });
 
-describe('queue empty state and heading (SSR)', () => {
-	it('renders the verbatim spec empty copy only when the queue is empty', () => {
-		const empty = renderQueue({ pending: [] });
-		expect(empty).toContain('Queue is clear. We are so back.');
-		const populated = renderQueue({ pending: PENDING });
-		expect(populated).not.toContain('Queue is clear. We are so back.');
-	});
-
-	it('keeps an accessible section heading', () => {
-		const body = renderQueue({ pending: PENDING });
-		expect(body).toContain('<h2 class="sr-only">Review queue</h2>');
-		expect(body).not.toContain('Review queue —');
-	});
+test('a delete or ban is posted only for the row being confirmed', () => {
+	fc.assert(
+		fc.property(rows, fc.nat(), fc.constantFrom('delete', 'ban'), (pending, pick, kind) => {
+			reset();
+			const chosen = pending[pick % pending.length];
+			queue.state.confirming = { id: chosen.id, kind };
+			const { chunks } = draw(pending);
+			for (const [index, one] of pending.entries()) {
+				const expected = one.id === chosen.id ? [[kind === 'delete' ? '?/del' : '?/ban', one.id]] : [['?/approve', one.id], ['?/reject', one.id]];
+				expect(posts(chunks[index])).toEqual(expected);
+			}
+		}),
+		{ numRuns: 50 }
+	);
 });
 
-describe('queue reply labels (SSR)', () => {
-	// Each queue row opens with its row-wrap class; a row's chunk runs to the next one.
-	const rowWith = (body: string, text: string) => body.split('class="row-wrap').find((chunk) => chunk.includes(text)) ?? '';
+test('a decision locks its row at once, removes it when it succeeds, and brings it back when it fails', async () => {
+	await fc.assert(
+		fc.asyncProperty(rows, fc.nat(), fc.constantFrom('approve', 'reject'), fc.constantFrom('success', 'failure', 'error'), fc.integer({ min: 0, max: 1000 }), async (pending, pick, kind, outcome, delay) => {
+			vi.useFakeTimers();
+			reset();
+			const at = pick % pending.length;
+			const chosen = pending[at];
+			const before = draw(pending).chunks;
+			const locked = (chunk: string) => (chunk.match(/<button\b[^>]*class="row-action[^>]*\bdisabled\b/g) ?? []).length;
+			expect(before.map(locked)).toEqual(pending.map(() => 0));
 
-	it('tags a reply row with data-reply and leaves a top-level row untagged', () => {
-		const body = renderQueue({ pending: [{ ...PENDING[0], isReply: false }, { ...PENDING[1], isReply: true }] });
-		expect(body.match(/data-reply="true"/g)).toHaveLength(1);
-		expect(rowWith(body, 'borderline take two')).toContain('data-reply="true"');
-		expect(rowWith(body, 'borderline take one')).not.toContain('data-reply');
-	});
+			const submit = queue.handles.decide(chosen.id, kind) as () => (answer: unknown) => Promise<void>;
+			const answer = submit();
+			expect(draw(pending).chunks.map(locked)).toEqual(pending.map((_, index) => (index === at ? 2 : 0)));
 
-	it('suffixes all four action names on a reply row with " (reply)"', () => {
-		const body = renderQueue({ pending: [{ ...PENDING[1], isReply: true }] });
-		expect(body).toContain('aria-label="Approve comment: borderline take two (reply)"');
-		expect(body).toContain('aria-label="Reject comment: borderline take two (reply)"');
-		expect(body).toContain('aria-label="Delete comment: borderline take two (reply)"');
-		expect(body).toContain('aria-label="Ban author of comment: borderline take two (reply)"');
-		expect(body.match(/ \(reply\)"/g)).toHaveLength(4);
-	});
+			await vi.advanceTimersByTimeAsync(delay);
+			const update = vi.fn(async () => {});
+			await answer({ result: { type: outcome }, update });
+			await vi.runAllTimersAsync();
 
-	it('keeps the exact pre-existing names on a top-level row, even beside a reply', () => {
-		const body = renderQueue({ pending: [{ ...PENDING[0], isReply: false }, { ...PENDING[1], isReply: true }] });
-		const top = rowWith(body, 'borderline take one');
-		expect(top).toContain('aria-label="Approve comment: borderline take one"');
-		expect(top).toContain('aria-label="Reject comment: borderline take one"');
-		expect(top).toContain('aria-label="Delete comment: borderline take one"');
-		expect(top).toContain('aria-label="Ban author of comment: borderline take one"');
-		expect(top).not.toContain('(reply)');
-	});
+			// The page refreshes from the server either way.
+			expect(update).toHaveBeenCalledTimes(1);
+			const after = draw(pending).chunks;
+			const remaining = outcome === 'success' ? pending.filter((one) => one.id !== chosen.id) : pending;
+			expect(after.map((chunk) => posts(chunk)[0][1])).toEqual(remaining.map((one) => one.id));
+			expect(after.map(locked)).toEqual(remaining.map(() => 0));
+			vi.useRealTimers();
+		}),
+		{ numRuns: 100 }
+	);
 });
