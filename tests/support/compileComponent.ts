@@ -129,13 +129,7 @@ export function compileComponent(
 	});
 	const runtime = createRequire(import.meta.url)('svelte/internal/server') as Record<string, unknown>;
 	// The server memoizes a derived value for one render; a browser recomputes it when what it reads changes.
-	const live = (compute: () => unknown) => {
-		let assigned: unknown;
-		return (...next: unknown[]) => {
-			if (next.length) [assigned] = next;
-			return assigned ?? compute();
-		};
-	};
+	const live = (compute: () => unknown) => compute;
 	const provided: Record<string, unknown> = { 'svelte/internal/server': { ...runtime, derived: live }, ...modules };
 	const exported: { default?: Component<Record<string, unknown>> } = {};
 	new Function('require', 'exports', outputText)((id: string) => {

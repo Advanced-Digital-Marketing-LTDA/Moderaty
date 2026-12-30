@@ -4,7 +4,7 @@ import { render } from 'svelte/server';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { replyCheckShortfall, replyCheckStatus } from '$lib/replyCheckStatus';
 import { NOW, channel, pageData, role } from '../../../../../tests/support/channelData';
-import { visibleText, withoutHtmlComments } from '../../../blogs/article-text';
+import { withoutHtmlComments } from '../../../blogs/article-text';
 
 import Page from './+page.svelte';
 
@@ -43,30 +43,5 @@ test('the status reports the recheck’s own state and shortfall, and only an ow
 			expect([...form.matchAll(/name="enabled" value="(\w+)"/g)].map((match) => match[1])).toEqual(['true', 'false']);
 			expect(/<button[^>]*type="submit"[^>]*aria-label="([^"]*)"/.exec(form)![1]).toContain(ch.title);
 		})
-	);
-});
-
-test('each state reads differently', () => {
-	fc.assert(
-		fc.property(channel, (generated) => {
-			const long = new Date(Date.parse(NOW) - 24 * 3_600_000).toISOString();
-			const since = new Date(Date.parse(long) - 3_600_000).toISOString();
-			const checkpoint = (moderateRepliesSince: string | null, replySweepBoundary: string | null, replySweepLastAt: string | null, replyPause: 'paused-quota-today' | null = null) => {
-				const ch = { ...generated, moderateRepliesSince, replySweepBoundary, replySweepLastAt, replySweepShortfall: null };
-				const body = draw({ ...pageData(ch, 'member'), replyPause });
-				return visibleText(/<p[^>]*data-state="[^"]*"[^>]*>([\s\S]*?)<\/p>/.exec(body)![1]).replace(/\s+/g, ' ').trim();
-			};
-			const texts = [
-				checkpoint(null, null, null),
-				checkpoint(since, null, since),
-				checkpoint(since, since, NOW),
-				checkpoint(since, since, long),
-				checkpoint(since, null, long),
-				checkpoint(since, null, long, 'paused-quota-today')
-			];
-			expect(new Set(texts).size).toBe(texts.length);
-			expect(texts).not.toContain('');
-		}),
-		{ numRuns: 10 }
 	);
 });

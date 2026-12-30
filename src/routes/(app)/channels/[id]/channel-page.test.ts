@@ -355,14 +355,16 @@ test('the boxes keep the person’s choice while it saves, send one save at a ti
 				const state = overview.handles.read();
 				return { protectLgbtqia: state.lgbtqiaChecked as boolean, protectWomen: state.womenChecked as boolean };
 			};
-			type InFlight = { sent: Row; done: (settled: unknown) => Promise<void> };
+			type InFlight = { sent: Row; channel: string; done: (settled: unknown) => Promise<void> };
 			let saving: InFlight | null = null;
 			const inFlight = (): InFlight | null => saving;
+			// Whether the person has chosen again, on this channel, since the running save went out.
+			let again = false;
 			overview.state.protectionsForm = {
 				requestSubmit: () => {
 					expect(saving).toBeNull();
 					const sent = shown();
-					saving = { sent, done: overview.enhanced[0]() as (settled: unknown) => Promise<void> };
+					saving = { sent, channel: data.ch.id, done: overview.enhanced[0]() as (settled: unknown) => Promise<void> };
 				}
 			};
 			void render(overview.Component, { props: { data, form: null } as never }).body;
@@ -376,11 +378,13 @@ test('the boxes keep the person’s choice while it saves, send one save at a ti
 			const chosen = new Set<keyof Row>();
 
 			async function settle(ok: boolean, fresh: boolean) {
-				const { sent, done } = saving!;
+				const { sent, done, channel: savedFor } = saving!;
+				const here = savedFor === data.ch.id;
 				saving = null;
-				if (ok) server = sent;
+				if (ok && here) server = sent;
 				const before = shown();
-				const queued = overview.handles.read().protectionsQueued;
+				const queued = again;
+				again = false;
 				await done({ result: { type: ok ? 'success' : 'failure' }, update: async () => void (fresh && load(server)) });
 				flush();
 				const next = saving as { sent: Row } | null;
@@ -388,8 +392,8 @@ test('the boxes keep the person’s choice while it saves, send one save at a ti
 				if (queued) expect(next?.sent).toEqual(before);
 				else {
 					expect(next).toBeNull();
-					// A save that failed shows the row again; one that worked keeps showing what the person chose.
-					if (!ok) expect(shown()).toEqual(loaded());
+					// A save that failed, or one for a channel since left, shows the row; one that worked keeps the choice.
+					if (!ok || !here) expect(shown()).toEqual(loaded());
 					else for (const name of chosen) expect(shown()[name]).toBe(sent[name]);
 				}
 			}
@@ -402,7 +406,10 @@ test('the boxes keep the person’s choice while it saves, send one save at a ti
 					const value = !before[step.name];
 					chosen.add(step.name);
 					// A choice made mid-save is sent with the other box as it stood, so that one is held too.
-					if (busy) chosen.add('protectLgbtqia').add('protectWomen');
+					if (busy) {
+						chosen.add('protectLgbtqia').add('protectWomen');
+						again = true;
+					}
 					overview.handles.protectionChanged({ currentTarget: { name: step.name, checked: value } });
 					flush();
 					expect(shown()).toEqual({ ...before, [step.name]: value });
@@ -411,7 +418,9 @@ test('the boxes keep the person’s choice while it saves, send one save at a ti
 				} else if (step.kind === 'settle') {
 					if (saving) await settle(step.ok, step.fresh);
 				} else if (step.kind === 'navigate') {
-					if (saving) continue;
+					// Nothing chosen on the channel being left follows to the next one.
+					chosen.clear();
+					again = false;
 					server = step.row;
 					data.ch.id = `${data.ch.id}x`;
 					load(server);
