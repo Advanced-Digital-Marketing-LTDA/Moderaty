@@ -1,50 +1,41 @@
+import * as fc from 'fast-check';
 import { createRawSnippet } from 'svelte';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
 
-// The layout reads page.url for the nav active state; standalone SSR has no
-// request context, so $app/state is mocked (see layout-nav.test.ts for the
-// active-state pins).
 vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/dashboard') } }));
-
-import { TEST_OWNER } from '$lib/server/testdb';
 
 import Layout from './+layout.svelte';
 
-const OUTAGE_COPY = 'temporarily unable to reach its database';
-
-const children = createRawSnippet(() => ({ render: () => '<p>CHILD_PAGE_CONTENT</p>' }));
-
-function renderShell(data: { user: unknown; orgs: unknown[]; maintenance: boolean }) {
-	// `as never` on props: the generated LayoutData type does not model the
-	// outage payload (user: null), which is exactly what these tests exercise.
-	return render(Layout, { props: { data, children } as never }).body;
-}
-
-test('maintenance replaces the page content with an overlay and hides account affordances', () => {
-	const html = renderShell({ user: null, orgs: [], maintenance: true });
-	expect(html).toContain(OUTAGE_COPY);
-	expect(html).toContain('role="alert"');
-	expect(html).not.toContain('CHILD_PAGE_CONTENT');
-	expect(html).not.toContain('Sign out');
-	expect(html).not.toContain('team-select');
+const name = fc.stringMatching(/^[A-Z][a-z]{2,10}$/);
+const orgs = fc.uniqueArray(fc.record({ orgId: fc.stringMatching(/^org-[a-z]{1,5}$/), name }), { selector: (org) => org.orgId, maxLength: 4 });
+const shell = fc.record({
+	maintenance: fc.boolean(),
+	user: fc.option(fc.record({ id: fc.uuid(), displayName: name, at: fc.nat(3) })),
+	orgs
 });
 
-test('maintenance with a verified session still hides sign-out — its write cannot succeed', () => {
-	const html = renderShell({ user: TEST_OWNER, orgs: [], maintenance: true });
-	expect(html).toContain(OUTAGE_COPY);
-	expect(html).not.toContain('Sign out');
-	expect(html).not.toContain('CHILD_PAGE_CONTENT');
-});
+test('an outage replaces the page with an alert and offers nothing that writes; otherwise the page and account controls show', () => {
+	fc.assert(
+		fc.property(shell, fc.uuid(), ({ maintenance, user, orgs }, marker) => {
+			const current = user && { ...user, orgId: orgs[user.at % (orgs.length || 1)]?.orgId ?? 'none' };
+			const children = createRawSnippet(() => ({ render: () => `<p>${marker}</p>` }));
+			// `as never`: the generated LayoutData type does not model the outage payload.
+			const { body } = render(Layout, { props: { data: { maintenance, user: current, orgs }, children } as never });
 
-test('normal operation renders the page content and the account menu', () => {
-	const html = renderShell({
-		user: { ...TEST_OWNER, displayName: 'Ada Lovelace' },
-		orgs: [],
-		maintenance: false
-	});
-	expect(html).toContain('CHILD_PAGE_CONTENT');
-	expect(html).toContain('Sign out');
-	expect(html).toContain('Ada Lovelace');
-	expect(html).not.toContain(OUTAGE_COPY);
+			expect(body.includes(marker)).toBe(!maintenance);
+			expect(body.includes('role="alert"')).toBe(maintenance);
+			const signedIn = !maintenance && current !== null;
+			expect(body.includes('action="/logout"')).toBe(signedIn);
+			if (current) expect(body.includes(current.displayName)).toBe(signedIn);
+
+			// A team is switched only by someone who has another to switch to.
+			const switcher = signedIn && orgs.length > 1;
+			expect(body.includes('action="/org/switch"')).toBe(switcher);
+			const options = [...body.matchAll(/<option value="([^"]*)"([^>]*)>/g)];
+			expect(options.map(([, value]) => value)).toEqual(switcher ? orgs.map((org) => org.orgId) : []);
+			if (switcher) expect(options.filter(([, , rest]) => /\bselected\b/.test(rest)).map(([, value]) => value)).toEqual([current!.orgId]);
+		}),
+		{ numRuns: 200 }
+	);
 });
