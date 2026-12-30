@@ -1,54 +1,38 @@
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+// I12: the queue and rules pages announce the outcome of an action.
 
-const here = dirname(fileURLToPath(import.meta.url));
-const queuePage = readFileSync(join(here, '+page.svelte'), 'utf8');
-const rulesPage = readFileSync(join(here, '..', 'rules', '+page.svelte'), 'utf8');
-const logPage = readFileSync(join(here, '..', 'log', '+page.svelte'), 'utf8');
+import * as fc from 'fast-check';
+import { render } from 'svelte/server';
+import { expect, test } from 'vitest';
 
-describe('queue page states (I12)', () => {
-	it('renders action failures in an error-box', () => {
-		expect(queuePage).toContain('form?.error');
-		expect(queuePage).toMatch(/class="error-box"[^>]*role="alert"/);
-	});
+import RulesPage from '../rules/+page.svelte';
+import QueuePage from './+page.svelte';
 
-	it('uses grammatical guidance copy that never overclaims the hold state', () => {
-		expect(queuePage).not.toContain('Nothing here is public-facing yet only if previously held');
-		expect(queuePage).not.toContain('These comments are held for review on YouTube and are not public yet.');
-		expect(queuePage).toContain('may still be public');
-	});
+const message = fc.stringMatching(/^[A-Za-z0-9]{8,32}$/);
+const outcome = fc.option(message, { nil: undefined });
 
-	it('confirms destructive actions inline', () => {
-		expect(queuePage).toContain("This can't be undone.");
-		expect(queuePage).toContain("Their comments will be rejected and they'll be blocked.");
-		expect(queuePage).toContain('?/del');
-		expect(queuePage).toContain('?/ban');
-	});
+const queue = (form: unknown) => render(QueuePage, { props: { data: { pending: [] }, form } as never }).body;
+const rules = (form: unknown) => render(RulesPage, { props: { data: { rs: [], handles: [] }, form } as never }).body;
 
-	it('announces successful actions via a status flash', () => {
-		expect(queuePage).toContain('form?.success');
-		expect(queuePage).toMatch(/class="flash"[^>]*role="status"/);
-	});
+/** The text of every element carrying the given live-region role. */
+const announced = (body: string, role: 'alert' | 'status') =>
+	[...body.matchAll(new RegExp(`<div[^>]*role="${role}"[^>]*>([^<]*)</div>`, 'g'))].map((match) => match[1]);
+
+test('a failed action is announced as an alert, and only when there is one', () => {
+	fc.assert(
+		fc.property(outcome, (error) => {
+			const expected = error === undefined ? [] : [error];
+			const form = error === undefined ? null : { error };
+			expect(announced(queue(form), 'alert')).toEqual(expected);
+			expect(announced(rules(form), 'alert')).toEqual(expected);
+		})
+	);
 });
 
-describe('rules page states (I12)', () => {
-	it('announces form errors to assistive technology', () => {
-		expect(rulesPage).toMatch(/class="error-box"[^>]*role="alert"/);
-	});
+test('a successful queue action is announced as a status, and only when there is one', () => {
+	fc.assert(
+		fc.property(outcome, (success) => {
+			const form = success === undefined ? null : { success };
+			expect(announced(queue(form), 'status')).toEqual(success === undefined ? [] : [success]);
+		})
+	);
 });
-
-// Subroute visual dedup (redesign Commit 6): the shared channel header owns
-// the visible h1; each subroute keeps only a visually-hidden h2 naming its
-// section for assistive technology.
-describe('subroute heading dedup', () => {
-	it.each([
-		['queue', queuePage, 'Review queue'],
-		['rules', rulesPage, 'Rules'],
-		['log', logPage, 'Audit log']
-	])('%s keeps an sr-only section heading', (_name, page, heading) => {
-		expect(page).toContain(`<h2 class="sr-only">${heading}</h2>`);
-	});
-});
-

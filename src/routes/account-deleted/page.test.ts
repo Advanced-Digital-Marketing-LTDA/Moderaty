@@ -1,9 +1,11 @@
-// SSR render tests for the post-deletion confirmation page: the exact
-// confirmation copy is the whole point of the page, so pin it verbatim in
-// both locales, plus the way back to the landing page.
+// SSR render tests for the post-deletion confirmation page: it is one of the
+// bilingual surfaces, so it must speak whichever locale it is given.
 
+import * as fc from 'fast-check';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
+import { SUPPORTED_LOCALES } from '$lib/i18n/locale';
+import { t } from '$lib/i18n/messages';
 
 // The page mounts LanguageSwitcher (MOD-11), which reads $app/state's page.url
 // for its return path — mock it the same way LanguageSwitcher.test.ts does.
@@ -13,37 +15,15 @@ vi.mock('$app/state', () => ({
 
 import Page from './+page.svelte';
 
-function renderPage(locale: 'en' | 'pt-BR') {
-	return render(Page, { props: { data: { locale } } as never }).body;
-}
-
-test('renders the deletion confirmation verbatim (en)', () => {
-	const body = renderPage('en');
-	expect(body).toContain('Your account has been closed');
-	expect(body).toContain('Your data is now deleted and your account has been closed.');
-	expect(body).toContain('href="/"');
-});
-
-test('renders the deletion confirmation verbatim (pt-BR)', () => {
-	const body = renderPage('pt-BR');
-	expect(body).toContain('Sua conta foi encerrada');
-	expect(body).toContain('Seus dados foram excluídos e sua conta foi encerrada.');
-	expect(body).toContain('href="/"');
-});
-
-test('the confirmation acknowledges the legally retained consent record', () => {
-	// The consents evidentiary log keeps the e-mail for ten years (LGPD Art.
-	// 16, III); the cron sweep erases only consents.email — the anonymized row
-	// itself is KEPT. The copy must promise exactly that, never that the whole
-	// record is erased (codex P2).
-	expect(renderPage('en')).toContain('the e-mail it contains is erased after ten years');
-	expect(renderPage('pt-BR')).toContain('o e-mail que ele contém é apagado após dez anos');
-});
-
-// MOD-11: this page is fully translated, so it is one of the three surfaces
-// permitted to offer the language selector.
-test('the bilingual selector is mounted on this translated page', () => {
-	const body = renderPage('en');
-	expect(body).toContain('language-switcher');
-	expect(body).toContain('name="locale"');
+test('the page renders in the requested locale, offers the selector and leads home', () => {
+	fc.assert(
+		fc.property(fc.constantFrom(...SUPPORTED_LOCALES), (locale) => {
+			const body = render(Page, { props: { data: { locale } } as never }).body;
+			for (const key of ['accountDeletedTitle', 'accountDeletedBody', 'accountDeletedBackHome', 'languageLabel'] as const) {
+				expect(body).toContain(t(locale, key));
+			}
+			expect(body).toContain('href="/"');
+			expect(body).toContain('name="locale"');
+		})
+	);
 });

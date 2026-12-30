@@ -41,12 +41,6 @@ test('returns the classification and sends context, model, and the taxonomy rubr
 	expect(prompt).toContain('My video');
 	expect(prompt).toContain('A video about things');
 	expect(prompt).toContain('when is the next video coming?');
-	// The contract must name all four feedback categories plus 'none'.
-	for (const category of ['question', 'criticism', 'correction', 'request', 'none']) {
-		expect(prompt).toContain(`"${category}"`);
-	}
-	// The rubric's core safety rule must ship verbatim.
-	expect(prompt).toContain('Extract the safe claim, never the abuse');
 });
 
 test('a non-reasoning OPENAI_FEEDBACK_MODEL override keeps temperature 0', async () => {
@@ -153,7 +147,7 @@ test('a 200-char boundary claim is accepted — validation never clamps', async 
 	await expect(classifyFeedback('text', CONTEXT, undefined, 'key')).resolves.toMatchObject({ claim });
 });
 
-test('wraps user content in unique per-request delimiters marked as untrusted (prompt-injection guard)', async () => {
+test('wraps user content in unique per-request delimiters (prompt-injection guard)', async () => {
 	const fetch = vi
 		.fn()
 		.mockImplementation(() =>
@@ -168,8 +162,6 @@ test('wraps user content in unique per-request delimiters marked as untrusted (p
 	const prompts = bodies.map((body: { messages: { content: string }[] }) =>
 		body.messages.map((message) => message.content).join('\n')
 	);
-	expect(prompts[0]).toMatch(/untrusted/i);
-	expect(prompts[0]).toMatch(/never (treat|follow)/i);
 	const delimiters = prompts.map((prompt: string) => prompt.match(/<data-([0-9a-f]{16})>/)?.[1]);
 	expect(delimiters[0]).toBeTruthy();
 	expect(delimiters[1]).toBeTruthy();

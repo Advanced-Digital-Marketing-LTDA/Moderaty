@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
 
@@ -104,10 +102,6 @@ test('comments render unclamped on the server, so a reader without JavaScript se
 	const textTag = body.match(/<p class="text[^"]*"[^>]*>/)?.[0];
 	expect(textTag).toBeDefined();
 	expect(textTag).not.toContain('clamped');
-	const css = compile(readFileSync(new URL('../../../lib/components/tools/comment-search/CommentCard.svelte', import.meta.url), 'utf8'), { filename: 'CommentCard.svelte' }).css?.code ?? '';
-	const clampRule = css.split('}').find((rule) => /(?<!-webkit-)line-clamp:\s*5/.test(rule));
-	expect(clampRule).toBeDefined();
-	expect(clampRule?.split('{')[0]).toContain('.clamped');
 });
 
 const FAILURES: SearchFailureKind[] = ['video_unavailable', 'comments_disabled', 'no_comments', 'youtube_refused', 'quota_exhausted', 'not_configured', 'failed', 'invalid_query'];

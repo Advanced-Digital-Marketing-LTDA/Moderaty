@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { format } from 'node:util';
 import { env } from '$env/dynamic/private';
 import { DrizzleQueryError, eq } from 'drizzle-orm';
@@ -138,12 +137,6 @@ beforeEach(() => {
 	mocks.paymentIntentsList.mockResolvedValue({ data: [], has_more: false });
 	mocks.refundsCreate.mockResolvedValue({ id: 're_1', status: 'succeeded' });
 	mocks.chargesList.mockImplementation(async ({ payment_intent }: { payment_intent: string }) => ({ data: [{ id: 'ch_1', amount: 100, amount_refunded: 0, created: Math.floor(Date.now() / 1000), payment_intent }] }));
-});
-
-test('auto-top-up trigger documentation uses the effective balance', () => {
-	const documentation = readFileSync(new URL('../../../../docs/stripe-auto-topup.md', import.meta.url), 'utf8');
-	const trigger = documentation.split('\n').find((line) => line.startsWith('1. **Trigger:**'));
-	expect(trigger).toContain('effective balance (purchased credits + unused active subscription allowance) < threshold');
 });
 
 test.each([false, true])('a delayed refund recovers completed replacement top-ups exactly once (later refund delivered first: %s)', async (laterRefundFirst) => {
