@@ -37,7 +37,6 @@ const overview = compileComponent(new URL('./+page.svelte', import.meta.url), {
 });
 
 const shell = compileComponent(new URL('./+layout.svelte', import.meta.url), {
-	functions: ['onTabKeydown'],
 	modules: {
 		'$lib/DryRunDeploymentBanner.svelte': { default: DryRunDeploymentBanner },
 		'$lib/Ticker.svelte': { default: Ticker },
@@ -138,15 +137,18 @@ test('the shell marks one tab of five, shows its child, and in an outage shows n
 	);
 });
 
-test('the arrow keys move between tabs and wrap round, and other keys are left alone', () => {
-	// Rendering is lazy: reading the body runs the script.
-	void render(shell.Component, { props: { data: { ch: {}, maintenance: true }, children } as never }).body;
+test('each tab answers the arrow keys, moving between tabs and wrapping round, and leaves other keys alone', () => {
 	fc.assert(
 		fc.property(
+			shellData,
 			fc.integer({ min: 2, max: 8 }),
 			fc.nat(),
 			fc.oneof(fc.constantFrom('ArrowRight', 'ArrowLeft'), fc.constantFrom('ArrowUp', 'Enter', 'Tab', 'a')),
-			(count, position, key) => {
+			(data, count, position, key) => {
+				// Rendering is lazy: reading the body runs the script and gathers each tab's handler.
+				void render(shell.Component, { props: { data: { ...data, maintenance: false }, children } as never }).body;
+				const tabs = shell.listeners.filter((listener) => listener.type === 'keydown');
+				expect(tabs).toHaveLength(5);
 				const focused: number[] = [];
 				const links: { focus: () => number; closest: () => unknown }[] = Array.from({ length: count }, (_, index) => ({
 					focus: () => focused.push(index),
@@ -154,7 +156,7 @@ test('the arrow keys move between tabs and wrap round, and other keys are left a
 				}));
 				const from = position % count;
 				let prevented = false;
-				shell.handles.onTabKeydown({ key, currentTarget: links[from], preventDefault: () => (prevented = true) });
+				tabs[position % tabs.length].handle({ key, currentTarget: links[from], preventDefault: () => (prevented = true) });
 				const step = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0;
 				expect(focused).toEqual(step ? [(from + step + count) % count] : []);
 				expect(prevented).toBe(step !== 0);
