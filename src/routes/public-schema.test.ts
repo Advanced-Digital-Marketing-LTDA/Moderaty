@@ -6,6 +6,7 @@ import PricingPage from './pricing/+page.svelte';
 import { MONTHLY_PLAN_USD } from '$lib/landing/cost';
 import { HOMEPAGE_FAQ_ENTRIES } from '$lib/landing/faq';
 import { PRICING_FAQ_ENTRIES } from '$lib/landing/pricing-faq';
+import { publicSoftwareSchema } from '$lib/landing/public-schema';
 
 const OFFICIAL = 'https://moderaty.com';
 const state = vi.hoisted(() => ({ origin: '' }));
@@ -55,7 +56,10 @@ test('every deployment describes the software at its own address with the visibl
 				const { documents, only, body } = read(renderPage, origin);
 				const stated = keys(documents);
 				expect(stated.filter((key) => UNVERIFIED.includes(key))).toEqual([]);
-				expect(only('SoftwareApplication').url).toBe(new URL('/', origin).href);
+				const software = only('SoftwareApplication');
+				expect(software.url).toBe(new URL('/', origin).href);
+				// The page publishes the shared description of the software, nothing added or dropped.
+				expect(documents).toContainEqual(publicSoftwareSchema(origin, software.description as string));
 				expect(only('FAQPage').mainEntity).toEqual(entries.map(({ q, a }) => ({ '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: a } })));
 				for (const { q } of entries) expect(body).toContain(q);
 			}
