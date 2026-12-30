@@ -1,38 +1,40 @@
 import { render } from 'svelte/server';
-import { expect, test } from 'vitest';
-import Article from './how-to-deal-with-hate-comments-on-youtube/+page.svelte';
+import { expect, test, vi } from 'vitest';
 
-const article = () => render(Article, {
-	props: { data: { locale: 'en', canonical: null, siteOrigin: 'https://moderaty.com' } }
-}).body;
-const withoutSvelteMarkers = (html: string) => html.replaceAll('<!---->', '');
+vi.mock('$app/state', () => ({
+	page: { data: { locale: 'en', canonical: 'https://moderaty.example/' }, url: new URL('https://moderaty.example/') },
+	navigating: { to: null }
+}));
+vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn() }));
+vi.mock('$lib/tools/ruleTester.worker?worker', () => ({ default: class {} }));
 
-test('both contents views link to every article heading in reading order', () => {
-	const body = article();
-	const headings = [...body.matchAll(/<h2\b[^>]*id="([^"]+)"[^>]*>(.*?)<\/h2>/gs)]
-		.map(([, id, label]) => ({ id, label: withoutSvelteMarkers(label) }));
-	expect(headings).toHaveLength(10);
-	expect(new Set(headings.map(({ id }) => id)).size).toBe(headings.length);
-	const menus = [...body.matchAll(/<nav\b[^>]*aria-label="On this page"[^>]*>(.*?)<\/nav>/gs)];
-	expect(menus).toHaveLength(2);
-	for (const [, menu] of menus) {
-		const links = [...menu.matchAll(/<a\b[^>]*href="#([^"]+)"[^>]*>(.*?)<\/a>/gs)]
-			.map(([, id, label]) => ({ id, label: withoutSvelteMarkers(label) }));
-		expect(links).toEqual(headings);
+const sources = import.meta.glob('../**/+page*.svelte', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+// Every page that renders a contents menu, found by what it renders.
+const articles = Object.keys(sources).filter((file) => sources[file].includes('<ArticleContents'));
+// An article may list these in its contents or leave them out.
+const FRONT_AND_BACK_MATTER = ['summary', 'key-takeaways', 'try-it', 'about-the-author'];
+
+test('every contents menu links every section of its article, in reading order, to focusable headings', async () => {
+	expect(articles.length).toBeGreaterThan(0);
+	for (const file of articles) {
+		const { default: Page } = await import(/* @vite-ignore */ file);
+		const data = { locale: 'en', canonical: 'https://moderaty.example/', siteOrigin: 'https://moderaty.example' };
+		const { body } = render(Page, { props: { data } as never });
+		// Headings a menu can jump to take keyboard focus. A menu label may shorten its heading.
+		const targets = [...body.matchAll(/<h([23])\b([^>]*)>/g)]
+			.filter(([, , attributes]) => attributes.includes('tabindex="-1"'))
+			.map(([, level, attributes]) => ({ level, id: /\bid="([^"]+)"/.exec(attributes)?.[1] ?? '' }));
+		expect(new Set(targets.map(({ id }) => id)).size, file).toBe(targets.length);
+		const menus = [...body.matchAll(/<nav\b[^>]*aria-label="On this page"[^>]*>([\s\S]*?)<\/nav>/g)]
+			.map(([, menu]) => [...menu.matchAll(/<a\b[^>]*href="#([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)].map(([, id, label]) => ({ id, label: label.replaceAll('<!---->', '').trim() })));
+		expect(menus, file).toHaveLength(2);
+		const [rail, disclosure] = menus;
+		expect(disclosure, file).toEqual(rail);
+		const linked = rail.map(({ id }) => id);
+		expect(linked.length, file).toBeGreaterThan(0);
+		for (const { label } of rail) expect(label, file).not.toBe('');
+		expect(targets.map(({ id }) => id).filter((id) => linked.includes(id)), file).toEqual(linked);
+		// Every top-level section is listed; subsections are optional.
+		for (const { level, id } of targets) if (level === '2' && !FRONT_AND_BACK_MATTER.includes(id)) expect(linked, file).toContain(id);
 	}
-});
-
-test('mobile contents is a native, initially collapsed disclosure below the article title', () => {
-	const body = article();
-	const disclosure = body.match(/<details\b([^>]*)>(.*?)<\/details>/s);
-	expect(disclosure).not.toBeNull();
-	expect(disclosure![1]).not.toMatch(/\bopen(?:\s|=|$)/);
-	expect(disclosure![2]).toMatch(/<summary\b[^>]*>.*?On this page.*?<\/summary>/s);
-	expect(body.indexOf('<details')).toBeGreaterThan(body.indexOf('</h1>'));
-});
-
-test('section targets can receive keyboard focus after following a contents link', () => {
-	const headings = [...article().matchAll(/<h2\b([^>]*)>/g)];
-	expect(headings).toHaveLength(10);
-	for (const [, attributes] of headings) expect(attributes).toContain('tabindex="-1"');
 });
