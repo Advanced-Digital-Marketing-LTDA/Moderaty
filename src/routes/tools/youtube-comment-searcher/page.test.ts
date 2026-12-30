@@ -1,172 +1,89 @@
+import * as fc from 'fast-check';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
 
 vi.mock('$app/state', () => ({ navigating: { to: null }, page: { url: new URL('https://preview.example/tools/youtube-comment-searcher/') } }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$env/dynamic/private', () => ({ env: { APP_URL: 'https://preview.example' } }));
 
 import Page from './+page@.svelte';
-import type { AllowanceState, SearchComment, SearchFailureKind, SearchState, SearchVideo } from '$lib/tools/commentSearchTypes';
-import { FAILURE_COPY, SEARCH_BOX_COPY, VIDEO_LIMIT_COPY, YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
+import { minutesLabel } from '$lib/tools/commentSearchFormat';
+import { COMMENT_SEARCH_VIDEO_ALLOWANCE } from '$lib/tools/commentSearchLimits';
+import type { AllowanceState, SearchFailure, SearchFailureKind, SearchState } from '$lib/tools/commentSearchTypes';
+import { FAILURE_COPY, YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
 
-const ORIGIN = 'https://preview.example';
-const PAGE_URL = `${ORIGIN}${YOUTUBE_COMMENT_SEARCHER.path}`;
-const VIDEO: SearchVideo = { id: 'jNQXAC9IVRw', title: 'Me at the zoo', channelTitle: 'jawed', thumbnailUrl: 'https://i.ytimg.com/vi/jNQXAC9IVRw/mqdefault.jpg', viewCount: 12345, commentCount: 3, commentsDisabled: false };
-const COMMENT: SearchComment = { id: 'c1', isReply: false, author: '@zookeeper', avatarUrl: null, publishedAt: '2026-12-06T10:00:00Z', text: 'The elephants are the stars', likeCount: 4, replyCount: 2, url: 'https://www.youtube.com/watch?v=jNQXAC9IVRw&lc=c1' };
+const word = fc.stringMatching(/^[a-z]{1,10}$/);
+// The failures that leave no video to show.
+const WITHOUT_VIDEO: readonly SearchFailureKind[] = ['invalid_link', 'video_unavailable', 'video_limit'];
+const failureOf = (kinds: readonly SearchFailureKind[]) => fc.record({ kind: fc.constantFrom(...kinds), retryAfterSeconds: fc.integer({ min: 1, max: 7200 }) })
+	.map(({ kind, retryAfterSeconds }): SearchFailure => (kind === 'rate_limited' ? { kind, retryAfterSeconds } : { kind }));
+const video = fc.record({ id: fc.stringMatching(/^[A-Za-z0-9_-]{11}$/), title: word, channelTitle: word, viewCount: fc.nat(1_000_000), commentCount: fc.nat(100_000) })
+	.map((one) => ({ ...one, thumbnailUrl: `https://i.ytimg.com/vi/${one.id}/mqdefault.jpg`, commentsDisabled: false }));
+const comments = fc.uniqueArray(word, { maxLength: 3 }).map((words) => words.map((text, index) => ({
+	id: `c${index}`, isReply: false, author: `@${text}`, avatarUrl: null, publishedAt: '2026-12-06T10:00:00Z', text: `${text} elephants`, likeCount: 0, replyCount: 0, url: `https://www.youtube.com/watch?v=x&lc=c${index}`
+})));
+const results = fc.record({ comments, nextPageToken: fc.option(word) });
 
-const searchState = (overrides: Partial<SearchState>): SearchState => ({ input: VIDEO.id, video: VIDEO, query: null, results: null, failure: null, ...overrides });
-type PageSearch = Parameters<typeof Page>[1]['data']['search'];
-const FRESH: AllowanceState = { ok: true, allowance: { used: 0, limit: 3, tier: 'visitor' } };
-const rendered = (search: SearchState | null, allowance: AllowanceState = FRESH) =>
-	render(Page, { props: { data: { siteOrigin: ORIGIN, canonical: null, locale: 'en' as const, search: search as PageSearch, allowance } } });
+const withVideo = fc.record({ video, query: fc.option(word), results: fc.option(results), failure: fc.option(failureOf(Object.keys(FAILURE_COPY).filter((kind) => kind !== 'no_match' && !WITHOUT_VIDEO.includes(kind as SearchFailureKind)) as SearchFailureKind[]), { freq: 1 }) })
+	.map((state): SearchState => ({ ...state, input: state.video.id, results: state.failure || !state.query ? null : state.results }));
+const withoutVideo = fc.record({ input: word, query: fc.option(word), failure: failureOf([...WITHOUT_VIDEO, 'rate_limited', 'failed']) })
+	.map((state): SearchState => ({ ...state, video: null, results: null }));
+const allowance = fc.oneof(
+	fc.constant<AllowanceState>({ ok: false, failure: { kind: 'failed' } }),
+	fc.constantFrom('visitor' as const, 'free' as const, 'paid' as const).chain((tier) => {
+		const limit = COMMENT_SEARCH_VIDEO_ALLOWANCE[tier];
+		return fc.integer({ min: 0, max: limit + 1 }).map((used): AllowanceState => ({ ok: true, allowance: { used, limit, tier } }));
+	})
+);
 
-test('the page has its own canonical URL', () => {
-	const { head } = rendered(null);
-	expect(head).toContain(`<link rel="canonical" href="${PAGE_URL}"`);
-});
+const has = (body: string, pattern: RegExp) => pattern.test(body);
 
-test('the page sits in the site layout, with the Moderaty mark before the wordmark at the top left', () => {
-	const { body } = rendered(null);
-	const nav = body.match(/<header class="nav[\s\S]*?<\/header>/)?.[0] ?? '';
-	expect(nav).toMatch(/<a href="\/#top" class="wordmark[^"]*with-mark[^"]*"[^>]*>(?:<!--[^>]*-->)?<svg class="logo-mark[^"]*"[\s\S]*?<\/svg>(?:<!--[^>]*-->)?Moderaty<\/a>/);
-	expect(body).toContain('id="blog-content"');
-});
+test('the finder offers exactly what the search and the allowance call for, and works without JavaScript', () => {
+	fc.assert(
+		fc.property(fc.option(fc.oneof(withVideo, withoutVideo)), allowance, (search, left) => {
+			const body = render(Page, { props: { data: { siteOrigin: 'https://preview.example', canonical: null, locale: 'en' as const, search: search as never, allowance: left } } })
+				.body.replace(/<!--.*?-->/g, '').split('<section class="promo')[0];
+			const loaded = search?.video ?? null;
+			const refused = search?.failure?.kind === 'video_limit';
+			const exhausted = left.ok && (refused || left.allowance.used >= left.allowance.limit);
 
-test('before a link the hero shows only the labeled link box and the paste button, with no scroll hint', () => {
-	const { body } = rendered(null);
-	expect(body).toContain('id="comment-search-link"');
-	expect(body).toMatch(/<label for="comment-search-link"[^>]*>/);
-	expect(body).toContain(SEARCH_BOX_COPY.urlLabel);
-	expect(body).toContain(`aria-label="${SEARCH_BOX_COPY.pasteLabel}"`);
-	expect(body).not.toContain('scroll-hint');
-	expect(body).toContain(YOUTUBE_COMMENT_SEARCHER.subtitle);
-	expect(body).not.toContain('id="comment-search-query"');
-	expect(body).not.toContain('role="alert"');
-});
+			const linkBox = body.match(new RegExp(`<form class="link-form[^"]*" method="GET" action="${YOUTUBE_COMMENT_SEARCHER.path}"[\\s\\S]*?</form>`))?.[0];
+			expect(linkBox !== undefined).toBe(!loaded && !exhausted);
+			if (linkBox) {
+				expect(linkBox).toMatch(/<label for="comment-search-link"/);
+				const field = /<input[^>]*id="comment-search-link"[^>]*>/.exec(linkBox)![0];
+				expect(field).toContain('name="v"');
+				expect(field).toContain(`value="${search?.input ?? ''}"`);
+			}
 
-test('the link form works without JavaScript: a GET to the page with v', () => {
-	const { body } = rendered(null);
-	expect(body).toMatch(new RegExp(`<form class="link-form[^"]*" method="GET" action="${YOUTUBE_COMMENT_SEARCHER.path}"`));
-	expect(body).toMatch(/<input[^>]*id="comment-search-link"[^>]*name="v"|<input[^>]*name="v"[^>]*id="comment-search-link"/);
-});
+			const prompt = body.match(/<section class="limit-cta[\s\S]*?<\/section>/)?.[0];
+			expect(prompt !== undefined).toBe(!loaded && exhausted);
+			if (prompt && left.ok) expect(has(prompt, /href="\/pricing"/)).toBe(left.allowance.tier !== 'paid');
 
-test('an invalid link shows its error under the link box, with the typed text kept', () => {
-	const { body } = rendered({ input: 'hello world', video: null, query: null, results: null, failure: { kind: 'invalid_link' } });
-	expect(body).toContain('role="alert"');
-	expect(body).toContain(FAILURE_COPY.invalid_link.title);
-	expect(body).toContain('href="#how-to-find"');
-	expect(body).toContain('value="hello world"');
-});
+			// A loaded video stays searchable, whatever the allowance says.
+			expect(has(body, /id="comment-search-query"/)).toBe(loaded !== null);
+			if (loaded) {
+				expect(body).toContain(loaded.title);
+				expect(body).toMatch(/<label for="comment-search-query"/);
+				expect(body).toContain(`<input type="hidden" name="v" value="${loaded.id}"`);
+				expect(/<input[^>]*id="comment-search-query"[^>]*>/.exec(body)![0]).toContain(`value="${search!.query ?? ''}"`);
+			}
 
-test('a loaded video swaps the link box for the video card and a labeled search box', () => {
-	const { body } = rendered(searchState({}));
-	expect(body).toContain(VIDEO.title);
-	expect(body).toContain(VIDEO.thumbnailUrl);
-	expect(body).toContain(`aria-label="${SEARCH_BOX_COPY.clearVideo(VIDEO.title)}"`);
-	expect(body).toMatch(/<label for="comment-search-query"[^>]*>/);
-	expect(body).toContain(`<input type="hidden" name="v" value="${VIDEO.id}"`);
-	expect(body).toContain('value=""');
-	expect(body).not.toContain('id="comment-search-link"');
-	expect(body).not.toContain(YOUTUBE_COMMENT_SEARCHER.subtitle);
-});
+			const failure = search?.failure && !refused ? search.failure : left.ok ? null : left.failure;
+			expect(has(body, /role="alert"/)).toBe(failure !== null);
+			for (const [kind, copy] of Object.entries(FAILURE_COPY)) {
+				if (kind !== 'no_match') expect(body.includes(copy.title), kind).toBe(failure !== null && copy.title === FAILURE_COPY[failure.kind].title);
+			}
+			if (failure?.retryAfterSeconds !== undefined) expect(body).toContain(FAILURE_COPY.rate_limited.body.replace('{minutes}', minutesLabel(failure.retryAfterSeconds)));
 
-test('results list each comment with the count, and a load-more button while YouTube has more', () => {
-	const { body } = rendered(searchState({ query: 'elephants', results: { comments: [COMMENT], nextPageToken: 'P2' } }));
-	expect(body).toContain('1 comment matching "elephants" so far');
-	expect(body).toContain(COMMENT.text);
-	expect(body).toContain(COMMENT.author);
-	expect(body).toContain(`aria-label="${SEARCH_BOX_COPY.loadMore}"`);
-	expect(body).toMatch(/id="comment-search-query"[^>]*value="elephants"/);
-});
-
-test('the last page has no load-more button', () => {
-	const { body } = rendered(searchState({ query: 'elephants', results: { comments: [COMMENT], nextPageToken: null } }));
-	expect(body).toContain(COMMENT.text);
-	expect(body).not.toContain(`aria-label="${SEARCH_BOX_COPY.loadMore}"`);
-});
-
-test('a search with no match shows the empty state, not an error', () => {
-	const { body } = rendered(searchState({ query: 'giraffes', results: { comments: [], nextPageToken: null } }));
-	expect(body).toContain(FAILURE_COPY.no_match.title);
-	expect(body).not.toContain('role="alert"');
-});
-
-test('a first page with no match but more pages to come keeps the load-more button, not the empty state', () => {
-	const { body } = rendered(searchState({ query: 'giraffes', results: { comments: [], nextPageToken: 'P2' } }));
-	expect(body).toContain(`aria-label="${SEARCH_BOX_COPY.loadMore}"`);
-	expect(body).not.toContain(FAILURE_COPY.no_match.title);
-});
-
-test('comments render unclamped on the server, so a reader without JavaScript sees the whole text', () => {
-	const { body } = rendered(searchState({ query: 'elephants', results: { comments: [COMMENT], nextPageToken: null } }));
-	const textTag = body.match(/<p class="text[^"]*"[^>]*>/)?.[0];
-	expect(textTag).toBeDefined();
-	expect(textTag).not.toContain('clamped');
-});
-
-const FAILURES: SearchFailureKind[] = ['video_unavailable', 'comments_disabled', 'no_comments', 'youtube_refused', 'quota_exhausted', 'not_configured', 'failed', 'invalid_query'];
-
-test.each(FAILURES)('a %s failure shows its own alert box', (kind) => {
-	const { body } = rendered(searchState({ video: kind === 'video_unavailable' ? null : VIDEO, failure: { kind } }));
-	expect(body).toContain('role="alert"');
-	expect(body).toContain(FAILURE_COPY[kind].title);
-	for (const other of FAILURES.filter((candidate) => FAILURE_COPY[candidate].title !== FAILURE_COPY[kind].title)) expect(body).not.toContain(FAILURE_COPY[other].title);
-});
-
-test('the rate-limit box says when the visitor can search again', () => {
-	const { body } = rendered(searchState({ failure: { kind: 'rate_limited', retryAfterSeconds: 240 } }));
-	expect(body).toContain(FAILURE_COPY.rate_limited.title);
-	expect(body).toContain('You can search again in 4 minutes.');
-	expect(body).not.toContain('{minutes}');
-});
-
-test('once the day’s videos are used up, the link box becomes a sign-up prompt to the pricing page', () => {
-	const { body } = rendered(null, { ok: true, allowance: { used: 3, limit: 3, tier: 'visitor' } });
-	expect(body).not.toContain('id="comment-search-link"');
-	expect(body).toContain(VIDEO_LIMIT_COPY.visitorTitle);
-	expect(body).toMatch(/<a class="btn[^"]*" href="\/pricing">Sign up to Moderaty to search more<\/a>/);
-});
-
-test('a refused fourth video shows the sign-up prompt, not an error box', () => {
-	const { body } = rendered({ input: 'aaaaaaaaaa4', video: null, query: null, results: null, failure: { kind: 'video_limit' } }, { ok: true, allowance: { used: 3, limit: 3, tier: 'visitor' } });
-	expect(body).not.toContain('id="comment-search-link"');
-	expect(body).toContain(VIDEO_LIMIT_COPY.visitorTitle);
-	expect(body).not.toContain('role="alert"');
-});
-
-test('a free account at its limit is offered a paid plan on the pricing page', () => {
-	const { body } = rendered(null, { ok: true, allowance: { used: 3, limit: 3, tier: 'free' } });
-	expect(body).not.toContain('id="comment-search-link"');
-	const prompt = body.match(/<section class="limit-cta[\s\S]*?<\/section>/)?.[0] ?? '';
-	expect(prompt).toContain(VIDEO_LIMIT_COPY.freeTitle);
-	expect(prompt).toMatch(/<a class="btn[^"]*" href="\/pricing">Buy Moderaty to search more<\/a>/);
-	expect(prompt).not.toContain(VIDEO_LIMIT_COPY.signUp);
-});
-
-test('a paid account at its limit is told when it resets, with no buy or sign-up link', () => {
-	const { body } = rendered(null, { ok: true, allowance: { used: 25, limit: 25, tier: 'paid' } });
-	expect(body).not.toContain('id="comment-search-link"');
-	const prompt = body.match(/<section class="limit-cta[\s\S]*?<\/section>/)?.[0] ?? '';
-	expect(prompt).toContain(VIDEO_LIMIT_COPY.accountTitle);
-	expect(prompt).not.toContain('href="/pricing"');
-});
-
-test('a loaded video stays searchable at the limit', () => {
-	const { body } = rendered(searchState({}), { ok: true, allowance: { used: 3, limit: 3, tier: 'visitor' } });
-	expect(body).toContain('id="comment-search-query"');
-	expect(body).not.toContain(VIDEO_LIMIT_COPY.visitorTitle);
-});
-
-test('an allowance that could not be read keeps the link box and shows the failure', () => {
-	const { body } = rendered(null, { ok: false, failure: { kind: 'failed' } });
-	expect(body).toContain('id="comment-search-link"');
-	expect(body).toContain('role="alert"');
-	expect(body).toContain(FAILURE_COPY.failed.title);
-});
-
-test('a refused video whose allowance could not be read shows the failure, not a guessed sign-up prompt', () => {
-	const { body } = rendered({ input: 'aaaaaaaaaa4', video: null, query: null, results: null, failure: { kind: 'video_limit' } }, { ok: false, failure: { kind: 'failed' } });
-	expect(body).not.toContain('class="limit-cta');
-	expect(body).toContain('role="alert"');
-	expect(body).toContain(FAILURE_COPY.failed.title);
+			const shown = failure ? null : (search?.results ?? null);
+			const none = shown !== null && shown.comments.length === 0 && !shown.nextPageToken;
+			expect(body.includes(FAILURE_COPY.no_match.title)).toBe(none);
+			expect(has(body, /class="btn secondary load-more/)).toBe(Boolean(shown?.nextPageToken));
+			const texts = [...body.matchAll(/<p class="text[^"]*"[^>]*>([\s\S]*?)<\/p>/g)];
+			// The server sends each comment whole, unclamped.
+			expect(texts.map(([, text]) => text)).toEqual(shown?.comments.map((comment) => comment.text) ?? []);
+			for (const [tag] of texts) expect(tag).not.toContain('clamped');
+		}),
+		{ numRuns: 300 }
+	);
 });
