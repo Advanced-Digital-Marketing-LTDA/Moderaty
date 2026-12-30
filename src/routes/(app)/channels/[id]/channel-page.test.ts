@@ -197,6 +197,13 @@ test('each state and role gets exactly its controls, each posting this channel a
 				.filter(([, attributes]) => !attributes.includes('class="endpoint'))
 				.map(([, attributes, text]) => /aria-label="([^"]*)"/.exec(attributes)?.[1] ?? visibleText(text));
 			for (const name of names) expect(name).toContain(ch.title);
+			// Each scan offers every history window, the preview also all of them, and three months unless changed.
+			for (const form of posted) {
+				if (form.action !== 'analyzeHistory' && form.action !== 'dryRun') continue;
+				const windows = [...HISTORY_MONTH_PRESETS.map(String), ...(form.action === 'dryRun' ? ['all'] : [])];
+				expect(all(/<option value="(\w+)"/g, form.inner)).toEqual(windows);
+				expect(all(/<option value="(\w+)"[^>]*\sselected/g, form.inner)).toEqual(['3']);
+			}
 			const preview = [...body.matchAll(/<button[^>]*aria-label="Run a dry-run preview on [^"]*"[^>]*>/g)];
 			expect(preview.map(([tag]) => /\sdisabled(?=[\s=>])/.test(tag))).toEqual(active ? [ch.moderationDryRunUsed] : []);
 		})
@@ -273,6 +280,10 @@ test('a finished action reports what happened', () => {
 			expect(report).toContain(String(found.acted));
 			expect(report).toContain(String(found.queued));
 			expect(body).toContain(`href="/channels/${ch.id}/log"`);
+			// The report says which window it covered.
+			const windows = [...HISTORY_MONTH_PRESETS, 'all' as const];
+			const reports = windows.map((covered) => announced(draw(ch, 'owner', { ...result, months: covered }), 'status').find((text) => text.includes(String(found.fetched))));
+			expect(new Set(reports).size).toBe(windows.length);
 			const flagged = draw(ch, 'owner', { ...result, [extra]: true });
 			if (extra === 'handleLookupError') expect(announced(flagged, 'alert')).toContain(runFailureAction('handles'));
 			else expect(announced(flagged, 'status').find((text) => text.includes(String(found.fetched)))!.length).toBeGreaterThan(report.length);
