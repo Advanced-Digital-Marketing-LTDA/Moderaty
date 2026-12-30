@@ -5,7 +5,6 @@ import type { Client } from '@libsql/client';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/libsql';
 import fc from 'fast-check';
-import type Stripe from 'stripe';
 import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 import * as schema from '$lib/server/db/schema';
 import { createMigratedDb } from '$lib/server/db/migratedDb';
@@ -118,7 +117,7 @@ function createWorld(purchases: Purchase[]) {
 
 	/** Delivers one event, possibly several times at once, and reports whether it was acknowledged. */
 	async function deliver(eventId: string, type: string, object: Record<string, unknown>, deliveries: number) {
-		const event = { id: eventId, type, created: Math.floor(Date.now() / 1000), data: { object } } as unknown as Stripe.Event;
+		const event = { id: eventId, type, created: Math.floor(Date.now() / 1000), data: { object } } as never;
 		const calls = stripeCalls();
 		const results = await Promise.allSettled(Array.from({ length: deliveries }, () => withBusyRetry(() => handleStripeEvent(event))));
 		const acknowledged = results.some((result) => result.status === 'fulfilled');
