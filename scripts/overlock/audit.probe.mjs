@@ -197,7 +197,7 @@ const exceptableFiles = ['src/lib/a.test.ts', 'src/lib/server/b.pbt.test.ts', 's
 const lockedFiles = ['src/lib/a.ts', 'vite.config.ts', 'stryker.config.json', '.github/workflows/checks.yml', 'scripts/overlock/audit.probe.mjs'];
 
 function applyFixture(rule, file, line, findingId, extra = []) {
-	const id = `${rule}:${file}${line === null ? '' : `:${line}`}`;
+	const id = [rule, file, line].filter((part) => part !== null).join(':');
 	const finding = { id, rule, severity: 'high', file, line, message: 'Synthetic fixture.' };
 	const entry = { ...approvedCopyException, rule, file, finding_id: findingId ?? id };
 	return applyApprovedExceptions({ findings: [finding, ...extra], base: 'fixture' },
