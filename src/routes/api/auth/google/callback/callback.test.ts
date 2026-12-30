@@ -36,11 +36,13 @@ type Outcome = { status: number; location?: string; body?: { message: string } }
 /** Stubs a good token exchange and the given pages of the channel listing, then runs the callback. */
 async function connect(grant: { accessToken: string; refreshToken: string }, page: (call: number) => unknown, pending: string[] = []) {
 	const listed: { url: URL; init: RequestInit }[] = [];
+	const exchanged: Record<string, string>[] = [];
 	vi.stubGlobal(
 		'fetch',
 		vi.fn(async (input: RequestInfo | URL, init: RequestInit) => {
 			const url = new URL(String(input));
 			if (url.href === 'https://oauth2.googleapis.com/token') {
+				exchanged.push(Object.fromEntries(new URLSearchParams(String(init.body))));
 				return new Response(
 					JSON.stringify({ access_token: grant.accessToken, refresh_token: grant.refreshToken }),
 					{ status: 200 }
@@ -58,7 +60,7 @@ async function connect(grant: { accessToken: string; refreshToken: string }, pag
 		() => undefined,
 		(thrown: Outcome) => thrown
 	);
-	return { result: result!, cookies, state, listed };
+	return { result: result!, cookies, state, listed, exchanged };
 }
 
 const channelRows = () => testDb().db.select().from(channels).orderBy(channels.id).all();
@@ -97,7 +99,18 @@ test('every valid channel on every followed page is offered, and only a lone one
 				nextPageToken: endless || call < pages.length - 1 ? `page-${call + 1}` : end
 			});
 
-			const { result, cookies, state, listed } = await connect(grant, page);
+			const { result, cookies, state, listed, exchanged } = await connect(grant, page);
+
+			// The code is exchanged against this flow's own callback, not the sign-in one.
+			expect(exchanged).toEqual([
+				{
+					code: 'code',
+					client_id: 'client-id',
+					client_secret: 'client-secret',
+					redirect_uri: 'http://localhost:5173/api/auth/google/callback',
+					grant_type: 'authorization_code'
+				}
+			]);
 
 			const followed = Math.min(endless ? 10 : pages.length, 10);
 			expect(listed.map((request) => request.url.searchParams.get('pageToken'))).toEqual(
