@@ -1,93 +1,140 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import * as fc from 'fast-check';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { copyText, fetchNextPage, rawLinkHref, readFailure } from './commentSearchClient';
+import type { SearchComment, SearchFailureKind } from './commentSearchTypes';
 
-const card = { id: 'c1', isReply: false, author: '@a', avatarUrl: null, publishedAt: '2026-12-06T10:00:00Z', text: 'zoo', likeCount: 1, replyCount: null, url: 'https://www.youtube.com/watch?v=x&lc=c1' };
-const request = { videoId: 'jNQXAC9IVRw', query: 'zoo & more', pageToken: 'P2' };
-const respond = (body: unknown, status = 200) => vi.fn(async (_input: string) => new Response(JSON.stringify(body), { status }));
+// Typed so that a new failure kind has to be listed here.
+const KINDS = Object.keys({
+	invalid_link: true,
+	invalid_query: true,
+	video_unavailable: true,
+	comments_disabled: true,
+	no_comments: true,
+	youtube_refused: true,
+	quota_exhausted: true,
+	rate_limited: true,
+	video_limit: true,
+	not_configured: true,
+	failed: true
+} satisfies Record<SearchFailureKind, true>) as SearchFailureKind[];
+
+const count = fc.option(fc.nat(), { nil: null });
+const comment: fc.Arbitrary<SearchComment> = fc.record({
+	id: fc.string(),
+	isReply: fc.boolean(),
+	author: fc.string(),
+	avatarUrl: fc.option(fc.string(), { nil: null }),
+	publishedAt: fc.string(),
+	text: fc.string({ unit: 'grapheme' }),
+	likeCount: count,
+	replyCount: count,
+	url: fc.string()
+});
+const page = fc.record({ comments: fc.array(comment, { maxLength: 4 }), nextPageToken: fc.option(fc.string(), { nil: null }) });
+const request = fc.record({ videoId: fc.string(), query: fc.string({ unit: 'grapheme' }), pageToken: fc.string() });
+const kind = fc.constantFrom(...KINDS);
+const retryTime = fc.oneof(fc.integer({ min: 1, max: 100_000 }), fc.constantFrom(0, -4, undefined, null, '60', Number.MAX_VALUE));
+const respond = (body: unknown, status: number) => vi.fn(async (_input: string) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status }));
+const logged = () => vi.mocked(console.error).mock.calls.length;
 
 beforeEach(() => {
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 afterEach(() => vi.restoreAllMocks());
 
-describe('fetchNextPage', () => {
-	test('asks the endpoint for the next page with the video, search text and token', async () => {
-		const fetcher = respond({ comments: [card], nextPageToken: 'P3' });
-		expect(await fetchNextPage(request, fetcher)).toEqual({ ok: true, page: { comments: [card], nextPageToken: 'P3' } });
-		const url = new URL(fetcher.mock.calls[0][0], 'https://x.example');
-		expect(url.pathname).toBe('/api/tools/comment-search');
-		expect(Object.fromEntries(url.searchParams)).toEqual({ v: 'jNQXAC9IVRw', q: 'zoo & more', pageToken: 'P2' });
-	});
-
-	test('passes a refusal through with its retry time', async () => {
-		const fetcher = respond({ failure: { kind: 'rate_limited', retryAfterSeconds: 120 } }, 429);
-		expect(await fetchNextPage(request, fetcher)).toEqual({ ok: false, failure: { kind: 'rate_limited', retryAfterSeconds: 120 } });
-	});
-
-	test('passes the daily video limit through instead of a generic failure', async () => {
-		const fetcher = respond({ failure: { kind: 'video_limit' } }, 403);
-		expect(await fetchNextPage(request, fetcher)).toEqual({ ok: false, failure: { kind: 'video_limit' } });
-		expect(console.error).not.toHaveBeenCalled();
-	});
-
-	test.each([
-		['an unknown failure kind', { failure: { kind: 'boom' } }, 500],
-		['a body with no failure', { error: 'x' }, 502],
-		['a page whose comments are malformed', { comments: [{ id: 1 }], nextPageToken: null }, 200],
-		['a page with no comments array', { nextPageToken: null }, 200],
-		['a page with a numeric token', { comments: [], nextPageToken: 3 }, 200]
-	])('turns %s into a logged failure', async (_label, body, status) => {
-		expect(await fetchNextPage(request, respond(body, status))).toEqual({ ok: false, failure: { kind: 'failed' } });
-		expect(console.error).toHaveBeenCalled();
-	});
-
-	test('a request that never completes is a logged failure', async () => {
-		const fetcher = vi.fn(async () => {
-			throw new TypeError('offline');
-		});
-		expect(await fetchNextPage(request, fetcher)).toEqual({ ok: false, failure: { kind: 'failed' } });
-		expect(console.error).toHaveBeenCalled();
-	});
-
-	test('a body that is not JSON is a logged failure', async () => {
-		const fetcher = vi.fn(async () => new Response('<html>', { status: 502 }));
-		expect(await fetchNextPage(request, fetcher)).toEqual({ ok: false, failure: { kind: 'failed' } });
-	});
+test('the next page is asked for with the video, search text and token, and returned as sent', async () => {
+	await fc.assert(
+		fc.asyncProperty(request, page, async (asked, answer) => {
+			const fetcher = respond(answer, 200);
+			const before = logged();
+			expect(await fetchNextPage(asked, fetcher)).toEqual({ ok: true, page: answer });
+			const url = new URL(fetcher.mock.calls[0][0], 'https://x.example');
+			expect(url.pathname).toBe('/api/tools/comment-search');
+			expect([...url.searchParams]).toEqual([['v', asked.videoId.toWellFormed()], ['q', asked.query.toWellFormed()], ['pageToken', asked.pageToken.toWellFormed()]]);
+			expect(logged()).toBe(before);
+		})
+	);
 });
 
-describe('readFailure', () => {
-	test('drops a retry time that is not a positive number', () => {
-		expect(readFailure({ failure: { kind: 'rate_limited', retryAfterSeconds: -4 } }, 429)).toEqual({ kind: 'rate_limited' });
-		expect(readFailure({ failure: { kind: 'quota_exhausted' } }, 503)).toEqual({ kind: 'quota_exhausted' });
-	});
+/** A page with one field of the wrong type somewhere. */
+const broken = fc.tuple(page, comment).chain(([answer, extra]) => {
+	const wrong: Record<keyof SearchComment, unknown> = { id: 1, isReply: 'no', author: null, avatarUrl: 3, publishedAt: 0, text: ['x'], likeCount: '2', replyCount: false, url: null };
+	return fc.oneof(
+		fc.constantFrom(...(Object.keys(wrong) as (keyof SearchComment)[])).map((key) => ({ ...answer, comments: [...answer.comments, { ...extra, [key]: wrong[key] }] })),
+		fc.constantFrom(null, 'x', 3, [null]).map((comments) => ({ ...answer, comments })),
+		fc.constantFrom(undefined, 3, false).map((nextPageToken) => ({ ...answer, nextPageToken })),
+		fc.constantFrom(null, [], 'not json', '<html>')
+	);
 });
 
-describe('rawLinkHref', () => {
-	test('puts the raw text in the v parameter', () => {
-		expect(rawLinkHref('hello world')).toBe('/tools/youtube-comment-searcher/?v=hello+world');
-	});
+test('a page the client cannot read is a logged failure, never a throw and never partly shown', async () => {
+	await fc.assert(
+		fc.asyncProperty(request, broken, async (asked, answer) => {
+			const before = logged();
+			expect(await fetchNextPage(asked, respond(answer, 200))).toEqual({ ok: false, failure: { kind: 'failed' } });
+			expect(logged()).toBeGreaterThan(before);
+		}),
+		{ numRuns: 300 }
+	);
+	await fc.assert(
+		fc.asyncProperty(request, fc.string(), async (asked, message) => {
+			const before = logged();
+			const offline = vi.fn(async (_input: string): Promise<Response> => {
+				throw new TypeError(message);
+			});
+			expect(await fetchNextPage(asked, offline)).toEqual({ ok: false, failure: { kind: 'failed' } });
+			expect(logged()).toBeGreaterThan(before);
+		})
+	);
 });
 
-describe('copyText', () => {
-	beforeEach(() => vi.spyOn(console, 'error').mockImplementation(() => {}));
-	afterEach(() => vi.restoreAllMocks());
+test('a refusal is passed on with its kind and any real retry time; an unreadable one is a logged failure', async () => {
+	await fc.assert(
+		fc.asyncProperty(request, kind, retryTime, fc.integer({ min: 400, max: 599 }), async (asked, why, retryAfterSeconds, status) => {
+			const before = logged();
+			const real = typeof retryAfterSeconds === 'number' && retryAfterSeconds > 0;
+			const expected = real ? { kind: why, retryAfterSeconds } : { kind: why };
+			const body = { failure: { kind: why, retryAfterSeconds } };
+			expect(await fetchNextPage(asked, respond(body, status))).toEqual({ ok: false, failure: expected });
+			expect(logged()).toBe(before);
+		})
+	);
+	const unreadable = fc.oneof(
+		fc.anything().filter((body) => !KINDS.includes((body as { failure?: { kind?: SearchFailureKind } } | null)?.failure?.kind as SearchFailureKind)),
+		fc.string().filter((text) => !KINDS.includes(text as SearchFailureKind)).map((text) => ({ failure: { kind: text } }))
+	);
+	fc.assert(
+		fc.property(unreadable, fc.integer({ min: 400, max: 599 }), (body, status) => {
+			const before = logged();
+			expect(readFailure(body, status)).toEqual({ kind: 'failed' });
+			expect(logged()).toBeGreaterThan(before);
+		})
+	);
+});
 
-	test('copies through the clipboard and reports success', async () => {
-		const writeText = vi.fn(async (_text: string) => {});
-		expect(await copyText('https://moderaty.example/#q', { writeText }, 'the question link')).toBe(true);
-		expect(writeText).toHaveBeenCalledWith('https://moderaty.example/#q');
-		expect(console.error).not.toHaveBeenCalled();
-	});
+test('raw text from the link box reaches the server unchanged', () => {
+	fc.assert(
+		fc.property(fc.string({ unit: 'grapheme' }), fc.constantFrom(undefined, '/tools/other/'), (text, basePath) => {
+			const url = new URL(rawLinkHref(text, basePath), 'https://x.example');
+			expect(url.pathname).toBe(basePath ?? '/tools/youtube-comment-searcher/');
+			expect([...url.searchParams]).toEqual([['v', text]]);
+		})
+	);
+});
 
-	test('a refused copy reports failure and logs what failed', async () => {
-		const refusal = new Error('denied');
-		const writeText = vi.fn(async (_text: string) => Promise.reject(refusal));
-		expect(await copyText('x', { writeText }, 'the question link')).toBe(false);
-		expect(console.error).toHaveBeenCalledWith('[comment-search] copying the question link failed:', refusal);
-	});
-
-	test('a browser without a clipboard reports failure and logs it', async () => {
-		expect(await copyText('x', undefined, 'the link')).toBe(false);
-		expect(console.error).toHaveBeenCalledWith('[comment-search] copying the link failed:', expect.any(Error));
-	});
+test('a copy succeeds only when the clipboard takes the text; otherwise it is reported and logged', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.string(), fc.string(), fc.string(), async (text, what, why) => {
+			const writeText = vi.fn(async (_text: string) => {});
+			const before = logged();
+			expect(await copyText(text, { writeText }, what)).toBe(true);
+			expect(writeText.mock.calls).toEqual([[text]]);
+			expect(logged()).toBe(before);
+			const refusal = new Error(why);
+			expect(await copyText(text, { writeText: () => Promise.reject(refusal) }, what)).toBe(false);
+			expect(console.error).toHaveBeenLastCalledWith(expect.stringContaining(what), refusal);
+			expect(await copyText(text, undefined, what)).toBe(false);
+			expect(logged()).toBe(before + 2);
+		})
+	);
 });

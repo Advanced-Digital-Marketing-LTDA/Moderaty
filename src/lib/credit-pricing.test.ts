@@ -15,7 +15,15 @@ test('every credit costs the rate of the band it falls in', () => {
 			expect(progressiveCreditCostUsd(n + 1) - progressiveCreditCostUsd(n)).toBeCloseTo(rateOf(n + 1), 8);
 		})
 	);
-	expect(progressiveCreditCostUsd(0)).toBe(0);
+});
+
+test('no credits, or fewer, cost nothing and advertise no discount', () => {
+	fc.assert(
+		fc.property(fc.integer({ min: -6000, max: 0 }), (n) => {
+			expect(progressiveCreditCostUsd(n)).toBe(0);
+			expect(bundleDiscountPercent(n)).toBeUndefined();
+		})
+	);
 });
 
 test('a bundle advertises the largest whole percent it really saves, and charges the schedule price', () => {

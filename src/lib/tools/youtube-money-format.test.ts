@@ -1,26 +1,49 @@
+import * as fc from 'fast-check';
 import { expect, test } from 'vitest';
-import { RPM_DECIMALS } from './youtube-money';
+import { MAX_RPM_USD, RPM_DECIMALS } from './youtube-money';
 import { formatCount, formatRpm, formatUsd } from './youtube-money-format';
 
-test('formatRpm shows the decimals a visitor typed, so the formula reproduces the result', () => {
-	expect(formatRpm(3.456)).toBe('$3.456');
-	expect(formatRpm(3.5)).toBe('$3.50');
-	expect(formatRpm(0.004)).toBe('$0.004');
-	expect(formatRpm(1000)).toBe('$1,000.00');
+/** Digits grouped in threes, optionally with decimals. */
+const GROUPED = /^\$?\d{1,3}(,\d{3})*(\.\d+)?$/;
+const read = (shown: string) => Number(shown.replace(/[$,]/g, ''));
+const SCALE = 10 ** RPM_DECIMALS;
+
+test('an RPM is shown with every decimal the visitor could type, so the sum on screen reproduces', () => {
+	fc.assert(
+		fc.property(fc.integer({ min: 1, max: MAX_RPM_USD * SCALE }), fc.integer({ min: 0, max: RPM_DECIMALS }), (n, dropped) => {
+			const step = 10 ** dropped;
+			const rpm = (Math.ceil(n / step) * step) / SCALE;
+			const shown = formatRpm(rpm);
+			expect(shown).toMatch(GROUPED);
+			expect(shown).toMatch(/^\$[\d,]+\.\d{2,}$/);
+			expect(read(shown)).toBe(rpm);
+		}),
+		{ numRuns: 500 }
+	);
 });
 
-test('formatRpm shows every decimal the parser accepts', () => {
-	const digits = '1'.repeat(RPM_DECIMALS);
-	expect(formatRpm(Number(`1.${digits}`))).toBe(`$1.${digits}`);
+test('an amount is shown to the nearest cent, and earnings above zero never read as zero', () => {
+	const amount = fc.oneof(fc.double({ min: 0, max: 1e9, noNaN: true }), fc.double({ min: 0, max: 0.01, noNaN: true }), fc.constantFrom(0, 0.0049999, 0.005));
+	fc.assert(
+		fc.property(amount, (value) => {
+			const shown = formatUsd(value);
+			if (value > 0 && value < 0.005) {
+				expect(shown).not.toBe('$0.00');
+				expect(shown).toContain('$0.01');
+				return;
+			}
+			expect(shown).toMatch(/^\$\d{1,3}(,\d{3})*\.\d{2}$/);
+			expect(Math.abs(read(shown) - value)).toBeLessThanOrEqual(0.005 + 1e-6);
+		}),
+		{ numRuns: 500 }
+	);
 });
 
-test('formatUsd shows whole cents and says so below half a cent instead of printing $0.00', () => {
-	expect(formatUsd(1234.5)).toBe('$1,234.50');
-	expect(formatUsd(0)).toBe('$0.00');
-	expect(formatUsd(0.004)).toBe('less than $0.01');
-	expect(formatUsd(0.005)).toBe('$0.01');
-});
-
-test('formatCount groups thousands', () => {
-	expect(formatCount(250000)).toBe('250,000');
+test('a count keeps its value, grouped in threes', () => {
+	fc.assert(
+		fc.property(fc.integer({ min: 0, max: Number.MAX_SAFE_INTEGER }), (n) => {
+			expect(formatCount(n)).toMatch(GROUPED);
+			expect(read(formatCount(n))).toBe(n);
+		})
+	);
 });

@@ -1,56 +1,68 @@
-import { describe, expect, test } from 'vitest';
+import * as fc from 'fast-check';
+import { expect, test } from 'vitest';
 import { isVideoId, parseYoutubeVideoId } from './youtubeVideoId';
 
-const ID = 'jNQXAC9IVRw';
+const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-';
+const chars = (from: string, length: fc.StringConstraints) => fc.string({ unit: fc.constantFrom(...from), ...length });
+const videoId = chars(ALPHABET, { minLength: 11, maxLength: 11 });
+/** Text that is not an ID: the wrong length, or a character outside the alphabet. */
+const notId = fc.oneof(
+	chars(ALPHABET, { minLength: 1, maxLength: 10 }),
+	chars(ALPHABET, { minLength: 12, maxLength: 20 }),
+	fc.tuple(chars(ALPHABET, { minLength: 10, maxLength: 10 }), fc.constantFrom('!', '.', ' ', '~', 'é', '+'), fc.nat(10)).map(([base, odd, at]) => base.slice(0, at) + odd + base.slice(at))
+);
 
-describe('parseYoutubeVideoId', () => {
-	test.each([
-		[ID],
-		[`  ${ID}  `],
-		[`https://www.youtube.com/watch?v=${ID}`],
-		[`https://www.youtube.com/watch?feature=share&v=${ID}&t=42s`],
-		[`youtube.com/watch?v=${ID}`],
-		[`http://m.youtube.com/watch?v=${ID}`],
-		[`https://music.youtube.com/watch?v=${ID}&list=RD`],
-		[`https://gaming.youtube.com/watch?v=${ID}`],
-		[`https://www.youtube.com/shorts/${ID}`],
-		[`https://www.youtube.com/shorts/${ID}?feature=share`],
-		[`https://www.youtube.com/embed/${ID}`],
-		[`https://www.youtube.com/live/${ID}?si=abc`],
-		[`https://youtu.be/${ID}`],
-		[`youtu.be/${ID}?t=3`],
-		[`HTTPS://WWW.YOUTUBE.COM/watch?v=${ID}`]
-	])('reads the video ID from %s', (input) => {
-		expect(parseYoutubeVideoId(input)).toBe(ID);
-	});
+/** Upper-cases some of the letters, as a pasted scheme or host may be. */
+const anyCase = (text: string) =>
+	fc.array(fc.boolean(), { minLength: text.length, maxLength: text.length }).map((upper) => [...text].map((c, i) => (upper[i] ? c.toUpperCase() : c)).join(''));
+const scheme = fc.constantFrom('', 'http://', 'https://').chain(anyCase);
+const youtubeHost = fc.constantFrom('youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'gaming.youtube.com').chain(anyCase);
+const shortHost = anyCase('youtu.be');
+// Some carry another full address in the query, which must not be taken for the link's own scheme.
+const extra = fc.constantFrom('', '&t=42s', '&feature=share', '&list=RD', '&next=https://example.com/a');
+const tail = fc.constantFrom('', '?si=abc', '?feature=share', '/', '?ref=https://example.com');
 
-	test.each([
-		[''],
-		['   '],
-		['hello world'],
-		['jNQXAC9IVR'],
-		['jNQXAC9IVRww'],
-		['jNQXAC9IV!w'],
-		[`https://www.youtube.com/watch?v=${ID}x`],
-		['https://www.youtube.com/watch'],
-		[`https://www.youtube.com/channel/${ID}`],
-		[`https://www.youtube.com/@${ID}`],
-		['https://www.youtube.com/shorts/'],
-		[`https://vimeo.com/watch?v=${ID}`],
-		[`https://youtube.com.evil.example/watch?v=${ID}`],
-		[`https://notyoutu.be/${ID}`],
-		[`ftp://youtu.be/${ID}`],
-		[`javascript:alert(1)//youtu.be/${ID}`]
-	])('rejects %s', (input) => {
-		expect(parseYoutubeVideoId(input)).toBeNull();
-	});
+/** A YouTube link whose video slot holds `id`. */
+const link = (id: fc.Arbitrary<string>) =>
+	fc.oneof(
+		fc.tuple(scheme, youtubeHost, id, extra).map(([s, host, v, rest]) => `${s}${host}/watch?v=${v}${rest}`),
+		fc.tuple(scheme, youtubeHost, id, extra).map(([s, host, v, rest]) => `${s}${host}/watch?feature=share${rest}&v=${v}`),
+		fc.tuple(scheme, youtubeHost, fc.constantFrom('shorts', 'embed', 'live'), id, tail).map(([s, host, kind, v, rest]) => `${s}${host}/${kind}/${v}${rest}`),
+		fc.tuple(scheme, shortHost, id, tail).map(([s, host, v, rest]) => `${s}${host}/${v}${rest}`)
+	);
+
+test('a bare ID or a YouTube video link, in any of its forms, gives that ID', () => {
+	const pasted = videoId.chain((id) => fc.tuple(fc.constant(id), fc.oneof(fc.constant(id), link(fc.constant(id)))));
+	fc.assert(
+		fc.property(pasted, fc.constantFrom('', ' ', '\n'), ([id, input], space) => {
+			expect(parseYoutubeVideoId(`${space}${input}${space}`)).toBe(id);
+		}),
+		{ numRuns: 500 }
+	);
 });
 
-describe('isVideoId', () => {
-	test('accepts exactly 11 URL-safe base64 characters', () => {
-		expect(isVideoId('a-b_C1d2E3f')).toBe(true);
-		expect(isVideoId('a-b_C1d2E3')).toBe(false);
-		expect(isVideoId('a-b_C1d2E3f4')).toBe(false);
-		expect(isVideoId('a b_C1d2E3f')).toBe(false);
-	});
+test('anything else is refused: a malformed ID, another site or scheme, or a page that is not a video', () => {
+	const elsewhere = fc.oneof(
+		fc.tuple(fc.constantFrom('vimeo.com', 'youtube.com.evil.example', 'notyoutu.be', 'notyoutube.com', 'studio.youtube.com'), videoId).map(([host, id]) => `https://${host}/watch?v=${id}`),
+		fc.tuple(fc.constantFrom('ftp://', 'javascript://', 'file://'), videoId).map(([s, id]) => `${s}youtu.be/${id}`),
+		fc.tuple(youtubeHost, fc.constantFrom('channel/', '@', 'c/', 'user/', 'playlist/', ''), videoId).map(([host, page, id]) => `https://${host}/${page}${id}`),
+		fc.tuple(youtubeHost, fc.constantFrom('watch', 'shorts/', 'embed', 'live/', '')).map(([host, page]) => `https://${host}/${page}`),
+		fc.constantFrom('', '   ', 'https://youtu.be/', 'https://[', 'hello world')
+	);
+	fc.assert(
+		fc.property(fc.oneof(notId, link(notId), elsewhere), (input) => {
+			expect(parseYoutubeVideoId(input)).toBeNull();
+		}),
+		{ numRuns: 1000 }
+	);
+});
+
+test('an ID is exactly eleven URL-safe characters, and the parser never returns anything else', () => {
+	fc.assert(
+		fc.property(fc.oneof(videoId, notId, fc.string()), (text) => {
+			expect(isVideoId(text)).toBe(text.length === 11 && [...text].every((c) => ALPHABET.includes(c)));
+			const found = parseYoutubeVideoId(text);
+			if (found !== null) expect(isVideoId(found)).toBe(true);
+		})
+	);
 });
