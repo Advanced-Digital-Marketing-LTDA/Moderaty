@@ -385,7 +385,12 @@ test('the boxes keep the person’s choice while it saves, send one save at a ti
 				const before = shown();
 				const queued = again;
 				again = false;
-				await done({ result: { type: ok ? 'success' : 'failure' }, update: async () => void (fresh && load(server)) });
+				const update = async (options: unknown) => {
+					// A form reset would put the boxes back as first drawn.
+					expect(options).toEqual({ reset: false });
+					if (fresh) load(server);
+				};
+				await done({ result: { type: ok ? 'success' : 'failure' }, update });
 				flush();
 				const next = saving as { sent: Row } | null;
 				// A choice made mid-save goes out next, exactly as it was on screen.

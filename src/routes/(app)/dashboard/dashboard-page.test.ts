@@ -143,19 +143,6 @@ test('each row shows its own channel’s counts and its one true state', () => {
 	);
 });
 
-test('paused, failed, protected and unchecked channels each read differently, as do the two sensitivities', () => {
-	fc.assert(
-		fc.property(channel, (ch) => {
-			const cellsFor = (over: Partial<Channel>) => cells(rowsOf(draw(loaded([{ ...ch, ...over }])))[0]);
-			const label = (over: Partial<Channel>) => text(/<span class="caps-label[^"]*">([\s\S]*?)<\/span>/.exec(cellsFor(over)[1])![1]);
-			const labels = [label({ active: 0 }), ...(['failed', 'success', null] as const).map((lastRunStatus) => label({ active: 1, lastRunStatus }))];
-			expect(new Set(labels).size).toBe(4);
-			expect(text(cellsFor({ toneLevel: 1 })[7])).not.toBe(text(cellsFor({ toneLevel: 2 })[7]));
-		}),
-		{ numRuns: 20 }
-	);
-});
-
 test('a row opens its own channel by click or Enter, and the queue link keeps the row out of it', () => {
 	fc.assert(
 		fc.property(list, fc.constantFrom('Enter', ' ', 'Tab', 'a', 'ArrowDown'), (chs, key) => {

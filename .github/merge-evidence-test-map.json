@@ -1575,7 +1575,7 @@
 				"name": "a never-run channel waits for its first check instead of looking protected"
 			},
 			"to": null,
-			"reason": "Covered by \"paused, failed, protected and unchecked channels each read differently, as do the two sensitivities\" in the same file."
+			"reason": "Covered by \"each row shows its own channel’s counts and its one true state\" in the same file."
 		},
 		{
 			"from": {
@@ -1583,7 +1583,7 @@
 				"name": "a paused channel reads as paused — never protected, failed, or never-run (MOD-9)"
 			},
 			"to": null,
-			"reason": "Covered by \"paused, failed, protected and unchecked channels each read differently, as do the two sensitivities\" in the same file."
+			"reason": "Covered by \"each row shows its own channel’s counts and its one true state\" in the same file."
 		},
 		{
 			"from": {
@@ -1735,7 +1735,7 @@
 				"name": "the sensitivity cell shows the face and the label of the saved level"
 			},
 			"to": null,
-			"reason": "Covered by \"paused, failed, protected and unchecked channels each read differently, as do the two sensitivities\" in the same file."
+			"reason": "Covered by \"each row shows its own channel’s counts and its one true state\" in the same file."
 		},
 		{
 			"from": {

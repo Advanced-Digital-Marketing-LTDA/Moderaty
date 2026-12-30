@@ -30,7 +30,12 @@ test('every way through the finder keeps the reader in the dashboard', () => {
 			const { body } = render(Page, { props: { data: data as PageData } });
 			const targets = [...body.matchAll(/(?:href|action)="([^"]*)"/g)].map((match) => new URL(match[1], 'https://preview.example').pathname);
 			expect(targets).not.toContain(YOUTUBE_COMMENT_SEARCHER.path);
-			// A loaded video can be cleared, and a reader with videos left can load one; both stay here.
+			// A loaded video's clear link stays here.
+			if (state) {
+				const clear = /<a class="clear[^"]*" href="([^"]*)"/.exec(body)![1];
+				expect(new URL(clear, 'https://preview.example').pathname).toBe(APP_COMMENT_FINDER_PATH);
+			}
+			// A loaded video can be searched, and a reader with videos left can load one; both stay here.
 			const used = left.ok ? left.allowance.used : 0;
 			if (state || used < COMMENT_SEARCH_VIDEO_ALLOWANCE.free) expect(targets).toContain(APP_COMMENT_FINDER_PATH);
 		}),
