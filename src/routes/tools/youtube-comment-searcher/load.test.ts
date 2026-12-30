@@ -64,8 +64,10 @@ test('only an address naming a video is kept out of search engines, and only a v
 		fc.asyncProperty(fc.option(notALink), query, async (input, q) => {
 			await fresh();
 			const { result, setHeaders } = run(input === null ? { q } : { v: input, q });
-			const { siteOrigin, search } = await result;
+			const { siteOrigin, search, allowance } = await result;
 			expect(siteOrigin).toBe(env.APP_URL);
+			// Nothing was loaded, so nothing was spent.
+			expect(allowance).toEqual({ ok: true, allowance: { used: 0, limit: COMMENT_SEARCH_VIDEO_ALLOWANCE.visitor, tier: 'visitor' } });
 			expect(search).toEqual(input === null ? null : { input, video: null, query: q.trim() || null, results: null, failure: { kind: 'invalid_link' } });
 			expect(setHeaders.mock.calls).toEqual(input === null ? [] : [[{ 'X-Robots-Tag': 'noindex' }]]);
 			expect(calls()).toEqual([]);
@@ -116,6 +118,8 @@ test('the address loads that video, and a non-blank q runs the first page of the
 			}
 			expect(search!.results!.comments.map(({ id, text }) => ({ id, text }))).toEqual(found);
 			expect(search!.results!.nextPageToken).toBe(next);
+			expect(videoCall.pathname).toMatch(/\/videos$/);
+			expect(searchCall.pathname).toMatch(/\/commentThreads$/);
 			expect(searchCall.searchParams.get('videoId')).toBe(id);
 			expect(searchCall.searchParams.get('searchTerms')).toBe(wanted);
 			expect(searchCall.searchParams.has('pageToken')).toBe(false);
@@ -168,6 +172,7 @@ test('each visitor or account loads up to its allowance of different videos a da
 				expect(search!.failure?.kind ?? null).toBe(allowed ? null : 'video_limit');
 				expect(search!.video?.id ?? null).toBe(allowed ? id : null);
 				expect(calls().length > 0).toBe(allowed);
+				expect(Boolean(search!.results)).toBe(allowed && q !== '');
 				expect(allowance).toEqual({ ok: true, allowance: { used: seen.size, limit, tier } });
 			}
 		}),

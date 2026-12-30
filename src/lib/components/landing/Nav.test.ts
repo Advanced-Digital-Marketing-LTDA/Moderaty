@@ -130,7 +130,13 @@ test('the Moderaty mark sits before the wordmark exactly when a page asks for it
 
 test('the compact menu leads everywhere the desktop bar does, and reports its clicks as its own', () => {
 	const all = { open: true, toolsOpen: true, mobileToolsOpen: true };
+	// The menu button's name says whether it opens or closes.
+	const buttonName = (markup: string) => /<button[^>]*menu-btn[^>]*aria-label="([^"]+)"/.exec(markup)?.[1];
+	const closed = buttonName(draw({ open: false }));
 	const body = draw(all);
+	expect(closed).toBeTruthy();
+	expect(buttonName(body)).toBeTruthy();
+	expect(buttonName(body)).not.toBe(closed);
 	const desktop = region(body, 'Primary')!;
 	const mobile = region(body, 'Mobile')!;
 	expect(hrefs(mobile)).toEqual(expect.arrayContaining(hrefs(desktop)));

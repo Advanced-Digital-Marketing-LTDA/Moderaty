@@ -30,7 +30,9 @@ test('however many rules and comments there are, every field and button has its 
 			const panel = body.match(/<form\b[\s\S]*<\/form>/)![0];
 			const labels = new Map([...panel.matchAll(/<label for="([^"]+)"[^>]*>([\s\S]*?)<\/label>/g)].map(([, id, name]) => [id, text(name)]));
 			const fields = [...panel.matchAll(/<(?:input|select|textarea)\b[^>]*\bid="([^"]+)"/g)].map(([, id]) => id);
-			expect(fields.length).toBeGreaterThanOrEqual(rules.length * 3 + comments.length);
+			// Type, action and pattern for each rule; each comment's text, and its author when a rule matches authors.
+			const authored = rules.some((one) => one.type === 'user');
+			expect(fields).toHaveLength(rules.length * 3 + comments.length * (authored ? 2 : 1));
 			expect(new Set(fields).size).toBe(fields.length);
 			const names = fields.map((id) => labels.get(id));
 			for (const [, attributes, inner] of panel.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)) {

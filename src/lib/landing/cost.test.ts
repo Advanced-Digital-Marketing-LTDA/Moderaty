@@ -54,7 +54,9 @@ describe('hosted cost calculator', () => {
 					cashCostUsd: PLAN_USD + bundles.costUsd
 				});
 				expect(hostedCostUsd(moderation, digest)).toBe(estimate.cashCostUsd);
+				// As one input, the same total is priced alike, or refused above the calculator's limit.
 				if (total <= MAX_CALCULATOR_COMMENTS) expect(hostedCostUsd(total)).toBe(estimate.cashCostUsd);
+				else expect(() => hostedCostUsd(total)).toThrow();
 				expect(hostedCostUsd(moderation)).toBeLessThanOrEqual(estimate.cashCostUsd);
 			})
 		);

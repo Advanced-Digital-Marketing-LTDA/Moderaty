@@ -57,20 +57,26 @@ const ids = (html: string) => new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(
 test('each public page has one canonical address, its own or the layout’s, under the configured origin', () => {
 	fc.assert(
 		fc.property(origin, (configured) => {
+			let cards = 0;
 			for (const path of PUBLIC_PAGES) {
 				const { head } = draw(path, configured);
 				const own = tags(head, 'link').filter((tag) => attribute(tag, 'rel') === 'canonical').map((tag) => attribute(tag, 'href'));
 				const social = tags(head, 'meta').filter((tag) => attribute(tag, 'property') === 'og:url').map((tag) => attribute(tag, 'content'));
+				const images = [...head.matchAll(/(?:property="og:image"|name="twitter:image") content="([^"]*)"/g)].map((match) => match[1]);
+				// A card that shows an address or an image gives the address and both images.
+				if (social.length || images.length) {
+					cards++;
+					expect([social.length, images.length], path).toEqual([1, 2]);
+				}
 				const expected = new URL(path, configured).href;
 				const fromLayout = canonicalUrl(path);
 				expect(own, path).toEqual(fromLayout === null ? [expected] : []);
 				if (fromLayout !== null) expect(fromLayout, path).toBe(expected);
 				else expect(social, path).toEqual([expected]);
 				for (const url of social) expect(url, path).toBe(expected);
-				for (const [, image] of head.matchAll(/(?:property="og:image"|name="twitter:image") content="([^"]*)"/g)) {
-					expect(new URL(image).origin, path).toBe(configured);
-				}
+				for (const image of images) expect(new URL(image).origin, path).toBe(configured);
 			}
+			expect(cards).toBeGreaterThan(0);
 		}),
 		{ numRuns: 5 }
 	);
