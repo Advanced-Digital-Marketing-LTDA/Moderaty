@@ -1984,6 +1984,3990 @@
 			},
 			"to": null,
 			"reason": "Covered by \"the signed-in app opens only to a user who accepted the current documents, and stays up during a database outage\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "load: a database outage returns the maintenance payload instead of a 401"
+			},
+			"to": null,
+			"reason": "Covered by \"the page gets the roster, invites only for admins, and never the key itself\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "load: 401 signed out; members get the roster but no invites; admins get open invites"
+			},
+			"to": null,
+			"reason": "Covered by \"the page gets the roster, invites only for admins, and never the key itself\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "load: a membership whose org row vanished still renders with hasOpenAiKey false instead of throwing"
+			},
+			"to": null,
+			"reason": "Covered by \"the page gets the roster, invites only for admins, and never the key itself\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "rename: member is a raw 403; owner errors are wrapped as form failures"
+			},
+			"to": null,
+			"reason": "Covered by \"the form is passed to the team rules as sent, and their refusals come back as form failures\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "createTeam: bad name fails loudly; success creates a shared org the user owns"
+			},
+			"to": null,
+			"reason": "Covered by \"the form is passed to the team rules as sent, and their refusals come back as form failures\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "invite: member is 403; bad role is a 400 failure; success returns the token"
+			},
+			"to": null,
+			"reason": "Covered by \"the form is passed to the team rules as sent, and their refusals come back as form failures\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "invite: a corrupted membership role rethrows raw through guard instead of a fake form failure"
+			},
+			"to": null,
+			"reason": "Covered by \"a data fault is thrown, never shown as a form failure\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "revokeInvite: member is 403; unknown token is a wrapped 404"
+			},
+			"to": null,
+			"reason": "Covered by \"the form is passed to the team rules as sent, and their refusals come back as form failures\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "revokeInvite: owner revokes an open invite by token"
+			},
+			"to": null,
+			"reason": "Covered by \"the form is passed to the team rules as sent, and their refusals come back as form failures\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "setRole: non-owner is 403; last-owner demotion is a wrapped 400"
+			},
+			"to": null,
+			"reason": "Covered by \"the form is passed to the team rules as sent, and their refusals come back as form failures\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "remove: self-removal is a wrapped 400 pointing at Leave team"
+			},
+			"to": null,
+			"reason": "Covered by \"the form is passed to the team rules as sent, and their refusals come back as form failures\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "leave: missing cookie fails 401; sole member is a wrapped 400"
+			},
+			"to": null,
+			"reason": "Covered by \"the form is passed to the team rules as sent, and their refusals come back as form failures\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "leave: a successful leave 303s to the dashboard (post-leave /org would 404 on the stale locals)"
+			},
+			"to": null,
+			"reason": "Covered by \"the form is passed to the team rules as sent, and their refusals come back as form failures\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "setRole: an invalid role from the form is a wrapped 400, never cast through"
+			},
+			"to": null,
+			"reason": "Covered by \"the form is passed to the team rules as sent, and their refusals come back as form failures\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "remove: a member caller is 403 at the route, same as the other admin-gated actions"
+			},
+			"to": null,
+			"reason": "Covered by \"each team action is refused below its role, and signed out, before anything happens\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "setOpenAiKey: owner stores an encrypted key after live validation; the page only ever exposes a boolean"
+			},
+			"to": null,
+			"reason": "Covered by \"a team key is stored, encrypted, only for a lifetime owner and only once OpenAI accepts it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "setOpenAiKey: non-owner is 403 and nothing is stored or validated"
+			},
+			"to": null,
+			"reason": "Covered by \"a team key is stored, encrypted, only for a lifetime owner and only once OpenAI accepts it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "setOpenAiKey: a non-lifetime org is 403 — the key never reaches OpenAI and nothing is stored"
+			},
+			"to": null,
+			"reason": "Covered by \"a team key is stored, encrypted, only for a lifetime owner and only once OpenAI accepts it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "setOpenAiKey: a key without the sk- prefix fails 400 before any OpenAI call"
+			},
+			"to": null,
+			"reason": "Covered by \"a team key is stored, encrypted, only for a lifetime owner and only once OpenAI accepts it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "setOpenAiKey: surrounding whitespace is trimmed before validation and storage"
+			},
+			"to": null,
+			"reason": "Covered by \"a team key is stored, encrypted, only for a lifetime owner and only once OpenAI accepts it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "setOpenAiKey: keys over 200 characters are rejected; exactly 200 is accepted"
+			},
+			"to": null,
+			"reason": "Covered by \"a team key is stored, encrypted, only for a lifetime owner and only once OpenAI accepts it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "setOpenAiKey: OpenAI rejecting the key fails 400 and stores nothing"
+			},
+			"to": null,
+			"reason": "Covered by \"a team key is stored, encrypted, only for a lifetime owner and only once OpenAI accepts it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "setOpenAiKey: OpenAI forbidding the key (403) fails 400 and stores nothing"
+			},
+			"to": null,
+			"reason": "Covered by \"a team key is stored, encrypted, only for a lifetime owner and only once OpenAI accepts it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "setOpenAiKey: an OpenAI server error fails 502, logs the status, and stores nothing"
+			},
+			"to": null,
+			"reason": "Covered by \"a team key is stored, encrypted, only for a lifetime owner and only once OpenAI accepts it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "setOpenAiKey: an unreachable OpenAI fails 502 and logs only a message, never the key or a raw error object"
+			},
+			"to": null,
+			"reason": "Covered by \"a team key is stored, encrypted, only for a lifetime owner and only once OpenAI accepts it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "clearOpenAiKey: owner wipes the stored key; non-owner is 403"
+			},
+			"to": null,
+			"reason": "Covered by \"a team key is stored, encrypted, only for a lifetime owner and only once OpenAI accepts it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "OpenAI key card: the owner sees a labeled set-key form; the saved state swaps to a remove form"
+			},
+			"to": null,
+			"reason": "Covered by \"only an owner is offered the key forms: to set one when eligible, to remove one whenever saved\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "OpenAI key card: members and admins never see the form (the actions are owner-only)"
+			},
+			"to": null,
+			"reason": "Covered by \"only an owner is offered the key forms: to set one when eligible, to remove one whenever saved\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/page.server.test.ts",
+				"name": "OpenAI key card: a non-lifetime owner sees no set form — but a stored key stays removable"
+			},
+			"to": null,
+			"reason": "Covered by \"only an owner is offered the key forms: to set one when eligible, to remove one whenever saved\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "account deletion retains unresolved payment recovery and defers Stripe customer deletion"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords erases protected handles on deleted channels but keeps other channels' handles"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting channels removes exactly their rows, and nothing if one has moved to another team\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteChannelRecords erases protected handles with the channel"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting channels removes exactly their rows, and nothing if one has moved to another team\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteChannelRecords with an expected org aborts loudly when the channel changed tenancy mid-request"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting channels removes exactly their rows, and nothing if one has moved to another team\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteChannelRecords erases the feedback digest chain with the channel"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting channels removes exactly their rows, and nothing if one has moved to another team\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "account deletion erases historical-only feedback sources without erasing another tenant"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting channels removes exactly their rows, and nothing if one has moved to another team\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteChannelRecords with a matching expected org erases the channel and its data"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting channels removes exactly their rows, and nothing if one has moved to another team\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords erases the dissolved orgs' Stripe customers"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "account deletion clears both lifetime slot references"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account erases its own teams with their money and feedback records, and leaves the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "account deletion cancels active subscriptions before deleting the Stripe customer"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "a Stripe customer deletion failure is loud but never blocks the account deletion"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "permanently failing deletion rows rotate behind newer work — never starve later obligations"
+			},
+			"to": null,
+			"reason": "Covered by \"the customer erasure retry works through due rows within its limit and deadline\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "a recently-retried failing row waits out the backoff before its next attempt"
+			},
+			"to": null,
+			"reason": "Covered by \"the customer erasure retry works through due rows within its limit and deadline\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "the deletion outbox retry respects a shared cron deadline"
+			},
+			"to": null,
+			"reason": "Covered by \"the customer erasure retry works through due rows within its limit and deadline\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "each Stripe request recomputes the remaining shared deadline"
+			},
+			"to": null,
+			"reason": "Covered by \"the customer erasure retry works through due rows within its limit and deadline\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "each Stripe deletion request is capped to the remaining cron deadline"
+			},
+			"to": null,
+			"reason": "Covered by \"the customer erasure retry works through due rows within its limit and deadline\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "a failed Stripe customer deletion is persisted to the outbox for cron retry"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "a confirmed Stripe customer deletion clears its queued scrub obligation"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "an immediate Stripe customer deletion clears its queued scrub obligation"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "a scrub retry against an already-deleted customer discharges the row instead of retrying forever"
+			},
+			"to": null,
+			"reason": "Covered by \"the unnaming retry settles each due customer once Stripe confirms or says it is gone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords anonymizes the Stripe customer of a surviving team org whose last owner leaves"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords caps every post-commit Stripe request to the remaining deadline"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "a spent deadline defers post-commit Stripe work loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "a spent deadline leaves the PII scrub durable — the cron retry scrubs it later"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "a failed anonymization stays queued for the cron retry"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "a confirmed scrub deletes its outbox row — the drain is idempotent on retry"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "the deadline deferral reports the erasures still queued, not the total"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "a post-commit Stripe failure cannot strand the erased channel grants"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords scrubs the Stripe email even when the departing user was NOT the last owner (no promotion)"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords erases the dissolved orgs' credit ledger rows"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account erases its own teams with their money and feedback records, and leaves the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords erases every owned record and tombstones the user fully"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account erases its own teams with their money and feedback records, and leaves the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords refuses to erase a personal org that somehow has a second member"
+			},
+			"to": null,
+			"reason": "Covered by \"the personal team is only erased when its one member is the person leaving\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords refuses when the sole personal-org member is someone else"
+			},
+			"to": null,
+			"reason": "Covered by \"the personal team is only erased when its one member is the person leaving\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords keeps team channels the user merely connected, wiping their connector credentials"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account erases its own teams with their money and feedback records, and leaves the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords leaves other users and their records alone"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account erases its own teams with their money and feedback records, and leaves the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords works for a user with no channels"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account erases its own teams with their money and feedback records, and leaves the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "the tombstone frees the Google sub for a fresh signup"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account erases its own teams with their money and feedback records, and leaves the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords rejects re-deleting an already tombstoned user"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account erases its own teams with their money and feedback records, and leaves the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords rejects a nonexistent user id"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account erases its own teams with their money and feedback records, and leaves the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords removes only the membership when a plain member of a shared org leaves"
+			},
+			"to": null,
+			"reason": "Covered by \"a shared team is never left ownerless, and a deletion that fails changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords promotes the oldest admin when the last owner of a shared org deletes their account"
+			},
+			"to": null,
+			"reason": "Covered by \"a shared team is never left ownerless, and a deletion that fails changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords promotes the oldest member when a shared org has no admin left"
+			},
+			"to": null,
+			"reason": "Covered by \"a shared team is never left ownerless, and a deletion that fails changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords leaves roles untouched when another owner survives in a shared org"
+			},
+			"to": null,
+			"reason": "Covered by \"a shared team is never left ownerless, and a deletion that fails changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords dissolves a sole-member shared org with its channels and data"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account erases its own teams with their money and feedback records, and leaves the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords logs no succession when the transaction rolls back"
+			},
+			"to": null,
+			"reason": "Covered by \"a shared team is never left ownerless, and a deletion that fails changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords logs the inconsistent personal-org membership loudly before aborting"
+			},
+			"to": null,
+			"reason": "Covered by \"the personal team is only erased when its one member is the person leaving\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords breaks succession seniority ties by userId, not insertion order"
+			},
+			"to": null,
+			"reason": "Covered by \"a shared team is never left ownerless, and a deletion that fails changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords fails loudly when the succession update matches no row"
+			},
+			"to": null,
+			"reason": "Covered by \"a shared team is never left ownerless, and a deletion that fails changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords refuses when the personal org has no membership row at all"
+			},
+			"to": null,
+			"reason": "Covered by \"the personal team is only erased when its one member is the person leaving\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "deleteUserRecords never promotes a successor when the departing user was not an owner"
+			},
+			"to": null,
+			"reason": "Covered by \"a shared team is never left ownerless, and a deletion that fails changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredConsentEmails erases only the e-mail of consents older than 10 years"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredConsentEmails is idempotent and returns 0 with nothing to do"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredConsentEmails skips already-erased rows instead of re-selecting them"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredConsentEmails is bounded to one batch per call (I10)"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "consentEmailCutoffIso lands 10 years back"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention cutoff is its retention period before now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredAuditLogHandles erases only the handle of audit rows older than 30 days"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredAuditLogHandles leaves every other column byte-identical"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredAuditLogHandles skips rows whose handle is already erased"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredAuditLogHandles is bounded to one batch per call (I10)"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredAuditLogHandles is idempotent: a second call after a full drain nulls nothing"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredAuditLogHandles returns 0 with nothing to do"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "auditHandleCutoffIso lands 30 days back"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention cutoff is its retention period before now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredModerationActionHandles erases only the handle of action rows older than 30 days"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredModerationActionHandles leaves every other column byte-identical"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredModerationActionHandles skips rows whose handle is already erased"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredModerationActionHandles is bounded to one batch per call (I10)"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredModerationActionHandles is idempotent: a second call after a full drain nulls nothing"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredModerationActionHandles returns 0 with nothing to do"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "nullExpiredHandles sweeps both handle-bearing tables and reports each count"
+			},
+			"to": null,
+			"reason": "Covered by \"each retention sweep erases only stored identifiers past their cutoff, fifty at a time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "the erase persists each grant revocation obligation in the outbox before the channel dies"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account erases its own teams with their money and feedback records, and leaves the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "revokeChannelGrants clears the outbox row once Google confirms"
+			},
+			"to": null,
+			"reason": "Covered by \"a grant leaves the revocation outbox only once Google confirms, on first try and on retry\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "a failed revocation keeps the obligation and records the attempt for backoff"
+			},
+			"to": null,
+			"reason": "Covered by \"a grant leaves the revocation outbox only once Google confirms, on first try and on retry\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "a spent deadline defers remaining revocations to the outbox — never a silent orphan"
+			},
+			"to": null,
+			"reason": "Covered by \"a grant leaves the revocation outbox only once Google confirms, on first try and on retry\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "retryGoogleRevocations drains due rows and leaves backed-off rows for later"
+			},
+			"to": null,
+			"reason": "Covered by \"a grant leaves the revocation outbox only once Google confirms, on first try and on retry\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "retryGoogleRevocations re-marks a failed row and honors the shared deadline"
+			},
+			"to": null,
+			"reason": "Covered by \"a grant leaves the revocation outbox only once Google confirms, on first try and on retry\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "a bookkeeping failure mid-drain does not strand the rest of the outbox"
+			},
+			"to": null,
+			"reason": "Covered by \"a grant leaves the revocation outbox only once Google confirms, on first try and on retry\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "a retry after Stripe already erased its customer clears the local outbox and completed recoveries"
+			},
+			"to": null,
+			"reason": "Covered by \"the customer erasure retry works through due rows within its limit and deadline\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deletion.test.ts",
+				"name": "account deletion erases unassigned refund observations linked to its ledger only"
+			},
+			"to": null,
+			"reason": "Covered by \"deleting an account erases its own teams with their money and feedback records, and leaves the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "page states: the rendered sentence equals the logged text exactly, docs are linked, errors are announced"
+			},
+			"to": null,
+			"reason": "Covered by \"the page shows exactly the sentence that will be logged, unticked, and announces errors\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "load hands the page the exact consent sentence the log will store"
+			},
+			"to": null,
+			"reason": "Covered by \"the page is only shown to the person the consent is for, with the sentence that will be logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "load also hands every flow the refund and privacy notices, outside the evidentiary checkbox text"
+			},
+			"to": null,
+			"reason": "Covered by \"the page is only shown to the person the consent is for, with the sentence that will be logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "load without a pending cookie redirects to /login"
+			},
+			"to": null,
+			"reason": "Covered by \"the page is only shown to the person the consent is for, with the sentence that will be logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "load without a state param redirects to /login"
+			},
+			"to": null,
+			"reason": "Covered by \"the page is only shown to the person the consent is for, with the sentence that will be logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "load with a tampered pending cookie redirects to /login"
+			},
+			"to": null,
+			"reason": "Covered by \"the page is only shown to the person the consent is for, with the sentence that will be logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "action without a pending cookie fails with 400 and writes nothing"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "action without the required checkbox fails with 400 and writes nothing"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a new user is created only at acceptance, with a full evidentiary consent record"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a new signup gets a personal org with owner membership, and its session resolves to that org"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "the marketing opt-in is recorded separately and only when ticked"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "only the first-ever user claims orphaned channels"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "an existing user re-accepting adds a consent row without duplicating the account"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "an existing-user pending payload naming an unknown account fails with 400"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a parked existing identity renders the existing flow with no display name"
+			},
+			"to": null,
+			"reason": "Covered by \"the page is only shown to the person the consent is for, with the sentence that will be logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "acceptance writes the session cookie httpOnly, lax, path-scoped, and expiring with the session"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a request without a user-agent header records an empty user-agent string"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a pending identity parked under a different state is invisible to this flow"
+			},
+			"to": null,
+			"reason": "Covered by \"the page is only shown to the person the consent is for, with the sentence that will be logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a session-creation failure rolls back the account and consent, leaving the flow retryable"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "concurrent flows are isolated by state — each tab consents its own identity"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "load with a signed-in user and no current consent renders the existing-user flow without a parked cookie"
+			},
+			"to": null,
+			"reason": "Covered by \"the page is only shown to the person the consent is for, with the sentence that will be logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "load with a signed-in user whose consent is current redirects to /dashboard"
+			},
+			"to": null,
+			"reason": "Covered by \"the page is only shown to the person the consent is for, with the sentence that will be logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a parked new-identity flow is NOT rendered to a different signed-in user (CodeRabbit 3738037988)"
+			},
+			"to": null,
+			"reason": "Covered by \"the page is only shown to the person the consent is for, with the sentence that will be logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a parked identity is rendered to its OWN signed-in user"
+			},
+			"to": null,
+			"reason": "Covered by \"the page is only shown to the person the consent is for, with the sentence that will be logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a signed-in user re-consents in place: consent row written, NO new session issued"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a signed-in user whose consent is already current adds NO duplicate row on a direct POST"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a signed-in re-consent without the required checkbox fails with 400 and writes nothing"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a parked existing-identity flow is rejected when a DIFFERENT user is signed in (shared browser)"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a parked new-identity flow is rejected while ANY user is signed in (shared browser)"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a parked identity completed by its OWN signed-in user is still accepted"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "successful hosted signup atomically queues one informational welcome even without marketing opt-in"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "failed session creation rolls back the hosted welcome too"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a stale new-user callback for an existing account does not silently enroll historical users"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "concurrent parked signups and a retry produce one welcome identity"
+			},
+			"to": null,
+			"reason": "Covered by \"overlapping sign-ups by one person make one account, one welcome and one alert\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a new hosted signup queues exactly one due operator alert in the same transaction"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a stale new-user callback for an existing account queues no signup alert"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "failed session creation rolls back the signup alert with the account"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/consent/consent.test.ts",
+				"name": "a self-hosted signup succeeds and queues no signup alert"
+			},
+			"to": null,
+			"reason": "Covered by \"consent is recorded, and an account or session made, only for a verified identity that ticked the box\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "creates a session and resolves it back to the user"
+			},
+			"to": null,
+			"reason": "Covered by \"a new session is good for the full term and sweeps out only the sessions that have expired\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "returns null for an unknown or malformed token"
+			},
+			"to": null,
+			"reason": "Covered by \"a session signs its person in at the right team until it expires, and only its own row ever changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "expires sessions lazily: an expired token resolves null and its row is deleted"
+			},
+			"to": null,
+			"reason": "Covered by \"a session signs its person in at the right team until it expires, and only its own row ever changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "a session with an unreadable expiry is treated as expired, not valid forever"
+			},
+			"to": null,
+			"reason": "Covered by \"a session signs its person in at the right team until it expires, and only its own row ever changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "sliding renewal updates only the resolving session, never another user's"
+			},
+			"to": null,
+			"reason": "Covered by \"a session signs its person in at the right team until it expires, and only its own row ever changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "org repair updates only the resolving session, never another user's"
+			},
+			"to": null,
+			"reason": "Covered by \"a session signs its person in at the right team until it expires, and only its own row ever changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "renews a session sliding into its last 15 days"
+			},
+			"to": null,
+			"reason": "Covered by \"a session signs its person in at the right team until it expires, and only its own row ever changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "destroys a session so it no longer resolves"
+			},
+			"to": null,
+			"reason": "Covered by \"signing out ends that session and no other, and an unknown or missing token is nobody\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "a session whose user was deleted after creation resolves null and its row is destroyed"
+			},
+			"to": null,
+			"reason": "Covered by \"a session signs its person in at the right team until it expires, and only its own row ever changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "creating a session purges already-expired rows"
+			},
+			"to": null,
+			"reason": "Covered by \"a new session is good for the full term and sweeps out only the sessions that have expired\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "a session with active_org_id set resolves that org id/name/role/plan onto the user"
+			},
+			"to": null,
+			"reason": "Covered by \"a session signs its person in at the right team until it expires, and only its own row ever changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "a session with active_org_id NULL resolves the oldest membership"
+			},
+			"to": null,
+			"reason": "Covered by \"a session signs its person in at the right team until it expires, and only its own row ever changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "a session whose active org membership vanished falls back to the oldest membership and is repaired"
+			},
+			"to": null,
+			"reason": "Covered by \"a session signs its person in at the right team until it expires, and only its own row ever changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "a user with zero memberships makes getSessionUser throw, never sign out"
+			},
+			"to": null,
+			"reason": "Covered by \"a session signs its person in at the right team until it expires, and only its own row ever changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "tenancy audit seed: renewing and repairing user A's session never touches user B's row"
+			},
+			"to": null,
+			"reason": "Covered by \"a session signs its person in at the right team until it expires, and only its own row ever changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "a session expiring at exactly now is already expired"
+			},
+			"to": null,
+			"reason": "Covered by \"a session signs its person in at the right team until it expires, and only its own row ever changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "a session with exactly 15 days remaining is NOT yet renewed"
+			},
+			"to": null,
+			"reason": "Covered by \"a session signs its person in at the right team until it expires, and only its own row ever changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "resolving a session with active_org_id NULL never writes an org onto the row"
+			},
+			"to": null,
+			"reason": "Covered by \"a session signs its person in at the right team until it expires, and only its own row ever changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "an intact active org triggers no fallback repair and no repair log"
+			},
+			"to": null,
+			"reason": "Covered by \"a session signs its person in at the right team until it expires, and only its own row ever changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "requireUser returns the signed-in user unchanged"
+			},
+			"to": null,
+			"reason": "Covered by \"a form action gets the signed-in person, and a signed-out request is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "requireUser throws a 401 with the exact sign-in message when signed out"
+			},
+			"to": null,
+			"reason": "Covered by \"a form action gets the signed-in person, and a signed-out request is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "rotateSession replaces the token in place: the old token dies, the new one resolves"
+			},
+			"to": null,
+			"reason": "Covered by \"rotating gives the same person a new token with the same expiry, and refuses anyone else’s\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "rotateSession carries the new active org onto the replacement token"
+			},
+			"to": null,
+			"reason": "Covered by \"rotating gives the same person a new token with the same expiry, and refuses anyone else’s\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/session.test.ts",
+				"name": "rotateSession rejects tokens that are not the caller's own and leaves them alone"
+			},
+			"to": null,
+			"reason": "Covered by \"rotating gives the same person a new token with the same expiry, and refuses anyone else’s\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/signupAlert.test.ts",
+				"name": "signup alert message > carries only the account id, sign-up time, method and host, to the fixed contact inbox"
+			},
+			"to": null,
+			"reason": "Covered by \"the alert goes to the contact inbox, says the same in both parts, and has one id per deployment and account\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/signupAlert.test.ts",
+				"name": "signup alert message > escapes HTML and gives each deployment its own Message-ID for the same id"
+			},
+			"to": null,
+			"reason": "Covered by \"the alert goes to the contact inbox, says the same in both parts, and has one id per deployment and account\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/signupAlert.test.ts",
+				"name": "signup alert queue and delivery > enqueue is idempotent per user and does nothing on self-hosted deployments"
+			},
+			"to": null,
+			"reason": "Covered by \"only the hosted deployment queues an alert, once per account, and only it sends\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/signupAlert.test.ts",
+				"name": "signup alert queue and delivery > cron sends one due alert with the stored sign-up time and marks it sent exactly once"
+			},
+			"to": null,
+			"reason": "Covered by \"each run sends the oldest due alert and records exactly what happened to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/signupAlert.test.ts",
+				"name": "signup alert queue and delivery > sends at most one alert per invocation, oldest due first"
+			},
+			"to": null,
+			"reason": "Covered by \"each run sends the oldest due alert and records exactly what happened to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/signupAlert.test.ts",
+				"name": "signup alert queue and delivery > an SMTP failure counts an error, logs loudly and keeps the alert queued for a later retry"
+			},
+			"to": null,
+			"reason": "Covered by \"each run sends the oldest due alert and records exactly what happened to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/signupAlert.test.ts",
+				"name": "signup alert queue and delivery > a configuration error logs its fixed diagnosis and stays queued"
+			},
+			"to": null,
+			"reason": "Covered by \"each run sends the oldest due alert and records exactly what happened to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/signupAlert.test.ts",
+				"name": "signup alert queue and delivery > a missing APP_URL fails loudly before SMTP and stays queued"
+			},
+			"to": null,
+			"reason": "Covered by \"each run sends the oldest due alert and records exactly what happened to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/signupAlert.test.ts",
+				"name": "signup alert queue and delivery > the shared deadline defers without an error and keeps the alert queued"
+			},
+			"to": null,
+			"reason": "Covered by \"each run sends the oldest due alert and records exactly what happened to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/signupAlert.test.ts",
+				"name": "signup alert queue and delivery > self-hosted deployments never send, even with a queued row"
+			},
+			"to": null,
+			"reason": "Covered by \"only the hosted deployment queues an alert, once per account, and only it sends\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/signupAlert.test.ts",
+				"name": "signup alert queue and delivery > an alert claimed by another worker is not sent twice"
+			},
+			"to": null,
+			"reason": "Covered by \"runs that overlap send one alert once\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/signupAlert.test.ts",
+				"name": "signup alert queue and delivery > a worker whose claim was taken over never records the send"
+			},
+			"to": null,
+			"reason": "Covered by \"each run sends the oldest due alert and records exactly what happened to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/signupAlert.test.ts",
+				"name": "signup alert queue and delivery > repeated failures back off exponentially up to the cap and count every attempt"
+			},
+			"to": null,
+			"reason": "Covered by \"each run sends the oldest due alert and records exactly what happened to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/signupAlert.test.ts",
+				"name": "signup alert queue and delivery > a permanent provider rejection waits the maximum delay and stays queued"
+			},
+			"to": null,
+			"reason": "Covered by \"each run sends the oldest due alert and records exactly what happened to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/signupAlert.test.ts",
+				"name": "signup alert queue and delivery > a deadline deferral does not count as a failed attempt"
+			},
+			"to": null,
+			"reason": "Covered by \"each run sends the oldest due alert and records exactly what happened to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/signupAlert.test.ts",
+				"name": "signup alert queue and delivery > retry delay doubles from one minute and is capped at six hours"
+			},
+			"to": null,
+			"reason": "Covered by \"the retry delay doubles from one minute and never passes six hours\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "public page /how-it-works stays available without database migrations or a valid session"
+			},
+			"to": null,
+			"reason": "Covered by \"public metadata and articles answer without the database, whatever state it is in\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "public page /blogs stays available without database migrations or a valid session"
+			},
+			"to": null,
+			"reason": "Covered by \"public metadata and articles answer without the database, whatever state it is in\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "public page /blogs/how-to-deal-with-hate-comments-on-youtube stays available without database migrations or a valid session"
+			},
+			"to": null,
+			"reason": "Covered by \"public metadata and articles answer without the database, whatever state it is in\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "public page /blogs/how-to-stop-spam-and-scam-comments-on-youtube stays available without database migrations or a valid session"
+			},
+			"to": null,
+			"reason": "Covered by \"public metadata and articles answer without the database, whatever state it is in\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "public page /guides/youtube-comment-moderation stays available without database migrations or a valid session"
+			},
+			"to": null,
+			"reason": "Covered by \"public metadata and articles answer without the database, whatever state it is in\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "public page /privacy stays available without database migrations or a valid session"
+			},
+			"to": null,
+			"reason": "Covered by \"public metadata and articles answer without the database, whatever state it is in\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "public page /terms stays available without database migrations or a valid session"
+			},
+			"to": null,
+			"reason": "Covered by \"public metadata and articles answer without the database, whatever state it is in\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "public page /dpa stays available without database migrations or a valid session"
+			},
+			"to": null,
+			"reason": "Covered by \"public metadata and articles answer without the database, whatever state it is in\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "analytics configuration remains available without the database or session and stays noindex"
+			},
+			"to": null,
+			"reason": "Covered by \"public metadata and articles answer without the database, whatever state it is in\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "/api/csp-report remains available without the database or session"
+			},
+			"to": null,
+			"reason": "Covered by \"public metadata and articles answer without the database, whatever state it is in\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "/.well-known/mta-sts.txt remains available without the database or session"
+			},
+			"to": null,
+			"reason": "Covered by \"public metadata and articles answer without the database, whatever state it is in\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "the locale is read from the exported LOCALE_COOKIE and applied to the html lang"
+			},
+			"to": null,
+			"reason": "Covered by \"a page is served in the reader’s language only where it is translated, and only with exactly one title\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a document with exactly one <title> is served unchanged (MSG-4)"
+			},
+			"to": null,
+			"reason": "Covered by \"a page is served in the reader’s language only where it is translated, and only with exactly one title\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a document with two <title> elements fails loudly instead of being served (MSG-4)"
+			},
+			"to": null,
+			"reason": "Covered by \"a page is served in the reader’s language only where it is translated, and only with exactly one title\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "the first streamed chunk is checked for its <title> before the stream completes (MSG-4)"
+			},
+			"to": null,
+			"reason": "Covered by \"a page is served in the reader’s language only where it is translated, and only with exactly one title\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a later streamed chunk without a head passes through (MSG-4)"
+			},
+			"to": null,
+			"reason": "Covered by \"a page is served in the reader’s language only where it is translated, and only with exactly one title\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a first chunk without </head> fails loudly instead of skipping the title check (MSG-4)"
+			},
+			"to": null,
+			"reason": "Covered by \"a page is served in the reader’s language only where it is translated, and only with exactly one title\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a pt-BR cookie cannot mark an English-only surface pt-BR (MOD-11)"
+			},
+			"to": null,
+			"reason": "Covered by \"a page is served in the reader’s language only where it is translated, and only with exactly one title\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a database failure during session lookup degrades to maintenance mode, never a bare 500"
+			},
+			"to": null,
+			"reason": "Covered by \"the session decides who is asking; a database outage degrades to maintenance and a refusal fails loudly\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "session query failures log a safe category without the provider cause or cookie token: Error: SQLITE_UNKNOWN: S3 storage returned HTTP 500"
+			},
+			"to": null,
+			"reason": "Covered by \"only real defects are logged as errors, with a support reference and no thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "session query failures log a safe category without the provider cause or cookie token: undefined"
+			},
+			"to": null,
+			"reason": "Covered by \"only real defects are logged as errors, with a support reference and no thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a resolved session user populates locals.user"
+			},
+			"to": null,
+			"reason": "Covered by \"the session decides who is asking; a database outage degrades to maintenance and a refusal fails loudly\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a renewed session refreshes the cookie with the new expiry and security attributes"
+			},
+			"to": null,
+			"reason": "Covered by \"the session decides who is asking; a database outage degrades to maintenance and a refusal fails loudly\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a database behind the code fails an internal route with the guard 503 before any session work"
+			},
+			"to": null,
+			"reason": "Covered by \"the session decides who is asking; a database outage degrades to maintenance and a refusal fails loudly\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a database failure inside the guard check degrades to maintenance mode, never a bare 500"
+			},
+			"to": null,
+			"reason": "Covered by \"the session decides who is asking; a database outage degrades to maintenance and a refusal fails loudly\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "/login still renders during a database outage (signed-out view, maintenance flagged)"
+			},
+			"to": null,
+			"reason": "Covered by \"the session decides who is asking; a database outage degrades to maintenance and a refusal fails loudly\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "/api/health bypasses the guard and session so a database outage still reaches the probe"
+			},
+			"to": null,
+			"reason": "Covered by \"public metadata and articles answer without the database, whatever state it is in\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "/robots.txt bypasses the migration guard and session lookup"
+			},
+			"to": null,
+			"reason": "Covered by \"public metadata and articles answer without the database, whatever state it is in\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "/sitemap.xml bypasses the migration guard and session lookup"
+			},
+			"to": null,
+			"reason": "Covered by \"public metadata and articles answer without the database, whatever state it is in\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "/llms.txt bypasses the migration guard and session lookup"
+			},
+			"to": null,
+			"reason": "Covered by \"public metadata and articles answer without the database, whatever state it is in\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a deliberate HttpError from session resolution propagates — integrity failures are not outages"
+			},
+			"to": null,
+			"reason": "Covered by \"the session decides who is asking; a database outage degrades to maintenance and a refusal fails loudly\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "no session resolves to signed-out without tripping the maintenance flag"
+			},
+			"to": null,
+			"reason": "Covered by \"the session decides who is asking; a database outage degrades to maintenance and a refusal fails loudly\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a non-renewed session does not rewrite the cookie"
+			},
+			"to": null,
+			"reason": "Covered by \"the session decides who is asking; a database outage degrades to maintenance and a refusal fails loudly\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a renewed session without a cookie token does not rewrite the cookie"
+			},
+			"to": null,
+			"reason": "Covered by \"the session decides who is asking; a database outage degrades to maintenance and a refusal fails loudly\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a guard-check outage is logged with its identifiable message"
+			},
+			"to": null,
+			"reason": "Covered by \"the session decides who is asking; a database outage degrades to maintenance and a refusal fails loudly\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a session-lookup outage is logged with its identifiable message"
+			},
+			"to": null,
+			"reason": "Covered by \"the session decides who is asking; a database outage degrades to maintenance and a refusal fails loudly\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a response on internal route /(app)/dashboard carries X-Robots-Tag: noindex"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a response on internal route /(app)/org/switch carries X-Robots-Tag: noindex"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a response on internal route /api/cron carries X-Robots-Tag: noindex"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a response on internal route /invite/[token] carries X-Robots-Tag: noindex"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a response on internal route /consent carries X-Robots-Tag: noindex"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a response on internal route /connect-channel carries X-Robots-Tag: noindex"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a response on internal route /logout carries X-Robots-Tag: noindex"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a response on internal route /account-deleted carries X-Robots-Tag: noindex"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a response on internal route /contact/verify carries X-Robots-Tag: noindex"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a response on public route / stays indexable — no X-Robots-Tag"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a response on public route /login stays indexable — no X-Robots-Tag"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a response on public route /pricing stays indexable — no X-Robots-Tag"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a response on public route /contact stays indexable — no X-Robots-Tag"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "the noindex header marks auth-gate redirects, not just rendered pages"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a client that disconnects mid-request logs a warn line, not a fake 500"
+			},
+			"to": null,
+			"reason": "Covered by \"only real defects are logged as errors, with a support reference and no thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a real unexpected error emits a loud safe category instead of the raw stack"
+			},
+			"to": null,
+			"reason": "Covered by \"only real defects are logged as errors, with a support reference and no thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a framework 404 logs a short warn line, not an error with a stack"
+			},
+			"to": null,
+			"reason": "Covered by \"only real defects are logged as errors, with a support reference and no thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a deliberate error() response passes through unlogged"
+			},
+			"to": null,
+			"reason": "Covered by \"only real defects are logged as errors, with a support reference and no thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a non-404 framework error still logs as an unexpected server error"
+			},
+			"to": null,
+			"reason": "Covered by \"only real defects are logged as errors, with a support reference and no thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "an unknown error that carries status 404 is not demoted to a warn line"
+			},
+			"to": null,
+			"reason": "Covered by \"only real defects are logged as errors, with a support reference and no thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "an abort-shaped error on a live connection still logs as a 500"
+			},
+			"to": null,
+			"reason": "Covered by \"only real defects are logged as errors, with a support reference and no thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "the /api/health early return also carries the noindex header"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "server correlation reaches / response and locals before checks"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "server correlation reaches /api/health response and locals before checks"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "server correlation reaches /(app)/dashboard response and locals before checks"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "migration outage uses a safe event with the response correlation and unchanged maintenance outcome"
+			},
+			"to": null,
+			"reason": "Covered by \"only real defects are logged as errors, with a support reference and no thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "session outage uses a safe event with the response correlation and unchanged maintenance outcome"
+			},
+			"to": null,
+			"reason": "Covered by \"only real defects are logged as errors, with a support reference and no thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "broken logging sinks preserve a maintenance response"
+			},
+			"to": null,
+			"reason": "Covered by \"only real defects are logged as errors, with a support reference and no thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "deliberate migration failures retain status, safe message, noindex and request header"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "deliberate session failures retain status, safe message, noindex and request header"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "concurrent requests get distinct server IDs and leave authentication redirects intact"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "unexpected resolve errors retain a generic outcome and correlated event even with hostile error metadata"
+			},
+			"to": null,
+			"reason": "Covered by \"only real defects are logged as errors, with a support reference and no thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "unexpected HTML errors show the same opaque support reference without exposing the thrown error"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is answered in the form the client asked for, and never with the thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "the static SvelteKit fallback uses only native placeholders and an inert support-reference marker"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is answered in the form the client asked for, and never with the thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "English fallback errors on /login keep English language and escape messages"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is answered in the form the client asked for, and never with the thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "English fallback errors on /account-deleted keep English language and escape messages"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is answered in the form the client asked for, and never with the thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "immutable redirect headers and existing cookies survive correlation"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "controlled errors honor HTML preference: application/json;q=0, text/html"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is answered in the form the client asked for, and never with the thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "controlled errors honor HTML preference: text/html, application/json;q=0.2"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is answered in the form the client asked for, and never with the thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "controlled errors honor HTML preference: application/json;q=0, application/*;q=1, text/html;q=0.5"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is answered in the form the client asked for, and never with the thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "controlled errors honor HTML preference: application/json;q=0.2, application/*;q=1, text/html;q=0.5"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is answered in the form the client asked for, and never with the thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "controlled errors honor JSON preference: */*"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is answered in the form the client asked for, and never with the thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "controlled errors honor JSON preference: application/*"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is answered in the form the client asked for, and never with the thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "controlled errors honor JSON preference: application/json;q=0.8, text/html;q=0.2"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is answered in the form the client asked for, and never with the thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "controlled errors honor JSON preference: application/json ; q=0.8, text/html;q=0.2"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is answered in the form the client asked for, and never with the thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "controlled errors honor JSON preference: text/html;q=0, text/*;q=1, application/json;q=0.5"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is answered in the form the client asked for, and never with the thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "data requests keep controlled errors as JSON despite an HTML Accept header"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is answered in the form the client asked for, and never with the thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "conditional responses preserve correlation and noindex: \"same-page\""
+			},
+			"to": null,
+			"reason": "Covered by \"an unchanged page is answered 304 only for a successful read whose tag matches\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "conditional responses preserve correlation and noindex: W/\"same-page\""
+			},
+			"to": null,
+			"reason": "Covered by \"an unchanged page is answered 304 only for a successful read whose tag matches\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "conditional responses preserve correlation and noindex: *"
+			},
+			"to": null,
+			"reason": "Covered by \"an unchanged page is answered 304 only for a successful read whose tag matches\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "conditional responses preserve correlation and noindex: \"other\", \"same-page\""
+			},
+			"to": null,
+			"reason": "Covered by \"an unchanged page is answered 304 only for a successful read whose tag matches\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "conditional responses preserve correlation and noindex: W/\"other\", W/\"same-page\""
+			},
+			"to": null,
+			"reason": "Covered by \"an unchanged page is answered 304 only for a successful read whose tag matches\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "nonmatching conditional tags keep the response body: \"other\""
+			},
+			"to": null,
+			"reason": "Covered by \"an unchanged page is answered 304 only for a successful read whose tag matches\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "nonmatching conditional tags keep the response body: \"same-page-extra\""
+			},
+			"to": null,
+			"reason": "Covered by \"an unchanged page is answered 304 only for a successful read whose tag matches\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "nonmatching conditional tags keep the response body: \"prefix,same-page\""
+			},
+			"to": null,
+			"reason": "Covered by \"an unchanged page is answered 304 only for a successful read whose tag matches\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "data-request auth redirects preserve the framework redirect payload and correlation"
+			},
+			"to": null,
+			"reason": "Covered by \"a data request gets a redirect as data the browser can follow, and nothing else is rewritten\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "real migration outages retain safe diagnostics while degrading to maintenance"
+			},
+			"to": null,
+			"reason": "Covered by \"only real defects are logged as errors, with a support reference and no thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "real session outages retain safe diagnostics while degrading to maintenance"
+			},
+			"to": null,
+			"reason": "Covered by \"only real defects are logged as errors, with a support reference and no thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "matching ETags preserve successful POST outcomes"
+			},
+			"to": null,
+			"reason": "Covered by \"an unchanged page is answered 304 only for a successful read whose tag matches\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "matching ETags preserve successful PUT outcomes"
+			},
+			"to": null,
+			"reason": "Covered by \"an unchanged page is answered 304 only for a successful read whose tag matches\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "matching ETags preserve successful PATCH outcomes"
+			},
+			"to": null,
+			"reason": "Covered by \"an unchanged page is answered 304 only for a successful read whose tag matches\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "matching ETags preserve successful DELETE outcomes"
+			},
+			"to": null,
+			"reason": "Covered by \"an unchanged page is answered 304 only for a successful read whose tag matches\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "enhanced form hook failures return usable ActionResults (503)"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is answered in the form the client asked for, and never with the thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "enhanced form hook failures return usable ActionResults (500)"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is answered in the form the client asked for, and never with the thrown detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "security headers reach the rendered page response"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "security headers reach the auth redirect response"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "security headers reach the bypassed health endpoint response"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "security headers reach the public blog page response"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "security headers reach the demo page response"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "security headers reach the conditional 304 response"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "security headers reach data-request redirects and controlled hook errors"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/hooks.server.test.ts",
+				"name": "a route cannot weaken the security headers"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets the security headers, its own request id, and noindex exactly on internal surfaces\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "park writes an encrypted httpOnly cookie with path, SameSite=Lax, Secure, and a 600s maxAge"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "a parked new identity round-trips exactly, without the flow state or timestamp"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "a parked existing-user identity round-trips with kind \"existing\""
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "reading a state that was never parked returns null and leaves the parked entry intact"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "clearing removes only the target flow; removing the last entry deletes the cookie at path /"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "clearing with no cookie present deletes rather than writing a new cookie"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "a tampered cookie reads as null and clears to a deletion, never a rewrite"
+			},
+			"to": null,
+			"reason": "Covered by \"only a well-formed, unexpired entry is ever read as an identity\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "a cookie whose decrypted payload is valid JSON but not an array reads as null"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "entries without a string state are dropped when reading the cookie"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "parking a state that is already parked replaces the old entry instead of duplicating it"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "parking drops entries older than the TTL instead of carrying them forward"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "an entry exactly at the TTL boundary is still inside the window when parking"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "parking keeps only the newest 5 entries, dropping the oldest first"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "a parked identity expires after the TTL and reads as null"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "a parked identity exactly at the TTL boundary is still readable"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "an entry with a non-numeric timestamp reads as null"
+			},
+			"to": null,
+			"reason": "Covered by \"only a well-formed, unexpired entry is ever read as an identity\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "an existing-kind entry with a non-string userId reads as null"
+			},
+			"to": null,
+			"reason": "Covered by \"only a well-formed, unexpired entry is ever read as an identity\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "an existing-kind entry with an empty userId reads as null"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "a new-kind entry that also carries a userId still reads as its own kind"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "an existing-kind entry missing a valid userId is not reinterpreted as a new signup"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "a new-kind entry with non-string sub reads as null"
+			},
+			"to": null,
+			"reason": "Covered by \"only a well-formed, unexpired entry is ever read as an identity\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "a new-kind entry with empty sub reads as null"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "a new-kind entry with non-string email reads as null"
+			},
+			"to": null,
+			"reason": "Covered by \"only a well-formed, unexpired entry is ever read as an identity\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "a new-kind entry with empty email reads as null"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "a new-kind entry with non-string displayName reads as null"
+			},
+			"to": null,
+			"reason": "Covered by \"only a well-formed, unexpired entry is ever read as an identity\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/legal.test.ts",
+				"name": "a new-kind entry with empty displayName reads as null"
+			},
+			"to": null,
+			"reason": "Covered by \"each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "login start sets an HttpOnly oauth_state cookie and redirects with identity scopes and matching state"
+			},
+			"to": null,
+			"reason": "Covered by \"starting sign-in sends the browser to Google with a fresh state that joins the pending ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "login start fails loudly with 500 when GOOGLE_CLIENT_ID is not configured"
+			},
+			"to": null,
+			"reason": "Covered by \"starting sign-in sends the browser to Google with a fresh state that joins the pending ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "login start fails loudly with 500 when APP_URL is not configured"
+			},
+			"to": null,
+			"reason": "Covered by \"starting sign-in sends the browser to Google with a fresh state that joins the pending ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback rejects a missing or mismatched state with 400"
+			},
+			"to": null,
+			"reason": "Covered by \"a callback without a pending state and a code is refused before Google is asked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback rejects a missing code with 400"
+			},
+			"to": null,
+			"reason": "Covered by \"a callback without a pending state and a code is refused before Google is asked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback returns 502 when the token exchange fails upstream"
+			},
+			"to": null,
+			"reason": "Covered by \"any bad answer from Google signs nobody in, leaks nothing and leaves the callback retryable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback exchanges the code against the registered login callback redirect_uri"
+			},
+			"to": null,
+			"reason": "Covered by \"a verified identity gets a session only with current consent, and consumes only its own state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback authorizes the userinfo lookup with the exchanged access token"
+			},
+			"to": null,
+			"reason": "Covered by \"a verified identity gets a session only with current consent, and consumes only its own state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback returns 502 when userinfo fails"
+			},
+			"to": null,
+			"reason": "Covered by \"any bad answer from Google signs nobody in, leaks nothing and leaves the callback retryable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback returns 502 when the userinfo request itself fails"
+			},
+			"to": null,
+			"reason": "Covered by \"any bad answer from Google signs nobody in, leaks nothing and leaves the callback retryable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback rejects a non-OK userinfo response even when its body is valid JSON"
+			},
+			"to": null,
+			"reason": "Covered by \"any bad answer from Google signs nobody in, leaks nothing and leaves the callback retryable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback returns 502 when the userinfo body is not valid JSON"
+			},
+			"to": null,
+			"reason": "Covered by \"any bad answer from Google signs nobody in, leaks nothing and leaves the callback retryable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback returns 502 when the userinfo JSON is null"
+			},
+			"to": null,
+			"reason": "Covered by \"any bad answer from Google signs nobody in, leaks nothing and leaves the callback retryable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback returns 502 when the sub claim is an empty string"
+			},
+			"to": null,
+			"reason": "Covered by \"any bad answer from Google signs nobody in, leaks nothing and leaves the callback retryable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback returns 502 when the sub claim is not a string"
+			},
+			"to": null,
+			"reason": "Covered by \"any bad answer from Google signs nobody in, leaks nothing and leaves the callback retryable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback returns 502 when userinfo has no usable sub claim"
+			},
+			"to": null,
+			"reason": "Covered by \"any bad answer from Google signs nobody in, leaks nothing and leaves the callback retryable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback synthesizes a placeholder email when Google sends no usable one (missing)"
+			},
+			"to": null,
+			"reason": "Covered by \"a verified identity gets a session only with current consent, and consumes only its own state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback synthesizes a placeholder email when Google sends no usable one (empty)"
+			},
+			"to": null,
+			"reason": "Covered by \"a verified identity gets a session only with current consent, and consumes only its own state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback synthesizes a placeholder email when Google sends no usable one (non-string)"
+			},
+			"to": null,
+			"reason": "Covered by \"a verified identity gets a session only with current consent, and consumes only its own state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback falls back to the email as display name when Google sends no usable name (missing)"
+			},
+			"to": null,
+			"reason": "Covered by \"a verified identity gets a session only with current consent, and consumes only its own state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback falls back to the email as display name when Google sends no usable name (empty)"
+			},
+			"to": null,
+			"reason": "Covered by \"a verified identity gets a session only with current consent, and consumes only its own state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback falls back to the email as display name when Google sends no usable name (non-string)"
+			},
+			"to": null,
+			"reason": "Covered by \"a verified identity gets a session only with current consent, and consumes only its own state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback with a new identity parks a pending consent and redirects to /consent without creating anything"
+			},
+			"to": null,
+			"reason": "Covered by \"a verified identity gets a session only with current consent, and consumes only its own state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback with a consented existing user creates a session and redirects to the dashboard"
+			},
+			"to": null,
+			"reason": "Covered by \"a verified identity gets a session only with current consent, and consumes only its own state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "callback with an existing user on a stale document version sends them back through /consent"
+			},
+			"to": null,
+			"reason": "Covered by \"a verified identity gets a session only with current consent, and consumes only its own state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "a new-identity sign-in consumes only its own state, leaving other tabs valid"
+			},
+			"to": null,
+			"reason": "Covered by \"a verified identity gets a session only with current consent, and consumes only its own state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "a stale-consent sign-in consumes only its own state, leaving other tabs valid"
+			},
+			"to": null,
+			"reason": "Covered by \"a verified identity gets a session only with current consent, and consumes only its own state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "a successful sign-in consumes only its own state, leaving other tabs valid"
+			},
+			"to": null,
+			"reason": "Covered by \"a verified identity gets a session only with current consent, and consumes only its own state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "a repeat login with the same sub reuses the account"
+			},
+			"to": null,
+			"reason": "Covered by \"a verified identity gets a session only with current consent, and consumes only its own state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/login/login.test.ts",
+				"name": "a deleted account's freed Google sub starts a fresh signup through /consent"
+			},
+			"to": null,
+			"reason": "Covered by \"a verified identity gets a session only with current consent, and consumes only its own state\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "auth start sets an HttpOnly oauth_state cookie and redirects with matching state"
+			},
+			"to": null,
+			"reason": "Covered by \"starting a connection asks Google for offline YouTube access, with a state that names its starter\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "auth start fails loudly with 500 when GOOGLE_CLIENT_ID is not configured"
+			},
+			"to": null,
+			"reason": "Covered by \"starting a connection asks Google for offline YouTube access, with a state that names its starter\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "auth start fails loudly with 500 when APP_URL is not configured"
+			},
+			"to": null,
+			"reason": "Covered by \"starting a connection asks Google for offline YouTube access, with a state that names its starter\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "callback rejects a missing or mismatched state with 400"
+			},
+			"to": null,
+			"reason": "Covered by \"a callback is exchanged only for an admin finishing the connection they started\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "callback rejects a missing code with 400"
+			},
+			"to": null,
+			"reason": "Covered by \"a callback is exchanged only for an admin finishing the connection they started\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "callback errors never leak tokens to client or logs (missing refresh_token)"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "callback errors never leak tokens to client or logs (failed token exchange)"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "callback fails loudly when the channels lookup returns a non-OK status"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "callback upserts the channel and redirects home on the happy path"
+			},
+			"to": null,
+			"reason": "Covered by \"connecting takes over a channel only inside the same team, and spends the state once it is stored\" in src/routes/api/auth/google/callback/callback.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "overlapping OAuth starts in two tabs both stay valid"
+			},
+			"to": null,
+			"reason": "Covered by \"a callback is exchanged only for an admin finishing the connection they started\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "callback returns 502 when the token request itself fails"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "callback returns 502 when the token response is valid JSON but not an object"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "callback returns 502 when the channels response is valid JSON but not an object"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "state survives a failed token exchange so the callback can be retried"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "youtube lookup failure logs do not include the upstream response body"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "callback rejects a signed-out request with 401"
+			},
+			"to": null,
+			"reason": "Covered by \"a callback is exchanged only for an admin finishing the connection they started\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "callback attaches the connected channel to the signed-in user"
+			},
+			"to": null,
+			"reason": "Covered by \"connecting takes over a channel only inside the same team, and spends the state once it is stored\" in src/routes/api/auth/google/callback/callback.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/oauth.test.ts",
+				"name": "callback refuses to reconnect a channel owned by another account with 409"
+			},
+			"to": null,
+			"reason": "Covered by \"connecting takes over a channel only inside the same team, and spends the state once it is stored\" in src/routes/api/auth/google/callback/callback.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/invite/[token]/page.server.test.ts",
+				"name": "load: unknown token is a plain 404"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite link shows its team to anyone who holds it, and joins only a signed-in person\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/invite/[token]/page.server.test.ts",
+				"name": "load: known token returns the preview and the signed-in flag"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite link shows its team to anyone who holds it, and joins only a signed-in person\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/invite/[token]/page.server.test.ts",
+				"name": "accept: signed-out is 401, missing session cookie is 401"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite link shows its team to anyone who holds it, and joins only a signed-in person\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/invite/[token]/page.server.test.ts",
+				"name": "accept: joins the org, burns the token, 303s to the dashboard; reuse is 410"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite link shows its team to anyone who holds it, and joins only a signed-in person\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/invite/[token]/page.server.test.ts",
+				"name": "accept: a misconfigured production APP_URL fails WITHOUT destroying the session or burning the invite"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite link shows its team to anyone who holds it, and joins only a signed-in person\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/invite/[token]/page.server.test.ts",
+				"name": "accept: the session lands in the joined org (rotated: the old token dies, a fresh cookie is issued)"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite link shows its team to anyone who holds it, and joins only a signed-in person\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/switch/switch.test.ts",
+				"name": "rejects signed-out callers and missing session cookies with 401"
+			},
+			"to": null,
+			"reason": "Covered by \"switching teams replaces the session and its cookie only for a signed-in member, and never strands them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/switch/switch.test.ts",
+				"name": "rejects a missing orgId with 400"
+			},
+			"to": null,
+			"reason": "Covered by \"switching teams replaces the session and its cookie only for a signed-in member, and never strands them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/switch/switch.test.ts",
+				"name": "switching to an org the user does not belong to is 404"
+			},
+			"to": null,
+			"reason": "Covered by \"switching teams replaces the session and its cookie only for a signed-in member, and never strands them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/switch/switch.test.ts",
+				"name": "a member switch rotates the session: the old token dies, a new cookie lands at the new org, 303 to dashboard"
+			},
+			"to": null,
+			"reason": "Covered by \"switching teams replaces the session and its cookie only for a signed-in member, and never strands them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/switch/switch.test.ts",
+				"name": "a misconfigured production APP_URL fails the switch WITHOUT destroying the old session"
+			},
+			"to": null,
+			"reason": "Covered by \"switching teams replaces the session and its cookie only for a signed-in member, and never strands them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/org/switch/switch.test.ts",
+				"name": "the switch response writes the rotated session cookie (httpOnly, secure per APP_URL)"
+			},
+			"to": null,
+			"reason": "Covered by \"switching teams replaces the session and its cookie only for a signed-in member, and never strands them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/ownership.test.ts",
+				"name": "requireOrgRole throws 403 for an unknown role — fail closed, never fail open"
+			},
+			"to": null,
+			"reason": "Covered by \"a role gate passes exactly the roles at or above its minimum, and refuses any role it does not know\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/ownership.test.ts",
+				"name": "requireOrgRole throws 403 for a member below the admin minimum"
+			},
+			"to": null,
+			"reason": "Covered by \"a role gate passes exactly the roles at or above its minimum, and refuses any role it does not know\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/ownership.test.ts",
+				"name": "requireOrgRole passes for admin and owner at the admin minimum"
+			},
+			"to": null,
+			"reason": "Covered by \"a role gate passes exactly the roles at or above its minimum, and refuses any role it does not know\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/ownership.test.ts",
+				"name": "requireOrgRole passes only for owner at the owner minimum"
+			},
+			"to": null,
+			"reason": "Covered by \"a role gate passes exactly the roles at or above its minimum, and refuses any role it does not know\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/ownership.test.ts",
+				"name": "ownedChannel returns the channel for the user's org"
+			},
+			"to": null,
+			"reason": "Covered by \"a channel is loaded only for its own team, whoever connected it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/ownership.test.ts",
+				"name": "ownedChannel returns a same-org channel connected by a teammate"
+			},
+			"to": null,
+			"reason": "Covered by \"a channel is loaded only for its own team, whoever connected it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/ownership.test.ts",
+				"name": "ownedChannel throws 404 for another org's channel without leaking existence"
+			},
+			"to": null,
+			"reason": "Covered by \"a channel is loaded only for its own team, whoever connected it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/ownership.test.ts",
+				"name": "ownedChannel 404 message is non-empty for a missing channel id"
+			},
+			"to": null,
+			"reason": "Covered by \"a channel is loaded only for its own team, whoever connected it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/ownership.test.ts",
+				"name": "ownedChannel throws 401 when signed out"
+			},
+			"to": null,
+			"reason": "Covered by \"a channel is loaded only for its own team, whoever connected it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/oauthState.test.ts",
+				"name": "marks the OAuth state cookie Secure when APP_URL is https"
+			},
+			"to": null,
+			"reason": "Covered by \"auth cookies are Secure exactly when the app is served over https, and production refuses anything else\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/oauthState.test.ts",
+				"name": "derives Secure from APP_URL and fails loudly when it is missing"
+			},
+			"to": null,
+			"reason": "Covered by \"auth cookies are Secure exactly when the app is served over https, and production refuses anything else\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/oauthState.test.ts",
+				"name": "fails loudly when APP_URL is http in the production deployment — auth cookies must never ship insecure"
+			},
+			"to": null,
+			"reason": "Covered by \"auth cookies are Secure exactly when the app is served over https, and production refuses anything else\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/oauthState.test.ts",
+				"name": "reads back the pending states stored in the cookie"
+			},
+			"to": null,
+			"reason": "Covered by \"only the strings of a stored list are pending; anything else in the cookie is no states at all\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/oauthState.test.ts",
+				"name": "reads an absent cookie as no pending states"
+			},
+			"to": null,
+			"reason": "Covered by \"only the strings of a stored list are pending; anything else in the cookie is no states at all\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/oauthState.test.ts",
+				"name": "reads a non-array cookie payload as no pending states"
+			},
+			"to": null,
+			"reason": "Covered by \"only the strings of a stored list are pending; anything else in the cookie is no states at all\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/oauthState.test.ts",
+				"name": "reads malformed JSON as no pending states"
+			},
+			"to": null,
+			"reason": "Covered by \"only the strings of a stored list are pending; anything else in the cookie is no states at all\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/oauthState.test.ts",
+				"name": "drops non-string entries from the stored pending states"
+			},
+			"to": null,
+			"reason": "Covered by \"only the strings of a stored list are pending; anything else in the cookie is no states at all\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/oauthState.test.ts",
+				"name": "deletes the state cookie at path / when no states remain"
+			},
+			"to": null,
+			"reason": "Covered by \"only the strings of a stored list are pending; anything else in the cookie is no states at all\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/oauthState.test.ts",
+				"name": "keeps only the newest MAX_PENDING_STATES states"
+			},
+			"to": null,
+			"reason": "Covered by \"only the strings of a stored list are pending; anything else in the cookie is no states at all\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/consentText.test.ts",
+				"name": "segmentConsentText > splits the real consent sentence into exact text and link segments"
+			},
+			"to": null,
+			"reason": "Covered by \"the page is only shown to the person the consent is for, with the sentence that will be logged\" in src/routes/consent/consent.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/login/page.test.ts",
+				"name": "the Google button stays the only call to action (en)"
+			},
+			"to": null,
+			"reason": "Covered by \"offers one sign-in link and the ways back, under the reader’s language\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/login/page.test.ts",
+				"name": "the Google button stays the only call to action (pt-BR)"
+			},
+			"to": null,
+			"reason": "Covered by \"offers one sign-in link and the ways back, under the reader’s language\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/login/page.test.ts",
+				"name": "links home, to the legal pages and to support (en)"
+			},
+			"to": null,
+			"reason": "Covered by \"offers one sign-in link and the ways back, under the reader’s language\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/login/page.test.ts",
+				"name": "links home, to the legal pages and to support (pt-BR)"
+			},
+			"to": null,
+			"reason": "Covered by \"offers one sign-in link and the ways back, under the reader’s language\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/login/page.test.ts",
+				"name": "the return links sit in a labelled navigation landmark"
+			},
+			"to": null,
+			"reason": "Covered by \"offers one sign-in link and the ways back, under the reader’s language\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/login/page.test.ts",
+				"name": "explains that signing in grants no YouTube access, before the button"
+			},
+			"to": null,
+			"reason": "Covered by \"offers one sign-in link and the ways back, under the reader’s language\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/login/page.test.ts",
+				"name": "explains the free preview without promising more than it does (en)"
+			},
+			"to": null,
+			"reason": "Covered by \"offers one sign-in link and the ways back, under the reader’s language\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/login/page.test.ts",
+				"name": "the explainer is translated (pt-BR)"
+			},
+			"to": null,
+			"reason": "Covered by \"offers one sign-in link and the ways back, under the reader’s language\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/login/page.server.test.ts",
+				"name": "load: signed-in user is redirected to the dashboard (302)"
+			},
+			"to": null,
+			"reason": "Covered by \"only a signed-out visitor stays on the sign-in page\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/login/page.server.test.ts",
+				"name": "load: signed-out visitor gets the empty payload (no redirect)"
+			},
+			"to": null,
+			"reason": "Covered by \"only a signed-out visitor stays on the sign-in page\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "memberships tying on created_at resolve deterministically, consistently with the org list"
+			},
+			"to": null,
+			"reason": "Covered by \"teams, rosters and open invites come oldest first, and only to the people allowed to see them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "fellBack is false when the session had no explicit active org"
+			},
+			"to": null,
+			"reason": "Covered by \"teams, rosters and open invites come oldest first, and only to the people allowed to see them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "createOrg makes a shared org and the creator its owner; bad names are 400"
+			},
+			"to": null,
+			"reason": "Covered by \"a team is named within 1–80 characters, by its creator or by an admin of it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "renameOrg requires admin; 404 for non-members, 403 for members, 400 for bad names"
+			},
+			"to": null,
+			"reason": "Covered by \"a team is named within 1–80 characters, by its creator or by an admin of it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "createInvite is admin-only, member|admin roles only, and rejects personal orgs"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite admits one person once, to a shared team, while it is open — and only admins manage it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "acceptInvite joins with the invite role, burns the token, and a second accept is 410"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite admits one person once, to a shared team, while it is open — and only admins manage it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "acceptInvite is 410 for expired and unknown tokens, and rejects personal-org invites"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite admits one person once, to a shared team, while it is open — and only admins manage it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "acceptInvite by an existing member is idempotent, still burns the token"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite admits one person once, to a shared team, while it is open — and only admins manage it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "setMemberRole: owner-only, last owner cannot be demoted, promotion to owner works"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "removeMember: hierarchy enforced, owners never removed, no self-removal"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "removeMember: a plain member cannot remove another member"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "ensurePersonalOrg is idempotent when called repeatedly for the same signup"
+			},
+			"to": null,
+			"reason": "Covered by \"a person gets exactly one personal team however often it is asked for\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "leaveOrg: sole member and last-owner-with-members blocked; member leaves, active org cleared"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "switchActiveOrg requires membership and updates sessions.active_org_id"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "previewInvite returns null for unknown tokens and flags expired/accepted"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite admits one person once, to a shared team, while it is open — and only admins manage it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "listMembers requires membership, orders oldest-first (ties by user id), flags isYou"
+			},
+			"to": null,
+			"reason": "Covered by \"teams, rosters and open invites come oldest first, and only to the people allowed to see them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "listOpenInvites is admin-only and returns only unexpired, unaccepted invites"
+			},
+			"to": null,
+			"reason": "Covered by \"teams, rosters and open invites come oldest first, and only to the people allowed to see them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "revokeInvite deletes the invite, admin of its org only"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite admits one person once, to a shared team, while it is open — and only admins manage it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "switchActiveOrg fails loudly when the session token is not the caller's"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "acceptInvite with a mismatched session token is 401 and neither burns nor joins"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite admits one person once, to a shared team, while it is open — and only admins manage it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "leaveOrg clears only the caller's own session"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "setMemberRole rejects an unknown role with 400 (PR #52 review — untested guard)"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "asOrgRole throws on an unknown membership role instead of returning it"
+			},
+			"to": null,
+			"reason": "Covered by \"a role the app does not know fails loudly wherever it is read\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "asInviteRole throws on an unknown invite role instead of returning it"
+			},
+			"to": null,
+			"reason": "Covered by \"a role the app does not know fails loudly wherever it is read\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "resolveActiveOrg picks the explicit active org even when it is not the oldest membership"
+			},
+			"to": null,
+			"reason": "Covered by \"teams, rosters and open invites come oldest first, and only to the people allowed to see them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "team names accept exactly 80 characters and reject 81 (create and rename)"
+			},
+			"to": null,
+			"reason": "Covered by \"a team is named within 1–80 characters, by its creator or by an admin of it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "renameOrg stores the trimmed name, and whitespace-only is 400"
+			},
+			"to": null,
+			"reason": "Covered by \"a team is named within 1–80 characters, by its creator or by an admin of it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "renameOrg guard messages: 404 for outsiders, 403 for plain members"
+			},
+			"to": null,
+			"reason": "Covered by \"a team is named within 1–80 characters, by its creator or by an admin of it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "createInvite guard messages: 404 outsider, 403 member, 400 personal, 400 bad role"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite admits one person once, to a shared team, while it is open — and only admins manage it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "an invite expiring exactly now counts as expired in preview and accept"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite admits one person once, to a shared team, while it is open — and only admins manage it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "acceptInvite guard messages: expired/unknown 410, personal 400, mismatched session 401"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite admits one person once, to a shared team, while it is open — and only admins manage it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "switchActiveOrg guard messages: 404 without membership, 401 for another session"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "listMembers and listOpenInvites read outsiders as 404 with the guard message"
+			},
+			"to": null,
+			"reason": "Covered by \"teams, rosters and open invites come oldest first, and only to the people allowed to see them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "revokeInvite guard messages: 404 unknown token, 404 foreign admin, 403 member"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite admits one person once, to a shared team, while it is open — and only admins manage it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "setMemberRole promotes a member to admin with a sole owner, and re-setting owner is a no-op"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "setMemberRole invalidates the target's sessions when the role actually changes"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "setMemberRole leaves the target's sessions alone when the role does not change"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "setMemberRole rolls the role change back when session invalidation fails (atomic, CodeRabbit 3738037976)"
+			},
+			"to": null,
+			"reason": "Covered by \"a role change that cannot sign the member out does not happen at all\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "setMemberRole guard messages: 404 outsider caller, 404 ghost target, 400 last owner"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "removeMember guard messages: self 400, outsider 404, ghost 404, owner/admin 403"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "leaveOrg guard messages: outsider 404, sole member 400, last owner 400"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "leaveOrg lets an owner leave when another owner remains"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "acceptInvite answers 410, not 400, for an already-used invite even into a personal team"
+			},
+			"to": null,
+			"reason": "Covered by \"an invite admits one person once, to a shared team, while it is open — and only admins manage it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/org.test.ts",
+				"name": "leaveOrg lets a member leave a team whose remaining members include no owner"
+			},
+			"to": null,
+			"reason": "Covered by \"roles change, members leave and are removed only as the rules allow, and a team never loses its last owner\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account.test.ts",
+				"name": "account load returns the user facts, role, and the team channel count"
+			},
+			"to": null,
+			"reason": "Covered by \"the account page shows only the signed-in facts and the team channel count, or maintenance\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account.test.ts",
+				"name": "account load rejects a signed-out request with 401"
+			},
+			"to": null,
+			"reason": "Covered by \"the account page shows only the signed-in facts and the team channel count, or maintenance\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account.test.ts",
+				"name": "a database outage returns the maintenance payload without requiring a user"
+			},
+			"to": null,
+			"reason": "Covered by \"the account page shows only the signed-in facts and the team channel count, or maintenance\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account.test.ts",
+				"name": "a database failure mid-load degrades to the maintenance payload and logs loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"the account page shows only the signed-in facts and the team channel count, or maintenance\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account.test.ts",
+				"name": "a deliberate HttpError mid-load propagates instead of degrading to maintenance"
+			},
+			"to": null,
+			"reason": "Covered by \"the account page shows only the signed-in facts and the team channel count, or maintenance\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account.test.ts",
+				"name": "delete account rejects a signed-out request with 401"
+			},
+			"to": null,
+			"reason": "Covered by \"a confirmed deletion erases the account, revokes each grant and signs out; anything else changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account.test.ts",
+				"name": "delete account without the confirmation checkbox writes nothing"
+			},
+			"to": null,
+			"reason": "Covered by \"a confirmed deletion erases the account, revokes each grant and signs out; anything else changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account.test.ts",
+				"name": "delete account rolls everything back when the erase transaction fails"
+			},
+			"to": null,
+			"reason": "Covered by \"a confirmed deletion erases the account, revokes each grant and signs out; anything else changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account.test.ts",
+				"name": "delete account revokes each channel at Google, erases everything, and signs out"
+			},
+			"to": null,
+			"reason": "Covered by \"a confirmed deletion erases the account, revokes each grant and signs out; anything else changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account.test.ts",
+				"name": "delete account still deletes when revocation fails, logging loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"a confirmed deletion erases the account, revokes each grant and signs out; anything else changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account.test.ts",
+				"name": "a revocation failure on one channel does not stop the others"
+			},
+			"to": null,
+			"reason": "Covered by \"a confirmed deletion erases the account, revokes each grant and signs out; anything else changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a member cannot connect a channel — 403 before any Google call or write"
+			},
+			"to": null,
+			"reason": "Covered by \"a callback is exchanged only for an admin finishing the connection they started\" in src/routes/api/auth/google/oauth.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a concurrent-start lost cookie update cannot invalidate a valid flow (self-authenticating state)"
+			},
+			"to": null,
+			"reason": "Covered by \"a callback is exchanged only for an admin finishing the connection they started\" in src/routes/api/auth/google/oauth.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "rejects a state started by a DIFFERENT user — the code is never exchanged (CodeRabbit 3738037981)"
+			},
+			"to": null,
+			"reason": "Covered by \"a callback is exchanged only for an admin finishing the connection they started\" in src/routes/api/auth/google/oauth.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a post-exchange persistence failure leaves the state in place — but the code is spent, so a retry needs a NEW flow"
+			},
+			"to": null,
+			"reason": "Covered by \"connecting takes over a channel only inside the same team, and spends the state once it is stored\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a pre-exchange (network) failure is genuinely retryable: the same state completes on retry"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable\" in src/routes/api/auth/google/oauth.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a new channel is inserted and attached to the caller"
+			},
+			"to": null,
+			"reason": "Covered by \"connecting takes over a channel only inside the same team, and spends the state once it is stored\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a channel already owned by the caller is updated"
+			},
+			"to": null,
+			"reason": "Covered by \"connecting takes over a channel only inside the same team, and spends the state once it is stored\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a channel owned by a teammate is updated — the token-handover path"
+			},
+			"to": null,
+			"reason": "Covered by \"connecting takes over a channel only inside the same team, and spends the state once it is stored\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a channel owned by another team stays unchanged and yields 409"
+			},
+			"to": null,
+			"reason": "Covered by \"connecting takes over a channel only inside the same team, and spends the state once it is stored\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a multi-channel account parks the channels and redirects to the picker without writing anything"
+			},
+			"to": null,
+			"reason": "Covered by \"every valid channel on every followed page is offered, and only a lone one is connected\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "the channel listing paginates and every valid channel reaches the picker"
+			},
+			"to": null,
+			"reason": "Covered by \"every valid channel on every followed page is offered, and only a lone one is connected\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a malformed channel item is skipped and the single valid channel short-circuits to the connect"
+			},
+			"to": null,
+			"reason": "Covered by \"every valid channel on every followed page is offered, and only a lone one is connected\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "the token exchange uses this flow's redirect URI and the channels listing asks for the caller's channels"
+			},
+			"to": null,
+			"reason": "Covered by \"every valid channel on every followed page is offered, and only a lone one is connected\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a non-OK channels status fails loudly with the lookup-failed message"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable\" in src/routes/api/auth/google/oauth.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "an invalid-JSON channels body fails loudly as an invalid YouTube response"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable\" in src/routes/api/auth/google/oauth.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a non-object channels body fails loudly as an invalid YouTube response"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable\" in src/routes/api/auth/google/oauth.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a PRESENT but non-array items field is a malformed response — 502, never an empty picker"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable\" in src/routes/api/auth/google/oauth.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a channels body without an items array is an empty account — 400, nothing logged, nothing written"
+			},
+			"to": null,
+			"reason": "Covered by \"every valid channel on every followed page is offered, and only a lone one is connected\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a channel without a snippet title is stored as Untitled channel"
+			},
+			"to": null,
+			"reason": "Covered by \"every valid channel on every followed page is offered, and only a lone one is connected\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a null channel item is skipped without crashing the walk"
+			},
+			"to": null,
+			"reason": "Covered by \"every valid channel on every followed page is offered, and only a lone one is connected\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a non-string nextPageToken stops the listing walk instead of being followed"
+			},
+			"to": null,
+			"reason": "Covered by \"every valid channel on every followed page is offered, and only a lone one is connected\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a pathological pageToken loop stops at the page bound and logs the truncation"
+			},
+			"to": null,
+			"reason": "Covered by \"every valid channel on every followed page is offered, and only a lone one is connected\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "bad state and missing code reject with descriptive 400 messages"
+			},
+			"to": null,
+			"reason": "Covered by \"a callback is exchanged only for an admin finishing the connection they started\" in src/routes/api/auth/google/oauth.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a failed token exchange surfaces the flow-specific message and log prefix"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable\" in src/routes/api/auth/google/oauth.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a token exchange without a refresh token rejects before any channels lookup"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable\" in src/routes/api/auth/google/oauth.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/auth/google/callback/callback.test.ts",
+				"name": "a primitive (string) channels body fails loudly as an invalid YouTube response"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable\" in src/routes/api/auth/google/oauth.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account-page.test.ts",
+				"name": "a mid-load outage renders a maintenance state and hides the destructive delete control"
+			},
+			"to": null,
+			"reason": "Covered by \"the page offers deletion only when up, and the button stays locked until confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account-page.test.ts",
+				"name": "the connection ledger renders all four definition rows with their values"
+			},
+			"to": null,
+			"reason": "Covered by \"the page offers deletion only when up, and the button stays locked until confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account-page.test.ts",
+				"name": "the access row singularizes a single connected channel"
+			},
+			"to": null,
+			"reason": "Covered by \"the page offers deletion only when up, and the button stays locked until confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account-page.test.ts",
+				"name": "sign out is a link-u button posting to /logout"
+			},
+			"to": null,
+			"reason": "Covered by \"the page offers deletion only when up, and the button stays locked until confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account-page.test.ts",
+				"name": "the delete form posts to the moved deleteAccount action with the confirm checkbox"
+			},
+			"to": null,
+			"reason": "Covered by \"the page offers deletion only when up, and the button stays locked until confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account-page.test.ts",
+				"name": "state one — unchecked: the delete button is disabled with the plain label"
+			},
+			"to": null,
+			"reason": "Covered by \"the page offers deletion only when up, and the button stays locked until confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account-page.test.ts",
+				"name": "state two — checked: the delete button is enabled and outlined"
+			},
+			"to": null,
+			"reason": "Covered by \"the page offers deletion only when up, and the button stays locked until confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/(app)/account/account-page.test.ts",
+				"name": "state three — armed: the button is solid-armed and carries the confirm warning label"
+			},
+			"to": null,
+			"reason": "Covered by \"the page offers deletion only when up, and the button stays locked until confirmed\" in the same file."
 		}
 	]
 }
