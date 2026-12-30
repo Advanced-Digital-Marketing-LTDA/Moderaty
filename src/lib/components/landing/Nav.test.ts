@@ -1,15 +1,14 @@
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import * as fc from 'fast-check';
-import { compile, parse } from 'svelte/compiler';
+import { parse } from 'svelte/compiler';
 import { render } from 'svelte/server';
-import { ModuleKind, transpileModule } from 'typescript';
+import { transpileModule } from 'typescript';
 import { expect, test } from 'vitest';
 import * as links from '$lib/landing/links';
 import { parseMarketingClick } from '$lib/analytics-policy';
 import Icon from './Icon.svelte';
 import LogoMark from './LogoMark.svelte';
-import type Nav from './Nav.svelte';
+import { compileComponent } from '../../../../tests/support/compileComponent';
 
 const source = readFileSync(new URL('./Nav.svelte', import.meta.url), 'utf8');
 const ast = parse(source, { modern: true });
@@ -17,14 +16,9 @@ const code = (node: unknown) => source.slice((node as { start: number }).start, 
 
 // The component's open/closed flags and handlers, run against state the test holds.
 const declarations = ast.instance!.content.body.flatMap((node) => (node.type === 'VariableDeclaration' ? node.declarations : []));
-const flags: string[] = [];
-let template = source;
-for (const { id, init } of declarations.toReversed()) {
-	if (id.type !== 'Identifier' || init?.type !== 'CallExpression' || init.arguments[0] === undefined || code(init.arguments[0]) !== 'false') continue;
-	const at = init.arguments[0] as unknown as { start: number; end: number };
-	template = `${template.slice(0, at.start)}globalThis.__menu.${id.name}${template.slice(at.end)}`;
-	flags.push(id.name);
-}
+const flags = declarations.flatMap(({ id, init }) =>
+	id.type === 'Identifier' && init?.type === 'CallExpression' && init.arguments[0] !== undefined && code(init.arguments[0]) === 'false' ? [id.name] : []
+);
 const outside = declarations.find((node) => node.id.type === 'Identifier' && node.id.name === 'closeToolsOnOutsideClick')!;
 const escape = declarations.find((node) => node.id.type === 'Identifier' && node.id.name === 'closeToolsOnEscape')!;
 /** Types are stripped so the expression can run as plain script. */
@@ -56,24 +50,18 @@ function handlers(node: unknown, within = '', found = new Map<string, string>())
 }
 const clicks = handlers(ast.fragment);
 
-const { outputText } = transpileModule(compile(template, { generate: 'server', runes: true }).js.code, {
-	compilerOptions: { module: ModuleKind.CommonJS, esModuleInterop: false }
+const menu = compileComponent(new URL('./Nav.svelte', import.meta.url), {
+	values: flags,
+	modules: {
+		'./Icon.svelte': { default: Icon },
+		'./LogoMark.svelte': { default: LogoMark },
+		'$lib/landing/links': links
+	}
 });
-const dependencies: Record<string, unknown> = {
-	'svelte/internal/server': createRequire(import.meta.url)('svelte/internal/server'),
-	'./Icon.svelte': { default: Icon },
-	'./LogoMark.svelte': { default: LogoMark },
-	'$lib/landing/links': links
-};
-const exported: { default?: typeof Nav } = {};
-new Function('require', 'exports', outputText)((id: string) => {
-	if (!(id in dependencies)) throw new Error(`Unexpected navigation import: ${id}`);
-	return dependencies[id];
-}, exported);
 
 function draw(state: State) {
-	(globalThis as unknown as { __menu: State }).__menu = state;
-	return render(exported.default!).body;
+	Object.assign(menu.state, state);
+	return render(menu.Component).body;
 }
 
 const hrefs = (markup: string) => [...markup.matchAll(/<a [^>]*href="([^"]+)"/g)].map((match) => match[1]);

@@ -1,50 +1,29 @@
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import * as fc from 'fast-check';
-import { compile, parse } from 'svelte/compiler';
 import { render } from 'svelte/server';
-import { ModuleKind, transpileModule } from 'typescript';
 import { expect, test } from 'vitest';
+import { compileComponent } from '../../../../../tests/support/compileComponent';
 import { withoutHtmlComments } from '../../../../routes/blogs/article-text';
 import * as cost from '$lib/landing/cost';
 import * as plans from '$lib/landing/plans';
 import Reveal from '../Reveal.svelte';
-import type CostMath from './CostMath.svelte';
 
-const source = readFileSync(new URL('./CostMath.svelte', import.meta.url), 'utf8');
 const INPUTS = ['moderationCount', 'digestCount', 'monthOne', 'monthTwo', 'monthThree'] as const;
 type Inputs = Record<(typeof INPUTS)[number], number | null | undefined>;
 
 // The five form fields start from values the test holds; everything else is the real component.
-const edits = parse(source, { modern: true }).instance!.content.body
-	.flatMap((node) => (node.type === 'VariableDeclaration' ? node.declarations : []))
-	.flatMap((node) => {
-		if (node.id.type !== 'Identifier' || !(INPUTS as readonly string[]).includes(node.id.name)) return [];
-		if (node.init?.type !== 'CallExpression') throw new Error('Calculator input state was not found');
-		const initial = node.init.arguments[0] as unknown as { start: number; end: number };
-		return [{ start: initial.start, end: initial.end, name: node.id.name }];
-	});
-if (edits.length !== INPUTS.length) throw new Error('Every calculator input must be supplied');
-const template = edits.toSorted((a, b) => b.start - a.start).reduce((text, edit) => `${text.slice(0, edit.start)}globalThis.__inputs.${edit.name}${text.slice(edit.end)}`, source);
-const { outputText } = transpileModule(compile(template, { generate: 'server', runes: true }).js.code, {
-	compilerOptions: { module: ModuleKind.CommonJS, esModuleInterop: false }
+const calculator = compileComponent(new URL('./CostMath.svelte', import.meta.url), {
+	values: INPUTS,
+	modules: {
+		'$app/state': { page: { data: { locale: 'en' } } },
+		'../Reveal.svelte': { default: Reveal },
+		'$lib/landing/cost': cost,
+		'$lib/landing/plans': plans
+	}
 });
-const dependencies: Record<string, unknown> = {
-	'svelte/internal/server': createRequire(import.meta.url)('svelte/internal/server'),
-	'$app/state': { page: { data: { locale: 'en' } } },
-	'../Reveal.svelte': { default: Reveal },
-	'$lib/landing/cost': cost,
-	'$lib/landing/plans': plans
-};
-const exported: { default?: typeof CostMath } = {};
-new Function('require', 'exports', outputText)((id: string) => {
-	if (!(id in dependencies)) throw new Error(`Unexpected calculator import: ${id}`);
-	return dependencies[id];
-}, exported);
 
 function draw(inputs: Inputs) {
-	(globalThis as unknown as { __inputs: Inputs }).__inputs = inputs;
-	const body = withoutHtmlComments(render(exported.default!).body);
+	Object.assign(calculator.state, inputs);
+	const body = withoutHtmlComments(render(calculator.Component).body);
 	const [month, range] = body.split('class="month-inputs');
 	return {
 		total: /<strong\b[^>]*>(\$[\d,]+\.\d{2}) /.exec(month)?.[1],
