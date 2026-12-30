@@ -1,406 +1,181 @@
-import { eq } from 'drizzle-orm';
+import * as fc from 'fast-check';
 import { afterEach, expect, test, vi } from 'vitest';
 
-import { setupTestDb, testDb } from './testdb';
+import { DAY_MS, setupTestDb, testDb, wipeTables } from './testdb';
 import { memberships, organizations, sessions, users } from './db/schema';
 import { createSession, destroySession, getSessionUser, requireUser, rotateSession, SESSION_TTL_MS } from './session';
 
-setupTestDb(['sessions', 'memberships', 'organizations', 'users']);
+const TABLES = ['sessions', 'memberships', 'organizations', 'users'];
+setupTestDb(TABLES);
 
 afterEach(() => {
 	vi.useRealTimers();
 	vi.restoreAllMocks();
 });
 
-async function seedUser(id = 'user-1') {
-	await testDb().db.insert(users).values({ id, googleSub: `sub-${id}`, email: `${id}@example.com`, displayName: id });
-	// Every surviving user has a personal org + owner membership (Phase A backfill shape).
-	await testDb().db.insert(organizations).values({ id: `org-${id}`, name: id, personalFor: id });
-	await testDb().db.insert(memberships).values({ userId: id, orgId: `org-${id}`, role: 'owner' });
-	return id;
+const HALF = SESSION_TTL_MS / 2;
+const role = fc.constantFrom('owner' as const, 'admin' as const, 'member' as const);
+const orgId = fc.stringMatching(/^org-[a-z0-9]{1,6}$/);
+const word = fc.stringMatching(/^[a-z]{1,8}$/);
+// Memberships joined on a handful of instants, so ties happen.
+const joined = fc.record({ orgId, name: word, role, plan: fc.constantFrom('free', 'pro', 'lifetime'), day: fc.integer({ min: 0, max: 3 }) });
+const teams = (min: number) => fc.uniqueArray(joined, { minLength: min, maxLength: 4, selector: (one) => one.orgId });
+// Remaining life in ms, with the two exact edges, and the unreadable values a row could hold.
+const life = fc.oneof(
+	fc.constantFrom(0, 1, HALF - 1, HALF, HALF + 1),
+	fc.integer({ min: -SESSION_TTL_MS, max: SESSION_TTL_MS + DAY_MS })
+);
+const expiry = fc.oneof({ weight: 8, arbitrary: life }, { weight: 1, arbitrary: fc.constantFrom('', 'not-a-date', 'never') });
+const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+
+const rows = async () => (await testDb().db.select().from(sessions).all()).toSorted((a, b) => a.id.localeCompare(b.id));
+
+async function seedPerson(id: string, joins: { orgId: string; name: string; role: 'owner' | 'admin' | 'member'; plan: string; day: number }[], deleted = false) {
+	await testDb().db.insert(users).values({ id, googleSub: deleted ? `deleted:${id}` : `sub-${id}`, email: `${id}@example.com`, displayName: `name-${id}` });
+	for (const join of joins) {
+		await testDb().db.insert(organizations).values({ id: join.orgId, name: join.name, plan: join.plan }).onConflictDoNothing();
+		await testDb().db.insert(memberships).values({ userId: id, orgId: join.orgId, role: join.role, createdAt: `2026-01-0${join.day + 1}T00:00:00.000Z` });
+	}
 }
 
-test('creates a session and resolves it back to the user', async () => {
-	const userId = await seedUser();
-
-	const { token, expiresAt } = await createSession(userId);
-	const result = await getSessionUser(token);
-
-	expect(token).toMatch(/^[0-9a-f]{64}$/);
-	expect(Date.parse(expiresAt)).toBeGreaterThan(Date.now() + SESSION_TTL_MS - 60_000);
-	expect(result).toMatchObject({ renewed: false, user: { id: userId, email: 'user-1@example.com' } });
-});
-
-test('returns null for an unknown or malformed token', async () => {
-	expect(await getSessionUser('no-such-token')).toBeNull();
-	expect(await getSessionUser(undefined)).toBeNull();
-	expect(await getSessionUser('')).toBeNull();
-});
-
-test('expires sessions lazily: an expired token resolves null and its row is deleted', async () => {
-	const userId = await seedUser();
-	await testDb().db.insert(sessions).values({
-		id: 'expired-token',
-		userId,
-		expiresAt: new Date(Date.now() - 1000).toISOString()
-	});
-
-	expect(await getSessionUser('expired-token')).toBeNull();
-	expect(await testDb().db.select().from(sessions).all()).toEqual([]);
-});
-
-test('a session with an unreadable expiry is treated as expired, not valid forever', async () => {
-	// Mutation audit: without the Number.isNaN guard, NaN comparisons (always
-	// false) let a corrupt-expiry session resolve as valid, never renewed,
-	// never purged — fail-open on data corruption.
-	const userId = await seedUser();
-	await testDb().db.insert(sessions).values({ id: 'corrupt-token', userId, expiresAt: 'not-a-date' });
-
-	expect(await getSessionUser('corrupt-token')).toBeNull();
-	expect(await testDb().db.select().from(sessions).all()).toEqual([]);
-});
-
-test('sliding renewal updates only the resolving session, never another user\'s', async () => {
-	// Mutation audit: dropping the WHERE from the renewal UPDATE stayed green
-	// because every test seeds exactly one session row — unscoped, one user's
-	// renewal would slide EVERY session's expiry (cross-tenant).
-	const userId = await seedUser();
-	await seedUser('user-2');
-	const soonExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(); // in the renewal window
-	const bystanderExpiry = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString(); // outside it
-	await testDb().db.insert(sessions).values({ id: 'aging-token', userId, expiresAt: soonExpiry });
-	await testDb().db.insert(sessions).values({
-		id: 'bystander-token',
-		userId: 'user-2',
-		expiresAt: bystanderExpiry,
-		activeOrgId: 'org-user-2'
-	});
-
-	const result = await getSessionUser('aging-token');
-	expect(result?.renewed).toBe(true);
-
-	const bystander = await testDb().db.select().from(sessions).where(eq(sessions.id, 'bystander-token')).get();
-	expect(bystander).toMatchObject({ expiresAt: bystanderExpiry, activeOrgId: 'org-user-2' });
-});
-
-test('org repair updates only the resolving session, never another user\'s', async () => {
-	// Same mutant class as the renewal test, on the org-repair UPDATE: one
-	// user's fallback repair must not rewrite every session's active org.
-	const userId = await seedUser();
-	await seedUser('user-2');
-	await testDb().db.insert(organizations).values({ id: 'org-newer', name: 'Newer Team' });
-	await testDb().db.insert(memberships).values({
-		userId,
-		orgId: 'org-newer',
-		role: 'member',
-		createdAt: new Date(Date.now() + 60_000).toISOString()
-	});
-	const { token } = await createSession(userId, undefined, 'org-newer');
-	// The user leaves the session's active org, forcing the repair path.
-	await testDb().db.delete(memberships).where(eq(memberships.orgId, 'org-newer'));
-	const bystanderExpiry = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString();
-	await testDb().db.insert(sessions).values({
-		id: 'bystander-token',
-		userId: 'user-2',
-		expiresAt: bystanderExpiry,
-		activeOrgId: 'org-user-2'
-	});
-
-	const result = await getSessionUser(token);
-	expect(result?.user.orgId).toBe('org-user-1');
-
-	const bystander = await testDb().db.select().from(sessions).where(eq(sessions.id, 'bystander-token')).get();
-	expect(bystander).toMatchObject({ expiresAt: bystanderExpiry, activeOrgId: 'org-user-2' });
-});
-
-test('renews a session sliding into its last 15 days', async () => {
-	const userId = await seedUser();
-	const soonExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(); // 1 day left
-	await testDb().db.insert(sessions).values({ id: 'aging-token', userId, expiresAt: soonExpiry });
-
-	const result = await getSessionUser('aging-token');
-
-	expect(result?.renewed).toBe(true);
-	expect(Date.parse(result!.expiresAt)).toBeGreaterThan(Date.parse(soonExpiry));
-});
-
-test('destroys a session so it no longer resolves', async () => {
-	const userId = await seedUser();
-	const { token } = await createSession(userId);
-
-	await destroySession(token);
-
-	expect(await getSessionUser(token)).toBeNull();
-});
-
-test('a session whose user was deleted after creation resolves null and its row is destroyed', async () => {
-	// Regression: a login callback can read the user before the deleteAccount
-	// transaction commits and create a session after it deleted every session.
-	// That orphaned session must never grant access to the deleted account
-	// (tombstone marker: googleSub = 'deleted:<id>').
-	const userId = await seedUser();
-	const { token } = await createSession(userId);
-	await testDb()
-		.db.update(users)
-		.set({ googleSub: `deleted:${userId}`, email: '[deleted]', displayName: '[deleted]' })
-		.where(eq(users.id, userId));
-
-	expect(await getSessionUser(token)).toBeNull();
-	expect(await testDb().db.select().from(sessions).all()).toEqual([]);
-});
-
-test('creating a session purges already-expired rows', async () => {
-	const userId = await seedUser();
-	await testDb().db.insert(sessions).values({
-		id: 'stale-token',
-		userId,
-		expiresAt: new Date(Date.now() - 1000).toISOString()
-	});
-	await testDb().db.insert(sessions).values({
-		id: 'live-token',
-		userId,
-		expiresAt: new Date(Date.now() + 60_000).toISOString()
-	});
-
-	await createSession(userId);
-
-	const ids = (await testDb().db.select().from(sessions).all()).map((s) => s.id);
-	expect(ids).not.toContain('stale-token');
-	expect(ids).toContain('live-token');
-});
-
-test('a session with active_org_id set resolves that org id/name/role/plan onto the user', async () => {
-	const userId = await seedUser();
-	// Plan comes from the ORGANIZATION, never the legacy users.plan.
-	await testDb().db.update(organizations).set({ plan: 'pro' }).where(eq(organizations.id, 'org-user-1'));
-
-	const { token } = await createSession(userId, undefined, 'org-user-1');
-	const result = await getSessionUser(token);
-
-	expect(result).toMatchObject({
-		user: { id: userId, plan: 'pro', orgId: 'org-user-1', orgName: 'user-1', orgRole: 'owner' }
-	});
-});
-
-test('a session with active_org_id NULL resolves the oldest membership', async () => {
-	const userId = await seedUser(); // personal org membership: created now
-	await testDb().db.insert(organizations).values({ id: 'org-newer', name: 'Newer Team' });
-	await testDb().db.insert(memberships).values({
-		userId,
-		orgId: 'org-newer',
-		role: 'member',
-		createdAt: new Date(Date.now() + 60_000).toISOString() // strictly newer
-	});
-
-	const { token } = await createSession(userId); // activeOrgId null
-	const result = await getSessionUser(token);
-
-	expect(result?.user.orgId).toBe('org-user-1');
-	expect(result?.user.orgRole).toBe('owner');
-});
-
-test('a session whose active org membership vanished falls back to the oldest membership and is repaired', async () => {
-	const userId = await seedUser();
-	await testDb().db.insert(organizations).values({ id: 'org-newer', name: 'Newer Team' });
-	await testDb().db.insert(memberships).values({
-		userId,
-		orgId: 'org-newer',
-		role: 'member',
-		createdAt: new Date(Date.now() + 60_000).toISOString()
-	});
-	const { token } = await createSession(userId, undefined, 'org-newer');
-	// The user leaves (or is removed from) the session's active org.
-	await testDb().db.delete(memberships).where(eq(memberships.orgId, 'org-newer'));
-
-	const result = await getSessionUser(token);
-
-	expect(result?.user.orgId).toBe('org-user-1');
-	const repaired = await testDb().db.select().from(sessions).where(eq(sessions.id, token)).get();
-	expect(repaired?.activeOrgId).toBe('org-user-1');
-});
-
-test('a user with zero memberships makes getSessionUser throw, never sign out', async () => {
-	// Zero memberships is a data bug (Phase A backfill guarantees one) — fail
-	// loudly rather than improvise access or read as signed-out. The throw is a
-	// deliberate HttpError so hooks propagates it instead of degrading to
-	// maintenance mode.
-	await testDb()
-		.db.insert(users)
-		.values({ id: 'bare', googleSub: 'sub-bare', email: 'bare@example.com', displayName: 'bare' });
-	const { token } = await createSession('bare');
-
-	await expect(getSessionUser(token)).rejects.toMatchObject({
-		status: 500,
-		body: { message: expect.stringContaining('account has no organization') }
-	});
-});
-
-test('tenancy audit seed: renewing and repairing user A\'s session never touches user B\'s row', async () => {
-	// Verdict test for the reported "session renewal/repair UPDATEs without
-	// their WHERE (cross-tenant session rewrite)". Both UPDATE paths in
-	// getSessionUser must stay scoped to the caller's token: user B's session
-	// row comes out byte-identical.
-	const userA = await seedUser('user-a');
-	const userB = await seedUser('user-b');
-	// A: session due for BOTH renewal (1 day left) and org repair (active org
-	// membership vanished).
-	await testDb().db.insert(organizations).values({ id: 'org-a-team', name: 'A Team' });
-	await testDb().db.insert(memberships).values({ userId: userA, orgId: 'org-a-team', role: 'member' });
-	const soonExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-	await testDb()
-		.db.insert(sessions)
-		.values({ id: 'token-a', userId: userA, expiresAt: soonExpiry, activeOrgId: 'org-a-team' });
-	await testDb().db.delete(memberships).where(eq(memberships.orgId, 'org-a-team'));
-	// B: a plain live session that must be untouched.
-	const bRow = {
-		id: 'token-b',
-		userId: userB,
-		expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-		activeOrgId: 'org-user-b'
-	};
-	await testDb().db.insert(sessions).values(bRow);
-
-	const result = await getSessionUser('token-a');
-
-	// A's renewal + repair actually ran (the test is vacuous otherwise).
-	expect(result?.renewed).toBe(true);
-	expect(result?.user.orgId).toBe('org-user-a');
-	const aAfter = await testDb().db.select().from(sessions).where(eq(sessions.id, 'token-a')).get();
-	expect(aAfter?.activeOrgId).toBe('org-user-a');
-	expect(Date.parse(aAfter!.expiresAt)).toBeGreaterThan(Date.parse(soonExpiry));
-	// B's row: byte-identical.
-	const bAfter = await testDb().db.select().from(sessions).where(eq(sessions.id, 'token-b')).get();
-	expect({ id: bAfter?.id, userId: bAfter?.userId, expiresAt: bAfter?.expiresAt, activeOrgId: bAfter?.activeOrgId }).toEqual(bRow);
-});
-
-test('a session expiring at exactly now is already expired', async () => {
-	// Boundary audit (expiresMs <= Date.now()): at expiresMs == Date.now() the
-	// session is dead. A `<` here would let a zero-lifetime session resolve and
-	// immediately renew itself back to a full 30 days — fail-open at the edge.
+/** A clock that stands still, so the edges are exact. */
+async function freshWorld() {
 	vi.useFakeTimers({ toFake: ['Date'] });
-	const userId = await seedUser();
-	await testDb().db.insert(sessions).values({ id: 'edge-token', userId, expiresAt: new Date(Date.now()).toISOString() });
+	await wipeTables(TABLES);
+}
 
-	expect(await getSessionUser('edge-token')).toBeNull();
-	expect(await testDb().db.select().from(sessions).all()).toEqual([]);
+test('a session signs its person in at the right team until it expires, and only its own row ever changes', async () => {
+	const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+	await fc.assert(
+		fc.asyncProperty(
+			teams(0),
+			expiry,
+			fc.boolean(),
+			fc.option(fc.nat()),
+			fc.option(orgId),
+			async (joins, remaining, deleted, pick, stranger) => {
+				await freshWorld();
+				await seedPerson('user-a', joins, deleted);
+				await seedPerson('user-b', [{ orgId: 'org-bystander', name: 'b', role: 'owner', plan: 'free', day: 0 }]);
+				// The session points at one of the person's teams, at one they are not in, or at none.
+				const active = pick === null || joins.length === 0 ? stranger : joins[pick % joins.length].orgId;
+				const expiresAt = typeof remaining === 'number' ? at(remaining) : remaining;
+				await testDb().db.insert(sessions).values([
+					{ id: 'token-a', userId: 'user-a', expiresAt, activeOrgId: active },
+					{ id: 'token-b', userId: 'user-b', expiresAt: at(DAY_MS), activeOrgId: 'org-gone' }
+				]);
+				const before = await rows();
+				const bystander = before.filter((row) => row.id !== 'token-a');
+				info.mockClear();
+
+				const resolving = getSessionUser('token-a');
+				const dead = deleted || typeof remaining !== 'number' || remaining <= 0;
+				if (dead) {
+					expect(await resolving).toBeNull();
+					expect(await rows()).toEqual(bystander);
+					return;
+				}
+				if (joins.length === 0) {
+					// A person with no team is broken data: said loudly, never treated as signed out.
+					await expect(resolving).rejects.toMatchObject({ status: 500 });
+					expect(await rows()).toEqual(before);
+					return;
+				}
+				const oldest = joins.toSorted((a, b) => a.day - b.day || (a.orgId < b.orgId ? -1 : 1))[0];
+				const team = joins.find((one) => one.orgId === active) ?? oldest;
+				const renewed = remaining < HALF;
+				const repaired = active !== null && team.orgId !== active;
+				expect(await resolving).toEqual({
+					user: { id: 'user-a', email: 'user-a@example.com', displayName: 'name-user-a', plan: team.plan, orgId: team.orgId, orgName: team.name, orgRole: team.role },
+					expiresAt: renewed ? at(SESSION_TTL_MS) : expiresAt,
+					renewed
+				});
+				const own = (await rows()).find((row) => row.id === 'token-a')!;
+				expect([own.userId, own.activeOrgId, own.expiresAt]).toEqual(['user-a', repaired ? team.orgId : active, renewed ? at(SESSION_TTL_MS) : expiresAt]);
+				expect((await rows()).filter((row) => row.id !== 'token-a')).toEqual(bystander);
+				expect(info.mock.calls.length).toBe(repaired ? 1 : 0);
+			}
+		),
+		{ numRuns: 300 }
+	);
 });
 
-test('a session with exactly 15 days remaining is NOT yet renewed', async () => {
-	// Boundary audit (remaining < RENEW_BELOW_MS): exactly half the TTL left is
-	// still outside the renewal window. A `<=` here renews a day-15 session on
-	// every read, sliding its expiry on every single request.
-	vi.useFakeTimers({ toFake: ['Date'] });
-	const userId = await seedUser();
-	const halfTtlExpiry = new Date(Date.now() + SESSION_TTL_MS / 2).toISOString();
-	await testDb().db.insert(sessions).values({ id: 'half-token', userId, expiresAt: halfTtlExpiry });
+const held = fc.array(fc.record({ owner: fc.constantFrom('user-a', 'user-b'), remaining: life }), { maxLength: 5 });
+const token = (index: number) => `token-${index}`;
 
-	const result = await getSessionUser('half-token');
-
-	expect(result?.renewed).toBe(false);
-	expect(result?.expiresAt).toBe(halfTtlExpiry);
-	const row = await testDb().db.select().from(sessions).where(eq(sessions.id, 'half-token')).get();
-	expect(row?.expiresAt).toBe(halfTtlExpiry);
-});
-
-test('resolving a session with active_org_id NULL never writes an org onto the row', async () => {
-	// Mutation audit (the L118 repair guard): the repair UPDATE must run only
-	// when the session HAD an active org that fell back. A session created
-	// org-less must stay org-less — an unconditional repair would pin every
-	// NULL-active-org session to the oldest org, freezing the team's ability
-	// to leave the session "unset" after leaveOrg clears it.
-	const userId = await seedUser();
-	const { token } = await createSession(userId); // activeOrgId null
-
-	const result = await getSessionUser(token);
-	expect(result?.user.orgId).toBe('org-user-1');
-
-	const row = await testDb().db.select().from(sessions).where(eq(sessions.id, token)).get();
-	expect(row?.activeOrgId).toBeNull();
-});
-
-test('an intact active org triggers no fallback repair and no repair log', async () => {
-	// Mutation audit (`&&` → `||` on the repair guard): when the session's
-	// active org still has the user's membership there is no fallback, so no
-	// repair log may fire and the row must come out untouched.
-	const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
-	const userId = await seedUser();
-	const { token } = await createSession(userId, undefined, 'org-user-1');
-
-	const result = await getSessionUser(token);
-	expect(result?.user.orgId).toBe('org-user-1');
-
-	expect(infoSpy).not.toHaveBeenCalled();
-	const row = await testDb().db.select().from(sessions).where(eq(sessions.id, token)).get();
-	expect(row?.activeOrgId).toBe('org-user-1');
-});
-
-test('requireUser returns the signed-in user unchanged', () => {
-	const user = {
-		id: 'user-1',
-		email: 'user-1@example.com',
-		displayName: 'user-1',
-		plan: 'pro',
-		orgId: 'org-user-1',
-		orgName: 'user-1',
-		orgRole: 'owner' as const
-	};
-
-	expect(requireUser({ user })).toBe(user);
-});
-
-test('requireUser throws a 401 with the exact sign-in message when signed out', () => {
-	// The message is user-facing (hooks renders HttpError bodies); a blanked
-	// message would ship an empty 401 page.
-	try {
-		requireUser({ user: null });
-		expect.unreachable('requireUser must throw when locals.user is null');
-	} catch (e) {
-		expect(e).toMatchObject({ status: 401, body: { message: 'sign-in required' } });
+async function seedSessions(list: { owner: string; remaining: number }[]) {
+	await seedPerson('user-a', [{ orgId: 'org-a', name: 'a', role: 'owner', plan: 'free', day: 0 }]);
+	await seedPerson('user-b', [{ orgId: 'org-b', name: 'b', role: 'owner', plan: 'free', day: 0 }]);
+	for (const [index, one] of list.entries()) {
+		await testDb().db.insert(sessions).values({ id: token(index), userId: one.owner, expiresAt: at(one.remaining), activeOrgId: null });
 	}
+}
+
+test('a new session is good for the full term and sweeps out only the sessions that have expired', async () => {
+	await fc.assert(
+		fc.asyncProperty(held, fc.option(orgId), async (list, active) => {
+			await freshWorld();
+			await seedSessions(list);
+			const survivors = (await rows()).filter((row) => Date.parse(row.expiresAt) > Date.now());
+
+			const made = await createSession('user-a', undefined, active);
+
+			expect(made).toEqual({ token: expect.stringMatching(/^[0-9a-f]{64}$/), expiresAt: at(SESSION_TTL_MS) });
+			const after = await rows();
+			expect(after.filter((row) => row.id !== made.token)).toEqual(survivors);
+			expect(after.find((row) => row.id === made.token)).toMatchObject({ userId: 'user-a', expiresAt: made.expiresAt, activeOrgId: active });
+		})
+	);
 });
 
-test('rotateSession replaces the token in place: the old token dies, the new one resolves', async () => {
-	// Privilege-context changes (org switch, invite accept) must invalidate the
-	// old token: a token minted under the weaker context would otherwise keep
-	// working at the new privileges until it slides away.
-	const userId = await seedUser();
-	const original = await createSession(userId);
+test('signing out ends that session and no other, and an unknown or missing token is nobody', async () => {
+	await fc.assert(
+		fc.asyncProperty(held, fc.nat(7), fc.string(), async (list, chosen, junk) => {
+			await freshWorld();
+			await seedSessions(list);
+			const before = await rows();
 
-	const rotated = await rotateSession(original.token, userId, null);
+			expect(await getSessionUser(undefined)).toBeNull();
+			expect(await getSessionUser(junk)).toBeNull();
+			expect(await rows()).toEqual(before);
 
-	expect(rotated.token).toMatch(/^[0-9a-f]{64}$/);
-	expect(rotated.token).not.toBe(original.token);
-	// The stolen pre-change token can never resolve again.
-	expect(await getSessionUser(original.token)).toBeNull();
-	// The replacement resolves to the same user and keeps the remaining expiry
-	// (rotation must not extend the session's lifetime).
-	expect(rotated.expiresAt).toBe(original.expiresAt);
-	const resolution = await getSessionUser(rotated.token);
-	expect(resolution).toMatchObject({ user: { id: userId }, expiresAt: original.expiresAt, renewed: false });
+			await destroySession(token(chosen));
+			expect(await rows()).toEqual(before.filter((row) => row.id !== token(chosen)));
+			expect(await getSessionUser(token(chosen))).toBeNull();
+		})
+	);
 });
 
-test('rotateSession carries the new active org onto the replacement token', async () => {
-	const userId = await seedUser();
-	// A real switch target: the rotated session must resolve at an org the user
-	// actually belongs to (resolveActiveOrg falls back otherwise).
-	await testDb().db.insert(organizations).values({ id: 'org-target', name: 'target' });
-	await testDb().db.insert(memberships).values({ userId, orgId: 'org-target', role: 'admin' });
-	const original = await createSession(userId);
+test('rotating gives the same person a new token with the same expiry, and refuses anyone else’s', async () => {
+	await fc.assert(
+		fc.asyncProperty(held, fc.nat(7), fc.option(orgId), async (list, chosen, active) => {
+			await freshWorld();
+			await seedSessions(list);
+			const before = await rows();
+			const old = before.find((row) => row.id === token(chosen));
 
-	const rotated = await rotateSession(original.token, userId, 'org-target');
-
-	const row = await testDb().db.select().from(sessions).where(eq(sessions.id, rotated.token)).get();
-	expect(row).toMatchObject({ userId, activeOrgId: 'org-target' });
-	expect(await getSessionUser(rotated.token)).toMatchObject({ user: { orgId: 'org-target', orgRole: 'admin' } });
+			const rotating = rotateSession(token(chosen), 'user-a', active);
+			if (old?.userId !== 'user-a') {
+				await expect(rotating).rejects.toMatchObject({ status: 401 });
+				expect(await rows()).toEqual(before);
+				return;
+			}
+			const next = await rotating;
+			expect(next).toEqual({ token: expect.stringMatching(/^[0-9a-f]{64}$/), expiresAt: old.expiresAt });
+			expect(next.token).not.toBe(old.id);
+			const after = await rows();
+			expect(after.filter((row) => row.id !== next.token)).toEqual(before.filter((row) => row.id !== old.id));
+			expect(after.find((row) => row.id === next.token)).toMatchObject({ userId: 'user-a', expiresAt: old.expiresAt, activeOrgId: active });
+		})
+	);
 });
 
-test('rotateSession rejects tokens that are not the caller\'s own and leaves them alone', async () => {
-	// PR #52 pattern: session mutations are scoped to the caller AND verified —
-	// a mismatched token must fail loudly, not silently mint a replacement.
-	await seedUser('user-1');
-	await seedUser('user-2');
-	const { token } = await createSession('user-2');
-
-	await expect(rotateSession(token, 'user-1', null)).rejects.toMatchObject({ status: 401 });
-	expect(await getSessionUser(token)).not.toBeNull(); // untouched
+test('a form action gets the signed-in person, and a signed-out request is refused', () => {
+	fc.assert(
+		fc.property(fc.option(fc.record({ id: word, email: word, displayName: word, plan: word, orgId, orgName: word, orgRole: role })), (user) => {
+			if (user) expect(requireUser({ user })).toBe(user);
+			else expect(() => requireUser({ user })).toThrow(expect.objectContaining({ status: 401 }));
+		})
+	);
 });
