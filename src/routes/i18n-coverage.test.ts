@@ -4,7 +4,9 @@
 
 import { readdirSync, readFileSync } from 'node:fs';
 import * as fc from 'fast-check';
+import { parse } from 'svelte/compiler';
 import { render } from 'svelte/server';
+import { transpileModule } from 'typescript';
 import { expect, test, vi } from 'vitest';
 
 import { isBilingualPath, SUPPORTED_LOCALES } from '$lib/i18n/locale';
@@ -59,9 +61,28 @@ test('each bilingual page renders in the requested locale and offers the selecto
 	);
 });
 
-test('the root layout keeps html lang in sync on client-side navigation', () => {
-	// hooks.server.ts only rewrites lang on a full page load: after soft
-	// navigation away from a bilingual page the attribute must still
-	// describe the rendered surface (cubic, PR #142).
-	expect(page('./+layout.svelte')).toContain('document.documentElement.lang');
+test('the root layout keeps html lang in step with the page as the visitor navigates', () => {
+	// hooks.server.ts only rewrites lang on a full page load: after soft navigation away from a bilingual
+	// page the attribute must still describe the rendered surface (cubic, PR #142).
+	// Effects never run on the server, so the layout's script is run here with its own effect captured.
+	const source = page('./+layout.svelte');
+	const script = parse(source, { modern: true }).instance!.content.body
+		.filter((node) => node.type !== 'ImportDeclaration')
+		.map((node) => source.slice((node as unknown as { start: number }).start, (node as unknown as { end: number }).end))
+		.join('\n');
+	const run = new Function('$props', '$effect', 'document', transpileModule(script, {}).outputText);
+	fc.assert(
+		fc.property(fc.array(fc.constantFrom(...SUPPORTED_LOCALES), { minLength: 1, maxLength: 6 }), fc.string(), (visited, served) => {
+			const data = { locale: visited[0] };
+			const document = { documentElement: { lang: served } };
+			const effects: (() => void)[] = [];
+			run(() => ({ data }), (effect: () => void) => effects.push(effect), document);
+			expect(effects.length).toBeGreaterThan(0);
+			for (const locale of visited) {
+				data.locale = locale;
+				for (const effect of effects) effect();
+				expect(document.documentElement.lang).toBe(locale);
+			}
+		})
+	);
 });

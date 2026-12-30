@@ -127,6 +127,11 @@ test('every public page is offered to search engines and language models, and ed
 		expect(PUBLIC_BLOG_ROUTE_IDS.includes(trimmed(path)), path).toBe(!needDatabase.includes(path));
 	}
 	for (const id of PUBLIC_BLOG_ROUTE_IDS) expect(routes.has(id), id).toBe(true);
+	// Every article page, found by the metadata it renders, is listed.
+	const sources = import.meta.glob(['./**/+page*.svelte', '!./(app)/**'], { eager: true, query: '?raw', import: 'default' }) as Record<string, string>;
+	const articles = Object.keys(sources).filter((file) => sources[file].includes('<BlogMeta')).map((file) => trimmed(file.slice(1).replace(/\+page@?\.svelte$/, '')));
+	expect(articles.length).toBeGreaterThan(0);
+	for (const article of articles) expect(PUBLIC_PAGES.map(trimmed), article).toContain(article);
 });
 
 test('pages that leave their canonical to the layout refuse to render without it', () => {
