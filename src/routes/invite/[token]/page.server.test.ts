@@ -1,144 +1,120 @@
-import { eq } from 'drizzle-orm';
+import fc from 'fast-check';
 import { expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-	env: {
-		APP_URL: 'http://localhost:5173'
-	} as Record<string, string | undefined>
+	env: {} as Record<string, string | undefined>
 }));
 
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 
 // testdb must be the first app import: it registers the $lib/server/db mock
 // before any module that binds the real database (see its header comment).
-import { setupTestDb, TEST_OWNER, testDb } from '$lib/server/testdb';
-import { invites, memberships, organizations, sessions, users } from '$lib/server/db/schema';
+import { seedUser, setupTestDb, TEST_OWNER, testDb, wipeTables } from '$lib/server/testdb';
+import { invites, memberships, organizations, sessions } from '$lib/server/db/schema';
 import { SESSION_COOKIE } from '$lib/server/session';
 import { makeCookies } from '$lib/server/testcookies';
 
 import { actions, load } from './+page.server';
 
-setupTestDb(['sessions', 'invites', 'memberships', 'organizations', 'users']);
+const TABLES = ['sessions', 'invites', 'memberships', 'organizations', 'users'];
+setupTestDb(TABLES);
 
-async function seedOrgWithInvite(token: string, overrides: { expiresAt?: string; acceptedBy?: string | null } = {}) {
-	await testDb()
-		.db.insert(users)
-		.values({ id: 'owner-9', googleSub: 'sub-owner-9', email: 'owner-9@example.com', displayName: 'owner-9' });
-	await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Team One' });
-	await testDb().db.insert(memberships).values({ userId: 'owner-9', orgId: 'org-1', role: 'owner' });
-	await testDb()
-		.db.insert(invites)
-		.values({
-			token,
-			orgId: 'org-1',
-			role: 'member',
-			createdBy: 'owner-9',
-			expiresAt: overrides.expiresAt ?? '2099-01-01T00:00:00.000Z',
-			acceptedBy: overrides.acceptedBy ?? null
-		});
-}
+const settled = (run: () => unknown) =>
+	Promise.resolve()
+		.then(run)
+		.catch((thrown: unknown) => thrown);
 
-async function seedJoiner() {
-	await testDb()
-		.db.insert(users)
-		.values({ id: TEST_OWNER.id, googleSub: 'sub-user-1', email: TEST_OWNER.email, displayName: TEST_OWNER.displayName });
-	await testDb()
-		.db.insert(sessions)
-		.values({ id: 'sess-1', userId: TEST_OWNER.id, expiresAt: '2099-01-01T00:00:00.000Z' });
-}
+test('an invite link shows its team to anyone who holds it, and joins only a signed-in person', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.record({
+				deployment: fc.constantFrom('https', 'http', 'misconfigured production'),
+				asked: fc.constantFrom('tok', 'tok', 'tok', 'unknown'),
+				role: fc.constantFrom('admin', 'member'),
+				open: fc.constantFrom('open', 'open', 'used', 'expired'),
+				teamName: fc.string({ minLength: 1, maxLength: 20 }),
+				signedIn: fc.boolean(),
+				cookie: fc.boolean()
+			}),
+			async ({ deployment, asked, role, open, teamName, signedIn, cookie }) => {
+				mocks.env.APP_URL = deployment === 'https' ? 'https://moderaty.example' : 'http://moderaty.example';
+				mocks.env.CONTEXT = deployment === 'misconfigured production' ? 'production' : undefined;
+				await wipeTables(TABLES);
+				const { db } = testDb();
+				await seedUser(TEST_OWNER.id);
+				await seedUser('inviter');
+				await db.insert(organizations).values({ id: 'org-1', name: teamName });
+				await db.insert(memberships).values({ userId: 'inviter', orgId: 'org-1', role: 'owner' });
+				await db
+					.insert(sessions)
+					.values({ id: 'sess-1', userId: TEST_OWNER.id, expiresAt: '2099-01-01T00:00:00.000Z' });
+				await db.insert(invites).values({
+					token: 'tok',
+					orgId: 'org-1',
+					role,
+					createdBy: 'inviter',
+					expiresAt: open === 'expired' ? '2020-01-01T00:00:00.000Z' : '2099-01-01T00:00:00.000Z',
+					acceptedBy: open === 'used' ? 'inviter' : null
+				});
+				const user = signedIn ? TEST_OWNER : null;
+				const state = async () => ({
+					invites: await db.select().from(invites).all(),
+					memberships: await db.select().from(memberships).all(),
+					sessions: await db.select().from(sessions).all()
+				});
+				const before = await state();
 
-function loadCtx(token: string, signedIn = true) {
-	return { params: { token }, locals: { user: signedIn ? TEST_OWNER : null } } as never;
-}
+				const shown = await settled(() => load({ params: { token: asked }, locals: { user } } as never));
 
-function acceptCtx(token: string, opts: { signedIn?: boolean; cookie?: boolean } = {}) {
-	const cookies = makeCookies();
-	if (opts.cookie !== false) cookies.set(SESSION_COOKIE, 'sess-1', { path: '/' });
-	return {
-		params: { token },
-		locals: { user: opts.signedIn === false ? null : TEST_OWNER },
-		cookies
-	} as never;
-}
+				if (asked === 'unknown') expect(shown).toMatchObject({ status: 404 });
+				else {
+					expect(shown).toEqual({
+						invite: { orgName: teamName, role, expired: open === 'expired', accepted: open === 'used' },
+						signedIn
+					});
+				}
+				expect(await state()).toEqual(before);
 
-test('load: unknown token is a plain 404', async () => {
-	await expect(load(loadCtx('tok-nope'))).rejects.toMatchObject({ status: 404, body: { message: 'invite not found' } });
-});
+				const cookies = makeCookies();
+				if (cookie) cookies.set(SESSION_COOKIE, 'sess-1', { path: '/' });
+				const seeded = cookies.setCalls.length;
+				const result = await settled(() => actions.default({ params: { token: asked }, locals: { user }, cookies } as never));
 
-test('load: known token returns the preview and the signed-in flag', async () => {
-	await seedOrgWithInvite('tok-1');
-	const out = (await load(loadCtx('tok-1', false))) as { invite: { orgName: string; role: string }; signedIn: boolean };
-	expect(out.invite).toMatchObject({ orgName: 'Team One', role: 'member', expired: false, accepted: false });
-	expect(out.signedIn).toBe(false);
-	expect(((await load(loadCtx('tok-1'))) as { signedIn: boolean }).signedIn).toBe(true);
-});
-
-test('accept: signed-out is 401, missing session cookie is 401', async () => {
-	await seedOrgWithInvite('tok-1');
-	await expect(actions.default(acceptCtx('tok-1', { signedIn: false }))).rejects.toMatchObject({
-		status: 401,
-		body: { message: 'sign-in required' }
-	});
-	await expect(actions.default(acceptCtx('tok-1', { cookie: false }))).rejects.toMatchObject({
-		status: 401,
-		body: { message: 'sign-in required' }
-	});
-});
-
-test('accept: joins the org, burns the token, 303s to the dashboard; reuse is 410', async () => {
-	await seedOrgWithInvite('tok-1');
-	await seedJoiner();
-
-	await expect(actions.default(acceptCtx('tok-1'))).rejects.toMatchObject({ status: 303, location: '/dashboard' });
-	const joined = await testDb().db.select().from(memberships).where(eq(memberships.userId, TEST_OWNER.id)).all();
-	expect(joined).toHaveLength(1);
-	expect(joined[0]).toMatchObject({ orgId: 'org-1', role: 'member' });
-	const burned = await testDb().db.select().from(invites).where(eq(invites.token, 'tok-1')).get();
-	expect(burned?.acceptedBy).toBe(TEST_OWNER.id);
-
-	// Reopening the link after accepting: the load flags it, a POST is 410.
-	const preview = (await load(loadCtx('tok-1'))) as { invite: { accepted: boolean } };
-	expect(preview.invite.accepted).toBe(true);
-	await expect(actions.default(acceptCtx('tok-1'))).rejects.toMatchObject({ status: 410 });
-});
-
-test('accept: a misconfigured production APP_URL fails WITHOUT destroying the session or burning the invite', async () => {
-	// cookieSecure() throws on http APP_URL in production. It must run BEFORE
-	// acceptInvite, so a misconfigured deploy can never burn the invite and
-	// delete the old token, then fail to issue the replacement (signed-out).
-	await seedOrgWithInvite('tok-1');
-	await seedJoiner();
-	mocks.env.APP_URL = 'http://moderaty.example';
-	mocks.env.CONTEXT = 'production';
-	try {
-		await expect(actions.default(acceptCtx('tok-1'))).rejects.toMatchObject({ status: 500 });
-		// Nothing was changed: the old session still resolves and the invite
-		// is still open.
-		expect(await testDb().db.select().from(sessions).where(eq(sessions.id, 'sess-1')).get()).toBeDefined();
-		const row = await testDb().db.select().from(invites).where(eq(invites.token, 'tok-1')).get();
-		expect(row?.acceptedBy).toBeNull();
-	} finally {
-		mocks.env.APP_URL = 'http://localhost:5173';
-		delete mocks.env.CONTEXT;
-	}
-});
-
-test('accept: the session lands in the joined org (rotated: the old token dies, a fresh cookie is issued)', async () => {
-	// PR #52 review — untested assertion, now rotation: the pre-accept token
-	// must die so it can never resolve at the joined org.
-	await seedOrgWithInvite('tok-1');
-	await seedJoiner();
-	const cookies = makeCookies();
-	cookies.set(SESSION_COOKIE, 'sess-1', { path: '/' });
-
-	await expect(
-		actions.default({ params: { token: 'tok-1' }, locals: { user: TEST_OWNER }, cookies } as never)
-	).rejects.toMatchObject({ status: 303, location: '/dashboard' });
-
-	expect(await testDb().db.select().from(sessions).where(eq(sessions.id, 'sess-1')).get()).toBeUndefined();
-	const set = cookies.setCalls.filter((c) => c.name === SESSION_COOKIE).at(-1);
-	expect(set).toBeDefined();
-	expect(set!.value).toMatch(/^[0-9a-f]{64}$/);
-	const newRow = await testDb().db.select().from(sessions).where(eq(sessions.id, set!.value)).get();
-	expect(newRow).toMatchObject({ userId: TEST_OWNER.id, activeOrgId: 'org-1' });
+				const status =
+					!signedIn || !cookie
+						? 401
+						: deployment === 'misconfigured production'
+							? 500
+							: asked === 'unknown' || open !== 'open'
+								? 410
+								: 303;
+				expect(result).toMatchObject({ status });
+				const after = await state();
+				if (status !== 303) {
+					// A refusal neither spends the invite nor touches the working session.
+					expect(after).toEqual(before);
+					expect(cookies.setCalls).toHaveLength(seeded);
+					return;
+				}
+				expect(result).toMatchObject({ location: '/dashboard' });
+				expect(after.invites).toMatchObject([{ acceptedBy: TEST_OWNER.id }]);
+				expect(after.memberships).toContainEqual(expect.objectContaining({ userId: TEST_OWNER.id, orgId: 'org-1', role }));
+				expect(after.sessions).toMatchObject([{ userId: TEST_OWNER.id, activeOrgId: 'org-1' }]);
+				const [session] = after.sessions;
+				expect(session.id).not.toBe('sess-1');
+				expect(cookies.setCalls.at(-1)).toEqual({
+					name: SESSION_COOKIE,
+					value: session.id,
+					opts: {
+						path: '/',
+						httpOnly: true,
+						sameSite: 'lax',
+						secure: deployment === 'https',
+						expires: new Date(session.expiresAt)
+					}
+				});
+			}
+		),
+		{ numRuns: 200 }
+	);
 });

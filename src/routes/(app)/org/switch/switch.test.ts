@@ -1,10 +1,8 @@
-import { eq } from 'drizzle-orm';
+import fc from 'fast-check';
 import { expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-	env: {
-		APP_URL: 'http://localhost:5173'
-	} as Record<string, string | undefined>
+	env: {} as Record<string, string | undefined>
 }));
 
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
@@ -12,110 +10,84 @@ vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 // testdb must be the first app import: it registers the $lib/server/db mock,
 // and any module that loads the real db first (session.ts, the route) would
 // otherwise bind the REAL database — testdb.ts's header documents this.
-import { postForm, setupTestDb, TEST_OWNER, testDb } from '$lib/server/testdb';
-import { memberships, organizations, sessions, users } from '$lib/server/db/schema';
+import { postForm, seedUser, setupTestDb, TEST_OWNER, testDb, wipeTables } from '$lib/server/testdb';
+import { memberships, organizations, sessions } from '$lib/server/db/schema';
 import { SESSION_COOKIE } from '$lib/server/session';
 import { makeCookies } from '$lib/server/testcookies';
 
 import { POST } from './+server';
 
-setupTestDb(['sessions', 'memberships', 'organizations', 'users']);
+const TABLES = ['sessions', 'memberships', 'organizations', 'users'];
+setupTestDb(TABLES);
 
-async function seedTwoOrgs() {
-	await testDb()
-		.db.insert(users)
-		.values({ id: TEST_OWNER.id, googleSub: 'sub-user-1', email: TEST_OWNER.email, displayName: TEST_OWNER.displayName });
-	await testDb().db.insert(organizations).values({ id: 'org-1', name: 'One' });
-	await testDb().db.insert(organizations).values({ id: 'org-2', name: 'Two' });
-	await testDb().db.insert(memberships).values({ userId: TEST_OWNER.id, orgId: 'org-1', role: 'owner' });
-	await testDb()
-		.db.insert(sessions)
-		.values({ id: 'sess-1', userId: TEST_OWNER.id, activeOrgId: 'org-1', expiresAt: '2099-01-01T00:00:00.000Z' });
-}
+test('switching teams replaces the session and its cookie only for a signed-in member, and never strands them', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.record({
+				deployment: fc.constantFrom('https', 'http', 'misconfigured production'),
+				signedIn: fc.boolean(),
+				cookie: fc.boolean(),
+				target: fc.constantFrom('org-2', 'org-2', 'org-3', 'gone', '', undefined),
+				role: fc.constantFrom('owner', 'admin', 'member')
+			}),
+			async ({ deployment, signedIn, cookie, target, role }) => {
+				mocks.env.APP_URL = deployment === 'https' ? 'https://moderaty.example' : 'http://moderaty.example';
+				mocks.env.CONTEXT = deployment === 'misconfigured production' ? 'production' : undefined;
+				await wipeTables(TABLES);
+				const { db } = testDb();
+				await seedUser(TEST_OWNER.id);
+				// The person belongs to org-1 and org-2, never to org-3.
+				for (const id of ['org-1', 'org-2', 'org-3']) await db.insert(organizations).values({ id, name: id });
+				for (const orgId of ['org-1', 'org-2']) await db.insert(memberships).values({ userId: TEST_OWNER.id, orgId, role });
+				await db
+					.insert(sessions)
+					.values({ id: 'sess-1', userId: TEST_OWNER.id, activeOrgId: 'org-1', expiresAt: '2099-01-01T00:00:00.000Z' });
+				const before = await db.select().from(sessions).all();
+				const cookies = makeCookies();
+				if (cookie) cookies.set(SESSION_COOKIE, 'sess-1', { path: '/' });
+				const seeded = cookies.setCalls.length;
 
-function call(fields: Record<string, string>, opts: { signedIn?: boolean; cookie?: boolean } = {}) {
-	const cookies = makeCookies();
-	if (opts.cookie !== false) cookies.set(SESSION_COOKIE, 'sess-1', { path: '/' });
-	return POST({
-		request: postForm(fields, 'http://localhost/org/switch'),
-		locals: { user: opts.signedIn === false ? null : TEST_OWNER },
-		cookies
-	} as never);
-}
+				const result = await Promise.resolve(
+					POST({
+						request: postForm(target === undefined ? {} : { orgId: target }, 'http://localhost/org/switch'),
+						locals: { user: signedIn ? TEST_OWNER : null },
+						cookies
+					} as never)
+				).catch((thrown: unknown) => thrown);
 
-test('rejects signed-out callers and missing session cookies with 401', async () => {
-	await seedTwoOrgs();
-	await expect(call({ orgId: 'org-1' }, { signedIn: false })).rejects.toMatchObject({
-		status: 401,
-		body: { message: 'sign-in required' }
-	});
-	await expect(call({ orgId: 'org-1' }, { cookie: false })).rejects.toMatchObject({
-		status: 401,
-		body: { message: 'sign-in required' }
-	});
-});
-
-test('rejects a missing orgId with 400', async () => {
-	await seedTwoOrgs();
-	await expect(call({})).rejects.toMatchObject({ status: 400, body: { message: 'missing team' } });
-});
-
-test('switching to an org the user does not belong to is 404', async () => {
-	await seedTwoOrgs();
-	await expect(call({ orgId: 'org-2' })).rejects.toMatchObject({ status: 404 });
-	const sess = await testDb().db.select().from(sessions).where(eq(sessions.id, 'sess-1')).get();
-	expect(sess?.activeOrgId).toBe('org-1'); // untouched
-});
-
-test('a member switch rotates the session: the old token dies, a new cookie lands at the new org, 303 to dashboard', async () => {
-	await seedTwoOrgs();
-	await testDb().db.insert(memberships).values({ userId: TEST_OWNER.id, orgId: 'org-2', role: 'member' });
-
-	await expect(call({ orgId: 'org-2' })).rejects.toMatchObject({ status: 303, location: '/dashboard' });
-	// Rotation: the pre-switch token can never resolve again; the replacement
-	// row carries the new org, and the response issues the new cookie.
-	expect(await testDb().db.select().from(sessions).where(eq(sessions.id, 'sess-1')).get()).toBeUndefined();
-	const rows = await testDb().db.select().from(sessions).where(eq(sessions.userId, TEST_OWNER.id)).all();
-	expect(rows).toHaveLength(1);
-	expect(rows[0].activeOrgId).toBe('org-2');
-});
-
-test('a misconfigured production APP_URL fails the switch WITHOUT destroying the old session', async () => {
-	// cookieSecure() throws on http APP_URL in production. It must run BEFORE
-	// the rotation, so a misconfigured deploy can never delete the user's
-	// working token and then fail to issue the replacement (signed-out).
-	await seedTwoOrgs();
-	await testDb().db.insert(memberships).values({ userId: TEST_OWNER.id, orgId: 'org-2', role: 'member' });
-	mocks.env.APP_URL = 'http://moderaty.example';
-	mocks.env.CONTEXT = 'production';
-	try {
-		await expect(call({ orgId: 'org-2' })).rejects.toMatchObject({ status: 500 });
-		// The old session is untouched — the user is still signed in.
-		expect(await testDb().db.select().from(sessions).where(eq(sessions.id, 'sess-1')).get()).toBeDefined();
-	} finally {
-		mocks.env.APP_URL = 'http://localhost:5173';
-		delete mocks.env.CONTEXT;
-	}
-});
-
-test('the switch response writes the rotated session cookie (httpOnly, secure per APP_URL)', async () => {
-	await seedTwoOrgs();
-	await testDb().db.insert(memberships).values({ userId: TEST_OWNER.id, orgId: 'org-2', role: 'member' });
-	const cookies = makeCookies();
-	cookies.set(SESSION_COOKIE, 'sess-1', { path: '/' });
-
-	await expect(
-		POST({
-			request: postForm({ orgId: 'org-2' }, 'http://localhost/org/switch'),
-			locals: { user: TEST_OWNER },
-			cookies
-		} as never)
-	).rejects.toMatchObject({ status: 303, location: '/dashboard' });
-
-	const set = cookies.setCalls.filter((c) => c.name === SESSION_COOKIE).at(-1);
-	expect(set).toBeDefined();
-	expect(set!.value).toMatch(/^[0-9a-f]{64}$/);
-	expect(set!.opts).toMatchObject({ path: '/', httpOnly: true, sameSite: 'lax' });
-	const newRow = await testDb().db.select().from(sessions).where(eq(sessions.id, set!.value)).get();
-	expect(newRow).toMatchObject({ userId: TEST_OWNER.id, activeOrgId: 'org-2' });
+				const status =
+					!signedIn || !cookie
+						? 401
+						: !target
+							? 400
+							: deployment === 'misconfigured production'
+								? 500
+								: target !== 'org-2'
+									? 404
+									: 303;
+				expect(result).toMatchObject({ status });
+				const after = await db.select().from(sessions).all();
+				if (status !== 303) {
+					expect(after).toEqual(before);
+					expect(cookies.setCalls).toHaveLength(seeded);
+					return;
+				}
+				expect(result).toMatchObject({ location: '/dashboard' });
+				expect(after).toMatchObject([{ userId: TEST_OWNER.id, activeOrgId: 'org-2' }]);
+				expect(after[0].id).not.toBe('sess-1');
+				expect(cookies.setCalls.at(-1)).toEqual({
+					name: SESSION_COOKIE,
+					value: after[0].id,
+					opts: {
+						path: '/',
+						httpOnly: true,
+						sameSite: 'lax',
+						secure: deployment === 'https',
+						expires: new Date(after[0].expiresAt)
+					}
+				});
+			}
+		),
+		{ numRuns: 150 }
+	);
 });
