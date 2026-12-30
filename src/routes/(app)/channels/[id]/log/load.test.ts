@@ -167,13 +167,15 @@ test('pending writes and unverified claims stay visible, and only an owner may r
 
 test('blocked lists page independently with bounded payloads and visible continuations', async () => {
 	const ids = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => `${prefix}-${String(index).padStart(3, '0')}`);
-	const row = (id: string, status: string, state: 'uncertain' | null) => ({ id, channelId: 'UC1', text: 't', publishedAt: at(0), status, decidedBy: 'human', humanDispatchState: state });
+	const row = (id: string, status: string, state: 'uncertain' | null) => ({ id, channelId: 'UC1', text: 't', publishedAt: at(0), status, decidedBy: 'human', humanDispatchState: state, humanDispatchToken: state && 'dispatch-owner-secret' });
 
 	async function walk(name: 'Dispatch' | 'Recovery') {
 		const pages: string[][] = [];
 		let url = withParam('keep', 'yes');
 		for (;;) {
 			const result = await loadPage(url);
+			// No page of either list carries the owner's write token.
+			expect(JSON.stringify(result)).not.toContain('dispatch-owner-secret');
 			pages.push((name === 'Dispatch' ? result.dispatches : result.recovery).map((entry) => entry.id));
 			const first = result[`first${name}Href`];
 			expect(first).toBe(pages.length === 1 ? null : `${LOG_URL.pathname}?keep=yes`);
