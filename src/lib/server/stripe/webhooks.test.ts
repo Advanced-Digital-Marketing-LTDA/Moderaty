@@ -2395,7 +2395,7 @@ test('a refund recorded before observation tracking preserves later consent on r
 	expect(await getCredits('org-1')).toBe(0);
 });
 
-test.each([undefined, '1800000000', -1, 0, 0.5, Date.now() / 1000 + 172800])('refund event rejects invalid creation time %s before side effects', async (created) => {
+test.each([undefined, '1800000000', -1, 0, 0.5, Date.now() / 1000 + 172800])('refund event rejects invalid creation time (case %#) before side effects', async (created) => {
 	await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1 });
 	mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_invalid_time', amount: 500, amount_refunded: 500 });
 	await expect(handleStripeEvent({ ...event('charge.refunded', 'evt_invalid_time', { id: 'ch_invalid_time' }), created } as never)).rejects.toThrow(/created timestamp/);

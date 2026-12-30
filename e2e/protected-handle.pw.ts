@@ -58,3 +58,38 @@ test('a UI-added protected handle survives reload and prevents a ban despite a d
 	expect.soft(observed.audits).toContainEqual(expect.objectContaining({ commentId: 'protected-comment', action: 'approve', reason: 'protected handle', authorHandle: 'protected_creator' }));
 	expect.soft(observed.result.acted).toBe(1);
 });
+
+test('one customer\'s protection and pages never reach another customer', async ({ app, page, context }) => {
+	const signIn = async (token: string) => {
+		await context.clearCookies();
+		await context.addCookies([{ name: 'moderaty_session', value: token, url: app.baseURL, httpOnly: true, sameSite: 'Lax' }]);
+	};
+	const rules = (channelId: string) => `${app.baseURL}/channels/${channelId}/rules`;
+	const added = page.getByRole('button', { name: 'Remove protected handle protected_creator', exact: true });
+
+	await signIn(app.token);
+	await page.goto(rules(app.channelId));
+	await page.getByRole('textbox', { name: 'Protected handle', exact: true }).fill(protectedHandle);
+	await page.getByRole('button', { name: 'Add handle', exact: true }).click();
+	await expect(added).toBeVisible();
+
+	// The second customer cannot open the first one's page and sees nothing of it on their own.
+	await signIn(app.otherToken);
+	expect((await page.goto(rules(app.channelId)))?.status()).toBe(404);
+	await expect(added).toHaveCount(0);
+	expect((await page.goto(rules(app.otherChannelId)))?.status()).toBe(200);
+	await expect(page.getByRole('heading', { name: 'Protected handles', exact: true })).toBeVisible();
+	await expect(added).toHaveCount(0);
+
+	await app.run(app.otherChannelId);
+	const observed = await app.run(app.channelId);
+	const banned = observed.requests.filter(request => new URL(request.url).searchParams.get('banAuthor') === 'true')
+		.flatMap(request => (new URL(request.url).searchParams.get('id') ?? '').split(','));
+	// The same author is protected for the customer who listed them, and for nobody else.
+	expect(banned).toContain('other-protected-comment');
+	expect(banned).not.toContain('protected-comment');
+	expect(observed.comments.find(row => row.id === 'other-protected-comment')).toMatchObject({ status: 'rejected', decidedBy: 'rule' });
+	expect(observed.comments.find(row => row.id === 'protected-comment')).toMatchObject({ status: 'approved', decidedBy: 'allowlist' });
+	expect(observed.handles.map(row => row.channelId)).toEqual([app.channelId]);
+	expect(observed.blockedRequests).toEqual([]);
+});

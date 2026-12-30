@@ -19,7 +19,8 @@ export function verifyCheckout({ headSha, baseSha }, cwd = process.cwd()) {
 	const paths = git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', mergeBase, headSha]).split('\0').filter(Boolean);
 	git(['diff', '--no-ext-diff', '--no-textconv', '--unified=0', mergeBase, headSha], true);
 	const protectedPaths = paths.filter((path) => path.startsWith('scripts/merge-evidence/') ||
-		['.merge-evidence.yml', '.github/merge-evidence-policy.yml', '.github/workflows/merge-evidence.yml'].includes(path));
+		['.merge-evidence.yml', '.github/merge-evidence-policy.yml', '.github/merge-evidence-test-map.json',
+			'.github/workflows/merge-evidence.yml'].includes(path));
 	if (protectedPaths.length) {
 		throw new Error(`Merge evidence rejected: owner review required for gate changes: ${protectedPaths.join(', ')}`);
 	}
