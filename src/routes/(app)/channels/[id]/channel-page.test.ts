@@ -363,7 +363,9 @@ test('the boxes keep the person’s choice while it saves, send one save at a ti
 			};
 			void render(overview.Component, { props: { data, form: null } as never }).body;
 			const effects = [...overview.effects];
-			const flush = () => effects.forEach((run) => run());
+			const flush = () => {
+				for (const run of effects) run();
+			};
 			flush();
 
 			// The boxes the person has chosen since nothing was being saved.

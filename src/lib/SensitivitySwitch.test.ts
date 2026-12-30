@@ -186,7 +186,9 @@ test('the newest choice is what gets saved, one save at a time, and the knob end
 				}
 			});
 			const effects = [...toggle.effects];
-			const flush = () => effects.forEach((run) => run());
+			const flush = () => {
+				for (const run of effects) run();
+			};
 			const load = () => {
 				loaded = server;
 				toggle.handles.set_level(loaded);

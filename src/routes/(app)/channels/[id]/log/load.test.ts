@@ -112,7 +112,7 @@ async function seedHistory(stored: (Stored | null)[], entries: Entry[]) {
 			intentId = intent.id;
 			await testDb().db.update(comments).set({ restoreIntentId: intent.id }).where(eq(comments.id, id));
 		}
-		const verified = claim && claim.sameComment && claim.actor === 'user' && SETTLING.includes(claim.action);
+		const verified = claim?.sameComment && claim.actor === 'user' && SETTLING.includes(claim.action);
 		known.set(id, { status, ...dispatch, reply, claim: verified ? claim.action : null, intentId, text: `text of ${id}` });
 	}
 	return { rows: rows.filter((row) => row.channelId === 'UC1').toSorted(newestFirst), known };

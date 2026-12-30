@@ -98,11 +98,11 @@ export function compileComponent(
 	for (const node of clientOnly(tree.fragment)) {
 		if (node.type === 'Attribute') {
 			const { expression: handler } = node.value as { expression: Span };
-			const type = node.name!.slice(2);
+			const type = (node.name as string).slice(2);
 			edits.push({ start: node.start, end: node.end, text: `data-on${type}={globalThis.${key}.listen('${type}', ${source.slice(handler.start, handler.end)})}`, after: false });
 			continue;
 		}
-		const { start, end } = node.expression!;
+		const { start, end } = node.expression as Span;
 		const expression = source.slice(start, end);
 		edits.push(node.type === 'KeyBlock'
 			// The server drops a key's expression, so it is noted beside the block.
