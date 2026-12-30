@@ -1,181 +1,258 @@
-// SSR pins for the two-stop sensitivity switch (Commit 3, spec §7/Step 3.2):
-// both meme endpoints, the role="slider" ARIA contract, the per-level
-// readout copy, the knob stop positions, and the hidden persistence form.
-// Svelte's SSR render is lazy: assert on render(...).body.
-
-import { readFileSync } from 'node:fs';
+// The two-stop sensitivity switch: what it says, how it is operated, and how it saves. The component
+// runs against state the test holds, so saving can be played through as a browser would.
+import * as fc from 'fast-check';
 import { render } from 'svelte/server';
-import { expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { INTENT_RELEASE_MS, armIntentRelease } from '$lib/intentRelease';
+import { persistOutcome } from '$lib/sensitivityPersist';
+import * as toneLevels from '$lib/toneLevels';
+import { compileComponent } from '../../tests/support/compileComponent';
+import { visibleText, withoutHtmlComments } from '../routes/blogs/article-text';
 
-import SensitivitySwitch from './SensitivitySwitch.svelte';
+const toggle = compileComponent(new URL('./SensitivitySwitch.svelte', import.meta.url), {
+	values: ['selected', 'dirty', 'saveError', 'submitting', 'queuedSubmit', 'appliedNow', 'appliedFading', 'dragging', 'formEl', 'trackEl'],
+	derived: ['selectedValue'],
+	props: ['level'],
+	modules: {
+		'$app/forms': { enhance: () => {} },
+		'$lib/intentRelease': { armIntentRelease },
+		'$lib/sensitivityPersist': { persistOutcome },
+		'$lib/toneLevels': toneLevels
+	}
+});
 
-function renderSwitch(level: number) {
-	return render(SensitivitySwitch, {
-		props: { channelId: 'UC1', channelTitle: 'My Channel', level } as never
-	}).body;
+const DEBOUNCE_MS = 800;
+const APPLIED_MS = 1_750;
+// The track the pointer is measured against: its middle is at x = 200.
+const track = { getBoundingClientRect: () => ({ left: 100, width: 200 }) };
+
+beforeEach(() => {
+	vi.useFakeTimers();
+});
+
+afterEach(() => {
+	vi.useRealTimers();
+});
+
+const channelId = fc.stringMatching(/^UC[A-Za-z0-9]{8}$/);
+const title = fc.stringMatching(/^[a-z]{3,10}$/).map((word) => `The ${word} show`);
+const level = fc.constantFrom(1 as const, 2 as const);
+
+function draw(props: { channelId: string; channelTitle: string; level: number }, state: Record<string, unknown> = {}) {
+	Object.assign(toggle.state, { selected: undefined, dirty: false, saveError: null, submitting: false, queuedSubmit: false, appliedNow: false, appliedFading: false, dragging: false, formEl: undefined, trackEl: track, ...state });
+	return withoutHtmlComments(render(toggle.Component, { props }).body);
 }
 
-// ── endpoints ──────────────────────────────────────────────────────────
+const hidden = (body: string) => Object.fromEntries([...body.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)"/g)].map((match) => [match[1], match[2]]));
+const announced = (body: string, role: 'alert' | 'status') => new RegExp(`<(\\w+)[^>]*role="${role}"[^>]*>([\\s\\S]*?)</\\1>`).exec(body)?.[2];
 
-test('both meme endpoints render as labeled buttons with their images', () => {
-	const body = renderSwitch(1);
-	expect(body).toContain('aria-label="Set sensitivity to Edge Lord"');
-	expect(body).toContain('aria-label="Set sensitivity to Edge Lord plus Ackchyually"');
-	expect(body).toContain('src="/edge-lord.jpg"');
-	expect(body).toContain('src="/ackchyually.gif"');
-	expect(body).toContain('EDGE LORD');
-	expect(body).toContain('EDGE LORD + ACKCHYUALLY');
+test('the switch shows its level to the eye, to a screen reader and in what it posts', () => {
+	fc.assert(
+		fc.property(channelId, title, fc.integer({ min: -3, max: 5 }), (id, name, stored) => {
+			const body = draw({ channelId: id, channelTitle: name, level: stored });
+			// Anything that is not the strict level is the other one.
+			const strict = stored === toneLevels.TONE_LEVEL_OMNI_AND_TONE;
+			const slider = /<div[^>]*role="slider"[^>]*>/.exec(body)![0];
+			expect(slider).toContain('tabindex="0"');
+			expect(slider).toContain(name);
+			expect(slider).toContain(`aria-valuenow="${strict ? 100 : 0}"`);
+			const stop = visibleText(/<span class="mode-stop[^"]*">([\s\S]*?)<\/span>/.exec(body)![1]).trim();
+			const mode = /<span class="caps-label mode-name[^"]*">([\s\S]*?)<\/span>/.exec(body)?.[1];
+			const spoken = /aria-valuetext="([^"]*)"/.exec(slider)![1];
+			// The mode name is read out, and printed only where it adds to the stop's label.
+			expect(spoken).toBe(mode === undefined ? stop : visibleText(mode).trim());
+			expect(mode === undefined).toBe(spoken === stop);
+			expect(hidden(body)).toEqual({ channelId: id, toneLevel: strict ? '2' : '1' });
+			expect(body).toContain('action="?/setToneLevel"');
+			const ends = [...body.matchAll(/<button[^>]*class="endpoint (chill|strict)[^"]*"[^>]*>/g)];
+			expect(ends.filter(([tag]) => /\binactive\b/.test(tag)).map((match) => match[1])).toEqual([strict ? 'chill' : 'strict']);
+			for (const [tag] of ends) expect(tag).toContain('aria-label="');
+			expect(announced(body, 'alert')).toBeUndefined();
+			expect(announced(body, 'status')).toBeUndefined();
+		})
+	);
 });
 
-test('the inactive endpoint is dimmed and the active one is not', () => {
-	// Scoped-class hashes sit between the pinned classes in SSR output, so
-	// match the class attribute, not a literal class string.
-	const chill = renderSwitch(1);
-	expect(chill).toMatch(/class="endpoint strict[^"]*\binactive\b/);
-	expect(chill).not.toMatch(/class="endpoint chill[^"]*\binactive\b/);
-	const strict = renderSwitch(2);
-	expect(strict).toMatch(/class="endpoint chill[^"]*\binactive\b/);
-	expect(strict).not.toMatch(/class="endpoint strict[^"]*\binactive\b/);
+test('a failed save is shown as an alert and a finished one as a status', () => {
+	fc.assert(
+		fc.property(channelId, title, level, fc.stringMatching(/^[a-z]{5,20}$/), (id, name, at, message) => {
+			const props = { channelId: id, channelTitle: name, level: at };
+			expect(announced(draw(props, { saveError: message }), 'alert')).toContain(message);
+			const applied = announced(draw(props, { appliedNow: true }), 'status');
+			expect(applied && visibleText(applied).trim()).toBeTruthy();
+		})
+	);
 });
 
-// ── slider ARIA contract ───────────────────────────────────────────────
+type Input =
+	| { by: 'button'; end: 1 | 2 }
+	| { by: 'key'; key: string }
+	| { by: 'track'; x: number }
+	| { by: 'drag'; x: number };
 
-test('the track is a focusable slider with the full ARIA value contract', () => {
-	const body = renderSwitch(1);
-	expect(body).toContain('role="slider"');
-	expect(body).toContain('tabindex="0"');
-	expect(body).toContain('aria-label="Moderation sensitivity for My Channel"');
-	expect(body).toContain('aria-valuemin="0"');
-	expect(body).toContain('aria-valuemax="100"');
-	expect(body).toContain('aria-valuenow="0"');
-	expect(body).toContain('aria-valuetext="EDGE LORD"');
+const KEYS: Record<string, 1 | 2> = { ArrowRight: 2, ArrowUp: 2, End: 2, ArrowLeft: 1, ArrowDown: 1, Home: 1 };
+const x = fc.integer({ min: 0, max: 400 });
+const input: fc.Arbitrary<Input> = fc.oneof(
+	fc.record({ by: fc.constant('button' as const), end: level }),
+	fc.record({ by: fc.constant('key' as const), key: fc.constantFrom(...Object.keys(KEYS), 'Enter', 'Tab', ' ', 'a') }),
+	fc.record({ by: fc.constant('track' as const), x }),
+	fc.record({ by: fc.constant('drag' as const), x })
+);
+
+/** Operates the switch and says which level that asked for, if any. */
+function operate(one: Input): 1 | 2 | undefined {
+	const on = (type: string) => toggle.listeners.filter((listener) => listener.type === type);
+	const side = (at: number) => (at < 200 ? 1 : 2);
+	let prevented = false;
+	const preventDefault = () => (prevented = true);
+	if (one.by === 'button') {
+		const [chill, , strict] = on('click');
+		(one.end === 1 ? chill : strict).handle({});
+		return one.end;
+	}
+	if (one.by === 'key') {
+		on('keydown')[0].handle({ key: one.key, preventDefault });
+		expect(prevented).toBe(one.key in KEYS);
+		return KEYS[one.key];
+	}
+	if (one.by === 'track') {
+		on('click')[1].handle({ clientX: one.x });
+		return side(one.x);
+	}
+	on('pointerdown')[0].handle({ pointerId: 1, preventDefault, currentTarget: { setPointerCapture: () => {} } });
+	on('pointermove')[0].handle({ clientX: one.x });
+	on('pointerup')[0].handle({});
+	return side(one.x);
+}
+
+test('every way of operating the switch picks the level it points at, and nothing else moves it', () => {
+	fc.assert(
+		fc.property(level, fc.array(input, { minLength: 1, maxLength: 6 }), (start, inputs) => {
+			draw({ channelId: 'UC1', channelTitle: 't', level: start });
+			let expected: 1 | 2 = start;
+			for (const one of inputs) {
+				expected = operate(one) ?? expected;
+				expect(toggle.handles.read().selectedValue).toBe(expected);
+			}
+			vi.clearAllTimers();
+		})
+	);
 });
 
-test('the strict stop reports 100 and the Ackchyually mode name to screen readers', () => {
-	const body = renderSwitch(2);
-	expect(body).toContain('aria-valuenow="100"');
-	expect(body).toContain('aria-valuetext="EDGE LORD + ACKCHYUALLY..."');
+test('a knob being dragged ignores a stray click on the track, and a pointer just passing over does not drag', () => {
+	fc.assert(
+		fc.property(level, x, (start, at) => {
+			draw({ channelId: 'UC1', channelTitle: 't', level: start }, { dragging: true });
+			toggle.listeners.filter((one) => one.type === 'click')[1].handle({ clientX: at });
+			expect(toggle.handles.read().selectedValue).toBe(start);
+			draw({ channelId: 'UC1', channelTitle: 't', level: start });
+			toggle.listeners.find((one) => one.type === 'pointermove')!.handle({ clientX: at });
+			expect(toggle.handles.read().selectedValue).toBe(start);
+			vi.clearAllTimers();
+		})
+	);
 });
 
-// ── readout ────────────────────────────────────────────────────────────
+const event = fc.oneof(
+	{ weight: 5, arbitrary: fc.record({ kind: fc.constant('choose' as const), to: level }) },
+	{ weight: 4, arbitrary: fc.record({ kind: fc.constant('wait' as const), ms: fc.constantFrom(100, DEBOUNCE_MS - 1, DEBOUNCE_MS, APPLIED_MS, INTENT_RELEASE_MS) }) },
+	{ weight: 4, arbitrary: fc.record({ kind: fc.constant('settle' as const), ok: fc.boolean(), fresh: fc.boolean() }) },
+	{ weight: 1, arbitrary: fc.record({ kind: fc.constant('refresh' as const) }) },
+	{ weight: 1, arbitrary: fc.record({ kind: fc.constant('elsewhere' as const), to: level }) }
+);
 
-test('the edge lord readout renders the EDGE LORD stop label and the verbatim chill copy', () => {
-	const body = renderSwitch(1);
-	expect(body).toContain('>EDGE LORD</span>');
-	expect(body).toContain('Only clear hate speech and spam get yeeted. Snark survives.');
-	expect(body).not.toContain('Demeaning, condescending, or sarcastic tone gets hidden — never deleted. The edge lord has entered the chat.');
-	// At level 1 the mode name EQUALS the stop label — the duplicate
-	// mode-name element must be hidden, or the readout reads "EDGE LORD
-	// EDGE LORD" (coderabbit).
-	expect(body).not.toContain('mode-name');
-});
+test('the newest choice is what gets saved, one save at a time, and the knob ends on what the server holds', async () => {
+	await fc.assert(
+		fc.asyncProperty(level, fc.array(event, { maxLength: 24, size: 'max' }), async (start, events) => {
+			vi.clearAllTimers();
+			let server: 1 | 2 = start;
+			let loaded: 1 | 2 = start;
+			let saving: { sent: 1 | 2; done: (settled: unknown) => Promise<void> } | null = null;
+			/** A choice not yet sent, and when it was made. */
+			let waiting: { to: 1 | 2; at: number } | null = null;
+			const read = () => toggle.handles.read();
+			const shown = () => read().selectedValue as 1 | 2;
 
-test('the strict readout renders the STRICT stop label and the verbatim strict copy', () => {
-	const body = renderSwitch(2);
-	expect(body).toContain('>STRICT</span>');
-	expect(body).toContain('Demeaning, condescending, or sarcastic tone gets hidden — never deleted. The edge lord has entered the chat.');
-	// Level 2 shows the distinct mode name under the stop label — a missing
-	// mode-name here must fail the test (coderabbit).
-	expect(body).toMatch(/class="[^"]*\bmode-name\b[^"]*">EDGE LORD \+ ACKCHYUALLY\.\.\.<\/span>/);
-});
+			draw({ channelId: 'UC1', channelTitle: 't', level: start }, {
+				formEl: {
+					requestSubmit: () => {
+						expect(saving).toBeNull();
+						// Sent only once the person has stopped flipping, and it is their last flip.
+						expect(Date.now() - waiting!.at).toBeGreaterThanOrEqual(DEBOUNCE_MS);
+						expect(shown()).toBe(waiting!.to);
+						saving = { sent: shown(), done: toggle.enhanced[0]() as (settled: unknown) => Promise<void> };
+						waiting = null;
+					}
+				}
+			});
+			const effects = [...toggle.effects];
+			const flush = () => effects.forEach((run) => run());
+			const load = () => {
+				loaded = server;
+				toggle.handles.set_level(loaded);
+			};
+			const pass = async (ms: number) => {
+				await vi.advanceTimersByTimeAsync(ms);
+				flush();
+			};
+			async function settle(ok: boolean, fresh: boolean) {
+				const { sent, done } = saving!;
+				saving = null;
+				if (ok) server = sent;
+				const before = { shown: shown(), applied: read().appliedNow };
+				await done({ result: { type: ok ? 'success' : 'failure' }, update: async () => void (fresh && load()) });
+				flush();
+				if (waiting) {
+					// The answer is about an older choice: it changes nothing on screen.
+					expect([shown(), read().appliedNow, read().saveError]).toEqual([before.shown, before.applied, null]);
+				} else if (ok) {
+					expect([shown(), read().appliedNow, read().saveError]).toEqual([sent, true, null]);
+				} else {
+					expect(shown()).toBe(loaded);
+					expect(read().saveError).toEqual(expect.any(String));
+				}
+			}
+			flush();
 
-test('only the strict stop label carries the accent class', () => {
-	expect(renderSwitch(1)).not.toMatch(/class="mode-stop mono[^"]*\bstrict\b/);
-	expect(renderSwitch(2)).toMatch(/class="mode-stop mono[^"]*\bstrict\b/);
-});
+			for (const step of events) {
+				const before = shown();
+				const held = saving !== null || waiting !== null;
+				if (step.kind === 'choose') {
+					operate({ by: 'button', end: step.to });
+					flush();
+					expect(shown()).toBe(step.to);
+					if (step.to !== before) {
+						waiting = { to: step.to, at: Date.now() };
+						expect(read().saveError).toBeNull();
+					}
+				} else if (step.kind === 'settle') {
+					if (saving) await settle(step.ok, step.fresh);
+				} else {
+					if (step.kind === 'elsewhere') server = step.to;
+					if (step.kind !== 'wait') load();
+					const ms = step.kind === 'wait' ? step.ms : 0;
+					const idle = saving === null;
+					await pass(ms);
+					// A pause with no save running sends whatever was chosen.
+					if (idle && ms >= DEBOUNCE_MS) expect(waiting).toBeNull();
+					// Nothing but the person moves a knob that is waiting to be saved.
+					if (held) expect(shown()).toBe(before);
+					else if (ms >= INTENT_RELEASE_MS) expect(shown()).toBe(loaded);
+					if (ms >= APPLIED_MS) expect(read().appliedNow).toBe(false);
+				}
+			}
 
-// ── knob positioning (spec Step 3.2: left: calc({v}% + {20 − v·0.4}px)) ──
-
-test('the knob sits fully inside the track at both stops', () => {
-	expect(renderSwitch(1)).toContain('calc(0% + 20px)');
-	expect(renderSwitch(2)).toContain('calc(100% - 20px)');
-});
-
-// ── persistence form (§6.5: same action, 1|2 values) ──────────────────
-
-test('the hidden form posts toneLevel and channelId to the setToneLevel action', () => {
-	const body = renderSwitch(1);
-	expect(body).toContain('action="?/setToneLevel"');
-	expect(body).toContain('name="channelId" value="UC1"');
-	expect(body).toContain('name="toneLevel" value="1"');
-	expect(renderSwitch(2)).toContain('name="toneLevel" value="2"');
-});
-
-test('the Applied indicator only renders after a successful persist', () => {
-	// Pin the live-region markup — the word also appears in the component's
-	// doc comment, which SSR emits.
-	expect(renderSwitch(1)).not.toContain('role="status"');
-	expect(renderSwitch(1)).not.toMatch(/class="applied/);
-});
-
-// MOD-10: a failed save surfaces an inline alert — it exists only after a
-// real failure, so SSR must ship without it.
-test('the save-error alert is absent until a persist actually fails', () => {
-	expect(renderSwitch(1)).not.toContain('role="alert"');
-	expect(renderSwitch(1)).not.toMatch(/class="save-error/);
-	expect(renderSwitch(1)).not.toContain('could not be saved');
-});
-
-// codex+cubic, PR #142: SSR alone can never drive a failed enhanced-form
-// result in the node test env, so the failure path's WIRING is pinned at
-// source level — removing the alert markup, the persistOutcome call, or the
-// enhance-callback hookup must fail a test, not slip through silently.
-test('the failed-save path is wired: alert markup, persistOutcome, and the enhance callback', () => {
-	const source = readFileSync(new URL('./SensitivitySwitch.svelte', import.meta.url), 'utf8');
-	// The alert renders the server-agnostic message inside role="alert".
-	expect(source).toContain('role="alert"');
-	expect(source).toMatch(/saveError\}\s*Flip a stop to retry/);
-	// The enhance callback delegates the settle to handlePersist, which maps
-	// the result through persistOutcome (the tested decision logic).
-	expect(source).toMatch(/handlePersist\(result\)/);
-	expect(source).toMatch(/persistOutcome\(result, level\)/);
-	// A failed persist must write saveError — deleting the assignment is a
-	// silent-failure regression.
-	expect(source).toMatch(/saveError = outcome\.message/);
-});
-
-test('an obsolete failed submit cannot flash its error over a queued newer choice (coderabbit+cubic)', () => {
-	// When a re-flip queued behind the in-flight save, the stale failure must
-	// not display — the newer submit owns the outcome and will report itself.
-	const source = readFileSync(new URL('./SensitivitySwitch.svelte', import.meta.url), 'utf8');
-	expect(source).toMatch(/if \(!queuedSubmit\)\s*\{[^}]*selected = outcome\.selected[^}]*saveError = outcome\.message[^}]*\}/s);
-});
-
-test('an obsolete successful submit cannot flash Applied over a queued newer choice (codex, PR #142 r2)', () => {
-	// Symmetric to the failure guard: a stale success labeling the displayed
-	// (not-yet-submitted) choice "Applied" is the same lie in the other
-	// direction.
-	const source = readFileSync(new URL('./SensitivitySwitch.svelte', import.meta.url), 'utf8');
-	expect(source).toMatch(/outcome\.kind === 'applied'\)\s*\{[^}]*if \(!queuedSubmit\)/s);
-});
-
-test('the knob stays masked until the server level echoes the persisted stop', () => {
-	// update() can resolve on a SUPERSEDED invalidation — a racing
-	// protections save or the 15s autoRefresh — while pre-commit data still
-	// shows. Clearing `dirty` on settle alone snaps the knob back to the old
-	// stop before the echo re-flies it (the reported left-then-right
-	// flicker): dirty may only release once the landed level already matches
-	// the displayed choice, and the update must resolve before handlePersist.
-	const source = readFileSync(new URL('./SensitivitySwitch.svelte', import.meta.url), 'utf8');
-	expect(source).toMatch(/await update\(\{ reset: false \}\);\s*handlePersist\(result\)/);
-	expect(source).toMatch(/dirty = queuedSubmit \|\| selectedValue !== serverLevel/);
-	expect(source).toMatch(/selectedValue === serverLevel\)\s*\{[^}]*dirty = false/);
-});
-
-test('a mid-flight flip back to the pre-save stop cannot drop the mask (cubic, PR #147)', () => {
-	// While the first save is in flight serverLevel still reads the pre-save
-	// stop, so flipping back to it satisfies an unguarded equality release —
-	// dirty drops, the stale update() then lands the committed stop, snaps
-	// `selected` onto it, and the queued re-submit serializes that wrong
-	// stop. The echo release is only allowed while nothing submits or queues.
-	const source = readFileSync(new URL('./SensitivitySwitch.svelte', import.meta.url), 'utf8');
-	expect(source).toMatch(/else if \(!submitting && !queuedSubmit && selectedValue === serverLevel\)/);
-});
-
-test('a never-echoed intent releases the mask on a bounded timer (codex, PR #147)', () => {
-	// A concurrent write after our commit can mean the echo never lands —
-	// unbounded `dirty` would mask every 15s autoRefresh forever, keeping a
-	// stop the server no longer holds on screen.
-	const source = readFileSync(new URL('./SensitivitySwitch.svelte', import.meta.url), 'utf8');
-	expect(source).toMatch(/armIntentRelease\(\(\) => \{\s*dirty = false/s);
+			while (saving || waiting) {
+				if (saving) await settle(true, false);
+				else {
+					await pass(DEBOUNCE_MS);
+					expect(waiting).toBeNull();
+				}
+			}
+			load();
+			await pass(INTENT_RELEASE_MS);
+			expect(shown()).toBe(server);
+		}),
+		{ numRuns: 300 }
+	);
 });
