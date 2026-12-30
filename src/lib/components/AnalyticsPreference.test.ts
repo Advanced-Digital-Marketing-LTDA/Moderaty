@@ -1,6 +1,8 @@
 import { render } from 'svelte/server';
 import { expect, test } from 'vitest';
 import { parseMarketingClick } from '$lib/analytics-policy';
+import { CONTACT_URL, GITHUB_URL, LOGIN_URL } from '$lib/landing/links';
+import { withoutHtmlComments } from '../../routes/blogs/article-text';
 import AnalyticsPreference from './AnalyticsPreference.svelte';
 import Footer from './landing/Footer.svelte';
 import Hero from './landing/Hero.svelte';
@@ -30,13 +32,24 @@ const PLACED: [() => string, string[]][] = [
 	[() => render(Footer).body, ['contact_click footer', 'pricing_click footer', 'source_click footer']]
 ];
 
-test('every call to action is marked with a reviewed event, attributed to the place it sits', () => {
+/** Where a click reported under each event has to lead. */
+const LEADS_TO: Record<string, string> = { connect_click: LOGIN_URL, source_click: GITHUB_URL, pricing_click: '/pricing', contact_click: CONTACT_URL };
+
+test('every call to action is marked with a reviewed event, leads where it says, and is attributed to the place it sits', () => {
 	for (const [markup, expected] of PLACED) {
-		const marked = [...markup().matchAll(/data-moderaty-event="([^"]*)" data-moderaty-placement="([^"]*)"/g)].map(([, name, placement]) => {
+		const marked = [...markup().matchAll(/<a [^>]*href="([^"]*)" data-moderaty-event="([^"]*)" data-moderaty-placement="([^"]*)"/g)].map(([, href, name, placement]) => {
 			expect(parseMarketingClick(name, placement)).not.toBeNull();
+			expect(href, `${name} ${placement}`).toBe(LEADS_TO[name]);
 			return `${name} ${placement}`;
 		});
 		// PricingPlans holds the plan cards too, so other marks may sit beside its own.
 		expect(marked).toEqual(expect.arrayContaining(expected));
 	}
+	expect(render(Hero).body).toContain('href="/pricing"');
+});
+
+test('the footer lets a visitor control measurement and read how it works', () => {
+	const control = withoutHtmlComments(render(AnalyticsPreference).body).trim();
+	expect(control).toContain('href="/privacy#s12"');
+	expect(withoutHtmlComments(render(Footer).body)).toContain(control);
 });

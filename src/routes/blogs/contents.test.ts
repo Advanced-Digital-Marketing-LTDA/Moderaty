@@ -25,6 +25,8 @@ test('every contents menu links every section of its article, in reading order, 
 			.filter(([, , attributes]) => attributes.includes('tabindex="-1"'))
 			.map(([, level, attributes]) => ({ level, id: /\bid="([^"]+)"/.exec(attributes)?.[1] ?? '' }));
 		expect(new Set(targets.map(({ id }) => id)).size, file).toBe(targets.length);
+		// The small-screen list starts closed.
+		expect(body, file).not.toMatch(/<details\b[^>]*class="mobile-contents[^>]*\sopen\b/);
 		const menus = [...body.matchAll(/<nav\b[^>]*aria-label="On this page"[^>]*>([\s\S]*?)<\/nav>/g)]
 			.map(([, menu]) => [...menu.matchAll(/<a\b[^>]*href="#([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)].map(([, id, label]) => ({ id, label: label.replaceAll('<!---->', '').trim() })));
 		expect(menus, file).toHaveLength(2);

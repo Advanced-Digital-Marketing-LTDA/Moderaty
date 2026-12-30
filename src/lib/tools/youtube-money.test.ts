@@ -185,7 +185,8 @@ test('the calculator reads only the chosen content types, names the first field 
 			let outputs: ReturnType<typeof calculate>;
 			try {
 				outputs = calculate(read, target);
-			} catch {
+			} catch (error) {
+				expect(error).toBeInstanceOf(CalcInputError);
 				expect(run.ok).toBe(false);
 				return;
 			}

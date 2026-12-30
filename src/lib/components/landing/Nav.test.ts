@@ -9,6 +9,7 @@ import { parseMarketingClick } from '$lib/analytics-policy';
 import Icon from './Icon.svelte';
 import LogoMark from './LogoMark.svelte';
 import { compileComponent } from '../../../../tests/support/compileComponent';
+import { withoutHtmlComments } from '../../../routes/blogs/article-text';
 
 const source = readFileSync(new URL('./Nav.svelte', import.meta.url), 'utf8');
 const ast = parse(source, { modern: true });
@@ -110,6 +111,18 @@ test('each menu opens and closes as its controls, links, Escape and outside clic
 			}
 		}),
 		{ numRuns: 300 }
+	);
+});
+
+test('the Moderaty mark sits before the wordmark exactly when a page asks for it', () => {
+	const logo = withoutHtmlComments(render(LogoMark, { props: { size: 24 } }).body);
+	fc.assert(
+		fc.property(fc.boolean(), (mark) => {
+			const body = render(menu.Component, { props: { mark } }).body;
+			const wordmark = withoutHtmlComments(/<a href="\/#top"[^>]*>([\s\S]*?)<\/a>/.exec(body)![1]).trim();
+			expect(wordmark.startsWith(logo)).toBe(mark);
+			expect(wordmark.includes('<')).toBe(mark);
+		})
 	);
 });
 

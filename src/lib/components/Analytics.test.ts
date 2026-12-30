@@ -1,6 +1,7 @@
 import * as fc from 'fast-check';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
+import { withoutHtmlComments } from '../../routes/blogs/article-text';
 import Analytics from './Analytics.svelte';
 
 const state = vi.hoisted(() => ({ page: { url: new URL('https://moderaty.example/') } }));
@@ -19,7 +20,8 @@ test('the server render adds no collector to any page, and navigating anywhere i
 			state.page.url = new URL(from, 'https://moderaty.example');
 			navigation.callback = undefined;
 			const { body, head } = render(Analytics);
-			expect(body + head).not.toMatch(/<script|<iframe|<img|collector/);
+			// Nothing at all: no tracking element, identifier or failure notice.
+			expect(withoutHtmlComments(body + head).trim()).toBe('');
 			const cancel = vi.fn();
 			const event = { to: leaves ? null : { url: new URL(to, 'https://moderaty.example') }, willUnload: leaves, cancel };
 			expect(navigation.callback).toBeTypeOf('function');

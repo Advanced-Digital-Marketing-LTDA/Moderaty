@@ -5,6 +5,9 @@ import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
 import { PUBLIC_BLOG_ROUTE_IDS, PUBLIC_PAGES, canonicalUrl, llmsTxt, sitemapXml } from '$lib/server/siteIndex';
 import { YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
+import { COMMENTSHARK_COMPARISON } from '$lib/blogs/commentshark-comparison';
+import { GUIDES_INDEX } from '$lib/blogs/guides-index';
+import Footer from '$lib/components/landing/Footer.svelte';
 import Layout from './+layout.svelte';
 
 const state = vi.hoisted(() => ({ env: { APP_URL: 'https://moderaty.example' }, data: {} as Record<string, unknown> }));
@@ -95,6 +98,8 @@ test('no link on a public page is broken, insecure to follow, or tied to the pro
 			if (href === undefined) continue;
 			const target = new URL(href, new URL(path, configured));
 			expect(target.hostname, `${path} → ${href}`).not.toMatch(/(^|\.)moderaty\.com$/);
+			// The homepage sends readers to the indexes, never to one article.
+			if (path === '/') expect(target.pathname).not.toMatch(/^\/(blogs|guides)\/./);
 			if (target.origin !== configured) {
 				if (target.protocol === 'mailto:') continue;
 				expect(attribute(tag, 'target'), `${path} → ${href}`).toBe('_blank');
@@ -108,6 +113,9 @@ test('no link on a public page is broken, insecure to follow, or tied to the pro
 		}
 		expect(head, path).not.toContain('https://moderaty.com');
 	}
+	const linked = (body: string) => tags(body, 'a').map((tag) => attribute(tag, 'href') ?? '');
+	expect(linked(bodyOf('/pricing')).filter((href) => href.startsWith('/terms#'))).not.toEqual([]);
+	expect(linked(render(Footer).body)).toEqual(expect.arrayContaining([GUIDES_INDEX.path, COMMENTSHARK_COMPARISON.path]));
 });
 
 test('every public page is offered to search engines and language models, and editorial and legal pages need no database', () => {
