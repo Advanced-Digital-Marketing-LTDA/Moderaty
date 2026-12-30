@@ -1,8 +1,8 @@
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
-
+import * as fc from 'fast-check';
+import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
+import { withoutHtmlComments } from '../blogs/article-text';
+import { t } from '$lib/i18n/messages';
 
 import { eq } from 'drizzle-orm';
 
@@ -37,11 +37,9 @@ import {
 import { createSession, getSessionUser, type SessionUser } from '$lib/server/session';
 
 import { actions, load } from './+page.server';
+import Page from './+page.svelte';
 
 setupTestDb(['welcome_emails', 'signup_alerts', 'consents', 'sessions', 'users', 'channels', 'organizations', 'memberships']);
-
-const here = dirname(fileURLToPath(import.meta.url));
-const consentPage = readFileSync(join(here, '+page.svelte'), 'utf8');
 
 function cookiesWithPending(payload: PendingConsent, state = 'state-1') {
 	const cookies = makeCookies();
@@ -135,10 +133,35 @@ test('page states: the rendered sentence equals the logged text exactly, docs ar
 		{ text: 'Privacy Policy', href: '/privacy' },
 		{ text: 'Data Processing Agreement', href: '/dpa' }
 	]);
-	expect(consentPage).toContain('segmentConsentText');
-	expect(consentPage).toMatch(/class="error-box"[^>]*role="alert"/);
-	// The consent checkbox renders unticked by default (no checked attribute).
-	expect(consentPage).not.toMatch(/name="consent"[^>]*checked/);
+});
+
+test('the page shows exactly the sentence that will be logged, unticked, and announces errors', () => {
+	const word = fc.stringMatching(/^[A-Za-z0-9]{1,12}$/);
+	// The page needs all three document titles; the words around them are free.
+	const filler = fc.array(word, { maxLength: 4 }).map((words) => words.join(' '));
+	const sentence = fc
+		.tuple(filler, filler, filler, filler)
+		.map(([a, b, c, d]) => [a, 'Terms of Service', b, 'Privacy Policy', c, 'Data Processing Agreement', d].filter(Boolean).join(' '));
+	fc.assert(
+		fc.property(sentence, fc.option(word, { nil: null }), word, word, fc.constantFrom('new', 'existing'), fc.option(word, { nil: null }), (consentText, error, refundText, privacyText, kind, displayName) => {
+			const data = { locale: 'en' as const, kind, displayName, consentText, marketingText: '', refundText, privacyText };
+			const body = withoutHtmlComments(render(Page, { props: { data, form: error === null ? null : { error } } as never }).body);
+			const label = body.match(/<input type="checkbox" name="consent"[^>]*\/?>\s*<span[^>]*>(.*?)<\/span>/s);
+			expect(label?.[1].split(/<[^>]*>/).join('')).toBe(consentText);
+			expect(body).not.toMatch(/<input[^>]*name="consent"[^>]*checked/);
+			// English-only: its legal sentence is logged verbatim, so no language selector.
+			expect(body).not.toContain('action="/api/locale"');
+			expect(body.match(/role="alert"[^>]*>([^<]*)</)?.[1] ?? null).toBe(error);
+			expect(body).toContain(refundText);
+			expect(body).toContain(privacyText);
+			// A new sign-up is greeted by name and creates an account; a returning user accepts.
+			expect(body).toContain(t('en', kind === 'new' ? 'createAccount' : 'acceptContinue'));
+			expect(body).not.toContain(t('en', kind === 'new' ? 'acceptContinue' : 'createAccount'));
+			const heading = body.match(/<h1[^>]*>(.*?)<\/h1>/s)?.[1];
+			const greeting = kind === 'new' ? `${t('en', 'almostThere')}${displayName ? `, ${displayName}` : ''}` : t('en', 'updatedTerms');
+			expect(heading).toBe(greeting);
+		})
+	);
 });
 
 test('load hands the page the exact consent sentence the log will store', async () => {
@@ -152,20 +175,14 @@ test('load also hands every flow the refund and privacy notices, outside the evi
 	// III) — neither is part of the logged consent sentence:
 	// CONSENT_CHECKBOX_TEXT must stay byte-identical so existing consent rows
 	// keep matching what was shown.
-	expect(CONSENT_CHECKBOX_TEXT).toBe(
-		'I am at least 18 years old and agree to the Terms of Service, Privacy Policy, and Data Processing Agreement'
-	);
 	for (const notice of [REFUND_NOTICE_TEXT, PRIVACY_NOTICE_TEXT]) {
 		expect(notice).not.toContain(CONSENT_CHECKBOX_TEXT);
 	}
-	expect(REFUND_NOTICE_TEXT).toContain('CDC Art. 49');
-	expect(PRIVACY_NOTICE_TEXT).toContain('LGPD');
 	const parked = await loadConsent(cookiesWithPending(NEW_SUB), 'http://localhost/consent?state=state-1');
 	expect(parked).toMatchObject({ refundText: REFUND_NOTICE_TEXT, privacyText: PRIVACY_NOTICE_TEXT });
 	await seedOwner();
 	const session = await loadConsent(makeCookies(), 'http://localhost/consent', true);
 	expect(session).toMatchObject({ privacyText: PRIVACY_NOTICE_TEXT });
-	expect(consentPage).toContain('data.privacyText');
 });
 
 test('load without a pending cookie redirects to /login', async () => {

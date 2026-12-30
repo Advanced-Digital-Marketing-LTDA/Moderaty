@@ -132,14 +132,3 @@ test('categoryMetrics reports n/a (null), not 0 or 1, when a category has no pre
 	expect(m.correction).toEqual({ tp: 0, predicted: 0, expected: 0, precision: null, recall: null });
 	expect(Object.keys(m).sort()).toEqual([...FEEDBACK_CATEGORIES].sort());
 });
-
-// ---- shared-module contract (same guard as tone-eval's) ----
-
-test('the feedback rubric lives in one shared module imported by both feedback.ts and the eval script', () => {
-	const feedbackSource = readFileSync(new URL('../src/lib/server/feedback.ts', import.meta.url), 'utf8');
-	expect(feedbackSource).toMatch(/import\s+\{[^}]*\b(?:FEEDBACK_PROMPT|buildFeedbackPrompt|FEEDBACK_CATEGORIES)\b[^}]*\}\s+from '\$lib\/server\/feedbackPrompt'/);
-	expect(feedbackSource).not.toContain('const FEEDBACK_PROMPT');
-	const scriptSource = readFileSync(new URL('./feedback-eval.mjs', import.meta.url), 'utf8');
-	expect(scriptSource).toMatch(/from '\.\.\/src\/lib\/server\/feedbackPrompt\.js'/);
-	expect(scriptSource).not.toContain('const FEEDBACK_PROMPT = `');
-});

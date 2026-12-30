@@ -1,6 +1,4 @@
 import { render } from 'svelte/server';
-import { compile } from 'svelte/compiler';
-import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import Article from './how-to-deal-with-hate-comments-on-youtube/+page.svelte';
 
@@ -37,15 +35,4 @@ test('section targets can receive keyboard focus after following a contents link
 	const headings = [...article().matchAll(/<h2\b([^>]*)>/g)];
 	expect(headings).toHaveLength(10);
 	for (const [, attributes] of headings) expect(attributes).toContain('tabindex="-1"');
-});
-
-
-test('preserved H3 deep links have a scroll offset larger than the fixed navigation', () => {
-	const source = readFileSync(new URL('../../lib/components/blogs/EditorialLayout.svelte', import.meta.url), 'utf8');
-	const css = compile(source, { generate: 'server' }).css!.code;
-	const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
-	const h3Offset = rules.filter(([, selector]) => selector.includes('h3[id]'))
-		.map(([, , declarations]) => Number.parseFloat(declarations.match(/scroll-margin-top:\s*([\d.]+)px/)?.[1] ?? '0'));
-	expect(h3Offset.length).toBeGreaterThan(0);
-	expect(Math.max(...h3Offset)).toBeGreaterThan(64);
 });

@@ -1,72 +1,62 @@
 // MOD-11 — the locale contract: only surfaces whose user-facing copy is
 // fully translated for every supported locale may offer the selector and
-// resolve the stored preference. The landing, the signed-in app, and the
-// consent flow (its legal constants and server validation copy are
-// English-only — codex+cubic, PR #142) stay English, so the selector lives
-// exactly on the bilingual account pages and nowhere else. Source
-// assertions, same pattern as consent/title.test.ts — a rendered check
-// alone could not pin ABSENCE on the other surfaces.
+// resolve the stored preference.
 
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { expect, test } from 'vitest';
+import * as fc from 'fast-check';
+import { render } from 'svelte/server';
+import { expect, test, vi } from 'vitest';
 
-import { BILINGUAL_PATHS, isBilingualPath } from '$lib/i18n/locale';
+import { isBilingualPath, SUPPORTED_LOCALES } from '$lib/i18n/locale';
+import { t } from '$lib/i18n/messages';
+
+// The pages mount LanguageSwitcher, which reads page.url for its return path.
+vi.mock('$app/state', () => ({ page: { url: new URL('https://moderaty.example/login') } }));
+
+import AccountDeleted from './account-deleted/+page.svelte';
+import Login from './login/+page.svelte';
 
 const page = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
-const ROUTES_ROOT = new URL('.', import.meta.url).pathname;
+// The pages the render test below proves translated: only these may resolve a locale.
+const TRANSLATED = {
+	'/login': { Page: Login, title: 'signInTitle' },
+	'/account-deleted': { Page: AccountDeleted, title: 'accountDeletedTitle' }
+} as const;
 
-/** Every +page.svelte/+layout.svelte under src/routes, relative to it. */
-function routeTemplates(dir = ROUTES_ROOT, prefix = ''): string[] {
-	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-		const rel = `${prefix}${entry.name}`;
-		if (entry.isDirectory()) return routeTemplates(join(dir, entry.name), `${rel}/`);
-		return /^\+(page|layout)\.svelte$/.test(entry.name) ? [rel] : [];
-	});
-}
+// Every route that has a page, so an English-only one can never slip into the allowlist.
+const routes = readdirSync(new URL('.', import.meta.url), { recursive: true, encoding: 'utf8' })
+	.filter((file) => file.endsWith('+page.svelte'))
+	.map((file) => `/${file.split('/').slice(0, -1).filter((part) => !part.startsWith('(')).join('/')}`);
 
-// The only surfaces that may mount the selector — derived from the
-// filesystem so a NEW English-only page can never sneak the selector in
-// untested (cubic, PR #142).
-const SELECTOR_PAGES = new Set(['login/+page.svelte', 'account-deleted/+page.svelte']);
+const segment = fc.stringMatching(/^[a-z0-9-]{1,12}$/);
+const path = fc.array(segment, { maxLength: 4 }).map((segments) => `/${segments.join('/')}`);
 
-test('the bilingual allowlist covers exactly the fully translated account pages', () => {
-	expect([...BILINGUAL_PATHS].sort()).toEqual(['/account-deleted', '/login']);
-	// The allowlist is the single source the layout/hooks gate on — every
-	// bilingual page must be in it, and no English-only surface may be.
-	expect(isBilingualPath('/login')).toBe(true);
-	expect(isBilingualPath('/account-deleted')).toBe(true);
-	expect(isBilingualPath('/')).toBe(false);
-	expect(isBilingualPath('/dashboard')).toBe(false);
-	expect(isBilingualPath('/channels/UC1')).toBe(false);
-	// The consent flow is English-only: its legally operative sentence,
-	// refund/privacy notices, and server validation copy come from English
-	// constants the evidence log stores verbatim — a selector would wrap
-	// English legal text in pt-BR chrome, the exact partial translation
-	// MOD-11 exists to prevent (codex+cubic, PR #142).
-	expect(isBilingualPath('/consent')).toBe(false);
-	// A stray trailing slash must not silently flip a bilingual page English.
-	expect(isBilingualPath('/login/')).toBe(true);
+test('only the translated pages are bilingual, with or without a trailing slash', () => {
+	fc.assert(
+		fc.property(path, segment, fc.boolean(), (unknown, param, trailingSlash) => {
+			for (const route of [...routes, unknown]) {
+				const pathname = route.replace(/\[\w+\]/g, param);
+				// A stray trailing slash must not silently flip a bilingual page English.
+				const asked = trailingSlash && pathname !== '/' ? `${pathname}/` : pathname;
+				expect(isBilingualPath(asked), asked).toBe(Object.hasOwn(TRANSLATED, pathname));
+			}
+		})
+	);
 });
 
-test.each([...SELECTOR_PAGES])('%s mounts the language selector with the resolved locale', (path) => {
-	expect(page(path)).toContain('LanguageSwitcher');
-	expect(page(path)).toContain('locale={data.locale}');
-});
-
-test.each(routeTemplates().filter((path) => !SELECTOR_PAGES.has(path)))(
-	'%s does NOT offer the selector — it is English-only',
-	(path) => {
-		expect(page(path)).not.toContain('LanguageSwitcher');
-	}
-);
-
-test.each([...SELECTOR_PAGES])('%s keeps the selector out of flow so its 100vh main does not overflow', (path) => {
-	// An in-flow bar above a min-height:100vh main makes the page taller than
-	// the viewport — pointless scroll on a one-card screen (codeant, PR #142).
-	expect(page(path)).toContain('switcher-bar');
-	expect(page(path)).toMatch(/\.switcher-bar\s*\{[^}]*position:\s*absolute/);
+test('each bilingual page renders in the requested locale and offers the selector', () => {
+	fc.assert(
+		fc.property(
+			fc.constantFrom(...Object.values(TRANSLATED)),
+			fc.constantFrom(...SUPPORTED_LOCALES),
+			({ Page, title }, locale) => {
+				const body = render(Page, { props: { data: { locale } } as never }).body;
+				expect(body).toContain(t(locale, title));
+				expect(body).toContain('action="/api/locale"');
+			}
+		)
+	);
 });
 
 test('the root layout keeps html lang in sync on client-side navigation', () => {

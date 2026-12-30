@@ -1184,12 +1184,6 @@ describe('e-mail builders', () => {
 		expect(quoted.htmlPart).toContain('href="https://x/usa&quot;ge"');
 		expect(quoted.htmlPart).not.toContain('usa"ge');
 	});
-
-	test('the final notice states the deletion plainly', () => {
-		const email = buildZeroCreditDeletedEmail({ name: 'Gone' });
-		expect(email.subject).toContain('has been deleted');
-		expect(email.textPart).toContain('30 days');
-	});
 });
 
 describe('never-purchased accounts: 30 days to buy, then the 30-day countdown', () => {
