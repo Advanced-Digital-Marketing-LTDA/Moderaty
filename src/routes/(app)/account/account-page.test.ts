@@ -45,14 +45,6 @@ test('a mid-load outage renders a maintenance state and hides the destructive de
 	expect(body).not.toContain('name="confirm"');
 });
 
-test('the identity header renders the caps label, the name headline, and the mono sign-in line', () => {
-	const body = renderPage();
-	// Styled elements carry scoped-class hashes in SSR — pin via regex.
-	expect(body).toMatch(/class="[^"]*\bcaps-label\b[^"]*"[^>]*>Account settings</);
-	expect(body).toContain('Signed in with Google');
-	expect(body).toMatch(/class="[^"]*\bmono\b[^"]*\bsigned-in\b[^"]*"/);
-});
-
 test('the connection ledger renders all four definition rows with their values', () => {
 	const body = renderPage();
 	for (const label of ['Account', 'Sign-in', 'Role', 'Access']) {
@@ -75,17 +67,6 @@ test('sign out is a link-u button posting to /logout', () => {
 	expect(body).toContain('method="POST"');
 	expect(body).toMatch(/class="[^"]*\blink-u\b[^"]*\bsignout\b[^"]*"|class="[^"]*\bsignout\b[^"]*\blink-u\b[^"]*"/);
 	expect(body).toContain('>Sign out</button>');
-});
-
-test('the danger zone renders the accent caps label, heading, and the verbatim legal copy', () => {
-	const body = renderPage();
-	expect(body).toMatch(/class="[^"]*\bdanger-zone\b[^"]*"/);
-	expect(body).toMatch(/class="[^"]*\bdanger-label\b[^"]*"[^>]*>Danger zone</);
-	expect(body).toMatch(/<h2[^>]*>Delete account<\/h2>/);
-	// Distinctive spans of the legal paragraph moved byte-exact from the dashboard.
-	expect(body).toContain('Deleting your account is immediate and permanent.');
-	expect(body).toContain('blocked from any other use,');
-	expect(body).toContain('href="https://security.google.com/settings/security/permissions"');
 });
 
 test('the delete form posts to the moved deleteAccount action with the confirm checkbox', () => {

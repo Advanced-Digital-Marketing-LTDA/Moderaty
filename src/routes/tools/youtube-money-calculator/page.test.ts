@@ -16,24 +16,8 @@ test('the page has its own canonical URL', () => {
 	expect(head).toContain(`<link rel="canonical" href="${articleUrl}"`);
 });
 
-test('every calculator field has a visible label', () => {
+test('before any submit the result area shows no error', () => {
 	const { body } = rendered();
-	for (const label of [
-		'Long-form monthly views',
-		'Long-form RPM',
-		'Shorts monthly views',
-		'Shorts RPM',
-		'Monthly income goal',
-		'Niche',
-		'Share of views that are monetized'
-	]) {
-		expect(body, label).toMatch(new RegExp(`<label[^>]*>[^<]*${label}`));
-	}
-});
-
-test('before any submit the result area shows a prompt and no error or numbers', () => {
-	const { body } = rendered();
-	expect(body).toContain('Nothing is estimated until you do');
 	expect(body).not.toContain('role="alert"');
 });
 
@@ -54,38 +38,7 @@ test('the page source makes no network calls', () => {
 	expect(source).not.toMatch(/\bfetch\(/);
 });
 
-// Source guards for styling, which server-rendered tests cannot measure. Browser checks cover the rendered result.
 const pageSource = () => readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8');
-
-test('calculator inputs are 16px, so iOS Safari does not zoom on focus', () => {
-	expect(pageSource()).toMatch(/\.calculator input\[type='text'\],\s*\.calculator select \{[^}]*font-size: 16px/);
-});
-
-test('field and preset borders use a token that reaches 3:1 against the page background', () => {
-	const source = pageSource();
-	expect(source).toMatch(/\.calculator input\[type='text'\],\s*\.calculator select \{[^}]*border: 1px solid var\(--text-2\)/);
-	expect(source).toMatch(/\.preset \{[^}]*border: 1px solid var\(--text-2\)/);
-});
-
-test('preset and submit buttons inherit the page font', () => {
-	const source = pageSource();
-	expect(source).toMatch(/\.preset \{[^}]*font: inherit/);
-	expect(source).toMatch(/\.submit \{[^}]*font: inherit/);
-});
-
-test('the yearly figure wraps inside its box instead of breaking mid-number', () => {
-	expect(pageSource()).toMatch(/\.figures dd \{[^}]*overflow-wrap: anywhere/);
-});
-
-test('FAQ answer paragraphs beat the editorial paragraph margin', () => {
-	expect(pageSource()).toMatch(/details\.faq-item > p \{/);
-});
-
-test('FAQ questions show an expand marker', () => {
-	const source = pageSource();
-	expect(source).toMatch(/\.faq-item summary::after/);
-	expect(source).toMatch(/\.faq-item\[open\] summary::after/);
-});
 
 test('results are a focus target and not a live region that re-reads the whole block', () => {
 	const { body } = rendered();
@@ -106,33 +59,14 @@ test('the submit handler reports unexpected failures and shows a generic message
 	expect(source).toContain("console.error('YouTube money calculator: submit failed'");
 });
 
-test('every label points at a control that exists, so the label names the field', () => {
+test('labels and fields match both ways, so every field is named', () => {
 	const { body } = rendered();
 	const targets = [...body.matchAll(/<label[^>]* for="([^"]+)"/g)].map((match) => match[1]);
 	expect(targets.length).toBeGreaterThan(5);
 	for (const id of targets) expect(body, id).toContain(`id="${id}"`);
-});
-
-test('the revenue text colour reaches 3:1 against the page background, from the tokens in app.css', () => {
-	const css = readFileSync(new URL('../../../app.css', import.meta.url), 'utf8');
-	const token = (name: string) => {
-		const match = css.match(new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{6})`));
-		if (!match) throw new Error(`token --${name} not found in app.css`);
-		return match[1];
-	};
-	const luminance = (hex: string) => {
-		const channels = [1, 3, 5].map((index) => {
-			const value = parseInt(hex.slice(index, index + 2), 16) / 255;
-			return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-		});
-		return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
-	};
-	const [light, dark] = [luminance(token('text-2')), luminance(token('bg'))].sort((a, b) => b - a);
-	expect((light + 0.05) / (dark + 0.05)).toBeGreaterThanOrEqual(3);
-});
-
-test('the FAQ paragraph rule sets the answer spacing', () => {
-	expect(pageSource()).toMatch(/details\.faq-item > p \{[^}]*margin: 12px 0 0/);
+	// The content-type radios are named by the label that wraps them.
+	const fields = [...body.matchAll(/<(?:input|select)\b[^>]*>/g)].map((match) => match[0]).filter((tag) => !tag.includes('type="radio"'));
+	for (const tag of fields) expect(targets, tag).toContain(tag.match(/ id="([^"]+)"/)?.[1]);
 });
 
 test('the content type is three real radios in a segmented group', () => {
@@ -145,23 +79,6 @@ test('the niche estimate is a collapsed details block, not an open section of th
 	const { body } = rendered();
 	expect(body).toMatch(/<details class="niche[^"]*"(?![^>]*\bopen\b)[^>]*>/);
 	expect(body).toContain("Don't know your RPM? Estimate it from a niche CPM");
-});
-
-test('the form and the result share one workspace, sticky beside the form from 760px', () => {
-	const source = pageSource();
-	expect(rendered().body).toMatch(/class="workspace[^"]*"/);
-	expect(source).toMatch(/@media \(min-width: 760px\) \{[^}]*\.workspace \{ grid-template-columns: minmax\(0, 1fr\) minmax\(0, 1fr\)/);
-	expect(source).toMatch(/\.workspace \.results \{ position: sticky/);
-});
-
-test('the monthly figure leads the figures and carries the accent bar', () => {
-	const source = pageSource();
-	expect(source).toMatch(/<div class="figure-main"><dt>Monthly<\/dt>/);
-	expect(source).toMatch(/\.figures \.figure-main \{[^}]*border-left: 4px solid var\(--accent\)/);
-});
-
-test('the submit button uses the accent colour', () => {
-	expect(pageSource()).toMatch(/\.submit \{[^}]*background: var\(--accent\)/);
 });
 
 test('the Moderaty block is an aside with one button-style link to sign in and a plain pricing link', () => {

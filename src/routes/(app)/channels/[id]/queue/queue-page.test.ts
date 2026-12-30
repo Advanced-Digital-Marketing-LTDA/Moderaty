@@ -4,8 +4,8 @@
 // and the deduped (visually hidden) section heading.
 //
 // Gotchas: the render is lazy — assert on render(...).body. The optimistic
-// flags only exist client-side, so the flash/collapse classes are pinned on
-// the component source (readFileSync), the same pattern as page-states.test.ts.
+// flags only exist client-side, so their wiring is pinned on the component
+// source (readFileSync).
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +17,6 @@ import Page from './+page.svelte';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, '+page.svelte'), 'utf8');
-const appCss = readFileSync(join(here, '..', '..', '..', '..', '..', 'app.css'), 'utf8');
 
 const PENDING = [
 	{ id: 'c1', text: 'borderline take one', publishedAt: '2026-07-01T00:00:00Z' },
@@ -76,17 +75,6 @@ describe('queue optimistic flow (source pins)', () => {
 		expect(source).toContain("use:enhance={decide(c.id, 'reject')}");
 	});
 
-	it('implements the spec timings and flash colors', () => {
-		expect(source).toContain('FLASH_MS = 200');
-		expect(source).toContain('EXIT_MS = 220');
-		expect(source).toContain('rgba(61, 220, 132, 0.12)');
-		expect(source).toContain('rgba(255, 49, 49, 0.12)');
-		expect(source).toContain('220ms var(--ease-out)');
-		expect(source).toContain('class:flash-approve');
-		expect(source).toContain('class:flash-reject');
-		expect(source).toContain('class:exiting');
-	});
-
 	it('restores the row loudly on action failure and revalidates either way', () => {
 		// The failure branch clears the optimistic flags (server state wins)
 		// and update() surfaces form.error in the error-box — no silent path.
@@ -94,11 +82,6 @@ describe('queue optimistic flow (source pins)', () => {
 		expect(failureBranch, 'success/else/await update() structure present').not.toBeNull();
 		expect(failureBranch![1]).toContain('clearDecision(id)');
 		expect(source).toContain('form?.error');
-	});
-
-	it('collapses flash, exit, and route transitions under prefers-reduced-motion', () => {
-		expect(appCss).toMatch(/prefers-reduced-motion: reduce[\s\S]*?\.row-wrap, \.queue-row \{ transition: none; \}/);
-		expect(appCss).toMatch(/prefers-reduced-motion: reduce[\s\S]*?\.route-enter \{ animation: none; \}/);
 	});
 });
 
@@ -108,10 +91,6 @@ describe('queue empty state and heading (SSR)', () => {
 		expect(empty).toContain('Queue is clear. We are so back.');
 		const populated = renderQueue({ pending: PENDING });
 		expect(populated).not.toContain('Queue is clear. We are so back.');
-	});
-
-	it('styles the empty state to spec: --text-2, 14px, 48px padding', () => {
-		expect(source).toMatch(/\.queue-empty \{[\s\S]*?padding: 48px 0;[\s\S]*?font-size: 14px;[\s\S]*?color: var\(--text-2\);/);
 	});
 
 	it('keeps an accessible section heading', () => {

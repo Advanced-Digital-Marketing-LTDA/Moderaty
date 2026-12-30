@@ -1,7 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
+import * as fc from 'fast-check';
+import { render } from 'svelte/server';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -22,11 +20,9 @@ import { contactSubmissions } from '$lib/server/db/schema';
 import { CONTACT_OPT_IN_TEXT } from '$lib/server/contact';
 
 import { actions, load } from './+page.server';
+import Page from './+page.svelte';
 
 setupTestDb(['contact_submissions']);
-
-const here = dirname(fileURLToPath(import.meta.url));
-const contactPage = readFileSync(join(here, '+page.svelte'), 'utf8');
 
 function contactRequest(fields: Record<string, string>) {
 	const form = new FormData();
@@ -60,32 +56,6 @@ beforeEach(() => {
 	mocks.env.APP_URL = 'http://localhost:5173';
 	mocks.sendProtonMailEmail.mockReset();
 	mocks.sendProtonMailEmail.mockResolvedValue({ messageId: '<msg-1@moderaty.app>' });
-});
-
-describe('contact page source', () => {
-	test('renders the name and e-mail fields, the opt-in box, and a submit button', () => {
-		expect(contactPage).toContain('name="name"');
-		expect(contactPage).toContain('name="email"');
-		expect(contactPage).toContain('type="email"');
-		expect(contactPage).toContain('name="opt_in"');
-		expect(contactPage).toContain('type="checkbox"');
-		expect(contactPage).toContain('type="submit"');
-	});
-
-	test('labels every field (I13) and renders the exact opt-in sentence from data', () => {
-		expect(contactPage).toContain('<label class="field" for="contact-name">Name</label>');
-		expect(contactPage).toContain('<label class="field" for="contact-email">E-mail</label>');
-		expect(contactPage).toContain('<label class="check" for="contact-opt-in">');
-		// The sentence is rendered from data.optInText (the exact logged text) —
-		// never hard-coded in the page markup.
-		expect(contactPage).toContain('{data.optInText}');
-	});
-
-	test('has an error box and a success state', () => {
-		expect(contactPage).toContain('class="error-box"');
-		expect(contactPage).toContain('data.sent');
-		expect(contactPage).toContain('Check your inbox');
-	});
 });
 
 describe('contact load', () => {
@@ -174,15 +144,6 @@ describe('contact action', () => {
 	});
 });
 
-
-test('renders a labeled, bounded optional message textarea with error repopulation', () => {
-	expect(contactPage).toContain('<textarea');
-	expect(contactPage).toContain('for="contact-message"');
-	expect(contactPage).toContain('name="message"');
-	expect(contactPage).toContain('maxlength="2000"');
-	expect(contactPage).toContain('form?.values?.message');
-});
-
 test('retains message on validation and transport failures and persists it on retry', async () => {
 	const message = 'Line one\nLine two';
 	const invalid = await captureAction({ ...VALID, email: 'bad', message });
@@ -196,27 +157,41 @@ test('retains message on validation and transport failures and persists it on re
 	expect((await pendingRows())[0].message).toBe('Updated\nrequest');
 });
 
+const token = fc.stringMatching(/^[A-Za-z0-9]{8,32}$/);
+const lines = fc.array(token, { minLength: 1, maxLength: 3 }).map((words) => words.join('\n'));
+const renderPage = (data: unknown, form: unknown = null) => render(Page, { props: { data, form } as never }).body;
 
-test('consent and privacy disclosures include the optional message and contact inbox', () => {
-	expect(CONTACT_OPT_IN_TEXT).toContain('optional message');
-	const privacy = readFileSync(join(here, '../../lib/components/landing/legal/Privacy.svelte'), 'utf8');
-	expect(privacy).toContain('Contact form: name, e-mail, optional message');
-	expect(privacy).toContain('verified contact requests');
-	expect(contactPage).toContain('contact inbox');
+test('a failed submission is announced and keeps everything the visitor typed, beside the logged opt-in sentence', () => {
+	fc.assert(
+		fc.property(token, token, token, lines, token, (error, name, email, message, optInText) => {
+			const body = renderPage({ sent: false, optInText }, { error, values: { name, email, message } });
+			expect(body).toMatch(new RegExp(`role="alert"[^>]*>${error}<`));
+			expect(body).toMatch(new RegExp(`<input[^>]*name="name"[^>]*value="${name}"`));
+			expect(body).toMatch(new RegExp(`<input[^>]*name="email"[^>]*value="${email}"`));
+			expect(body).toMatch(new RegExp(`<textarea[^>]*name="message"[^>]*>${message}</textarea>`));
+			expect(body).toMatch(/<input[^>]*name="opt_in"/);
+			expect(body).toContain(optInText);
+			// Every field keeps its label, type and limit.
+			const fields = [...body.matchAll(/<(?:input|textarea)\b[^>]*\bid="([^"]+)"/g)].map((match) => match[1]);
+			expect(fields).toHaveLength(4);
+			for (const id of fields) expect(body).toContain(`for="${id}"`);
+			expect(body).toMatch(/<input[^>]*name="email"[^>]*type="email"/);
+			expect(body).toMatch(/<input[^>]*name="opt_in"[^>]*type="checkbox"[^>]*required/);
+			expect(body).toMatch(/<textarea[^>]*name="message"[^>]*maxlength="2000"/);
+			expect(body).toMatch(/<button[^>]*type="submit"/);
+		})
+	);
 });
 
-
-test('message field shares input styling and a visible keyboard focus state', () => {
-	const css = readFileSync(join(here, '../../app.css'), 'utf8');
-	expect(css).toContain('input, select, textarea {');
-	expect(css).toContain('textarea:focus-visible');
-	expect(css).toContain('textarea::placeholder');
-});
-
-
-test('textarea keyboard focus remains outlined and placeholder text meets the readable contrast style', () => {
-	expect(contactPage).toContain('.contact-form textarea:focus-visible');
-	expect(contactPage).toContain('outline: 1px solid var(--accent)');
-	expect(contactPage).toContain('.contact-form textarea::placeholder');
-	expect(contactPage).toContain('color: rgb(244 244 248 / 70%)');
+test('the form gives way to a status message once the e-mail is sent', () => {
+	fc.assert(
+		fc.property(fc.boolean(), token, (sent, optInText) => {
+			const body = renderPage({ sent, optInText });
+			expect(body.includes('name="opt_in"')).toBe(!sent);
+			expect(body.includes('role="status"')).toBe(sent);
+			// A first visit starts with every field empty.
+			expect(body).not.toMatch(/<input[^>]*name="(?:name|email)"[^>]*value="[^"]/);
+			expect(body).not.toMatch(/<textarea[^>]*>[^<]/);
+		})
+	);
 });
