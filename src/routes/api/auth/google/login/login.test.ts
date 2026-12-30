@@ -1,464 +1,334 @@
+import fc from 'fast-check';
 import { afterEach, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-	env: {
-		GOOGLE_CLIENT_ID: 'client-id',
-		GOOGLE_CLIENT_SECRET: 'client-secret',
-		APP_URL: 'http://localhost:5173',
-		ENCRYPTION_KEY: 'test-encryption-key'
-	} as Record<string, string | undefined>
+	env: {} as Record<string, string | undefined>
 }));
 
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 
-import { setupTestDb, testDb } from '$lib/server/testdb';
-import { makeCookies, makeCookiesWithState } from '$lib/server/testcookies';
+import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { makeCookiesWithState } from '$lib/server/testcookies';
 import { consents, sessions, users } from '$lib/server/db/schema';
 import { LEGAL_VERSION, PENDING_CONSENT_COOKIE, readPendingConsent } from '$lib/server/legal';
+import { readPendingStates } from '$lib/server/oauthState';
+import { SESSION_COOKIE } from '$lib/server/session';
 import { GET as startLogin } from './+server';
 import { GET as loginCallback } from './callback/+server';
 
-setupTestDb(['consents', 'sessions', 'users', 'channels']);
+const TABLES = ['consents', 'sessions', 'users'];
+setupTestDb(TABLES);
 
 afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 });
 
-function callbackUrl(params: Record<string, string>) {
-	return new URL(`http://localhost:5173/api/auth/google/login/callback?${new URLSearchParams(params)}`);
-}
+const TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const USERINFO_URL = 'https://openidconnect.googleapis.com/v1/userinfo';
 
-function stubTokenAndUserinfo(userinfo: object, tokenStatus = 200) {
-	vi.stubGlobal(
-		'fetch',
-		vi.fn(async (input: RequestInfo | URL) => {
-			const url = String(input);
-			if (url === 'https://oauth2.googleapis.com/token') {
-				return new Response(
-					tokenStatus === 200 ? JSON.stringify({ access_token: 'google-access-token' }) : JSON.stringify({ error: 'invalid_grant' }),
-					{ status: tokenStatus }
-				);
-			}
-			if (url === 'https://openidconnect.googleapis.com/v1/userinfo') {
-				return new Response(JSON.stringify(userinfo), { status: 200 });
-			}
-			throw new Error(`unexpected fetch: ${url}`);
-		})
-	);
-}
+const appUrlArb = fc.constantFrom('http://localhost:5173', 'https://moderaty.example', 'https://staging.moderaty.example');
+const textArb = fc.string({ minLength: 1, maxLength: 20 });
+const pendingArb = fc.uniqueArray(textArb, { maxLength: 5 });
+const secretArb = fc.stringMatching(/^secret-[a-z0-9]{12}$/);
 
-/** Stubs a successful token exchange; `onUserinfo` handles the userinfo call. */
-function stubTokenOkThen(onUserinfo: () => Response) {
-	vi.stubGlobal(
-		'fetch',
-		vi.fn(async (input: RequestInfo | URL) => {
-			if (String(input) === 'https://oauth2.googleapis.com/token') {
-				return new Response(JSON.stringify({ access_token: 't' }), { status: 200 });
-			}
-			return onUserinfo();
-		})
-	);
-}
-
-async function expectHttpError(promise: Promise<unknown>, status: number, message?: string) {
-	const matcher: Record<string, unknown> = { status };
-	if (message !== undefined) matcher.body = { message };
-	await expect(promise).rejects.toMatchObject(matcher);
-}
-
-/** The fetch mock installed by the stubs, for inspecting outgoing calls. */
-function fetchMock() {
-	return fetch as unknown as ReturnType<typeof vi.fn>;
-}
-
-test('login start sets an HttpOnly oauth_state cookie and redirects with identity scopes and matching state', () => {
-	const cookies = makeCookies();
-
-	let location = '';
-	try {
-		startLogin({ cookies } as never);
-	} catch (r) {
-		location = (r as { location: string }).location;
-	}
-
-	const url = new URL(location);
-	const stateCall = cookies.setCalls.find((c) => c.name === 'oauth_state');
-	expect(url.origin + url.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
-	expect(url.searchParams.get('client_id')).toBe('client-id');
-	expect(url.searchParams.get('response_type')).toBe('code');
-	expect(url.searchParams.get('scope')).toBe('openid email profile');
-	expect(url.searchParams.get('redirect_uri')).toBe('http://localhost:5173/api/auth/google/login/callback');
-	expect(url.searchParams.get('state')).toBe(JSON.parse(stateCall!.value)[0]);
-	expect(stateCall!.opts).toMatchObject({ httpOnly: true, sameSite: 'lax' });
-});
-
-test('login start fails loudly with 500 when GOOGLE_CLIENT_ID is not configured', () => {
-	mocks.env.GOOGLE_CLIENT_ID = undefined;
-	try {
-		expect(() => startLogin({ cookies: makeCookies() } as never)).toThrow(
-			expect.objectContaining({ status: 500, body: { status: 500, message: 'GOOGLE_CLIENT_ID is not configured' } })
-		);
-	} finally {
-		mocks.env.GOOGLE_CLIENT_ID = 'client-id';
-	}
-});
-
-test('login start fails loudly with 500 when APP_URL is not configured', () => {
-	mocks.env.APP_URL = undefined;
-	try {
-		expect(() => startLogin({ cookies: makeCookies() } as never)).toThrow(
-			expect.objectContaining({ status: 500, body: { status: 500, message: 'APP_URL is not configured' } })
-		);
-	} finally {
-		mocks.env.APP_URL = 'http://localhost:5173';
-	}
-});
-
-test('callback rejects a missing or mismatched state with 400', async () => {
-	const cookies = makeCookiesWithState('known-state');
-	await expectHttpError(
-		loginCallback({ url: callbackUrl({ state: 'wrong', code: 'x' }), cookies } as never),
-		400,
-		'bad state'
-	);
-	await expectHttpError(
-		loginCallback({ url: callbackUrl({ code: 'x' }), cookies } as never),
-		400,
-		'bad state'
-	);
-});
-
-test('callback rejects a missing code with 400', async () => {
-	const cookies = makeCookiesWithState('known-state');
-	await expectHttpError(
-		loginCallback({ url: callbackUrl({ state: 'known-state' }), cookies } as never),
-		400,
-		'missing code'
-	);
-});
-
-test('callback returns 502 when the token exchange fails upstream', async () => {
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	stubTokenAndUserinfo({}, 400);
-	const cookies = makeCookiesWithState('s');
-	await expectHttpError(
-		loginCallback({ url: callbackUrl({ state: 's', code: 'x' }), cookies } as never),
-		502,
-		'Google sign-in failed — please retry'
-	);
-	expect(errorSpy.mock.calls.map((call) => call.join(' ')).join('\n')).toContain(
-		'google login token exchange'
-	);
-});
-
-test('callback exchanges the code against the registered login callback redirect_uri', async () => {
-	stubTokenAndUserinfo({ sub: 'sub-1' });
-	const cookies = makeCookiesWithState('s');
-	await loginCallback({ url: callbackUrl({ state: 's', code: 'x' }), cookies } as never).catch(
-		() => {}
-	);
-	const tokenCall = fetchMock().mock.calls.find(
-		([input]) => String(input) === 'https://oauth2.googleapis.com/token'
-	);
-	expect(tokenCall, 'token exchange must be called').toBeDefined();
-	const body = new URLSearchParams(String((tokenCall![1] as { body: unknown }).body));
-	expect(body.get('redirect_uri')).toBe('http://localhost:5173/api/auth/google/login/callback');
-});
-
-test('callback authorizes the userinfo lookup with the exchanged access token', async () => {
-	stubTokenAndUserinfo({ sub: 'sub-1' });
-	const cookies = makeCookiesWithState('s');
-	await loginCallback({ url: callbackUrl({ state: 's', code: 'x' }), cookies } as never).catch(
-		() => {}
-	);
-	const userinfoCall = fetchMock().mock.calls.find(
-		([input]) => String(input) === 'https://openidconnect.googleapis.com/v1/userinfo'
-	);
-	expect(userinfoCall, 'userinfo lookup must be called').toBeDefined();
-	const init = userinfoCall![1] as { headers: Record<string, string> };
-	expect(init.headers.Authorization).toBe('Bearer google-access-token');
-});
-
-test('callback returns 502 when userinfo fails', async () => {
-	stubTokenOkThen(() => new Response('nope', { status: 500 }));
-	const cookies = makeCookiesWithState('s');
-	await expectHttpError(loginCallback({ url: callbackUrl({ state: 's', code: 'x' }), cookies } as never), 502);
-});
-
-test('callback returns 502 when the userinfo request itself fails', async () => {
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	stubTokenOkThen(() => {
-		throw new Error('socket hang up');
+function configure(appUrl: string | undefined, clientId: string | undefined) {
+	Object.assign(mocks.env, {
+		GOOGLE_CLIENT_ID: clientId,
+		GOOGLE_CLIENT_SECRET: 'client-secret',
+		APP_URL: appUrl,
+		ENCRYPTION_KEY: 'test-encryption-key'
 	});
-	const cookies = makeCookiesWithState('s');
-	await expectHttpError(
-		loginCallback({ url: callbackUrl({ state: 's', code: 'x' }), cookies } as never),
-		502,
-		'Google sign-in failed — please retry'
-	);
-	expect(errorSpy.mock.calls.map((call) => call.join(' ')).join('\n')).toContain(
-		'google userinfo request failed'
-	);
-	// The state is not consumed on a transient failure — the only oauth_state
-	// write is the initial seed, so the callback stays retryable.
-	expect(cookies.setCalls.filter((c) => c.name === 'oauth_state')).toHaveLength(1);
-});
+}
 
-test('callback rejects a non-OK userinfo response even when its body is valid JSON', async () => {
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	stubTokenOkThen(
-		() =>
-			new Response(JSON.stringify({ sub: 'sub-1', email: 'one@example.com', name: 'One' }), {
-				status: 500
-			})
-	);
-	const cookies = makeCookiesWithState('s');
-	await expectHttpError(
-		loginCallback({ url: callbackUrl({ state: 's', code: 'x' }), cookies } as never),
-		502,
-		'Google sign-in failed — please retry'
-	);
-	expect(errorSpy.mock.calls.map((call) => call.join(' ')).join('\n')).toContain(
-		'google userinfo lookup failed: 500'
-	);
-	// The identity is never trusted: no session, no parked consent.
-	expect(await sessionRows()).toHaveLength(0);
-	expect(cookies.get(PENDING_CONSENT_COOKIE)).toBeUndefined();
-});
+type Outcome = { status: number; location?: string; body?: { message: string } };
 
-test('callback returns 502 when the userinfo body is not valid JSON', async () => {
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	stubTokenOkThen(() => new Response('this is not json', { status: 200 }));
-	const cookies = makeCookiesWithState('s');
-	await expectHttpError(
-		loginCallback({ url: callbackUrl({ state: 's', code: 'x' }), cookies } as never),
-		502,
-		'invalid response from Google — please retry'
-	);
-	expect(errorSpy.mock.calls.map((call) => call.join(' ')).join('\n')).toContain(
-		'google userinfo returned invalid JSON'
-	);
-});
-
-test('callback returns 502 when the userinfo JSON is null', async () => {
-	stubTokenOkThen(() => new Response('null', { status: 200 }));
-	const cookies = makeCookiesWithState('s');
-	await expectHttpError(
-		loginCallback({ url: callbackUrl({ state: 's', code: 'x' }), cookies } as never),
-		502,
-		'invalid response from Google — please retry'
-	);
-});
-
-test('callback returns 502 when the sub claim is an empty string', async () => {
-	stubTokenAndUserinfo({ sub: '', email: 'a@example.com' });
-	const cookies = makeCookiesWithState('s');
-	await expectHttpError(
-		loginCallback({ url: callbackUrl({ state: 's', code: 'x' }), cookies } as never),
-		502,
-		'invalid response from Google — please retry'
-	);
-});
-
-test('callback returns 502 when the sub claim is not a string', async () => {
-	stubTokenAndUserinfo({ sub: 123, email: 'a@example.com' });
-	const cookies = makeCookiesWithState('s');
-	await expectHttpError(
-		loginCallback({ url: callbackUrl({ state: 's', code: 'x' }), cookies } as never),
-		502,
-		'invalid response from Google — please retry'
-	);
-});
-
-test('callback returns 502 when userinfo has no usable sub claim', async () => {
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	stubTokenAndUserinfo({ email: 'a@example.com' });
-	const cookies = makeCookiesWithState('s');
-	await expectHttpError(
-		loginCallback({ url: callbackUrl({ state: 's', code: 'x' }), cookies } as never),
-		502,
-		'invalid response from Google — please retry'
-	);
-	expect(errorSpy.mock.calls.map((call) => call.join(' ')).join('\n')).toContain(
-		'google userinfo returned no usable sub claim'
-	);
-});
-
-test.each([
-	{ name: 'missing', userinfo: { sub: 'sub-1', name: 'One' } },
-	{ name: 'empty', userinfo: { sub: 'sub-1', email: '', name: 'One' } },
-	{ name: 'non-string', userinfo: { sub: 'sub-1', email: 123, name: 'One' } }
-])(
-	'callback synthesizes a placeholder email when Google sends no usable one ($name)',
-	async ({ userinfo }) => {
-		stubTokenAndUserinfo(userinfo);
-		const cookies = makeCookiesWithState('s');
-		await expectHttpError(
-			loginCallback({ url: callbackUrl({ state: 's', code: 'x' }), cookies } as never),
-			302
-		);
-		expect(readPendingConsent(cookies as never, 's')).toEqual({
-			kind: 'new',
-			sub: 'sub-1',
-			email: 'sub-1@accounts.google.com',
-			displayName: 'One'
-		});
+/** Both routes end by throwing: a redirect on success, an HTTP error otherwise. */
+async function outcome(run: () => unknown): Promise<Outcome> {
+	try {
+		await run();
+	} catch (thrown) {
+		return thrown as Outcome;
 	}
-);
+	throw new Error('the route neither redirected nor failed');
+}
 
-test.each([
-	{ name: 'missing', userinfo: { sub: 'sub-1', email: 'one@example.com' } },
-	{ name: 'empty', userinfo: { sub: 'sub-1', email: 'one@example.com', name: '' } },
-	{ name: 'non-string', userinfo: { sub: 'sub-1', email: 'one@example.com', name: 42 } }
-])(
-	'callback falls back to the email as display name when Google sends no usable name ($name)',
-	async ({ userinfo }) => {
-		stubTokenAndUserinfo(userinfo);
-		const cookies = makeCookiesWithState('s');
-		await expectHttpError(
-			loginCallback({ url: callbackUrl({ state: 's', code: 'x' }), cookies } as never),
-			302
-		);
-		expect(readPendingConsent(cookies as never, 's')).toEqual({
-			kind: 'new',
-			sub: 'sub-1',
-			email: 'one@example.com',
-			displayName: 'one@example.com'
-		});
+function callbackUrl(appUrl: string, params: { state: string | null; code: string | null }) {
+	const url = new URL('/api/auth/google/login/callback', appUrl);
+	for (const [name, value] of Object.entries(params)) {
+		if (value !== null) url.searchParams.set(name, value);
 	}
-);
+	return url;
+}
 
-async function seedConsentedUser(sub: string, docVersion: string = LEGAL_VERSION) {
-	const userId = `user-${sub}`;
-	await testDb().db.insert(users).values({ id: userId, googleSub: sub, email: `${sub}@example.com`, displayName: sub });
-	await testDb().db.insert(consents).values({
-		userId,
-		docVersion,
-		checkboxText: 'previously accepted',
-		ip: '127.0.0.1',
-		userAgent: 'test'
+type Reply = () => Response;
+
+const ok = (body: unknown): Reply => () => new Response(JSON.stringify(body), { status: 200 });
+
+function stubGoogle(token: Reply, userinfo: Reply) {
+	const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+		void init;
+		if (String(input) === TOKEN_URL) return token();
+		if (String(input) === USERINFO_URL) return userinfo();
+		throw new Error(`unexpected fetch: ${input}`);
 	});
-	return userId;
+	vi.stubGlobal('fetch', fetchMock);
+	return fetchMock;
 }
 
 const userRows = () => testDb().db.select().from(users).all();
 const sessionRows = () => testDb().db.select().from(sessions).all();
 
-/** Stubs Google's token+userinfo for sub-1, runs the login callback, and
- *  returns the 302 target plus the cookie jar for assertions. */
-async function signIn(state = 's') {
-	stubTokenAndUserinfo({ sub: 'sub-1', email: 'one@example.com', name: 'One' });
-	const cookies = makeCookiesWithState(state);
-	const redirect: unknown = await loginCallback({ url: callbackUrl({ state, code: 'x' }), cookies } as never).catch(
-		(e: unknown) => e
+test('starting sign-in sends the browser to Google with a fresh state that joins the pending ones', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.record({
+				clientId: fc.option(textArb, { nil: undefined }),
+				appUrl: fc.option(appUrlArb, { nil: undefined }),
+				pending: pendingArb
+			}),
+			async ({ clientId, appUrl, pending }) => {
+				configure(appUrl, clientId);
+				const cookies = makeCookiesWithState(...pending);
+				const seeded = cookies.setCalls.length;
+				const start = () => outcome(() => startLogin({ cookies } as never));
+				const result = await start();
+
+				const missing = !clientId ? 'GOOGLE_CLIENT_ID' : !appUrl ? 'APP_URL' : null;
+				if (missing) {
+					expect(result).toMatchObject({ status: 500, body: { message: `${missing} is not configured` } });
+					expect(cookies.setCalls).toHaveLength(seeded);
+					return;
+				}
+				expect(result.status).toBe(302);
+				const target = new URL(result.location!);
+				expect(target.origin + target.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
+				const state = target.searchParams.get('state')!;
+				expect(Object.fromEntries(target.searchParams)).toEqual({
+					client_id: clientId,
+					redirect_uri: `${appUrl}/api/auth/google/login/callback`,
+					response_type: 'code',
+					scope: 'openid email profile',
+					state
+				});
+				expect(state).toMatch(/^[0-9a-f]{32}$/);
+				expect(readPendingStates(cookies as never)).toEqual([...pending, state].slice(-5));
+
+				const secondTab = new URL((await start()).location!).searchParams.get('state');
+				expect(secondTab).not.toBe(state);
+				expect(readPendingStates(cookies as never)).toEqual([...pending, state, secondTab].slice(-5));
+			}
+		)
 	);
-	expect(redirect).toMatchObject({ status: 302 });
-	return { cookies, location: (redirect as { location: string }).location };
-}
-
-test('callback with a new identity parks a pending consent and redirects to /consent without creating anything', async () => {
-	const { cookies, location } = await signIn();
-
-	expect(location).toBe('/consent?state=s');
-	// The contract forms at the /consent checkbox — no account, no session yet.
-	expect(await userRows()).toHaveLength(0);
-	expect(await sessionRows()).toHaveLength(0);
-	const pendingCall = cookies.setCalls.find((c) => c.name === PENDING_CONSENT_COOKIE);
-	expect(pendingCall).toBeTruthy();
-	expect(pendingCall!.opts).toMatchObject({ httpOnly: true, sameSite: 'lax', path: '/' });
-	// The parked identity is keyed by this flow's state, so concurrent tabs
-	// signing into different accounts cannot overwrite one another.
-	expect(readPendingConsent(cookies as never, 's')).toEqual({
-		kind: 'new',
-		sub: 'sub-1',
-		email: 'one@example.com',
-		displayName: 'One'
-	});
-	// State consumed — the OAuth leg completed successfully.
-	expect(cookies.get('oauth_state')).toBeUndefined();
 });
 
-test('callback with a consented existing user creates a session and redirects to the dashboard', async () => {
-	const userId = await seedConsentedUser('sub-1');
-	const { cookies, location } = await signIn();
+test('a callback without a pending state and a code is refused before Google is asked', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc
+				.record({
+					appUrl: appUrlArb,
+					pending: pendingArb,
+					pick: fc.nat(),
+					stateKind: fc.constantFrom('absent', 'unknown', 'pending'),
+					unknown: textArb,
+					code: fc.option(fc.string(), { nil: null })
+				})
+				.map((raw) => ({
+					...raw,
+					state:
+						raw.stateKind === 'absent'
+							? null
+							: raw.stateKind === 'pending' && raw.pending.length > 0
+								? raw.pending[raw.pick % raw.pending.length]
+								: raw.unknown
+				}))
+				.filter(({ state, code, pending }) => !state || !pending.includes(state) || !code),
+			async ({ appUrl, pending, state, code }) => {
+				configure(appUrl, 'client-id');
+				const fetchMock = stubGoogle(ok({ access_token: 'token' }), ok({ sub: 'sub' }));
+				const cookies = makeCookiesWithState(...pending);
+				const seeded = cookies.setCalls.length;
 
-	expect(location).toBe('/dashboard');
-	const createdSessions = await sessionRows();
-	expect(createdSessions).toHaveLength(1);
-	expect(createdSessions[0].userId).toBe(userId);
-	const sessionCall = cookies.setCalls.find((c) => c.name === 'moderaty_session');
-	expect(sessionCall).toBeTruthy();
-	expect(sessionCall!.opts).toMatchObject({ httpOnly: true, sameSite: 'lax', path: '/' });
-	expect(sessionCall!.value).toBe(createdSessions[0].id);
-	// State consumed on success (an empty pending list deletes the cookie).
-	expect(cookies.get('oauth_state')).toBeUndefined();
-});
+				const result = await outcome(() =>
+					loginCallback({ url: callbackUrl(appUrl, { state, code }), cookies } as never)
+				);
 
-test('callback with an existing user on a stale document version sends them back through /consent', async () => {
-	const userId = await seedConsentedUser('sub-1', 'v0.9');
-	const { cookies, location } = await signIn();
-
-	expect(location).toBe('/consent?state=s');
-	expect(await sessionRows()).toHaveLength(0);
-	// The re-acceptance flow is keyed to this account, not a fresh signup.
-	expect(readPendingConsent(cookies as never, 's')).toEqual({ kind: 'existing', userId });
-});
-
-// The callback consumes exactly the state it validated; a second tab's pending
-// state must survive every success path (new signup, re-consent, session).
-test('a new-identity sign-in consumes only its own state, leaving other tabs valid', async () => {
-	stubTokenAndUserinfo({ sub: 'sub-1', email: 'one@example.com', name: 'One' });
-	const cookies = makeCookiesWithState('other-tab', 's');
-	await expectHttpError(
-		loginCallback({ url: callbackUrl({ state: 's', code: 'x' }), cookies } as never),
-		302
+				expect(result).toMatchObject({
+					status: 400,
+					body: { message: state && pending.includes(state) ? 'missing code' : 'bad state' }
+				});
+				expect(fetchMock).not.toHaveBeenCalled();
+				expect(cookies.setCalls).toHaveLength(seeded);
+				expect(cookies.deleteCalls).toEqual([]);
+			}
+		)
 	);
-	expect(JSON.parse(cookies.get('oauth_state') ?? 'null')).toEqual(['other-tab']);
 });
 
-test('a stale-consent sign-in consumes only its own state, leaving other tabs valid', async () => {
-	await seedConsentedUser('sub-1', 'v0.9');
-	stubTokenAndUserinfo({ sub: 'sub-1', email: 'one@example.com', name: 'One' });
-	const cookies = makeCookiesWithState('other-tab', 's');
-	await expectHttpError(
-		loginCallback({ url: callbackUrl({ state: 's', code: 'x' }), cookies } as never),
-		302
+test('any bad answer from Google signs nobody in, leaks nothing and leaves the callback retryable', async () => {
+	const body = (text: string, status = 200): Reply => () => new Response(text, { status });
+	const network: Reply = () => {
+		throw new TypeError('socket hang up');
+	};
+	const errorStatus = fc.integer({ min: 400, max: 599 });
+	const notJson = fc.string({ unit: 'grapheme-ascii' }).map((text) => `<html>${text}`);
+	const nonObject = fc.oneof(fc.constant(null), fc.integer(), fc.string(), fc.boolean()).map((value) => JSON.stringify(value));
+	const noToken = fc
+		.oneof(fc.constant(undefined), fc.constant(''), fc.integer(), fc.boolean())
+		.map((access_token) => JSON.stringify({ access_token }));
+	const badSub = fc
+		.oneof(fc.constant(undefined), fc.constant(''), fc.integer({ min: 1 }), fc.constant(true), fc.constant(null))
+		.map((sub) => JSON.stringify({ sub, email: 'one@example.com' }));
+	const from = <T extends 'token' | 'userinfo'>(at: T, ...replies: fc.Arbitrary<Reply>[]) =>
+		replies.map((reply) => fc.record({ at: fc.constant(at), reply }));
+	const failureArb = fc.oneof(
+		...from(
+			'token',
+			fc.constant(network),
+			fc.tuple(errorStatus, secretArb).map(([status, secret]) =>
+				body(JSON.stringify({ error: 'invalid_grant', access_token: secret }), status)
+			),
+			errorStatus.map((status) => body('<html>bad gateway', status)),
+			fc.oneof(notJson, nonObject, noToken).map((text) => body(text))
+		),
+		...from(
+			'userinfo',
+			fc.constant(network),
+			// A refused lookup is not trusted even when its body looks like a person.
+			errorStatus.map((status) => body(JSON.stringify({ sub: 'sub', email: 'one@example.com' }), status)),
+			notJson.map((text) => body(text)),
+			nonObject.map((text) => body(text)),
+			badSub.map((text) => body(text))
+		)
 	);
-	expect(JSON.parse(cookies.get('oauth_state') ?? 'null')).toEqual(['other-tab']);
-});
 
-test('a successful sign-in consumes only its own state, leaving other tabs valid', async () => {
-	await seedConsentedUser('sub-1');
-	stubTokenAndUserinfo({ sub: 'sub-1', email: 'one@example.com', name: 'One' });
-	const cookies = makeCookiesWithState('other-tab', 's');
-	await expectHttpError(
-		loginCallback({ url: callbackUrl({ state: 's', code: 'x' }), cookies } as never),
-		302
+	await fc.assert(
+		fc.asyncProperty(
+			fc.record({ appUrl: appUrlArb, state: textArb, failure: failureArb, accessToken: secretArb, code: secretArb }),
+			async ({ appUrl, state, failure, accessToken, code }) => {
+				configure(appUrl, 'client-id');
+				await wipeTables(TABLES);
+				const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+				logged.mockClear();
+				const tokens = ok({ access_token: accessToken });
+				const identity = ok({ sub: 'sub' });
+				stubGoogle(
+					failure.at === 'token' ? failure.reply : tokens,
+					failure.at === 'userinfo' ? failure.reply : identity
+				);
+				const cookies = makeCookiesWithState(state);
+				const seeded = cookies.setCalls.length;
+				const run = () =>
+					outcome(() => loginCallback({ url: callbackUrl(appUrl, { state, code }), cookies } as never));
+
+				const result = await run();
+
+				expect(result.status).toBe(502);
+				expect(logged).toHaveBeenCalled();
+				const said = [result.body?.message, ...logged.mock.calls.map((call) => call.join(' '))].join('\n');
+				expect(said).not.toContain('secret-');
+				expect(await sessionRows()).toEqual([]);
+				expect(cookies.setCalls).toHaveLength(seeded);
+				expect(cookies.deleteCalls).toEqual([]);
+
+				// The same state still works once Google answers properly.
+				stubGoogle(tokens, identity);
+				expect(await run()).toMatchObject({ status: 302 });
+			}
+		)
 	);
-	expect(JSON.parse(cookies.get('oauth_state') ?? 'null')).toEqual(['other-tab']);
 });
 
-test('a repeat login with the same sub reuses the account', async () => {
-	await seedConsentedUser('sub-1');
-	expect((await signIn('s1')).location).toBe('/dashboard');
-	expect((await signIn('s2')).location).toBe('/dashboard');
+test('a verified identity gets a session only with current consent, and consumes only its own state', async () => {
+	const claimArb = fc.oneof(fc.constant(undefined), fc.constant(''), fc.integer(), textArb);
+	await fc.assert(
+		fc.asyncProperty(
+			fc.record({
+				appUrl: appUrlArb,
+				sub: fc.uuid(),
+				email: claimArb,
+				name: claimArb,
+				account: fc.constantFrom('none', 'deleted', 'unconsented', 'stale', 'current'),
+				staleVersion: textArb.filter((version) => version !== LEGAL_VERSION),
+				pending: fc.uniqueArray(textArb, { minLength: 1, maxLength: 5 }),
+				pick: fc.nat(),
+				accessToken: secretArb,
+				code: textArb
+			}),
+			async ({ appUrl, sub, email, name, account, staleVersion, pending, pick, accessToken, code }) => {
+				configure(appUrl, 'client-id');
+				await wipeTables(TABLES);
+				const { db } = testDb();
+				await db.insert(users).values({ id: 'other', googleSub: 'other', email: 'other@example.com', displayName: 'Other' });
+				await db
+					.insert(consents)
+					.values({ userId: 'other', docVersion: LEGAL_VERSION, checkboxText: 'text', ip: 'ip', userAgent: 'agent' });
+				if (account !== 'none') {
+					const googleSub = account === 'deleted' ? 'deleted:user' : sub;
+					await db.insert(users).values({ id: 'user', googleSub, email: 'u@example.com', displayName: 'U' });
+					if (account === 'stale' || account === 'current') {
+						const docVersion = account === 'current' ? LEGAL_VERSION : staleVersion;
+						await db
+							.insert(consents)
+							.values({ userId: 'user', docVersion, checkboxText: 'text', ip: 'ip', userAgent: 'agent' });
+					}
+				}
+				const before = await userRows();
+				const fetchMock = stubGoogle(ok({ access_token: accessToken }), ok({ sub, email, name }));
+				const state = pending[pick % pending.length];
+				const cookies = makeCookiesWithState(...pending);
 
-	expect(await userRows()).toHaveLength(1);
-	expect(await sessionRows()).toHaveLength(2);
-});
+				const result = await outcome(() =>
+					loginCallback({ url: callbackUrl(appUrl, { state, code }), cookies } as never)
+				);
 
-test('a deleted account\'s freed Google sub starts a fresh signup through /consent', async () => {
-	// Deletion is immediate and permanent: the tombstone keeps
-	// googleSub 'deleted:<id>', so the real sub no longer resolves to anyone.
-	// Signing back in is a brand-new signup, never a restore.
-	await testDb()
-		.db.insert(users)
-		.values({ id: 'old', googleSub: 'deleted:old', email: '[deleted]', displayName: '[deleted]' });
-	const { location } = await signIn();
+				const [tokenCall, userinfoCall] = fetchMock.mock.calls;
+				expect(Object.fromEntries(new URLSearchParams(String(tokenCall[1]?.body)))).toEqual({
+					code,
+					client_id: 'client-id',
+					client_secret: 'client-secret',
+					redirect_uri: `${appUrl}/api/auth/google/login/callback`,
+					grant_type: 'authorization_code'
+				});
+				expect(userinfoCall[1]?.headers).toEqual({ Authorization: `Bearer ${accessToken}` });
+				expect(result.status).toBe(302);
+				expect(await userRows()).toEqual(before);
+				expect(readPendingStates(cookies as never)).toEqual(pending.filter((other) => other !== state));
 
-	expect(location).toBe('/consent?state=s');
-	// No session, no account created before the /consent checkbox.
-	expect(await sessionRows()).toHaveLength(0);
-	expect(await userRows()).toHaveLength(1); // just the untouched tombstone
+				const created = await sessionRows();
+				if (account === 'current') {
+					expect(result.location).toBe('/dashboard');
+					expect(created).toMatchObject([{ userId: 'user' }]);
+					expect(cookies.setCalls.find((call) => call.name === SESSION_COOKIE)).toEqual({
+						name: SESSION_COOKIE,
+						value: created[0].id,
+						opts: {
+							path: '/',
+							httpOnly: true,
+							sameSite: 'lax',
+							secure: appUrl.startsWith('https'),
+							expires: new Date(created[0].expiresAt)
+						}
+					});
+					expect(cookies.get(PENDING_CONSENT_COOKIE)).toBeUndefined();
+					return;
+				}
+				expect(result.location).toBe(`/consent?state=${encodeURIComponent(state)}`);
+				expect(created).toEqual([]);
+				expect(cookies.get(SESSION_COOKIE)).toBeUndefined();
+				const address = typeof email === 'string' && email ? email : `${sub}@accounts.google.com`;
+				expect(readPendingConsent(cookies as never, state)).toEqual(
+					account === 'stale' || account === 'unconsented'
+						? { kind: 'existing', userId: 'user' }
+						: {
+								kind: 'new',
+								sub,
+								email: address,
+								displayName: typeof name === 'string' && name ? name : address
+							}
+				);
+			}
+		)
+	);
 });

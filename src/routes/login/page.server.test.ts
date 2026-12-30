@@ -1,22 +1,15 @@
+import fc from 'fast-check';
 import { expect, test } from 'vitest';
 
 import { load } from './+page.server';
 
-function ctx(user: unknown) {
-	return { locals: { user } } as never;
-}
-
-test('load: signed-in user is redirected to the dashboard (302)', () => {
-	let caught: unknown;
-	try {
-		load(ctx({ id: 'user-1' }));
-	} catch (e) {
-		caught = e;
-	}
-	expect(caught).toMatchObject({ status: 302, location: '/dashboard' });
-});
-
-test('load: signed-out visitor gets the empty payload (no redirect)', async () => {
-	const data = (await load(ctx(null))) as Record<string, never>;
-	expect(data).toEqual({});
+test('only a signed-out visitor stays on the sign-in page', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.option(fc.record({ id: fc.uuid() }), { nil: null }), async (user) => {
+			const result = await Promise.resolve()
+				.then(() => load({ locals: { user } } as never))
+				.catch((thrown: unknown) => thrown);
+			expect(result).toEqual(user ? expect.objectContaining({ status: 302, location: '/dashboard' }) : {});
+		})
+	);
 });
