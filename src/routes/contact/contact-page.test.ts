@@ -158,11 +158,12 @@ test('retains message on validation and transport failures and persists it on re
 });
 
 const token = fc.stringMatching(/^[A-Za-z0-9]{8,32}$/);
+const lines = fc.array(token, { minLength: 1, maxLength: 3 }).map((words) => words.join('\n'));
 const renderPage = (data: unknown, form: unknown = null) => render(Page, { props: { data, form } as never }).body;
 
 test('a failed submission is announced and keeps everything the visitor typed, beside the logged opt-in sentence', () => {
 	fc.assert(
-		fc.property(token, token, token, token, token, (error, name, email, message, optInText) => {
+		fc.property(token, token, token, lines, token, (error, name, email, message, optInText) => {
 			const body = renderPage({ sent: false, optInText }, { error, values: { name, email, message } });
 			expect(body).toMatch(new RegExp(`role="alert"[^>]*>${error}<`));
 			expect(body).toMatch(new RegExp(`<input[^>]*name="name"[^>]*value="${name}"`));
@@ -170,6 +171,14 @@ test('a failed submission is announced and keeps everything the visitor typed, b
 			expect(body).toMatch(new RegExp(`<textarea[^>]*name="message"[^>]*>${message}</textarea>`));
 			expect(body).toMatch(/<input[^>]*name="opt_in"/);
 			expect(body).toContain(optInText);
+			// Every field keeps its label, type and limit.
+			const fields = [...body.matchAll(/<(?:input|textarea)\b[^>]*\bid="([^"]+)"/g)].map((match) => match[1]);
+			expect(fields).toHaveLength(4);
+			for (const id of fields) expect(body).toContain(`for="${id}"`);
+			expect(body).toMatch(/<input[^>]*name="email"[^>]*type="email"/);
+			expect(body).toMatch(/<input[^>]*name="opt_in"[^>]*type="checkbox"[^>]*required/);
+			expect(body).toMatch(/<textarea[^>]*name="message"[^>]*maxlength="2000"/);
+			expect(body).toMatch(/<button[^>]*type="submit"/);
 		})
 	);
 });

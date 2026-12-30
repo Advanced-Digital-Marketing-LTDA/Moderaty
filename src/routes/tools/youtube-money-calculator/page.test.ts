@@ -59,11 +59,14 @@ test('the submit handler reports unexpected failures and shows a generic message
 	expect(source).toContain("console.error('YouTube money calculator: submit failed'");
 });
 
-test('every label points at a control that exists, so the label names the field', () => {
+test('labels and fields match both ways, so every field is named', () => {
 	const { body } = rendered();
 	const targets = [...body.matchAll(/<label[^>]* for="([^"]+)"/g)].map((match) => match[1]);
 	expect(targets.length).toBeGreaterThan(5);
 	for (const id of targets) expect(body, id).toContain(`id="${id}"`);
+	// The content-type radios are named by the label that wraps them.
+	const fields = [...body.matchAll(/<(?:input|select)\b[^>]*>/g)].map((match) => match[0]).filter((tag) => !tag.includes('type="radio"'));
+	for (const tag of fields) expect(targets, tag).toContain(tag.match(/ id="([^"]+)"/)?.[1]);
 });
 
 test('the content type is three real radios in a segmented group', () => {
