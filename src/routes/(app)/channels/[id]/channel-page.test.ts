@@ -13,6 +13,7 @@ import { INTENT_RELEASE_MS, armIntentRelease } from '$lib/intentRelease';
 import { relativeTime } from '$lib/relative-time';
 import { replyCheckShortfall, replyCheckStatus } from '$lib/replyCheckStatus';
 import { runFailureAction } from '$lib/runHealth';
+import { NOW, channel, pageData, phrase, role, type Channel } from '../../../../../tests/support/channelData';
 import { compileComponent } from '../../../../../tests/support/compileComponent';
 import { visibleText, withoutHtmlComments } from '../../../blogs/article-text';
 
@@ -47,41 +48,13 @@ const shell = compileComponent(new URL('./+layout.svelte', import.meta.url), {
 
 beforeEach(() => {
 	vi.useFakeTimers();
-	vi.setSystemTime(new Date('2026-11-07T12:00:00.000Z'));
+	vi.setSystemTime(new Date(NOW));
 });
 
 afterEach(() => {
 	vi.useRealTimers();
 });
 
-const word = fc.stringMatching(/^[a-z]{3,8}$/);
-const phrase = fc.array(word, { minLength: 1, maxLength: 4 }).map((words) => words.join(' '));
-const flag = fc.constantFrom(0, 1);
-const past = fc.integer({ min: 1, max: 1000 }).map((hours) => new Date(Date.parse('2026-11-07T12:00:00.000Z') - hours * 3_600_000).toISOString());
-const role = fc.constantFrom('owner', 'admin', 'member');
-const channel = fc.record({
-	id: fc.stringMatching(/^UC[A-Za-z0-9]{10}$/),
-	title: phrase.map((text) => `The ${text} show`),
-	lastRunAt: fc.option(past),
-	lastRunStatus: fc.constantFrom('success', 'failed', null),
-	lastRunError: fc.constantFrom('quota', 'auth', null),
-	lastSuccessAt: fc.option(past),
-	toneLevel: fc.constantFrom(1, 2),
-	protectLgbtqia: flag,
-	protectWomen: flag,
-	active: flag,
-	scanning: fc.boolean(),
-	moderationDryRunUsed: fc.boolean(),
-	dryRunScanning: fc.boolean(),
-	connectedAt: past,
-	moderateRepliesSince: fc.option(past),
-	replySweepBoundary: fc.option(past),
-	replySweepLastAt: fc.option(past),
-	replySweepShortfall: fc.option(fc.nat(9))
-});
-type Channel = typeof channel extends fc.Arbitrary<infer T> ? T : never;
-
-const pageData = (ch: Channel, orgRole: string) => ({ ch: { ...ch }, pending: 0, banned: 0, tab: 'overview', maintenance: false, orgRole, replyPause: null, dryRunDeployment: false });
 const draw = (ch: Channel, orgRole = 'owner', form: unknown = null) =>
 	withoutHtmlComments(render(overview.Component, { props: { data: pageData(ch, orgRole), form } as never }).body);
 
@@ -238,25 +211,6 @@ test('a box shows the person’s unsaved choice, and the server’s row when the
 			const body = draw(ch);
 			expect(checked(box(body, 'protectLgbtqia'))).toBe(lgbtqia ?? ch.protectLgbtqia === 1);
 			expect(checked(box(body, 'protectWomen'))).toBe(women ?? ch.protectWomen === 1);
-		})
-	);
-});
-
-test('the reply section reports the recheck’s own state and shortfall', () => {
-	fc.assert(
-		fc.property(channel, role, fc.constantFrom('paused-quota-today' as const, null), (ch, orgRole, replyPause) => {
-			resetState();
-			const body = withoutHtmlComments(render(overview.Component, { props: { data: { ...pageData(ch, orgRole), replyPause }, form: null } as never }).body);
-			const tag = /<p[^>]*data-state="[^"]*"[^>]*>/.exec(body)![0];
-			const state = replyCheckStatus(ch, new Date().toISOString(), replyPause);
-			expect(tag).toContain(`data-state="${state}"`);
-			const shortfall = replyCheckShortfall(ch);
-			expect(/data-shortfall="(\d+)"/.exec(tag)?.[1]).toBe(shortfall > 0 ? String(shortfall) : undefined);
-			if (orgRole !== 'owner') return;
-			expect(checked(box(body, 'enabled'))).toBe(state !== 'off');
-			// The unticked value comes after the box: the action reads the first one.
-			const inner = forms(body).find((form) => form.action === 'setModerateReplies')!.inner;
-			expect(all(/name="enabled" value="(\w+)"/g, inner)).toEqual(['true', 'false']);
 		})
 	);
 });
