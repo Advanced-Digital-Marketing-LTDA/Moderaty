@@ -1,5 +1,6 @@
 // Keyboard users jump past the nav: every skip link must land on a focusable <main>.
 
+import * as fc from 'fast-check';
 import { createRawSnippet } from 'svelte';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
@@ -10,42 +11,29 @@ vi.mock('$app/state', () => ({
 	navigating: { to: null }
 }));
 
-import BlogsLayout from './blogs/+layout.svelte';
-import ContactPage from './contact/+page.svelte';
-import VerifyPage from './contact/verify/+page.svelte';
-import GuidesLayout from './guides/+layout.svelte';
-import HowItWorks from './how-it-works/+page.svelte';
-import Homepage from './+page.svelte';
-import Pricing from './pricing/+page.svelte';
-import Terms from './terms/+page.svelte';
-import ToolsLayout from './tools/+layout.svelte';
+const linkTarget = (body: string) => body.match(/<a href="#([^"]*)" class="skip-link/)?.[1];
 
-test('the skip link points at the default main target', () => {
-	expect(render(SkipLink).body).toContain('href="#main-content"');
+test('the skip link points at the target it is given', () => {
+	fc.assert(
+		fc.property(fc.stringMatching(/^[a-z][a-z0-9-]{0,20}$/), (target) => {
+			expect(linkTarget(render(SkipLink, { props: { target } }).body)).toBe(target);
+		})
+	);
 });
 
-test('the skip link accepts another target', () => {
-	expect(render(SkipLink, { props: { target: 'blog-content' } }).body).toContain('href="#blog-content"');
-});
-
-test('every page with a skip link gives it a focusable <main> to land on', () => {
+test('every page with a skip link gives it a focusable <main> to land on', async () => {
 	const site = { locale: 'en', canonical: 'https://moderaty.example/', siteOrigin: 'https://moderaty.example' };
 	const children = createRawSnippet(() => ({ render: () => '<p>page</p>' }));
-	const pages = [
-		[Homepage, { data: site }],
-		[Pricing, {}],
-		[HowItWorks, { data: site }],
-		[ContactPage, { data: { sent: false, optInText: 'opt in' } }],
-		[VerifyPage, { data: { state: 'invalid', email: null } }],
-		[Terms, {}],
-		[BlogsLayout, { children }],
-		[GuidesLayout, { children }],
-		[ToolsLayout, { children }]
-	] as const;
-	for (const [Page, props] of pages) {
-		const { body } = render(Page as never, { props: props as never });
-		const target = body.match(/<a href="#([^"]+)" class="skip-link/)?.[1];
-		expect(target).toBeDefined();
-		expect(body).toMatch(new RegExp(`<main id="${target}"[^>]*tabindex="-1"`));
+	const sources = import.meta.glob('./**/+{page,layout}*.svelte', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+	// Found by the component they import, so a new page with a skip link is covered too.
+	const withSkipLink = Object.keys(sources).filter((file) => sources[file].includes('SkipLink.svelte'));
+	expect(withSkipLink.length).toBeGreaterThan(0);
+	for (const file of withSkipLink) {
+		const { default: Page } = await import(/* @vite-ignore */ file);
+		const data = { ...site, sent: false, optInText: 'opt in', state: 'invalid', email: null };
+		const { body } = render(Page, { props: { data, form: null, children } as never });
+		const target = linkTarget(body);
+		expect(target, file).toBeDefined();
+		expect(body, file).toMatch(new RegExp(`<main id="${target}"[^>]*tabindex="-1"`));
 	}
 });

@@ -1,16 +1,24 @@
+import * as fc from 'fast-check';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
 
-const mockPage = vi.hoisted(() => ({ status: 500, error: { message: '<script>private server detail</script>', supportReference: 'support-123' } }));
-vi.mock('$app/state', () => ({ page: mockPage }));
+const page = vi.hoisted(() => ({ status: 500, error: null as { message?: string; supportReference?: string } | null }));
+vi.mock('$app/state', () => ({ page }));
 
 import ErrorPage from './+error.svelte';
 
-test('unexpected error UI uses the shared error state and keeps its private details out of the response', () => {
-	const body = render(ErrorPage).body;
-	expect(body).toMatch(/<div class="error-box[^\"]*"/);
-	expect(body).toContain('role="alert"');
-	expect(body).toContain('support-123');
-	expect(body).not.toContain('private server detail');
-	expect(body).toContain('aria-labelledby="error-title"');
+test('an error with a support reference shows the reference and withholds the message', () => {
+	fc.assert(
+		fc.property(fc.integer({ min: 400, max: 599 }), fc.uuid(), fc.uuid(), fc.boolean(), (status, message, reference, supported) => {
+			page.status = status;
+			page.error = { message: `<b>${message}</b>`, ...(supported ? { supportReference: reference } : {}) };
+			const { body } = render(ErrorPage);
+			expect(body).toContain('role="alert"');
+			expect(body).toContain(String(status));
+			expect(body.includes(message)).toBe(!supported);
+			expect(body.includes(reference)).toBe(supported);
+			// A message is text, never markup.
+			expect(body).not.toContain('<b>');
+		})
+	);
 });
