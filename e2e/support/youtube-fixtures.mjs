@@ -15,12 +15,16 @@ export const authorChannels = {
 	]
 };
 
-export function commentPage() {
+// A second customer's channel. The same two authors comment there, under ids of their own.
+export const otherChannelId = 'UCsynthetic_other_customer';
+
+export function commentPage(forChannel = channelId) {
 	const publishedAt = new Date().toISOString();
+	const prefix = forChannel === channelId ? '' : 'other-';
 	return {
 		items: [
-			['protected-comment', protectedAuthorId, protectedDisplayName],
-			['control-comment', controlAuthorId, controlDisplayName]
+			[`${prefix}protected-comment`, protectedAuthorId, protectedDisplayName],
+			[`${prefix}control-comment`, controlAuthorId, controlDisplayName]
 		].map(([id, authorChannelId, authorDisplayName]) => ({
 			id: `thread-${id}`,
 			snippet: {

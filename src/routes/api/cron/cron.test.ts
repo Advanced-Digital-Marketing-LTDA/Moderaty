@@ -799,7 +799,7 @@ test.each([
 	expect(row?.leaseExpiresAt).toBeNull();
 });
 
-test('a failing channel run reports failure, never success', async () => {
+test('a channel that failed before reads healthy again after a successful run', async () => {
 	// MOD-7: health lives apart from the rotation timestamp — a channel that
 	// failed before must read healthy again only after a real success.
 	await seedChannel('UC-ok', { lastRunStatus: 'failed', lastRunError: 'quota' });

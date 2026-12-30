@@ -122,7 +122,7 @@ test.each([
 	{ ANALYTICS_ALLOWED_HOSTNAMES: 'moderaty.example/path' },
 	{ ANALYTICS_ALLOWED_HOSTNAMES: 'moderaty.example,' },
 	{ ANALYTICS_ALLOWED_HOSTNAMES: '-moderaty.example' }
-])('invalid enabled configuration fails closed with a logged generic response: %j', async (overrides) => {
+])('invalid enabled configuration fails closed with a logged generic response: %j (case %#)', async (overrides) => {
 	configure(overrides);
 	const response = await request();
 	expect(response.status).toBe(503);

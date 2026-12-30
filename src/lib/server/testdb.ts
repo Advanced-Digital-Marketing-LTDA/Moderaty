@@ -27,6 +27,7 @@ const SEED_LIFETIME_SLOTS = `WITH RECURSIVE slots(n) AS (SELECT 1 UNION ALL SELE
 // Every test file that imports this helper gets the app db mocked onto the
 // shared in-memory instance. This module is always imported before the
 // route-under-test, so the mock is registered before $lib/server/db loads.
+// Stryker disable next-line CallExpression: a hoisted mock cannot be removed or wrapped.
 vi.mock('$lib/server/db', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/server/db')>();
 	return {
@@ -194,7 +195,7 @@ export async function createTestDb(): Promise<TestDb> {
 	await client.execute('PRAGMA foreign_keys = ON');
 	await client.batch([
 		`CREATE TABLE users (
-			id TEXT PRIMARY KEY,
+			id TEXT PRIMARY KEY NOT NULL,
 			google_sub TEXT NOT NULL UNIQUE,
 			email TEXT NOT NULL,
 			display_name TEXT NOT NULL,
@@ -207,14 +208,14 @@ export async function createTestDb(): Promise<TestDb> {
 		)`,
 		`CREATE INDEX users_zero_credits_checked_idx ON users (zero_credits_checked_at)`,
 		`CREATE TABLE sessions (
-			id TEXT PRIMARY KEY,
+			id TEXT PRIMARY KEY NOT NULL,
 			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 			active_org_id TEXT,
 			expires_at TEXT NOT NULL,
 			created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 		)`,
 		`CREATE TABLE channels (
-			id TEXT PRIMARY KEY,
+			id TEXT PRIMARY KEY NOT NULL,
 			user_id TEXT,
 			org_id TEXT,
 			title TEXT NOT NULL,
@@ -268,12 +269,13 @@ export async function createTestDb(): Promise<TestDb> {
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			channel_id TEXT NOT NULL,
 			handle TEXT NOT NULL,
-			created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+			created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+			resolved_channel_id TEXT
 		)`,
 		`CREATE UNIQUE INDEX channel_allowed_handles_channel_handle_unique ON channel_allowed_handles (channel_id, handle)`,
 		`CREATE INDEX channel_allowed_handles_channel_idx ON channel_allowed_handles (channel_id)`,
 		`CREATE TABLE comments (
-			id TEXT PRIMARY KEY,
+			id TEXT PRIMARY KEY NOT NULL,
 			channel_id TEXT NOT NULL,
 			author_channel_id TEXT,
 			author_name TEXT,
@@ -305,7 +307,7 @@ export async function createTestDb(): Promise<TestDb> {
 			created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 		)`,
 		`CREATE TABLE moderation_actions (
-			comment_id TEXT PRIMARY KEY,
+			comment_id TEXT PRIMARY KEY NOT NULL,
 			channel_id TEXT NOT NULL,
 			action TEXT NOT NULL,
 			reason TEXT NOT NULL,
@@ -328,7 +330,7 @@ export async function createTestDb(): Promise<TestDb> {
 		)`,
 		`CREATE INDEX consents_email_retention_idx ON consents (created_at) WHERE email IS NOT NULL`,
 		`CREATE TABLE organizations (
-			id TEXT PRIMARY KEY,
+			id TEXT PRIMARY KEY NOT NULL,
 			name TEXT NOT NULL,
 			plan TEXT NOT NULL DEFAULT 'free',
 			personal_for TEXT,
@@ -547,7 +549,7 @@ export async function createTestDb(): Promise<TestDb> {
 		// e-mail; verified rows free the slot. Mirrors the drizzle schema.
 		`CREATE UNIQUE INDEX contact_submissions_pending_email_unique ON contact_submissions (email) WHERE status = 'pending'`,
 		`CREATE TABLE invites (
-			token TEXT PRIMARY KEY,
+			token TEXT PRIMARY KEY NOT NULL,
 			org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
 			role TEXT NOT NULL,
 			created_by TEXT NOT NULL REFERENCES users(id),

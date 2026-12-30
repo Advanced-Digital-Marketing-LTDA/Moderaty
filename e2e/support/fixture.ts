@@ -21,9 +21,13 @@ type App = {
 	baseURL: string;
 	token: string;
 	channelId: string;
+	/** A second customer: their session and channel. */
+	otherToken: string;
+	otherChannelId: string;
 	state(): Promise<Snapshot>;
-	run(): Promise<RunSnapshot>;
+	run(channelId?: string): Promise<RunSnapshot>;
 };
+type Ready = Pick<App, 'baseURL' | 'token' | 'channelId' | 'otherToken' | 'otherChannelId'>;
 
 export const test = base.extend<{ app: App }>({
 	app: async ({}, use, testInfo) => {
@@ -48,12 +52,12 @@ export const test = base.extend<{ app: App }>({
 		child.stdout?.on('data', chunk => { output += String(chunk); });
 		child.stderr?.on('data', chunk => { output += String(chunk); });
 		const pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
-		let readyResolve: (app: Pick<App, 'baseURL' | 'token' | 'channelId'>) => void;
+		let readyResolve: (app: Ready) => void;
 		let readyReject: (error: Error) => void;
-		const ready = new Promise<Pick<App, 'baseURL' | 'token' | 'channelId'>>((resolve, reject) => {
+		const ready = new Promise<Ready>((resolve, reject) => {
 			readyResolve = resolve; readyReject = reject;
 		});
-		child.on('message', (message: { ready?: boolean; baseURL: string; token: string; channelId: string; id?: string; value?: unknown; error?: string }) => {
+		child.on('message', (message: Ready & { ready?: boolean; id?: string; value?: unknown; error?: string }) => {
 			if (message.ready) readyResolve(message);
 			else if (message.id) {
 				const call = pending.get(message.id);
@@ -70,7 +74,7 @@ export const test = base.extend<{ app: App }>({
 		child.on('error', failed);
 		child.on('exit', code => failed(new Error(`E2E server exited (${code})\n${output}`)));
 		const startupTimeout = setTimeout(() => failed(new Error(`E2E startup timed out\n${output}`)), 30_000);
-		async function command<T>(command: 'run' | 'state'): Promise<T> {
+		async function command<T>(command: 'run' | 'state', channelId?: string): Promise<T> {
 			const id = randomUUID();
 			return new Promise<T>((resolve, reject) => {
 				const timer = setTimeout(() => { pending.delete(id); reject(new Error(`E2E ${command} timed out\n${output}`)); }, 20_000);
@@ -78,13 +82,13 @@ export const test = base.extend<{ app: App }>({
 					resolve: value => { clearTimeout(timer); resolve(value as T); },
 					reject: error => { clearTimeout(timer); reject(error); }
 				});
-				child.send({ id, command }, error => { if (error) failed(error); });
+				child.send({ id, command, channelId }, error => { if (error) failed(error); });
 			});
 		}
 		try {
 			const app = await ready;
 			clearTimeout(startupTimeout);
-			await use({ ...app, state: () => command<Snapshot>('state'), run: () => command<RunSnapshot>('run') });
+			await use({ ...app, state: () => command<Snapshot>('state'), run: channelId => command<RunSnapshot>('run', channelId) });
 		} finally {
 			clearTimeout(startupTimeout);
 			if (child.exitCode === null && child.signalCode === null) {
