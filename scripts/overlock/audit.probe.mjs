@@ -187,7 +187,42 @@ for (const [name, request, exception = approvedCopyException] of [
 test('rejects exception rules outside the reviewed assertion-narrowing scope', () => {
 	assert.throws(() => applyApprovedExceptions({ findings: [approvedCopyFinding], base: 'fixture' },
 		JSON.stringify({ schema: 1, exceptions: [{ ...approvedCopyException, rule: 'TEST_SKIPPED_ADDED' }] }),
-		{ pullRequestNumber: 235, patchSha256: approvedCopyHash }), /outside the copy-test review scope/);
+		{ pullRequestNumber: 235, patchSha256: approvedCopyHash }), /outside the reviewed test scope/);
+});
+
+// Every rule and file kind is crossed, so widening or narrowing either list fails a probe.
+const exceptableRules = ['ASSERTION_NARROWED', 'ASSERTION_REMOVED', 'ASSERTION_WEAKENED', 'TEST_REMOVED'];
+const lockedRules = ['TEST_SKIPPED_ADDED', 'PREDICATE_NARROWED', 'SUITE_SCOPE_NARROWED', 'TEST_GATE_DISABLED', 'COVERAGE_THRESHOLD_LOWERED'];
+const exceptableFiles = ['src/lib/a.test.ts', 'src/lib/server/b.pbt.test.ts', 'scripts/c.test.mjs', 'e2e/d.pw.ts'];
+const lockedFiles = ['src/lib/a.ts', 'vite.config.ts', 'stryker.config.json', '.github/workflows/checks.yml', 'scripts/overlock/audit.probe.mjs'];
+
+function applyFixture(rule, file, line, findingId, extra = []) {
+	const id = `${rule}:${file}${line === null ? '' : `:${line}`}`;
+	const finding = { id, rule, severity: 'high', file, line, message: 'Synthetic fixture.' };
+	const entry = { ...approvedCopyException, rule, file, finding_id: findingId ?? id };
+	return applyApprovedExceptions({ findings: [finding, ...extra], base: 'fixture' },
+		JSON.stringify({ schema: 1, exceptions: [entry] }), { pullRequestNumber: 235, patchSha256: approvedCopyHash });
+}
+
+test('an exception clears only its own finding, for every reviewed rule and test file kind', () => {
+	const other = { ...approvedCopyFinding, id: 'ASSERTION_NARROWED:src/other.test.ts:1', file: 'src/other.test.ts' };
+	for (const rule of exceptableRules) for (const file of exceptableFiles) for (const line of [null, 1, 9999]) {
+		const report = applyFixture(rule, file, line);
+		assert.equal(report.ok, true, `${rule} ${file}`);
+		assert.equal(report.findings.length, 1);
+		assert.equal(applyFixture(rule, file, line, undefined, [other]).ok, false);
+	}
+});
+
+test('no exception can name a gate rule, a non-test file, a gate probe or a mismatched finding', () => {
+	const scope = /outside the reviewed test scope/;
+	for (const rule of lockedRules) for (const file of [...exceptableFiles, ...lockedFiles]) assert.throws(() => applyFixture(rule, file, 1), scope, `${rule} ${file}`);
+	for (const rule of exceptableRules) {
+		for (const file of lockedFiles) assert.throws(() => applyFixture(rule, file, 1), scope, `${rule} ${file}`);
+		for (const file of exceptableFiles) for (const suffix of [':', ':x', ':1x', ':1:2', 'x']) {
+			assert.throws(() => applyFixture(rule, file, 1, `${rule}:${file}${suffix}`), scope, suffix);
+		}
+	}
 });
 
 test('candidate-supplied exception files cannot change the base policy decision', () => {

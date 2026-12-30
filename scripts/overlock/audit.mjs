@@ -38,8 +38,17 @@ function makeReport(findings, base, extra = {}) {
 }
 
 const APPROVED_EXCEPTION_FILE = '.github/overlock/approved-exceptions.json';
-const APPROVED_EXCEPTION_RULES = new Set(['ASSERTION_NARROWED']);
-const APPROVED_EXCEPTION_PATH = 'src/routes/blogs/blogs.test.ts';
+// Only findings about test content can be excepted. Skips, suite scope, gates and
+// thresholds never can, and neither can the gates' own *.probe.mjs files.
+const APPROVED_EXCEPTION_RULES = new Set(['ASSERTION_NARROWED', 'ASSERTION_REMOVED', 'ASSERTION_WEAKENED', 'TEST_REMOVED']);
+const MAX_APPROVED_EXCEPTIONS = 500;
+
+function isExceptionTarget({ rule, file, finding_id: id }) {
+	if (!APPROVED_EXCEPTION_RULES.has(rule) || typeof file !== 'string' || typeof id !== 'string') return false;
+	if (!isTestFile(file, [/\.pw\.ts$/])) return false;
+	const prefix = `${rule}:${file}`;
+	return id === prefix || (id.startsWith(`${prefix}:`) && /^\d+$/.test(id.slice(prefix.length + 1)));
+}
 
 function approvedExceptionRegistry(text) {
 	if (text === null) return [];
@@ -48,7 +57,7 @@ function approvedExceptionRegistry(text) {
 	if (!registry || typeof registry !== 'object' || Array.isArray(registry) || registry.schema !== 1 || !Array.isArray(registry.exceptions)) {
 		throw new Error('Approved exception registry must have schema 1 and an exceptions array');
 	}
-	if (registry.exceptions.length > 100) throw new Error('Approved exception registry exceeds 100 entries');
+	if (registry.exceptions.length > MAX_APPROVED_EXCEPTIONS) throw new Error(`Approved exception registry exceeds ${MAX_APPROVED_EXCEPTIONS} entries`);
 	const seen = new Set();
 	for (const entry of registry.exceptions) {
 		const keys = ['pull_request', 'patch_sha256', 'finding_id', 'rule', 'file', 'review_basis'];
@@ -58,11 +67,9 @@ function approvedExceptionRegistry(text) {
 		}
 		if (!Number.isSafeInteger(entry.pull_request) || entry.pull_request < 1 ||
 			typeof entry.patch_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.patch_sha256) ||
-			!APPROVED_EXCEPTION_RULES.has(entry.rule) || entry.file !== APPROVED_EXCEPTION_PATH ||
-			typeof entry.finding_id !== 'string' ||
-			!/^ASSERTION_NARROWED:src\/routes\/blogs\/blogs\.test\.ts:\d+$/.test(entry.finding_id) ||
+			!isExceptionTarget(entry) ||
 			typeof entry.review_basis !== 'string' || entry.review_basis.trim().length < 12 || entry.review_basis.length > 500) {
-			throw new Error('Approved exception entry is invalid or outside the copy-test review scope');
+			throw new Error('Approved exception entry is invalid or outside the reviewed test scope');
 		}
 		const key = `${entry.pull_request}:${entry.patch_sha256}:${entry.finding_id}`;
 		if (seen.has(key)) throw new Error('Approved exception registry contains a duplicate entry');
@@ -282,7 +289,7 @@ export function auditRepository({ cwd = process.cwd(), base, pullRequestNumber }
 	const commits = Number(git(cwd, ['rev-list', '--count', `${fork}..${head}`]));
 	const audited = makeReport([...report.findings, ...extra], fork, {
 		head, requested_base: base, patch_sha256: createHash('sha256').update(diff).digest('hex'),
-		scope: { files, commits }, engine_version: '0.10.4', policy: 'moderaty-overlock-v2-reviewed-copy-exceptions'
+		scope: { files, commits }, engine_version: '0.10.4', policy: 'moderaty-overlock-v3-reviewed-test-exceptions'
 	});
 	return applyApprovedExceptions(audited, configAt(cwd, base, APPROVED_EXCEPTION_FILE), {
 		pullRequestNumber, patchSha256: audited.patch_sha256
