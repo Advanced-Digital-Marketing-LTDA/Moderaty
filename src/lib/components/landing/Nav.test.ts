@@ -19,8 +19,13 @@ const declarations = ast.instance!.content.body.flatMap((node) => (node.type ===
 const flags = declarations.flatMap(({ id, init }) =>
 	id.type === 'Identifier' && init?.type === 'CallExpression' && init.arguments[0] !== undefined && code(init.arguments[0]) === 'false' ? [id.name] : []
 );
-const outside = declarations.find((node) => node.id.type === 'Identifier' && node.id.name === 'closeToolsOnOutsideClick')!;
-const onEscape = declarations.find((node) => node.id.type === 'Identifier' && node.id.name === 'closeToolsOnEscape')!;
+const onWindow = ast.fragment.nodes.flatMap((node) => (node.type === 'SvelteWindow' ? node.attributes : []));
+/** The handler the window calls for an event, found through its binding. */
+function windowHandler(event: 'onclick' | 'onkeydown') {
+	const { value } = onWindow.find((one) => one.type === 'Attribute' && one.name === event) as unknown as { value: { expression: { name: string } } };
+	const bound = declarations.find((node) => node.id.type === 'Identifier' && node.id.name === value.expression.name);
+	return code(bound?.init);
+}
 /** Types are stripped so the expression can run as plain script. */
 const script = (expression: string) => transpileModule(`const handler = ${expression};`, {}).outputText;
 
@@ -92,8 +97,8 @@ test('each menu opens and closes as its controls, links, Escape and outside clic
 				if (action === 'mobile-link') expected.open = false;
 				if (action === 'panel mobile-link') expected.open = expected.mobileToolsOpen = false;
 
-				if (action === 'escape' || action === 'other-key') run(code(onEscape.init), state, { key: action === 'escape' ? 'Escape' : 'Enter' });
-				else if (action === 'click-inside' || action === 'click-outside') run(code(outside.init), state, { target: action === 'click-inside' ? inside : {} });
+				if (action === 'escape' || action === 'other-key') run(windowHandler('onkeydown'), state, { key: action === 'escape' ? 'Escape' : 'Enter' });
+				else if (action === 'click-inside' || action === 'click-outside') run(windowHandler('onclick'), state, { target: action === 'click-inside' ? inside : {} });
 				else run(clicks.get(action)!, state);
 
 				expect(state).toMatchObject(expected);
