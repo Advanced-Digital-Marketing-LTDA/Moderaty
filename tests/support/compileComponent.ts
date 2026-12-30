@@ -37,7 +37,8 @@ export function compileComponent(
 		const value = `globalThis.${key}.state.${name}`;
 		if (!found.init) return { start: found.id.end, end: found.id.end, text: ` = ${value}`, after: true };
 		// A rune keeps its call; only what it starts from is replaced.
-		const replaced = found.init.type === 'CallExpression' ? found.init.arguments?.[0] : found.init;
+		const isRune = found.init.type === 'CallExpression' && source.startsWith('$', found.init.start);
+		const replaced = isRune ? found.init.arguments?.[0] : found.init;
 		if (!replaced) throw new Error(`${name} starts from nothing in ${file.pathname}`);
 		return { start: replaced.start, end: replaced.end, text: value, after: false };
 	});
