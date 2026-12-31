@@ -33,7 +33,7 @@ const handlesArb = fc.uniqueArray(fc.tuple(fc.stringMatching(/^[a-z]{3,8}$/), an
 
 test('each configured handle protects whoever holds it now, the newest handle naming a shared holder, and no identity is stored', async () => {
 	await fc.assert(
-		fc.asyncProperty(handlesArb, fc.array(fc.stringMatching(/^[a-z]{9}$/), { maxLength: 3 }), async (entries, others) => {
+		fc.asyncProperty(handlesArb, fc.uniqueArray(fc.stringMatching(/^[a-z]{9}$/), { maxLength: 3 }), async (entries, others) => {
 			vi.mocked(console.error).mockClear();
 			await seed(entries.map(([handle]) => handle), others);
 			const resolve = provider(new Map(entries));
