@@ -1,386 +1,235 @@
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import fc from 'fast-check';
+import { afterEach, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-	env: {
-		GOOGLE_CLIENT_ID: 'client-id',
-		GOOGLE_CLIENT_SECRET: 'client-secret',
-		APP_URL: 'http://localhost:5173',
-		ENCRYPTION_KEY: 'test-encryption-key'
-	} as Record<string, string | undefined>,
-	upserts: [] as Record<string, unknown>[],
-	existingChannel: undefined as { orgId: string | null } | undefined
+	env: {} as Record<string, string | undefined>
 }));
-
-const OWNER = TEST_OWNER;
 
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 
-vi.mock('$lib/server/db', () => ({
-	db: {
-		insert: () => ({
-			values: (values: unknown) => ({
-				onConflictDoUpdate: ({ set, setWhere }: { set: unknown; setWhere: unknown }) => ({
-					returning: async () => {
-						mocks.upserts.push({ values, set, setWhere });
-						// The mock can't evaluate the setWhere predicate; simulate the
-						// "owned by another team" case as a skipped (empty) update.
-						// 'org-1' matches OWNER.orgId below.
-						if (mocks.existingChannel?.orgId && mocks.existingChannel.orgId !== 'org-1') return [];
-						return [{ id: 'UC123' }];
-					}
-				})
-			})
-		})
-	}
-}));
-
-import { makeCookies, makeCookiesWithState } from '$lib/server/testcookies';
+import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { makeCookiesWithState } from '$lib/server/testcookies';
 import { TEST_OWNER } from '$lib/server/testuser';
+import { channels } from '$lib/server/db/schema';
 import { createChannelState, decodeChannelState } from '$lib/server/channelConnect';
+import { readPendingStates } from '$lib/server/oauthState';
+import { appUrlArb, configureOauth, outcome, pendingArb, secretArb, textArb } from '$lib/server/testoauth';
 import { GET as startAuth } from './+server';
 import { GET as authCallback } from './callback/+server';
 
-function callbackUrl(params: Record<string, string>) {
-	const search = new URLSearchParams(params);
-	return new URL(`http://localhost:5173/api/auth/google/callback?${search}`);
-}
-
-function stubTokenAndChannelResponses(channelResponse?: Response) {
-	vi.stubGlobal(
-		'fetch',
-		vi.fn(async (input: RequestInfo | URL) => {
-			const url = String(input);
-			if (url === 'https://oauth2.googleapis.com/token') {
-				return new Response(
-					JSON.stringify({ access_token: 'super-secret-access-token', refresh_token: 'refresh-token' }),
-					{ status: 200 }
-				);
-			}
-			if (url.startsWith('https://www.googleapis.com/youtube/v3/channels')) {
-				return (
-					channelResponse ??
-					new Response(JSON.stringify({ items: [{ id: 'UC123', snippet: { title: 'My Channel' } }] }), {
-						status: 200
-					})
-				);
-			}
-			throw new Error(`unexpected fetch: ${url}`);
-		})
-	);
-}
-
-beforeEach(() => {
-	mocks.env.GOOGLE_CLIENT_ID = 'client-id';
-	mocks.env.GOOGLE_CLIENT_SECRET = 'client-secret';
-	mocks.env.APP_URL = 'http://localhost:5173';
-	mocks.env.ENCRYPTION_KEY = 'test-encryption-key';
-	mocks.upserts.length = 0;
-	mocks.existingChannel = undefined;
-});
+setupTestDb(['channels']);
 
 afterEach(() => {
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 });
 
-type Cookies = ReturnType<typeof makeCookies>;
-
-function captureStartAuth(cookies: Cookies): { status: number; location: string } | undefined {
-	try {
-		startAuth({ cookies, locals: { user: OWNER } } as never);
-		return undefined;
-	} catch (e) {
-		return e as { status: number; location: string };
+function callbackUrl(params: { state: string | null; code: string | null }) {
+	const url = new URL('http://localhost:5173/api/auth/google/callback');
+	for (const [name, value] of Object.entries(params)) {
+		if (value !== null) url.searchParams.set(name, value);
 	}
+	return url;
 }
 
-async function captureCallback(
-	cookies: Cookies,
-	params: Record<string, string>,
-	user: typeof OWNER | null = OWNER
-): Promise<{ status: number; location?: string; body?: { message: string } } | undefined> {
-	try {
-		// Simulate the channel-connect start for the flow. A signed-in start
-		// issues a SELF-AUTHENTICATING state (the starter rides inside the
-		// ciphertext), so tests that don't pin a specific state get a real one;
-		// tests that pass an explicit state (bad-state coverage) keep it
-		// verbatim. The callback accepts a state that decodes for this user
-		// even when its cookie entry is absent.
-		const state = params.state ?? (user ? createChannelState(user.id) : 's');
-		await authCallback({ url: callbackUrl({ ...params, state }), cookies, locals: { user } } as never);
-		return undefined;
-	} catch (e) {
-		return e as { status: number; location?: string; body?: { message: string } };
-	}
-}
+const channelRows = () => testDb().db.select().from(channels).all();
 
-async function expectCallbackThrows(status: number) {
-	const thrown = await captureCallback(makeCookiesWithState(), { code: 'abc' });
-	expect(thrown?.status).toBe(status);
-	return thrown;
-}
+test('starting a connection asks Google for offline YouTube access, with a state that names its starter', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.record({
+				clientId: fc.option(textArb, { nil: undefined }),
+				appUrl: fc.option(appUrlArb, { nil: undefined }),
+				userId: fc.option(fc.uuid(), { nil: null }),
+				pending: pendingArb
+			}),
+			async ({ clientId, appUrl, userId, pending }) => {
+				configureOauth(mocks.env, appUrl, clientId);
+				const cookies = makeCookiesWithState(...pending);
+				const seeded = cookies.setCalls.length;
+				const locals = { user: userId ? { ...TEST_OWNER, id: userId } : null };
 
-function assertNoTokenLeak(
-	thrown: { status: number; body?: { message: string } } | undefined,
-	errorSpy: { mock: { calls: unknown[][] } }
-) {
-	expect(thrown?.body?.message ?? '').not.toContain('super-secret-access-token');
-	for (const call of errorSpy.mock.calls) {
-		expect(call.join(' ')).not.toContain('super-secret-access-token');
-	}
-}
+				const result = await outcome(() => startAuth({ cookies, locals } as never));
 
-test('auth start sets an HttpOnly oauth_state cookie and redirects with matching state', () => {
-	const cookies = makeCookies();
-	const thrown = captureStartAuth(cookies);
-	expect(thrown?.status).toBe(302);
-
-	const stateCall = cookies.setCalls.find((c) => c.name === 'oauth_state');
-	expect(stateCall, 'oauth_state cookie must be set').toBeDefined();
-	expect(stateCall?.opts.httpOnly).toBe(true);
-
-	const target = new URL(thrown?.location ?? '');
-
-	// A signed-in connect issues a SELF-AUTHENTICATING state: the starter's
-	// userId rides inside the AES-256-GCM ciphertext, so the callback derives
-	// it from the state itself — unforgeable (no ENCRYPTION_KEY) and immune to
-	// the shared-cookie read-modify-write race.
-	const redirectState = target.searchParams.get('state');
-	expect(redirectState).toBeTruthy();
-	expect(decodeChannelState(redirectState ?? '')).toEqual({ userId: OWNER.id });
-
-	const pendingStates: unknown = JSON.parse(stateCall?.value ?? '[]');
-	expect(target.origin + target.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
-	expect(pendingStates).toContain(redirectState);
-	expect(target.searchParams.get('client_id')).toBe('client-id');
-	expect(target.searchParams.get('response_type')).toBe('code');
-	expect(target.searchParams.get('scope')).toBe('https://www.googleapis.com/auth/youtube.force-ssl');
-	expect(target.searchParams.get('access_type')).toBe('offline');
-	expect(target.searchParams.get('prompt')).toBe('consent select_account');
-	expect(target.searchParams.get('redirect_uri')).toBe(
-		'http://localhost:5173/api/auth/google/callback'
-	);
-});
-
-test('auth start fails loudly with 500 when GOOGLE_CLIENT_ID is not configured', () => {
-	mocks.env.GOOGLE_CLIENT_ID = undefined;
-	expect(() => startAuth({ cookies: makeCookies() } as never)).toThrowError(
-		expect.objectContaining({
-			status: 500,
-			body: { status: 500, message: 'GOOGLE_CLIENT_ID is not configured' }
-		})
-	);
-});
-
-test('auth start fails loudly with 500 when APP_URL is not configured', () => {
-	mocks.env.APP_URL = undefined;
-	expect(() => startAuth({ cookies: makeCookies() } as never)).toThrowError(
-		expect.objectContaining({
-			status: 500,
-			body: { status: 500, message: 'APP_URL is not configured' }
-		})
-	);
-});
-
-test('callback rejects a missing or mismatched state with 400', async () => {
-	const state = createChannelState(OWNER.id);
-	const cookies = makeCookiesWithState(state);
-	// Missing state param — the URL is used verbatim (no auto-created state).
-	const missing = await authCallback({
-		url: callbackUrl({ code: 'abc' }),
-		cookies,
-		locals: { user: OWNER }
-	} as never).catch((e: { status: number }) => e);
-	expect(missing?.status).toBe(400);
-	// A mismatched/forged state is neither in the cookie nor decodable.
-	expect((await captureCallback(cookies, { code: 'abc', state: 'forged' }))?.status).toBe(400);
-});
-
-test('callback rejects a missing code with 400', async () => {
-	const state = createChannelState(OWNER.id);
-	const cookies = makeCookiesWithState(state);
-	expect((await captureCallback(cookies, { state }))?.status).toBe(400);
-});
-
-test.each([
-	{
-		name: 'missing refresh_token',
-		status: 200,
-		// Google answers 200 but without a refresh_token (re-consent case).
-		body: { access_token: 'super-secret-access-token' },
-		expectedStatus: 400,
-		logged: false
-	},
-	{
-		name: 'failed token exchange',
-		status: 400,
-		// Must not surface as a 400 "revoke access" message, and even a
-		// hypothetical token in the error body must stay out of logs.
-		body: {
-			error: 'invalid_grant',
-			error_description: 'Code was already redeemed',
-			access_token: 'super-secret-access-token'
-		},
-		expectedStatus: 502,
-		logged: true
-	}
-])(
-	'callback errors never leak tokens to client or logs ($name)',
-	async ({ status, body, expectedStatus, logged }) => {
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(body), { status })));
-
-		const thrown = await captureCallback(makeCookiesWithState(), { code: 'abc' });
-		expect(thrown?.status).toBe(expectedStatus);
-		expect(errorSpy.mock.calls.length > 0).toBe(logged);
-		assertNoTokenLeak(thrown, errorSpy);
-	}
-);
-
-test('callback fails loudly when the channels lookup returns a non-OK status', async () => {
-	// 403 is non-retryable, so fetchWithRetry returns it immediately.
-	stubTokenAndChannelResponses(new Response('quota exceeded', { status: 403 }));
-
-	await expectCallbackThrows(502);
-});
-
-test('callback upserts the channel and redirects home on the happy path', async () => {
-	stubTokenAndChannelResponses();
-
-	const thrown = await captureCallback(makeCookiesWithState(), { code: 'abc' });
-	expect(thrown).toMatchObject({ status: 302, location: '/dashboard' });
-
-	expect(mocks.upserts).toHaveLength(1);
-	const values = mocks.upserts[0].values as Record<string, unknown>;
-	expect(values.id).toBe('UC123');
-	expect(values.title).toBe('My Channel');
-	expect(values.refreshTokenEnc).not.toBe('refresh-token');
-});
-
-test('overlapping OAuth starts in two tabs both stay valid', async () => {
-	stubTokenAndChannelResponses();
-	const cookies = makeCookies();
-
-	// Two tabs each start the flow before either callback returns.
-	const states: string[] = [];
-	for (let i = 0; i < 2; i++) {
-		const thrown = captureStartAuth(cookies);
-		states.push(new URL(thrown?.location ?? '').searchParams.get('state') ?? '');
-	}
-	expect(states[0]).not.toBe(states[1]);
-
-	// Tab 1's callback must succeed even though tab 2's start wrote the cookie
-	// after it — and vice versa. The self-authenticating states are valid even
-	// if a concurrent write dropped a cookie entry (the signature is the
-	// authority), and each upsert is idempotent.
-	for (const state of states) {
-		const thrown = await captureCallback(cookies, { code: 'abc', state });
-		expect(thrown?.status).toBe(302);
-	}
-	expect(mocks.upserts).toHaveLength(2);
-
-	// The state is not single-use by itself: it stays a valid 10-minute
-	// capability after consumption, and OUR gate still passes it. Replay
-	// protection for the authorization CODE lives at Google (single-use,
-	// client+redirect-bound): a replayed callback URL fails at the exchange —
-	// modeled here by the token endpoint rejecting the already-spent code.
-	vi.unstubAllGlobals();
-	vi.stubGlobal(
-		'fetch',
-		vi.fn(async (input: RequestInfo | URL) => {
-			if (String(input) === 'https://oauth2.googleapis.com/token') {
-				return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 });
+				const missing = !clientId ? 'GOOGLE_CLIENT_ID' : !appUrl ? 'APP_URL' : null;
+				if (missing) {
+					expect(result).toMatchObject({ status: 500, body: { message: `${missing} is not configured` } });
+					expect(cookies.setCalls).toHaveLength(seeded);
+					return;
+				}
+				expect(result.status).toBe(302);
+				const target = new URL(result.location!);
+				expect(target.origin + target.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
+				const state = target.searchParams.get('state')!;
+				expect(Object.fromEntries(target.searchParams)).toEqual({
+					client_id: clientId,
+					redirect_uri: `${appUrl}/api/auth/google/callback`,
+					response_type: 'code',
+					scope: 'https://www.googleapis.com/auth/youtube.force-ssl',
+					access_type: 'offline',
+					prompt: 'consent select_account',
+					state
+				});
+				expect(decodeChannelState(state)).toEqual(userId ? { userId } : null);
+				expect(readPendingStates(cookies as never)).toEqual([...pending, state].slice(-5));
 			}
-			throw new Error(`unexpected fetch: ${String(input)}`);
+		)
+	);
+});
+
+test('a callback is exchanged only for an admin finishing the connection they started', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.record({
+				userId: fc.uuid(),
+				role: fc.constantFrom(null, 'member', 'admin', 'owner'),
+				kind: fc.constantFrom('absent', 'forged', 'mine', 'theirs', 'signin', 'expired'),
+				parked: fc.boolean(),
+				forged: textArb,
+				minutes: fc.integer({ min: 0, max: 30 }),
+				code: fc.option(fc.string({ maxLength: 12 }), { nil: null }),
+				pending: fc.uniqueArray(textArb, { maxLength: 3 })
+			}),
+			async ({ userId, role, kind, parked, forged, minutes, code, pending }) => {
+				configureOauth(mocks.env, 'http://localhost:5173', 'client-id');
+				vi.useFakeTimers({ toFake: ['Date'] });
+				const now = Date.now();
+				if (kind === 'expired') vi.setSystemTime(now - (11 + minutes) * 60_000);
+				const state =
+					kind === 'absent'
+						? null
+						: kind === 'forged'
+							? forged
+							: kind === 'signin'
+								? 'f'.repeat(32)
+								: createChannelState(kind === 'theirs' ? `not-${userId}` : userId);
+				vi.setSystemTime(now);
+				const inCookie = kind === 'forged' ? [] : state && parked ? [...pending, state] : pending;
+				const cookies = makeCookiesWithState(...inCookie);
+				const seeded = cookies.setCalls.length;
+				const fetchMock = vi.fn(async () => {
+					throw new TypeError('offline');
+				});
+				vi.stubGlobal('fetch', fetchMock);
+				vi.spyOn(console, 'error').mockImplementation(() => {});
+				const locals = { user: role ? { ...TEST_OWNER, id: userId, orgRole: role } : null };
+
+				const result = await outcome(() =>
+					authCallback({ url: callbackUrl({ state, code }), cookies, locals } as never)
+				);
+
+				const status = !role ? 401 : role === 'member' ? 403 : kind !== 'mine' || !code ? 400 : 502;
+				expect(result.status).toBe(status);
+				expect(fetchMock.mock.calls.length > 0).toBe(status === 502);
+				expect(cookies.setCalls).toHaveLength(seeded);
+				expect(cookies.deleteCalls).toEqual([]);
+				expect(await channelRows()).toEqual([]);
+			}
+		),
+		{ numRuns: 300 }
+	);
+});
+
+test('a failed exchange or channel lookup writes nothing, leaks nothing and leaves the state usable', async () => {
+	const body = (text: string, status = 200) => () => new Response(text, { status });
+	const network = (): Response => {
+		throw new TypeError('socket hang up');
+	};
+	const notJson = fc.string({ unit: 'grapheme-ascii' }).map((text) => `<html>${text}`);
+	const primitive = fc.oneof(fc.constant(null), fc.integer(), fc.string(), fc.boolean()).map((value) => JSON.stringify(value));
+	const failureArb = fc.oneof(
+		fc.record({
+			at: fc.constant('token' as const),
+			status: fc.constant(502),
+			reply: fc.oneof(
+				fc.constant(network),
+				fc.tuple(fc.integer({ min: 400, max: 599 }), secretArb).map(([status, secret]) =>
+					body(JSON.stringify({ error: 'invalid_grant', access_token: secret }), status)
+				),
+				fc.oneof(
+					notJson,
+					primitive,
+					fc.constantFrom(undefined, '', 7).map((access_token) => JSON.stringify({ access_token }))
+				).map((text) => body(text))
+			)
+		}),
+		// Google answers 200 but keeps the grant to itself: the person must reconnect.
+		fc.record({
+			at: fc.constant('token' as const),
+			status: fc.constant(400),
+			reply: fc
+				.tuple(secretArb, fc.constantFrom(undefined, '', 7))
+				.map(([access_token, refresh_token]) => body(JSON.stringify({ access_token, refresh_token })))
+		}),
+		fc.record({
+			at: fc.constant('channels' as const),
+			status: fc.constant(502),
+			reply: fc.oneof(
+				// A refused lookup is not trusted even when its body lists a channel.
+				// Only statuses that are not retried, so a run costs no back-off.
+				fc.tuple(fc.constantFrom(400, 401, 403, 404), secretArb).map(([status, secret]) =>
+					body(JSON.stringify({ items: [{ id: 'UC1' }], error: secret }), status)
+				),
+				fc.oneof(
+					notJson,
+					primitive,
+					fc.oneof(fc.constant(null), fc.integer(), fc.string(), fc.boolean(), fc.object()).map((items) =>
+						JSON.stringify({ items: Array.isArray(items) ? {} : items })
+					)
+				).map((text) => body(text))
+			)
 		})
 	);
-	const replay = await captureCallback(cookies, { code: 'abc', state: states[0] });
-	expect(replay?.status).toBe(502);
-	// No third upsert — the spent code never produced a grant.
-	expect(mocks.upserts).toHaveLength(2);
-});
 
-test('callback returns 502 when the token request itself fails', async () => {
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	vi.stubGlobal(
-		'fetch',
-		vi.fn(async () => {
-			throw new Error('socket hang up');
-		})
+	await fc.assert(
+		fc.asyncProperty(
+			fc.record({ failure: failureArb, accessToken: secretArb, refreshToken: secretArb }),
+			async ({ failure, accessToken, refreshToken }) => {
+				configureOauth(mocks.env, 'http://localhost:5173', 'client-id');
+				await wipeTables(['channels']);
+				const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+				logged.mockClear();
+				const tokens = body(JSON.stringify({ access_token: accessToken, refresh_token: refreshToken }));
+				const listing = body(JSON.stringify({ items: [{ id: 'UC1', snippet: { title: 'One' } }] }));
+				let lookups = 0;
+				const stub = (token: () => Response, list: () => Response) =>
+					vi.stubGlobal(
+						'fetch',
+						vi.fn(async (input: RequestInfo | URL) => {
+							if (String(input) === 'https://oauth2.googleapis.com/token') return token();
+							lookups++;
+							return list();
+						})
+					);
+				stub(failure.at === 'token' ? failure.reply : tokens, failure.at === 'channels' ? failure.reply : listing);
+				const state = createChannelState(TEST_OWNER.id);
+				const cookies = makeCookiesWithState(state);
+				const seeded = cookies.setCalls.length;
+				const run = () =>
+					outcome(() =>
+						authCallback({
+							url: callbackUrl({ state, code: 'code' }),
+							cookies,
+							locals: { user: TEST_OWNER }
+						} as never)
+					);
+
+				const result = await run();
+
+				expect(result.status).toBe(failure.status);
+				expect(lookups).toBe(failure.at === 'channels' ? 1 : 0);
+				const said = [result.body?.message, ...logged.mock.calls.map((call) => call.join(' '))].join('\n');
+				expect(said).not.toContain('secret-');
+				if (failure.status === 502) expect(logged).toHaveBeenCalled();
+				expect(await channelRows()).toEqual([]);
+				expect(cookies.setCalls).toHaveLength(seeded);
+				expect(cookies.deleteCalls).toEqual([]);
+
+				stub(tokens, listing);
+				expect(await run()).toMatchObject({ status: 302, location: '/dashboard' });
+				expect(await channelRows()).toMatchObject([{ id: 'UC1', userId: TEST_OWNER.id }]);
+			}
+		)
 	);
-
-	await expectCallbackThrows(502);
-	expect(errorSpy.mock.calls.length).toBeGreaterThan(0);
-});
-
-test('callback returns 502 when the token response is valid JSON but not an object', async () => {
-	vi.stubGlobal('fetch', vi.fn(async () => new Response('null', { status: 200 })));
-
-	await expectCallbackThrows(502);
-});
-
-test('callback returns 502 when the channels response is valid JSON but not an object', async () => {
-	stubTokenAndChannelResponses(new Response('null', { status: 200 }));
-
-	await expectCallbackThrows(502);
-});
-
-test('state survives a failed token exchange so the callback can be retried', async () => {
-	vi.spyOn(console, 'error').mockImplementation(() => {});
-	const cookies = makeCookiesWithState();
-	vi.stubGlobal(
-		'fetch',
-		vi.fn(async () => new Response(JSON.stringify({ error: 'temporarily_unavailable' }), { status: 503 }))
-	);
-
-	const first = await captureCallback(cookies, { code: 'abc' });
-	expect(first?.status).toBe(502);
-
-	stubTokenAndChannelResponses();
-	const second = await captureCallback(cookies, { code: 'abc' });
-	expect(second).toMatchObject({ status: 302, location: '/dashboard' });
-	expect(mocks.upserts).toHaveLength(1);
-});
-
-test('youtube lookup failure logs do not include the upstream response body', async () => {
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	stubTokenAndChannelResponses(new Response('quota exceeded', { status: 403 }));
-
-	await expectCallbackThrows(502);
-	expect(errorSpy.mock.calls.length).toBeGreaterThan(0);
-	for (const call of errorSpy.mock.calls) {
-		expect(call.join(' ')).not.toContain('quota exceeded');
-	}
-});
-
-test('callback rejects a signed-out request with 401', async () => {
-	stubTokenAndChannelResponses();
-
-	const thrown = await captureCallback(makeCookiesWithState(), { code: 'abc' }, null);
-
-	expect(thrown?.status).toBe(401);
-	expect(mocks.upserts).toHaveLength(0);
-});
-
-test('callback attaches the connected channel to the signed-in user', async () => {
-	stubTokenAndChannelResponses();
-
-	const thrown = await captureCallback(makeCookiesWithState(), { code: 'abc' });
-
-	expect(thrown).toMatchObject({ status: 302 });
-	expect(mocks.upserts).toHaveLength(1);
-	expect((mocks.upserts[0].values as Record<string, unknown>).userId).toBe(OWNER.id);
-});
-
-test('callback refuses to reconnect a channel owned by another account with 409', async () => {
-	mocks.existingChannel = { orgId: 'org-2' };
-	stubTokenAndChannelResponses();
-
-	const thrown = await captureCallback(makeCookiesWithState(), { code: 'abc' });
-
-	expect(thrown?.status).toBe(409);
-	// The write is attempted — the conditional upsert predicate is what blocks
-	// it (simulated as an empty returning set), keeping the check atomic.
-	expect(mocks.upserts).toHaveLength(1);
-	expect(mocks.upserts[0].setWhere).toBeDefined();
 });

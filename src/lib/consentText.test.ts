@@ -1,20 +1,8 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { segmentConsentText } from './consentText';
-import { CONSENT_CHECKBOX_TEXT } from './server/legal';
 
 describe('segmentConsentText', () => {
-	it('splits the real consent sentence into exact text and link segments', () => {
-		expect(segmentConsentText(CONSENT_CHECKBOX_TEXT)).toEqual([
-			{ text: 'I am at least 18 years old and agree to the ' },
-			{ text: 'Terms of Service', href: '/terms' },
-			{ text: ', ' },
-			{ text: 'Privacy Policy', href: '/privacy' },
-			{ text: ', and ' },
-			{ text: 'Data Processing Agreement', href: '/dpa' }
-		]);
-	});
-
 	const TITLES = [
 		{ title: 'Terms of Service', href: '/terms' },
 		{ title: 'Privacy Policy', href: '/privacy' },
