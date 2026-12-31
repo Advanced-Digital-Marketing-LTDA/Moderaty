@@ -396,6 +396,7 @@ test('a metered organization pays one credit for each AI decision it stages and 
 
 				const result = await runChannel(CHANNEL);
 
+				expect(result).toMatchObject({ partial: false, skipped: false });
 				expect(result.outOfCredits).toBe(deferred > 0 ? true : undefined);
 				const after = await written();
 				expect(sorted(after.comments.map((row) => row.id))).toEqual(sorted([...ruled, ...scored]));
@@ -409,6 +410,22 @@ test('a metered organization pays one credit for each AI decision it stages and 
 				}
 			}
 		)
+	);
+});
+
+test('a comment is tone scored below the tone level only for a channel with a protection on, and the scorer gets those protections', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(0, 1), fc.constantFrom(0, 1), async (protectLgbtqia, protectWomen) => {
+			await fresh();
+			mocks.scoreTone.mockResolvedValue({ score: 0 });
+			await seedChannel({ toneLevel: 0, protectLgbtqia, protectWomen });
+			serve(listing([comment(0)]));
+
+			await runChannel(CHANNEL);
+
+			const calls = mocks.scoreTone.mock.calls.map((call) => call[3]);
+			expect(calls).toEqual(protectLgbtqia || protectWomen ? [{ protectLgbtqia, protectWomen }] : []);
+		})
 	);
 });
 

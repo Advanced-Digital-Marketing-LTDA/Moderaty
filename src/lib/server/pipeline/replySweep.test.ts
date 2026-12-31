@@ -264,27 +264,32 @@ test('a pass resumes while young, restarts when stale or unrecorded, waits an ho
 	);
 });
 
-const replyArb = fc.record({ kind: fc.constantFrom('viewer', 'viewer', 'viewer', 'owner', 'too old'), ruled: fc.boolean(), stored: fc.boolean() });
-// Mostly small pages, plus pages larger than one check's cap of 100 fresh replies.
-const repliesArb = fc.oneof({ arbitrary: fc.array(replyArb, { maxLength: 8 }), weight: 9 }, { arbitrary: fc.array(replyArb, { minLength: 101, maxLength: 130 }), weight: 1 });
+// 'at enable' is published at the very instant replies were turned on; 'too old' just before it.
+const replyArb = fc.record({ kind: fc.constantFrom('viewer', 'viewer', 'viewer', 'at enable', 'owner', 'too old'), ruled: fc.boolean(), stored: fc.boolean() });
+// Mostly small pages, plus pages of new viewer replies around one check's cap of 100.
+const crowdArb = fc.array(fc.record({ kind: fc.constant('viewer'), ruled: fc.boolean(), stored: fc.constant(false) }), { minLength: 98, maxLength: 104, size: 'max' });
+const repliesArb = fc.oneof({ arbitrary: fc.array(replyArb, { maxLength: 8 }), weight: 8 }, { arbitrary: crowdArb, weight: 1 });
 
 test('each new viewer reply since replies were turned on is stored and charged once, up to 100 a check and to what the balance pays', async () => {
 	await fc.assert(
-		fc.asyncProperty(repliesArb, fc.oneof(fc.integer({ min: 0, max: 6 }), fc.constant(500)), fc.nat(2), fc.nat(3), async (replies, balance, unreachable, shortfall) => {
+		fc.asyncProperty(repliesArb, fc.oneof(fc.integer({ min: 0, max: 6 }), fc.constant(500)), fc.nat(2), fc.nat(3), fc.boolean(), async (replies, balance, unreachable, shortfall, listedTwice) => {
 			const { token, warn } = await fresh();
 			await seed({ replySweepBoundary: iso(NOW - 6 * HOUR), replySweepLastAt: iso(NOW - HOUR), replySweepShortfall: shortfall }, balance);
 			await addRule('hold');
 			const items = replies.map((reply, index) => ({
 				...reply,
 				id: `r${String(index).padStart(3, '0')}`,
-				publishedAt: iso(reply.kind === 'too old' ? NOW - 7 * HOUR : NOW - 5 * HOUR + index * SECOND),
+				publishedAt: iso(reply.kind === 'too old' ? NOW - 6 * HOUR - 1 : reply.kind === 'at enable' ? NOW - 6 * HOUR : NOW - 5 * HOUR + index * SECOND),
 				author: reply.kind === 'owner' ? CHANNEL : `viewer-${index}`
 			}));
 			if (items.some((item) => item.stored)) {
 				await testDb().db.insert(comments).values(items.filter((item) => item.stored).map(({ id }) => ({ id, channelId: CHANNEL, text: 'stored', publishedAt: iso(NOW), status: 'approved', decidedBy: 'ai' })));
 			}
-			serve([thread('top-1', iso(NOW - 5 * HOUR), items.map((item) => resource(item.id, item.publishedAt, item.author, `${item.ruled ? 'spam' : 'words'} ${item.id}`)), unreachable)]);
-			const unstored = items.filter((item) => item.kind === 'viewer' && !item.stored);
+			const listed = thread('top-1', iso(NOW - 5 * HOUR), items.map((item) => resource(item.id, item.publishedAt, item.author, `${item.ruled ? 'spam' : 'words'} ${item.id}`)), unreachable);
+			// A page can list one thread twice; its replies still count once.
+			const copies = listedTwice ? 2 : 1;
+			serve(Array.from({ length: copies }, () => listed));
+			const unstored = items.filter((item) => (item.kind === 'viewer' || item.kind === 'at enable') && !item.stored);
 			const batch = unstored.slice(0, 100);
 			const ai = batch.filter((item) => !item.ruled).map(({ id }) => id);
 			const paid = ai.slice(0, balance);
@@ -295,7 +300,7 @@ test('each new viewer reply since replies were turned on is stored and charged o
 			const result = await tick(token);
 
 			const owners = items.filter((item) => item.kind === 'owner').length;
-			expect(result).toMatchObject({ fetched: 1 + items.length - owners, fresh: unstored.length, ownRepliesSkipped: owners, staged: staged.length, deferred });
+			expect(result).toMatchObject({ fetched: copies * (1 + items.length - owners), fresh: unstored.length, ownRepliesSkipped: copies * owners, staged: staged.length, deferred });
 			const rows = await stored();
 			expect(sorted(rows.map((r) => r.id))).toEqual(sorted([...storedBefore, ...staged]));
 			for (const added of rows.filter((r) => staged.includes(r.id))) expect(added.parentId).toBe('top-1');
@@ -304,13 +309,15 @@ test('each new viewer reply since replies were turned on is stored and charged o
 			// A check that runs out of credits leaves its holds staged, and the next enforcement run sends them.
 			if (deferred > 0) await runEnforcement(CHANNEL, 'access-token', clock + HOUR, ORG, 0);
 			expect(sorted(moderated().map(([id]) => id!))).toEqual(sorted(batch.filter((item) => item.ruled).map(({ id }) => id)));
-			const total = shortfall + unreachable;
+			const held = deferred === 0 && unstored.length > 100;
+			// A held page is read again, so its unreachable replies are not counted yet.
+			const total = held ? shortfall : shortfall + copies * unreachable;
 			expect(result.shortfall).toBe(total);
 			if (deferred > 0) {
 				expect(result).toMatchObject({ status: 'abandoned', reason: `out of credits: ${deferred} reply(ies) deferred` });
 				expect(await position()).toEqual({ boundary: null, token: null, lastAt: iso(NOW), shortfall: total });
 				expect(warn).toHaveBeenCalledWith(expect.stringContaining(`${deferred} reply(ies) deferred for lack of credits`));
-			} else if (unstored.length > 100) {
+			} else if (held) {
 				expect(result.status).toBe('held');
 				expect(await position()).toEqual({ boundary: iso(NOW - 6 * HOUR), token: null, lastAt: iso(NOW - HOUR), shortfall });
 				const rest = await tick(token);
@@ -373,12 +380,12 @@ test('a check sends at most ten reply deletes, hides the rest, and records the u
 	);
 });
 
-const decisionArb = fc.record({ reply: fc.boolean(), youtubeAction: fc.constantFrom('delete', 'delete', 'delete', 'hold', 'reject', null) });
+const decisionArb = fc.record({ reply: fc.boolean(), youtubeAction: fc.constantFrom('delete', 'delete', 'delete', 'hold', 'reject', null), reason: fc.oneof(fc.constant(''), tokenArb) });
 
 test('capping reply deletes turns each one past the tenth into a reject and changes nothing else', () => {
 	fc.assert(
-		fc.property(fc.array(decisionArb, { maxLength: 40 }), tokenArb, (shapes, reason) => {
-			const input = shapes.map(({ reply, youtubeAction }, index): Decision => ({
+		fc.property(fc.array(decisionArb, { maxLength: 60, size: 'max' }), (shapes) => {
+			const input = shapes.map(({ reply, youtubeAction, reason }, index): Decision => ({
 				comment: { id: `c${index}`, threadId: 'top', videoId: null, authorChannelId: 'author', authorName: 'Ann', text: 'words', publishedAt: iso(NOW), ...(reply ? { parentId: 'top' } : {}) },
 				status: 'held', decidedBy: 'rule', matchedRuleId: 1, aiScore: null, auditAction: youtubeAction ?? 'approve', reason, youtubeAction
 			}));
@@ -386,7 +393,8 @@ test('capping reply deletes turns each one past the tenth into a reject and chan
 			let replyDeletes = 0;
 			const expected = input.map((decision) => {
 				if (!decision.comment.parentId || decision.youtubeAction !== 'delete' || ++replyDeletes <= 10) return decision;
-				return { ...decision, status: 'rejected', auditAction: 'reject', youtubeAction: 'reject', reason: `${reason}; delete budget reached, hidden instead` };
+				const note = 'delete budget reached, hidden instead';
+				return { ...decision, status: 'rejected', auditAction: 'reject', youtubeAction: 'reject', reason: decision.reason ? `${decision.reason}; ${note}` : note };
 			});
 
 			expect(capReplyDeletes(input)).toEqual(expected);
@@ -428,6 +436,21 @@ test('a quota refusal stamps the day, keeps the pass in flight and reaches the c
 				expect.stringContaining(stampFails ? 'could not stamp quota exhaustion' : 'reply recheck stopped: quota exhausted'),
 				...(stampFails ? [expect.anything()] : [])
 			);
+		})
+	);
+});
+
+test('a listing that fails for any reason but quota reaches the caller and stamps no day exhausted', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(400, 403, 404, 500), tokenArb, async (status, why) => {
+			const { token } = await fresh();
+			await seed(IN_FLIGHT);
+			youtube.handlers.threads = () => refusal(status, `other-${why}`);
+
+			await expect(tick(token)).rejects.toThrow(String(status));
+
+			expect(await position()).toEqual(UNMOVED);
+			expect((await testDb().db.select().from(youtubeQuotaUsage).all()).filter(({ exhaustedAt }) => exhaustedAt !== null)).toEqual([]);
 		})
 	);
 });
