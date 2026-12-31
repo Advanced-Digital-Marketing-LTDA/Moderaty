@@ -49,21 +49,26 @@ async function seedOrg(values: Partial<typeof organizations.$inferInsert> = {}):
 // Balances and charges
 // ---------------------------------------------------------------------------
 
-const periodArb = fc
-	.record({
-		status: fc.constantFrom('paid', 'paid', 'paid', 'refunded', 'disputed', 'void'),
-		start: fc.constantFrom(-2 * DAY_MS, -DAY_MS, 0, 1),
-		end: fc.constantFrom(-1, 0, 1, DAY_MS, 2 * DAY_MS),
-		included: fc.nat(6),
-		spent: fc.nat(6)
-	})
-	.map((period) => ({ ...period, consumed: Math.min(period.spent, period.included) }));
+const allowanceArb = { included: fc.nat(6), spent: fc.nat(6) };
+const anyPeriodArb = fc.record({
+	status: fc.constantFrom('paid', 'paid', 'paid', 'refunded', 'disputed', 'void'),
+	start: fc.constantFrom(-2 * DAY_MS, -DAY_MS, 0, 1),
+	end: fc.constantFrom(-1, 0, 1, DAY_MS, 2 * DAY_MS),
+	...allowanceArb
+});
+// Often enough live, so a batch regularly runs from one period into the next.
+const livePeriodArb = fc.record({ status: fc.constant('paid'), start: fc.constant(-DAY_MS), end: fc.constantFrom(DAY_MS, 2 * DAY_MS), included: fc.nat(6), spent: fc.oneof(fc.constant(0), fc.nat(6)) });
+const withConsumed = <T extends { included: number; spent: number }>(period: T) => ({ ...period, consumed: Math.min(period.spent, period.included) });
+const periodsArb = fc.oneof(
+	fc.array(fc.oneof(anyPeriodArb, livePeriodArb).map(withConsumed), { maxLength: 3 }),
+	fc.array(livePeriodArb.map(withConsumed), { minLength: 2, maxLength: 3 })
+);
 const accountArb = fc
 	.record({
 		plan: fc.constantFrom('free', 'hosted', 'lifetime'),
 		subscribed: fc.boolean(),
 		credits: fc.oneof(fc.constant(null), fc.nat(8)),
-		periods: fc.array(periodArb, { maxLength: 3 }),
+		periods: periodsArb,
 		listed: fc.boolean()
 	})
 	// A paid period always comes with its subscription.
@@ -157,8 +162,27 @@ test('a single comment charge says whether this call took the credit', async () 
 			expect(ref.startsWith(comment)).toBe(true);
 			const affordable = isMetered(account) && (account.plan === 'hosted' || account.subscribed ? balanceOf(account) : (account.credits ?? 0)) > 0;
 			expect(await consumeCredit(db, 'org-1', ref)).toBe(affordable);
+			expect(await hasChargeAnchor(db, 'org-1', 'comment', ref)).toBe(affordable);
 			expect(await consumeCredit(db, 'org-1', ref)).toBe(false);
 		})
+	);
+});
+
+test('an allowance that cannot be taken as it was read aborts the whole charge', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 5 }), fc.integer({ min: 1, max: 5 }), fc.nat(5), async (size, included, credits) => {
+			await seedOrg({ plan: 'hosted', creditsRemaining: credits, stripeSubscriptionId: 'sub-1' });
+			await db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-1', periodKey: 'p', periodStart: at(-1), periodEnd: at(1), includedCredits: included });
+			await testDb().client.execute('CREATE TRIGGER taken BEFORE UPDATE ON stripe_subscription_periods BEGIN SELECT RAISE(IGNORE); END');
+			try {
+				await expect(consumeCreditsBulk(db, 'org-1', 'comment', Array.from({ length: size }, (_, i) => `ref-${i}`))).rejects.toThrow();
+			} finally {
+				await testDb().client.execute('DROP TRIGGER taken');
+			}
+			expect(await rows()).toEqual([]);
+			expect((await orgRow()).creditsRemaining).toBe(credits);
+		}),
+		{ numRuns: 10 }
 	);
 });
 
@@ -422,6 +446,9 @@ test('once the grant lands, every queued reversal applies exactly once', async (
 			expect(await drainPendingReversals('ch')).toBe(queued);
 			expect(await orgRow()).toMatchObject(settled(owed));
 			expect(await db.select().from(stripePendingReversals)).toEqual([]);
+			// Each reversal is anchored under its own kind, and a dispute stops charging.
+			for (const row of await rows()) if (row.reason === 'refund' || row.reason === 'dispute') expect(row.refType).toBe(row.reason);
+			if (owed.dispute === 'open') expect((await orgRow()).autoTopupState).toBe('disabled');
 			expect(await drainPendingReversals('ch')).toBe(0);
 			expect(await orgRow()).toMatchObject(settled(owed));
 			if (owed.dispute !== 'none') {
@@ -536,6 +563,18 @@ test('each new refund moves the pause version forward, and a repeated one keeps 
 	);
 });
 
+test('a refund seen before its grant landed stops charging when the grant lands, unless it was itself a top-up', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('purchase' as const, 'adjust' as const, 'auto_topup' as const), fc.integer({ min: -100, max: 100 }).filter((delta) => delta !== 0), async (reason, delta) => {
+			await enabledOrg(null);
+			await pauseForObservedStripeRefund(db, undefined, 'ch', 100, at(0));
+			await applyLedgerDelta(db, { orgId: 'org-1', delta, reason, refType: 'charge', refId: 'ref', chargeId: 'ch' });
+			expect((await orgRow()).autoTopupEnabled).toBe(delta > 0 && reason !== 'auto_topup' ? 0 : 1);
+		}),
+		{ numRuns: 30 }
+	);
+});
+
 const topupArb = fc.uniqueArray(fc.record({ minute: fc.integer({ min: 0, max: 20 }), refunded: fc.boolean() }), { maxLength: 5, selector: (topup) => topup.minute });
 
 test('every other top-up granted since the refund is queued for recovery once, whatever consent says', async () => {
@@ -562,7 +601,7 @@ test('every other top-up granted since the refund is queued for recovery once, w
 
 test('a pause while a charge is being made records it for recovery, closed only if it was never sent', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.boolean(), fc.boolean(), fc.boolean(), async (inFlight, claimed, submitted) => {
+		fc.asyncProperty(fc.boolean(), fc.boolean(), fc.boolean(), fc.constantFrom('none', 'this attempt', 'an earlier attempt'), async (inFlight, claimed, submitted, refunded) => {
 			await enabledOrg(null);
 			await db.update(organizations).set({
 				autoTopupState: inFlight ? 'in_flight' : 'idle',
@@ -570,25 +609,28 @@ test('a pause while a charge is being made records it for recovery, closed only 
 				autoTopupLastAttemptAt: minutes(1),
 				autoTopupSubmittedAt: submitted ? minutes(3) : null
 			});
-			await pauseForObservedStripeRefund(db, 'org-1', 'ch', 100, minutes(5));
+			const payment = refunded === 'none' ? undefined : { id: 'pi_1', metadata: { auto_topup_attempt_at: minutes(refunded === 'this attempt' ? 1 : 0) } };
+			await pauseForObservedStripeRefund(db, 'org-1', 'ch', 100, minutes(5), payment);
 			const open = await recoveries();
 			expect(await orgRow()).toMatchObject({ autoTopupEnabled: 0, autoTopupState: 'disabled', autoTopupPauseReason: 'refund', autoTopupAttemptAt: null, autoTopupSubmittedAt: null });
 			expect(open.map((row) => [row.attemptAt, row.customerId, row.resolvedAt !== null])).toEqual(
-				inFlight || claimed ? [[minutes(claimed ? 2 : 1), 'cus_1', claimed && !submitted]] : []
+				// The refunded payment is the attempt itself: nothing is left to recover.
+				(inFlight || claimed) && refunded !== 'this attempt' ? [[minutes(claimed ? 2 : 1), 'cus_1', claimed && !submitted]] : []
 			);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 40 }
 	);
 });
 
 test('a refund that reaches us after its organization was erased writes nothing', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.stringMatching(/^pi_[a-z0-9]{6}$/), fc.boolean(), async (paymentIntent, erased) => {
+		fc.asyncProperty(fc.stringMatching(/^pi_[a-z0-9]{6}$/), fc.boolean(), fc.boolean(), async (paymentIntent, erased, named) => {
 			await enabledOrg(null);
 			await db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt: `completed:${paymentIntent}`, paymentIntentId: paymentIntent, resolvedAt: at(0) });
 			if (erased) await db.delete(organizations);
-			await pauseForObservedStripeRefund(db, undefined, 'ch', 100, at(0), { id: paymentIntent, metadata: null });
-			expect(await db.select().from(stripeRefundObservations)).toHaveLength(erased ? 0 : 1);
+			// A refund that names no payment cannot be traced to an erased owner.
+			await pauseForObservedStripeRefund(db, undefined, 'ch', 100, at(0), named ? { id: paymentIntent, metadata: null } : undefined);
+			expect(await db.select().from(stripeRefundObservations)).toHaveLength(erased && named ? 0 : 1);
 		}),
 		{ numRuns: 20 }
 	);
