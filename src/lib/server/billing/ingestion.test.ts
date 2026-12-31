@@ -208,11 +208,13 @@ test('an unpaid hosted org gets one free dry run that only a started claim spend
 					const usesFreeRun = paidBy === 'unpaid';
 					if (usesFreeRun && spent && !channel?.used.has(claim.feature)) {
 						expect(result).toEqual({ status: 402, error: FREE_DRY_RUN_USED });
+						// The log says who was refused, and for what.
+						expect(console.warn).toHaveBeenLastCalledWith(expect.stringMatching(/\S/), { orgId: 'org-1', channelId: claim.channel, feature: claim.feature });
 					} else if (refusal) {
 						expect(result).toEqual({ status: channel ? 409 : 404, error: expect.stringContaining(refusal) });
 					} else {
 						expect(result).toMatchObject({ lease: at(60_000), identity: { orgId: 'org-1', refreshTokenEnc: 'enc' } });
-						expect('orgFreeRun' in result).toBe(usesFreeRun);
+						expect((result as { orgFreeRun?: boolean }).orgFreeRun).toBe(usesFreeRun ? true : undefined);
 						channel!.busy = true;
 						channel!.used.add(claim.feature);
 						spent = usesFreeRun;
@@ -269,6 +271,11 @@ test('a reserved free run goes back when the claim fails, and a run that cannot 
 					expect(refusalMessage(result)).toBe(lost ? `${result.error} ${FREE_RUN_NOT_RETURNED}` : result.error);
 				}
 				expect(vi.mocked(console.error).mock.calls.length > 0).toBe(lost);
+				// A lost run is logged with the org, so it can be given back by hand.
+				for (const [message, details] of vi.mocked(console.error).mock.calls) {
+					expect(message).toMatch(/\S/);
+					expect(details).toMatchObject({ orgId: 'org-1' });
+				}
 			} finally {
 				spy.mockRestore();
 			}
