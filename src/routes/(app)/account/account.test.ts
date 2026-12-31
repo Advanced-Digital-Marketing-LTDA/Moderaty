@@ -130,8 +130,10 @@ test('a confirmed deletion erases the account, revokes each grant and signs out;
 
 				if (!signedIn || confirm !== 'on' || eraseFails) {
 					if (!signedIn) expect(result).toMatchObject({ status: 401, body: { message: expect.stringMatching(/\S/) } });
-					else if (confirm !== 'on') expect(result).toMatchObject({ status: 400, data: { error: expect.stringMatching(/\S/) } });
-					else expect(result).toBeInstanceOf(Error);
+					else if (confirm !== 'on') {
+						expect(result).toMatchObject({ status: 400, data: { error: expect.any(String) } });
+						expect(result).toMatchObject({ data: { error: expect.stringMatching(/\S/) } });
+					} else expect(result).toBeInstanceOf(Error);
 					expect(await state()).toEqual(before);
 					expect(revoked).toEqual([]);
 					expect(cookies.deleteCalls).toEqual([]);

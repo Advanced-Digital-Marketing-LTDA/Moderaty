@@ -220,7 +220,8 @@ test('the form is passed to the team rules as sent, and their refusals come back
 				} else status = !cookie ? 401 : mate !== 'owner' ? 400 : 303;
 
 				if (status && status !== 303) {
-					expect(settled).toMatchObject({ status, data: { error: expect.stringMatching(/\S/) } });
+					expect(settled).toMatchObject({ status, data: { error: expect.any(String) } });
+					expect(settled).toMatchObject({ data: { error: expect.stringMatching(/\S/) } });
 					expect(after).toEqual(before);
 					return;
 				}
@@ -309,7 +310,8 @@ test('a team key is stored, encrypted, only for a lifetime owner and only once O
 			expect(logged.mock.calls.length > 0).toBe(status === 502);
 
 			if (status !== 200) {
-				expect(result).toMatchObject({ status, data: { error: expect.stringMatching(/\S/) } });
+				expect(result).toMatchObject({ status, data: { error: expect.any(String) } });
+				expect(result).toMatchObject({ data: { error: expect.stringMatching(/\S/) } });
 				expect(await readKey()).toBeNull();
 				return;
 			}
