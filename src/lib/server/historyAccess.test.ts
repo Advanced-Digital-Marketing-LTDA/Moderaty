@@ -1,51 +1,51 @@
-import { beforeEach, expect, test, vi } from 'vitest';
+import fc from 'fast-check';
+import { expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-	env: { UNLIMITED_ACCESS_EMAILS: '' as string | undefined, MODERATY_DEPLOYMENT: 'official-hosted' as string | undefined } as Record<string, string | undefined>
+	env: { ENCRYPTION_KEY: 'test-encryption-key', OPENAI_API_KEY: 'sk-deployment', MODERATY_DEPLOYMENT: 'official-hosted' } as Record<string, string | undefined>
 }));
 
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 
+import { encrypt } from '$lib/server/crypto';
 import { memberships, organizations, users } from '$lib/server/db/schema';
-import { setupTestDb, testDb } from '$lib/server/testdb';
+import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { historyAccessError } from './historyAccess';
+import './testarbitraries';
 
-setupTestDb(['memberships', 'organizations', 'stripe_subscription_periods', 'users']);
+const TABLES = ['memberships', 'organizations', 'stripe_subscription_periods', 'users'];
+setupTestDb(TABLES);
 
-beforeEach(() => {
-	mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
+const OWNER_EMAIL = 'owner@example.test';
+
+test('history needs a listed owner, a usable organization key on lifetime, or credits on any other plan', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.record({
+				listed: fc.boolean(),
+				plan: fc.constantFrom('free', 'hosted', 'lifetime', 'lifetime'),
+				credits: fc.option(fc.constantFrom(0, 1, 500), { nil: null }),
+				key: fc.option(fc.constantFrom('sk-usable', '', '   '), { nil: null, freq: 3 })
+			}),
+			async ({ listed, plan, credits, key }) => {
+				vi.spyOn(console, 'error').mockImplementation(() => {});
+				await wipeTables(TABLES);
+				mocks.env.UNLIMITED_ACCESS_EMAILS = listed ? OWNER_EMAIL : 'someone-else@example.test';
+				await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan, creditsRemaining: credits, openaiKeyEnc: key === null ? null : encrypt(key) });
+				await testDb().db.insert(users).values({ id: 'user-1', googleSub: 'sub-1', email: OWNER_EMAIL, displayName: 'Owner' });
+				await testDb().db.insert(memberships).values({ userId: 'user-1', orgId: 'org-1', role: 'owner' });
+
+				const expected = plan === 'lifetime' ? (key?.trim() ? null : 'key') : (credits ?? 0) > 0 ? null : 'purchase';
+				expect(await historyAccessError('org-1')).toBe(listed ? null : expected);
+			}
+		)
+	);
+});
+
+test('an organization that cannot be read, or whose stored key is broken, fails loudly instead of asking for a purchase', async () => {
+	vi.spyOn(console, 'error').mockImplementation(() => {});
 	mocks.env.UNLIMITED_ACCESS_EMAILS = '';
-});
-
-async function seedOrg(orgId: string, plan: string): Promise<void> {
-	await testDb().db.insert(organizations).values({ id: orgId, name: 'Test org', plan });
-}
-
-async function seedOwner(orgId: string, email: string): Promise<void> {
-	const userId = `user-${orgId}`;
-	await testDb().db.insert(users).values({ id: userId, googleSub: `sub-${userId}`, email, displayName: userId });
-	await testDb().db.insert(memberships).values({ userId, orgId, role: 'owner' });
-}
-
-test('a listed owner has history access without credits or a subscription', async () => {
-	await seedOrg('org-1', 'free');
-	await seedOwner('org-1', 'owner@example.test');
-	mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
-	mocks.env.UNLIMITED_ACCESS_EMAILS = 'owner@example.test';
-	expect(await historyAccessError('org-1')).toBeNull();
-});
-
-test('a listed owner on the lifetime plan has history access even without a stored key', async () => {
-	await seedOrg('org-1', 'lifetime');
-	await seedOwner('org-1', 'owner@example.test');
-	mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
-	mocks.env.UNLIMITED_ACCESS_EMAILS = 'owner@example.test';
-	expect(await historyAccessError('org-1')).toBeNull();
-});
-
-test('an unlisted, unfunded org still needs a purchase', async () => {
-	await seedOrg('org-1', 'free');
-	await seedOwner('org-1', 'owner@example.test');
-	mocks.env.UNLIMITED_ACCESS_EMAILS = 'someone-else@example.test';
-	expect(await historyAccessError('org-1')).toBe('purchase');
+	await expect(historyAccessError('org-missing')).rejects.toThrow('org-missing');
+	await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime', openaiKeyEnc: 'broken' });
+	await expect(historyAccessError('org-1')).rejects.toThrow();
 });
