@@ -19,7 +19,7 @@ import {
 } from '$lib/server/db/schema';
 import { claimLifetimeSlot } from '$lib/server/billing/entitlements';
 import { applyLedgerDelta, getCredits } from '$lib/server/billing/ledger';
-import { claimEvent, fulfillAutoTopup, fulfillCheckout, handleStripeEvent, markEventProcessed, releaseEventClaim, restoreWonDispute, reverseCharge } from './webhooks';
+import { claimEvent, fulfillAutoTopup, fulfillCheckout, handleStripeEvent, markEventProcessed, releaseEventClaim, restoreWonDispute, reverseCharge, reverseDispute } from './webhooks';
 
 type Obj = Record<string, unknown>;
 
@@ -129,9 +129,10 @@ function resetStripe(): void {
 	});
 	mocks.invoicesRetrieve.mockImplementation(async (id: string) => need(world.invoices, id, 'invoice'));
 	mocks.invoicesList.mockImplementation(async ({ subscription }: Obj) => ({ data: [...world.invoices.values()].filter((i) => i.subscription === subscription).map(({ id }) => ({ id })) }));
-	mocks.invoicePaymentsList.mockImplementation(async (params: { invoice?: string; payment?: { payment_intent: string } }) => ({
+	mocks.invoicePaymentsList.mockImplementation(async (params: { invoice?: string; payment?: { payment_intent: string }; status?: string }) => ({
 		data: [...world.invoices.values()]
-			.filter((i) => i.payment && (params.invoice ? i.id === params.invoice : (i.payment as Obj).payment_intent === params.payment?.payment_intent))
+			// Every stored payment is a paid one.
+			.filter((i) => i.payment && (params.status === undefined || params.status === 'paid') && (params.invoice ? i.id === params.invoice : (i.payment as Obj).payment_intent === params.payment?.payment_intent))
 			.map((i) => ({ invoice: i.id, payment: i.payment }))
 	}));
 	mocks.refundsCreate.mockImplementation(async (params: Obj, options: { idempotencyKey: string }) => {
@@ -142,10 +143,11 @@ function resetStripe(): void {
 }
 
 let errorLog: ReturnType<typeof vi.spyOn>;
+let infoLog: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
 	resetStripe();
 	errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-	vi.spyOn(console, 'info').mockImplementation(() => {});
+	infoLog = vi.spyOn(console, 'info').mockImplementation(() => {});
 });
 afterEach(() => {
 	vi.useRealTimers();
@@ -157,8 +159,11 @@ async function fresh(): Promise<void> {
 	await wipeTables(TABLES);
 	resetStripe();
 	errorLog.mockClear();
+	infoLog.mockClear();
 }
-const logged = () => errorLog.mock.calls.map((call: unknown[]) => String(call[0])).join('\n');
+const lines = (log: typeof errorLog) => log.mock.calls.map((call: unknown[]) => String(call[0])).join('\n');
+const logged = () => lines(errorLog);
+const informed = () => lines(infoLog);
 
 const seedOrg = (values: Partial<typeof organizations.$inferInsert> = {}) => testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', ...values });
 const orgRow = async (id = 'org-1') => (await testDb().db.select().from(organizations).where(eq(organizations.id, id)).get())!;
@@ -325,6 +330,7 @@ describe('checkout fulfillment', () => {
 				fc.record({
 					paymentStatus: fc.oneof({ weight: 5, arbitrary: fc.constant('paid') }, { weight: 1, arbitrary: fc.constantFrom('unpaid', 'no_payment_required', 'processing') }),
 					hasOrg: fc.oneof({ weight: 5, arbitrary: fc.constant(true) }, { weight: 1, arbitrary: fc.constant(false) }),
+					noMetadata: fc.oneof({ weight: 8, arbitrary: fc.constant(false) }, { weight: 1, arbitrary: fc.constant(true) }),
 					product: fc.constantFrom(undefined, 'hosted', 'lifetime', 'test', 'bogus'),
 					bundle: fc.constantFrom(undefined, 'credits_100', 'credits_500', 'credits_2000', 'credits_999'),
 					mode: fc.constantFrom('payment', 'subscription', 'setup'),
@@ -341,7 +347,7 @@ describe('checkout fulfillment', () => {
 						payment_status: c.paymentStatus,
 						mode: c.mode,
 						subscription: c.mode === 'subscription' ? 'sub_1' : null,
-						metadata: { ...(c.hasOrg ? { org_id: 'org-1' } : {}), ...(c.product ? { product: c.product } : {}), ...(c.bundle ? { bundle: c.bundle } : {}) },
+						metadata: c.noMetadata ? null : { ...(c.hasOrg ? { org_id: 'org-1' } : {}), ...(c.product ? { product: c.product } : {}), ...(c.bundle ? { bundle: c.bundle } : {}) },
 						payment_intent: c.mode === 'payment' ? { id: 'pi_1', payment_method: 'pm_1', latest_charge: c.charge === 'id' ? 'ch_1' : charge[c.charge] } : null
 					});
 					const hasCharge = c.mode === 'payment';
@@ -349,7 +355,7 @@ describe('checkout fulfillment', () => {
 					const shape = c.product === undefined ? c.bundle !== undefined : c.bundle === undefined && c.product !== 'bogus';
 					let grant: { credits: number } | 'hosted' | 'lifetime' | null = null;
 					let refused: 'rejected' | 'refunded' = 'rejected';
-					if (c.paymentStatus !== 'paid' || !c.hasOrg || !shape) grant = null;
+					if (c.paymentStatus !== 'paid' || !c.hasOrg || c.noMetadata || !shape) grant = null;
 					else if (hasCharge && c.charge === 'disputed') grant = null;
 					else if (hasCharge && c.charge === 'refunded') refused = 'refunded';
 					else if (c.product === 'hosted') grant = c.mode === 'subscription' ? 'hosted' : null;
@@ -378,6 +384,8 @@ describe('checkout fulfillment', () => {
 						expect((await orgRow()).stripeSubscriptionId).toBeNull();
 						expect(world.refunds.size).toBe(0);
 						expect(mocks.customersUpdate).not.toHaveBeenCalled();
+						if (c.paymentStatus === 'paid' && (!c.hasOrg || c.noMetadata)) expect(logged()).toContain('cs_1');
+						if (c.paymentStatus === 'paid' && c.hasOrg && !c.noMetadata && shape && c.charge !== 'disputed' && c.product === undefined && c.bundle === 'credits_999') expect(logged()).toContain(c.bundle);
 						return;
 					}
 					expect(verdict).toBe('granted');
@@ -551,6 +559,7 @@ describe('lifetime checkout', () => {
 				const billing = sub !== null && BILLING.includes(sub.status) && !winding;
 				const expected = billing || slots === 'owned' || slots === 'sold out' ? 'refunded' : slots === 'refund queued' ? 'rejected' : 'granted';
 				expect(await fulfillCheckout('cs_1')).toBe(expected);
+				if (slots === 'owned') expect(claimLifetimeSlot).not.toHaveBeenCalled();
 				for (let i = 1; i < deliveries; i += 1) expect(await fulfillCheckout('cs_1')).toBe(expected === 'refunded' ? 'refunded' : 'already');
 				expect([...world.refunds.keys()]).toEqual(expected === 'refunded' ? ['refund:ungrantable:cs_1'] : []);
 				expect((await entitlements()).filter((row) => row.status === 'active' && row.checkoutSessionId === 'cs_1')).toHaveLength(expected === 'granted' ? 1 : 0);
@@ -701,6 +710,7 @@ describe('one hosted subscription per org', () => {
 						if (expected === 'refunded') {
 							expect(world.subs.get('sub_new')?.status).toBe('canceled');
 							expect([...world.refunds.keys()]).toEqual(['refund:ungrantable:subscription:sub_new:payment:pi_new']);
+							expect([...world.refunds.values()]).toMatchObject([{ metadata: { org_id: 'org-1', checkout_session_id: 'cs_h' } }]);
 							expect(org.stripeSubscriptionId).toBe(c.race && !c.lifetime && !oldLive ? 'sub_winner' : c.stored);
 							return;
 						}
@@ -710,6 +720,7 @@ describe('one hosted subscription per org', () => {
 							expect(org).toMatchObject({ stripeSubscriptionId: 'sub_new', stripeCustomerId: 'cus_1', stripeDefaultPmId: c.card && !c.cardSyncFails ? 'pm_s' : null });
 							expect(mocks.subscriptionsRetrieve).toHaveBeenCalledWith('sub_new', { expand: ['default_payment_method'] });
 							expect(logged().includes('subscription card sync')).toBe(c.cardSyncFails);
+							if (c.card && !c.cardSyncFails) expect(informed()).toContain('pm_s');
 						} else {
 							expect(org.stripeSubscriptionId).toBe(c.stored);
 						}
@@ -821,6 +832,7 @@ describe('one hosted subscription per org', () => {
 describe('subscription invoices', () => {
 	const invoiceShape = fc.record({
 		subscriptionOn: fc.constantFrom('field', 'parent'),
+		parent: fc.constantFrom('subscription', 'subscription', 'absent', 'unrelated'),
 		lineOn: fc.constantFrom('field', 'parent'),
 		noise: fc.shuffledSubarray(['proration', 'parent proration', 'other subscription', 'malformed']),
 		allowance: fc.constantFrom('subscription', 'price', 'expanded price'),
@@ -850,6 +862,8 @@ describe('subscription invoices', () => {
 			customer: 'cus_1',
 			...(c.subscriptionOn === 'field' ? { subscription: 'sub_1' } : {}),
 			parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_1', metadata: c.allowance === 'subscription' ? { included_credits: String(c.credits) } : { product: 'hosted' } } },
+			// Only an invoice that names its subscription itself can do without the parent.
+			...(c.subscriptionOn === 'field' && c.parent !== 'subscription' ? { parent: c.parent === 'absent' ? null : { type: 'quote_details' } } : {}),
 			...(c.refsOn === 'payments' ? { payments: { data: [null, { payment: { type: 'payment_record' } }, { payment }] }, payment_intent: 'pi_legacy' } : {}),
 			...(c.refsOn === 'legacy' ? payment : {}),
 			lines: { data: [...c.noise.map((kind) => noise[kind]), { ...own('sub_1', false), period, pricing }] }
@@ -861,7 +875,11 @@ describe('subscription invoices', () => {
 			fc.asyncProperty(invoiceShape, async (c) => {
 				await fresh();
 				await seedOrg({ stripeSubscriptionId: 'sub_1', stripeCustomerId: 'cus_1' });
-				const invoice = buildInvoice(c);
+				const parentless = c.subscriptionOn === 'field' && c.parent !== 'subscription';
+				const allowance = parentless && c.allowance === 'subscription' ? 'price' : c.allowance;
+				const invoice = buildInvoice({ ...c, allowance });
+				// The tracked subscription's invoice needs no subscription lookup.
+				mocks.subscriptionsRetrieve.mockRejectedValue(new Error('Stripe is down'));
 				expect(await handleStripeEvent(stripeEvent('invoice.paid', invoice))).toBe(true);
 				expect(await handleStripeEvent(stripeEvent('invoice.paid', invoice))).toBe(true);
 				expect(await periods()).toMatchObject([
@@ -877,7 +895,7 @@ describe('subscription invoices', () => {
 					}
 				]);
 				expect((await orgRow()).plan).toBe('hosted');
-				expect(mocks.pricesRetrieve.mock.calls.length > 0).toBe(c.allowance !== 'subscription');
+				expect(mocks.pricesRetrieve.mock.calls.length > 0).toBe(allowance !== 'subscription');
 			}),
 			{ numRuns: 100 }
 		);
@@ -894,7 +912,7 @@ describe('subscription invoices', () => {
 			fc.record({ name: fc.constant('end'), value: badNumber, error: fc.constant('period.end') }),
 			fc.record({ name: fc.constant('payments'), value: fc.constantFrom<unknown>('text', { data: 'x' }, [1]), error: fc.constant('malformed') }),
 			fc.constant({ name: 'no reference', error: 'no usable payment reference' }),
-			fc.constant({ name: 'no price', error: 'price' }),
+			fc.constant({ name: 'no price', error: 'no price id' }),
 			fc.constant({ name: 'no price metadata', error: 'price_1' }),
 			fc.record({ name: fc.constant('price metadata'), value: fc.constantFrom('9OO', '0', '-1', '1.5', ''), error: fc.constant('price_1') }),
 			fc.record({ name: fc.constant('subscription metadata'), value: fc.constantFrom('9OO', '0', '-1', '1.5'), error: fc.constant('sub_1') }),
@@ -905,7 +923,7 @@ describe('subscription invoices', () => {
 				await fresh();
 				await seedOrg({ stripeSubscriptionId: 'sub_1', stripeCustomerId: 'cus_1' });
 				const needsPrice = ['no price', 'no price metadata', 'price metadata', 'price outage'].includes(broken.name);
-				const invoice = buildInvoice({ ...c, allowance: needsPrice ? 'price' : c.allowance, refsOn: broken.name === 'no reference' ? 'api' : c.refsOn });
+				const invoice = buildInvoice({ ...c, parent: 'subscription', allowance: needsPrice ? 'price' : c.allowance, refsOn: broken.name === 'no reference' ? 'api' : c.refsOn });
 				const lines = invoice.lines as { data: (Obj | null)[] };
 				const line = lines.data.at(-1)!;
 				const value = 'value' in broken ? broken.value : undefined;
@@ -956,6 +974,8 @@ describe('subscription invoices', () => {
 				const storedPeriod = stored ? { stripeSubscriptionPeriodStart: iso(start - 1000), stripeSubscriptionPeriodEnd: iso(start - 1) } : {};
 				await seedOrg({ stripeSubscriptionId: 'sub_1', stripeCustomerId: 'cus_1', stripeSubscriptionCancelAtPeriodEnd: canceling ? 1 : 0, ...storedPeriod });
 				const invoice = { id: 'in_1', customer: 'cus_1', ...(bySubscription ? { subscription: 'sub_1' } : {}), lines: { data: [{ subscription: 'sub_1', period: { start, end: start + 500 } }] } };
+				// Neither the tracked subscription nor a customer-only invoice needs a subscription lookup.
+				mocks.subscriptionsRetrieve.mockRejectedValue(new Error('Stripe is down'));
 				if (!bySubscription && !stored) {
 					await expect(handleStripeEvent(stripeEvent('invoice.payment_failed', invoice))).rejects.toThrow('no subscription period');
 					return;
@@ -1122,16 +1142,27 @@ describe('customer portal card changes', () => {
 				for (const [i, u] of updates.entries()) {
 					const id = `evt_cu_${i}`;
 					const settings = u.value ? { default_payment_method: u.value.sent } : {};
+					errorLog.mockClear();
+					infoLog.mockClear();
 					expect(await handleStripeEvent(stripeEvent('customer.updated', { id: 'cus_1', invoice_settings: settings }, { id, created: u.created }))).toBe(true);
+					if (u.value && cursor !== null && u.created < cursor) expect(logged()).toContain(id);
 					if (!u.value || (cursor !== null && u.created < cursor)) continue;
 					const incoming = cursor === u.created ? liveCard : u.value.card;
-					if (incoming !== current) {
+					let turnedOff = false;
+					const cards = [current, incoming].filter((pm): pm is string => pm !== null);
+					const changed = incoming !== current;
+					if (changed) {
 						current = incoming;
 						if (autoOn === 1) {
 							autoOn = 0;
 							autoState = 'disabled';
+							turnedOff = true;
 						}
 					}
+					const [told, silent] = turnedOff ? [logged(), informed()] : [informed(), logged()];
+					if (changed) for (const name of ['org-1', ...cards]) expect(told).toContain(name);
+					else expect(told).toBe('');
+					expect(silent).toBe('');
 					cursor = u.created;
 					cursorId = id;
 				}
@@ -1231,6 +1262,8 @@ describe('customer portal card changes', () => {
 					autoTopupState: named && !replaced ? 'disabled' : 'idle'
 				});
 				expect(logged().includes('DISABLED')).toBe(named && !replaced);
+				// A detach that changes nothing is still reported, by the card it named.
+				expect(informed().includes(detached)).toBe(!named || replaced);
 			}),
 			{ numRuns: 40 }
 		);
@@ -1245,11 +1278,11 @@ describe('refunds', () => {
 			fc.asyncProperty(
 				fc.record({
 					bought: fc.constantFrom('bundle', 'subscription', 'lifetime', 'topup', 'unrelated'),
-					refunded: fc.constantFrom(0, 1, 499, 500),
+					refunded: fc.oneof(fc.constant(500), fc.constantFrom(0, 1, 499)),
 					timed: fc.boolean(),
 					consent: fc.constantFrom(null, 'older', 'newer'),
 					refs: fc.constantFrom('intent', 'charge', 'both'),
-					sub: fc.constantFrom(...STATUSES, 'missing', 'quixotic')
+					sub: fc.oneof({ weight: 3, arbitrary: fc.constantFrom(...STATUSES) }, { weight: 1, arbitrary: fc.constantFrom('missing', 'quixotic') })
 				}),
 				async (c) => {
 					await fresh();
@@ -1351,9 +1384,9 @@ describe('refunds', () => {
 		await fc.assert(
 			fc.asyncProperty(
 				fc.record({
-					link: fc.constantFrom('attempt', 'metadata', 'topup', 'invoice', 'tracked subscription', 'none'),
-					customerMatches: fc.boolean(),
-					orgMatches: fc.boolean(),
+					link: fc.constantFrom('attempt', 'metadata', 'metadata', 'bare session', 'topup', 'invoice', 'tracked subscription', 'none'),
+					customerMatches: fc.oneof({ weight: 3, arbitrary: fc.constant(true) }, { weight: 1, arbitrary: fc.constant(false) }),
+					orgMatches: fc.oneof({ weight: 3, arbitrary: fc.constant(true) }, { weight: 1, arbitrary: fc.constant(false) }),
 					product: fc.constantFrom('lifetime', 'hosted', 'test', 'bundle', 'foreign'),
 					full: fc.boolean(),
 					erased: fc.boolean()
@@ -1377,6 +1410,7 @@ describe('refunds', () => {
 						putSession('cs_1', { payment_intent: 'pi_1', metadata: {} });
 					}
 					if (c.link === 'metadata') putSession('cs_1', { payment_intent: 'pi_1', metadata, customer });
+					if (c.link === 'bare session') putSession('cs_1', { payment_intent: 'pi_1', metadata: null, customer });
 					if (c.link === 'invoice' || c.link === 'tracked subscription') {
 						world.invoices.set('in_1', { id: 'in_1', payment: { payment_intent: 'pi_1' }, parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_1' } } });
 						world.subs.set('sub_1', { id: 'sub_1', status: 'active', customer, metadata });
@@ -1387,6 +1421,7 @@ describe('refunds', () => {
 						topup: c.customerMatches && c.orgMatches,
 						invoice: c.customerMatches && c.orgMatches && (c.product === 'hosted' || c.product === 'test'),
 						'tracked subscription': true,
+						'bare session': false,
 						none: false
 					}[c.link];
 					expect(await reverseCharge('ch_1', 'refund')).toBe(false);
@@ -1408,6 +1443,23 @@ describe('refunds', () => {
 		);
 	});
 
+	test('only refunding a payment other than the top-up in flight leaves that attempt to be reconciled', async () => {
+		const at = fc.integer({ min: 1_700_000_000_000, max: 1_900_000_000_000 });
+		await fc.assert(
+			fc.asyncProperty(at, fc.integer({ min: 120_000, max: 1_000_000_000 }), fc.boolean(), async (attempt, earlier, same) => {
+				await fresh();
+				const attemptAt = new Date(attempt).toISOString();
+				await seedOrg({ stripeCustomerId: 'cus_1', autoTopupEnabled: 1, autoTopupState: 'in_flight', autoTopupAttemptAt: attemptAt, autoTopupLastAttemptAt: attemptAt, autoTopupSubmittedAt: attemptAt });
+				const metadata = { type: 'auto_topup', org_id: 'org-1', auto_topup_attempt_at: same ? attemptAt : new Date(attempt - earlier).toISOString() };
+				world.charges.set('ch_1', { id: 'ch_1', customer: 'cus_1', payment_intent: { id: 'pi_1', metadata }, amount: 500, amount_refunded: 500 });
+				await reverseCharge('ch_1', 'refund', undefined, new Date(attempt).toISOString());
+				expect((await orgRow()).autoTopupPauseReason).toBe('refund');
+				expect(await testDb().db.select().from(stripeAutoTopupRecoveries)).toMatchObject(same ? [] : [{ orgId: 'org-1', attemptAt }]);
+			}),
+			{ numRuns: 20 }
+		);
+	});
+
 	test('ambiguous ownership of a refunded payment fails the delivery for retry', async () => {
 		const response = fc.constantFrom<Obj>({ data: null }, { data: [{ id: 'cs_1' }, { id: 'cs_2' }], has_more: false }, { data: [], has_more: true });
 		await fc.assert(
@@ -1426,7 +1478,7 @@ describe('refunds', () => {
 
 	test('reversals that beat their grant are applied when it lands, whatever the order, and never leave credit behind', async () => {
 		await fc.assert(
-			fc.asyncProperty(fc.shuffledSubarray(['refund', 'dispute'], { minLength: 1 }), fc.boolean(), async (early, won) => {
+			fc.asyncProperty(fc.shuffledSubarray(['refund', 'dispute'], { minLength: 1 }), fc.boolean(), fc.boolean(), async (early, won, byEvent) => {
 				await fresh();
 				await seedOrg({ autoTopupEnabled: 1, autoTopupState: 'idle' });
 				world.charges.set('ch_1', { id: 'ch_1', payment_intent: 'pi_1', amount: 500, amount_refunded: early.includes('refund') ? 500 : 0 });
@@ -1440,7 +1492,9 @@ describe('refunds', () => {
 				const disputeWon = won && early.includes('dispute');
 				if (disputeWon) {
 					world.disputes.set('du_1', { id: 'du_1', charge: 'ch_1', status: 'won' });
-					expect(await handleStripeEvent(stripeEvent('charge.dispute.closed', { id: 'du_1' }))).toBe(true);
+					// Nothing was taken yet, so winning gives nothing back.
+					if (byEvent) expect(await handleStripeEvent(stripeEvent('charge.dispute.closed', { id: 'du_1' }))).toBe(true);
+					else expect(await restoreWonDispute('du_1')).toBe(false);
 				}
 				putSession('cs_1');
 				expect(await handleStripeEvent(stripeEvent('checkout.session.completed', { id: 'cs_1' }))).toBe(true);
@@ -1506,9 +1560,44 @@ describe('disputes', () => {
 				if (held) expect(state).toBe('held');
 				if (bought === 'lifetime') expect((await orgRow()).plan).toBe(state === 'intact' ? 'lifetime' : 'free');
 				if (bought === 'bundle' && opened.size > 0) expect((await orgRow()).autoTopupEnabled).toBe(0);
+				if (bought === 'bundle' && opened.size > 0 && !refunded) expect((await orgRow()).autoTopupState).toBe('disabled');
 				expect((await ledger()).filter((row) => row.reason === 'adjust').length).toBeLessThanOrEqual(1);
 			}),
 			{ numRuns: 200 }
+		);
+	});
+
+	test('a dispute reversal is recorded through a crash, a second dispute, a win and a refund', async () => {
+		const reversal = async (disputeId: string) => (await testDb().db.select().from(stripeDisputeReversals).where(eq(stripeDisputeReversals.disputeId, disputeId)).get())!;
+		await fc.assert(
+			fc.asyncProperty(fc.integer({ min: 1, max: 100_000 }), fc.boolean(), fc.boolean(), async (credits, crashed, refunded) => {
+				await fresh();
+				await seedOrg();
+				await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: credits, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', chargeId: 'ch_1' });
+				world.charges.set('ch_1', { id: 'ch_1', amount: 500, amount_refunded: 0 });
+				for (const id of ['du_1', 'du_2']) world.disputes.set(id, { id, charge: 'ch_1', status: 'needs_response' });
+				expect(await reverseDispute('du_1')).toBe(true);
+				expect(await reversal('du_1')).toMatchObject({ status: 'reversed', source: 'credits' });
+				if (crashed) {
+					// The ledger write landed but the reversal row never moved on: redelivery finishes it.
+					await testDb().db.update(stripeDisputeReversals).set({ status: 'pending' });
+					expect(await reverseDispute('du_1')).toBe(false);
+					expect((await reversal('du_1')).status).toBe('reversed');
+				}
+				expect(await reverseDispute('du_2')).toBe(false);
+				expect((await reversal('du_2')).status).toBe('ignored');
+				expect((await ledger()).filter((row) => row.reason === 'dispute')).toMatchObject([{ delta: -credits, refType: 'dispute', refId: 'ch_1' }]);
+				if (refunded) {
+					world.charges.set('ch_1', { id: 'ch_1', amount: 500, amount_refunded: 500 });
+					await reverseCharge('ch_1', 'refund');
+				}
+				world.disputes.set('du_1', { id: 'du_1', charge: 'ch_1', status: 'won' });
+				expect(await restoreWonDispute('du_1')).toBe(!refunded);
+				expect((await reversal('du_1')).status).toBe(refunded ? 'ignored' : 'restored');
+				expect(await restoreWonDispute('du_1')).toBe(false);
+				expect(await getCredits('org-1')).toBe(refunded ? 0 : credits);
+			}),
+			{ numRuns: 24 }
 		);
 	});
 
@@ -1530,6 +1619,7 @@ describe('disputes', () => {
 		world.disputes.set('du_1', { id: 'du_1', charge: null, status: 'needs_response' });
 		expect(await handleStripeEvent(stripeEvent('charge.dispute.created', { id: 'du_1' }))).toBe(true);
 		expect(logged()).toContain('has no charge');
+		expect(await reverseDispute('du_1')).toBe(false);
 		expect(mocks.chargesRetrieve).not.toHaveBeenCalled();
 		await expect(reverseCharge('ch_x', 'dispute')).rejects.toThrow();
 		world.charges.set('ch_x', { id: 'ch_x' });
@@ -1546,8 +1636,8 @@ describe('delayed payments, automatic top-up and refund outcomes', () => {
 				fc.nat(800),
 				fc.nat(800),
 				fc.boolean(),
-				fc.boolean(),
-				async (type, status, other, spent, granted, hasOrg) => {
+				fc.constantFrom('org', 'org', 'empty', 'none'),
+				async (type, status, other, spent, granted, metadata) => {
 					await fresh();
 					await seedOrg({ autoTopupEnabled: 1, autoTopupState: 'in_flight' });
 					await testDb().db.insert(stripeCheckoutAttempts).values({ orgId: 'org-1', attemptId: 'a', product: 'credits_500', idempotencyKey: 'k', stripeSessionId: 'cs_1', status });
@@ -1555,12 +1645,14 @@ describe('delayed payments, automatic top-up and refund outcomes', () => {
 					if (granted) await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
 					const used = Math.min(spent, other + (granted ? 500 : 0));
 					if (used) await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: -used, reason: 'consume', refType: 'comment', refId: 'spent' });
-					putSession('cs_1', { metadata: hasOrg ? { org_id: 'org-1' } : {} });
+					const hasOrg = metadata === 'org';
+					putSession('cs_1', { metadata: hasOrg ? { org_id: 'org-1' } : metadata === 'empty' ? {} : null });
 					const failed = type === 'checkout.session.async_payment_failed';
 					expect(await handleStripeEvent(stripeEvent(type, { id: 'cs_1' }))).toBe(true);
 					expect(await handleStripeEvent(stripeEvent(type, { id: 'cs_1' }))).toBe(true);
 					const before = other + (granted ? 500 : 0) - used;
 					expect(await getCredits('org-1')).toBe(failed && granted && hasOrg ? Math.max(0, before - 500) : before);
+					expect((await ledger()).filter((row) => row.reason === 'adjust' && row.refType === 'charge')).toHaveLength(failed && granted && hasOrg ? 1 : 0);
 					expect((await testDb().db.select().from(stripeCheckoutAttempts).get())?.status).toBe(status === 'pending' || status === 'open' ? 'expired' : status);
 					expect(await orgRow()).toMatchObject({ autoTopupEnabled: 1, autoTopupState: 'in_flight' });
 				}
@@ -1622,13 +1714,15 @@ describe('delayed payments, automatic top-up and refund outcomes', () => {
 				fc.constantFrom('succeeded', 'pending', 'requires_action', 'failed', 'canceled'),
 				fc.boolean(),
 				fc.constantFrom('pi_1', { id: 'pi_1' }, null),
-				async (type, reason, status, withSession, intent) => {
+				fc.boolean(),
+				async (type, reason, status, withSession, intent, bare) => {
 					await fresh();
 					await seedOrg();
 					await testDb().db.insert(stripeCheckoutAttempts).values({ orgId: 'org-1', attemptId: 'a', product: 'lifetime', idempotencyKey: 'k', stripeSessionId: 'cs_1', status: 'fulfilled' });
 					const metadata = { ...(reason ? { reason } : {}), ...(withSession ? { checkout_session_id: 'cs_1' } : {}) };
-					const event = stripeEvent(type, { id: 're_1', status, metadata, payment_intent: intent }, { id: 'evt_re' });
-					const dead = reason === 'ungrantable' && (status === 'failed' || status === 'canceled');
+					// A refund made by hand can carry no metadata at all.
+					const event = stripeEvent(type, { id: 're_1', status, metadata: bare ? null : metadata, payment_intent: intent }, { id: 'evt_re' });
+					const dead = !bare && reason === 'ungrantable' && (status === 'failed' || status === 'canceled');
 					if (dead) {
 						await expect(handleStripeEvent(event)).rejects.toThrow('MANUAL REFUND REQUIRED');
 						expect(logged()).toContain(intent ? 'pi_1' : 'unknown');

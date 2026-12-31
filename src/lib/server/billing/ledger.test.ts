@@ -59,7 +59,8 @@ const anyPeriodArb = fc.record({
 // Often enough live, so a batch regularly runs from one period into the next.
 const livePeriodArb = fc.record({ status: fc.constant('paid'), start: fc.constant(-DAY_MS), end: fc.constantFrom(DAY_MS, 2 * DAY_MS), included: fc.nat(6), spent: fc.oneof(fc.constant(0), fc.nat(6)) });
 const withConsumed = <T extends { included: number; spent: number }>(period: T) => ({ ...period, consumed: Math.min(period.spent, period.included) });
-const periodsArb = fc.oneof(
+type Period = (typeof anyPeriodArb extends fc.Arbitrary<infer T> ? T : never) & { consumed: number };
+const periodsArb: fc.Arbitrary<Period[]> = fc.oneof(
 	fc.array(fc.oneof(anyPeriodArb, livePeriodArb).map(withConsumed), { maxLength: 3 }),
 	fc.array(livePeriodArb.map(withConsumed), { minLength: 2, maxLength: 3 })
 );
