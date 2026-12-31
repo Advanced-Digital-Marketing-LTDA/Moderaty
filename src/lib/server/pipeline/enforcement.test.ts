@@ -1,882 +1,417 @@
-import { format } from 'node:util';
+import { eq, inArray } from 'drizzle-orm';
+import fc from 'fast-check';
+import { beforeEach, expect, test, vi } from 'vitest';
+import '$lib/server/testarbitraries';
 
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { auditLog, channelAllowedHandles, channels, comments, creditTransactions, moderationActions, organizations, rules } from '$lib/server/db/schema';
-import { CommentNotFoundError, YoutubeWriteRefusedError } from '../youtube';
-import {
-	dispatchedAction,
-	expectActionState,
-	expectAiUnavailableQueued,
-	expectHeldForReview,
-	expectNoYoutubeWrites,
-	getMocks,
-	moderation,
-	newComment,
-	resetPipelineMocks,
-	protectHandle,
-	runWindowPage,
-	restoreDryRun,
-	runChannel
-} from './test-support';
+const topUp = vi.hoisted(() => vi.fn());
+vi.mock('$env/dynamic/private', () => ({ env: { DRY_RUN: 'false' } }));
+vi.mock('$lib/server/billing/autotopup', () => ({ maybeTriggerAutoTopUp: topUp }));
 
-const mocks = getMocks();
+import { auditLog, channels, comments, moderationActions, organizations } from '$lib/server/db/schema';
+import { DeadlineExceededError } from '$lib/server/http';
+import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { createFakeYoutube, modelRemote, refusal, type RemoteState } from './fake-youtube';
+import { ChannelDeactivatedError, runEnforcement } from './enforcement';
 
-beforeEach(resetPipelineMocks);
-afterEach(restoreDryRun);
+const TABLES = ['audit_log', 'moderation_actions', 'comments', 'channels', 'channel_allowed_handles', 'youtube_quota_usage', 'organizations'];
+setupTestDb(TABLES);
 
-test('records successful remote actions before a later action fails', async () => {
-	mocks.state.ruleRows = [
-		{ id: 1, channelId: 'channel', type: 'keyword', pattern: 'hold', action: 'hold' },
-		{ id: 2, channelId: 'channel', type: 'keyword', pattern: 'reject', action: 'reject' }
-	];
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [newComment({ id: 'held', text: 'hold this' }), newComment({ id: 'rejected', text: 'reject this' })],
-		nextPageToken: null,
-		reachedCursor: true
-	});
-	mocks.setModerationStatus
-		.mockResolvedValueOnce(undefined)
-		.mockRejectedValueOnce(new Error('YouTube rejected request'));
-
-	await expect(runChannel('channel')).rejects.toThrow('YouTube rejected request');
-
-	expect(mocks.state.insertedComments).toEqual(expect.arrayContaining([
-		expect.objectContaining({ id: 'held', status: 'held' }),
-		expect.objectContaining({ id: 'rejected', status: 'rejected' })
-	]));
-	expect(mocks.state.insertedAudits).toEqual([expect.objectContaining({ commentId: 'held', action: 'hold' })]);
-});
-
-test('re-applies a dispatched hold without requesting YouTube moderation status', async () => {
-	mocks.state.existingIds = ['comment'];
-	mocks.state.moderationActions = [dispatchedAction({ action: 'hold' })];
-	mocks.state.commentStatuses = { comment: 'pending' };
-	mocks.fetchWithRetry.mockRejectedValueOnce(new Error('comments.list response moderationStatus is missing or invalid'));
-
-	await expect(runChannel('channel')).resolves.toMatchObject({ partial: false, dryRun: false });
-
-	expect(mocks.fetchWithRetry).not.toHaveBeenCalled();
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'heldForReview', false, 'access-token', undefined);
-	expectActionState('completed');
-	expect(mocks.state.insertedAudits).toEqual([expect.objectContaining({ commentId: 'comment', action: 'hold' })]);
-});
-
-test('verifies a dispatched action after its completion transaction fails', async () => {
-	mocks.state.ruleRows = [{ id: 1, channelId: 'channel', type: 'keyword', pattern: 'comment', action: 'reject' }];
-	let completionFailed = false;
-	mocks.db.transaction.mockImplementation(async (callback: (value: typeof mocks.db.transactionValue) => Promise<unknown>) => {
-		// Fail at the completion boundary after the remote write, independently
-		// of how many liveness/protection transactions ran beforehand.
-		if (!completionFailed && mocks.setModerationStatus.mock.calls.length) {
-			completionFailed = true;
-			throw new Error('database write failed');
-		}
-		return mocks.defaultTransaction(callback);
-	});
-
-	await expect(runChannel('channel')).rejects.toThrow('database write failed');
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledTimes(1);
-	expectActionState('dispatched');
-
-	await runChannel('channel');
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledTimes(2);
-	expectActionState('completed');
-});
-
-test.each([
-	{ action: 'reject', status: 'rejected', banAuthor: false },
-	{ action: 'ban', status: 'rejected', banAuthor: true },
-	{ action: 'delete', status: null, banAuthor: false }
-] as const)('re-applies a dispatched $action action', async ({ action, status, banAuthor }) => {
-	mocks.state.existingIds = ['comment'];
-	mocks.state.moderationActions = [dispatchedAction({ action })];
-
-	await runChannel('channel');
-
-	if (action === 'delete') {
-		expect(mocks.deleteComment).toHaveBeenCalledWith('comment', 'access-token', undefined);
-		expect(mocks.setModerationStatus).not.toHaveBeenCalled();
-	} else {
-		expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], status, banAuthor, 'access-token', undefined);
-		expect(mocks.deleteComment).not.toHaveBeenCalled();
-	}
-	expectActionState('completed');
-	expect(mocks.state.insertedAudits).toEqual([expect.objectContaining({ commentId: 'comment', action })]);
-});
-
-test.each([
-	{ raw: 0.506, status: 'pending', actions: ['queue', 'hold'], reason: 'ai score 0.51' },
-	{ raw: 0.504, status: 'approved', actions: ['approve'], reason: 'ai score 0.50' }
-])('rounds the AI score to 2 decimals before deciding ($raw → $status)', async ({ raw, status, actions, reason }) => {
-	mocks.scoreComment.mockResolvedValue(moderation(raw));
-
-	await runChannel('channel');
-
-	expect(mocks.state.insertedComments).toEqual([expect.objectContaining({ id: 'comment', status })]);
-	expect(mocks.state.insertedAudits).toEqual(actions.map((action) => expect.objectContaining({ commentId: 'comment', action, reason })));
-});
-
-test('a cancelling action on an undecided comment is superseded without a YouTube call', async () => {
-	// The comment is still 'held' locally: remote hidden state already matches
-	// intent — no corrective write needed, and every later decision writes
-	// its own remote state.
-	mocks.state.existingIds = ['comment'];
-	mocks.state.moderationActions = [dispatchedAction({ action: 'reject', state: 'cancelling' })];
-
-	await runChannel('channel');
-
-	expect(mocks.setModerationStatus).not.toHaveBeenCalled();
-	expect(mocks.deleteComment).not.toHaveBeenCalled();
-	expectActionState('superseded');
-	expect(mocks.state.insertedAudits).toEqual([]);
-});
-
-test('a cancelling reject re-publishes a rescan-approved comment before superseding', async () => {
-	// codex: a dispatched reject can be live on YouTube when the rescan
-	// approves the comment — superseding without the corrective write leaves
-	// it hidden remotely with nothing reconciling it.
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'approved' };
-	mocks.state.moderationActions = [dispatchedAction({ action: 'reject', state: 'cancelling' })];
-
-	await runChannel('channel');
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'published', false, 'access-token', undefined, true);
-	expectActionState('superseded');
-});
-
-test('a cancelling hold re-publishes a rescan-approved comment before superseding', async () => {
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'approved' };
-	mocks.state.moderationActions = [dispatchedAction({ action: 'hold', state: 'cancelling' })];
-
-	await runChannel('channel');
-
-	// The dispatched hold may have landed remotely: publish restores the
-	// comment the rescan approved, then the row can go terminal.
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'published', false, 'access-token', undefined, true);
-	expectActionState('superseded');
-});
-
-test('a missing publish target converges the comment to deleted — never left approved over a remote deletion', async () => {
-	// codex: a dispatched delete already landed on YouTube before the rescan
-	// approved the comment — the corrective publish 404s because the comment
-	// is irreversibly gone. Treating that as convergence superseded the
-	// delete's bookkeeping over a local-'approved'/remote-deleted lie nothing
-	// could repair. Remote truth wins: the comment converges to 'deleted'.
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'approved' };
-	mocks.state.moderationActions = [dispatchedAction({ action: 'delete', state: 'cancelling' })];
-	mocks.setModerationStatus.mockRejectedValueOnce(new CommentNotFoundError(['comment']));
-	const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-	await runChannel('channel');
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'published', false, 'access-token', undefined, true);
-	expect(mocks.state.commentStatuses.comment).toBe('deleted');
-	expectActionState('superseded');
-	expect(warning).toHaveBeenCalledWith('comment comment no longer exists on YouTube — completing approve');
-});
-
-test('a missing publish target leaves a mid-flight human claim owned by its own flow', async () => {
-	// The corrective write 404s — but the comment was claimed 'restoring'
-	// between the convergence read and the flip: the CAS must NOT overwrite a
-	// status it did not read, and the action stays outstanding rather than
-	// terminalizing over a decision that is no longer the one checked.
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'approved' };
-	mocks.state.moderationActions = [dispatchedAction({ action: 'delete', state: 'cancelling' })];
-	mocks.setModerationStatus.mockImplementation(async () => {
-		mocks.state.commentStatuses.comment = 'restoring';
-		throw new CommentNotFoundError(['comment']);
-	});
+const youtube = createFakeYoutube();
+beforeEach(() => {
+	youtube.reset();
+	vi.stubGlobal('fetch', youtube.fetch);
 	vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-	await runChannel('channel');
-
-	expect(mocks.state.commentStatuses.comment).toBe('restoring');
-	expectActionState('cancelling');
+	vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
-test('a settled convergence refusal keeps a cancelling hold retryable', async () => {
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'approved' };
-	mocks.state.moderationActions = [dispatchedAction({ action: 'hold', state: 'cancelling' })];
-	mocks.setModerationStatus.mockRejectedValueOnce(new YoutubeWriteRefusedError('forbidden'));
-	const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+type Verb = 'hold' | 'reject' | 'ban' | 'delete';
+type Status = 'pending' | 'held' | 'approved' | 'rejected' | 'deleted' | 'restoring';
+type State = 'pending' | 'dispatched' | 'cancelling' | 'completed' | 'superseded' | 'failed';
+interface Row { verb: Verb; status: Status; state: State; claimed: boolean; remote: RemoteState }
 
-	await runChannel('channel');
+const OUTCOME: Record<Verb, RemoteState> = { hold: 'heldForReview', reject: 'rejected', ban: 'rejected', delete: 'deleted' };
+/** The comment status each verdict leaves while its action is still to be applied. */
+const STAGED: Record<Verb, Status[]> = { hold: ['pending', 'held'], reject: ['rejected'], ban: ['rejected'], delete: ['deleted'] };
+/** What YouTube must show for a comment whose fate is decided. */
+const DECIDED: Partial<Record<Status, RemoteState>> = { approved: 'published', rejected: 'rejected', deleted: 'deleted' };
+const EXPECTED = { userId: 'user', refreshTokenEnc: 'grant' };
+const TERMINAL = ['completed', 'superseded', 'failed'];
+const verbArb = fc.constantFrom<Verb>('hold', 'reject', 'ban', 'delete');
+/** An action as a scan stages it, or as a crash after dispatch leaves it. */
+const stagedRowArb: fc.Arbitrary<Row> = fc
+	.record({ verb: verbArb, state: fc.constantFrom<State>('pending', 'dispatched'), pick: fc.nat() })
+	.map(({ verb, state, pick }) => ({ verb, state, status: STAGED[verb][pick % STAGED[verb].length], claimed: false, remote: 'published' }));
+const settledRowArb: fc.Arbitrary<Row> = fc
+	.record({ verb: verbArb, state: fc.constantFrom<State>('completed', 'superseded', 'failed') })
+	.map(({ verb, state }) => ({ verb, state, status: STAGED[verb][0], claimed: false, remote: 'published' }));
 
-	expectActionState('cancelling');
-	expect(warning).toHaveBeenCalled();
+const idOf = (index: number) => `c${String(index).padStart(3, '0')}`;
+const acted = (result: { acted: number }) => result.acted;
+const enforce = () => runEnforcement('UC1', 'token', undefined, null, 0, EXPECTED);
 
-	await runChannel('channel');
-
-	expect(mocks.setModerationStatus).toHaveBeenLastCalledWith(['comment'], 'published', false, 'access-token', undefined, true);
-	expectActionState('superseded');
-});
-
-test('a failed convergence write logs the comment id verbatim — a % in it cannot swallow the error arg', async () => {
-	// console.warn treats arg[0] as a util.format format string: an id
-	// interpolated INTO it turns `%s` inside the id into a specifier that
-	// consumes the trailing error and hides the real failure (codeant).
-	mocks.state.existingIds = ['c%s-1'];
-	mocks.state.commentStatuses = { 'c%s-1': 'approved' };
-	mocks.state.moderationActions = [dispatchedAction({ commentId: 'c%s-1', action: 'hold', state: 'cancelling' })];
-	mocks.setModerationStatus.mockRejectedValueOnce(new Error('socket hang up'));
-	const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-	await runChannel('channel');
-
-	expect(mocks.state.moderationActions).toEqual([expect.objectContaining({ commentId: 'c%s-1', state: 'cancelling' })]);
-	const call = warning.mock.calls.find((args) => String(args[0]).includes('convergence failed'));
-	expect(call).toBeDefined();
-	expect(format(...call!)).toContain('c%s-1');
-	expect(format(...call!)).toContain('socket hang up');
-});
-
-test('a human approval landing while a hold write is in flight is re-applied after the hold lands', async () => {
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'pending' };
-	mocks.state.moderationActions = [dispatchedAction({ action: 'hold' })];
-	mocks.setModerationStatus.mockImplementationOnce(async () => {
-		// The owner's approve commits while the heldForReview write is in flight.
-		mocks.state.commentStatuses.comment = 'approved';
-	});
-
-	await runChannel('channel');
-
-	// The corrective publish already re-asserted 'approved'; the hold row
-	// itself stays 'cancelling' until a later sweep proves its write can no
-	// longer reorder a decided comment's remote state (codex).
-	expect(mocks.setModerationStatus.mock.calls).toEqual([
-		[['comment'], 'heldForReview', false, 'access-token', undefined],
-		[['comment'], 'published', false, 'access-token', undefined, true]
-	]);
-	expectActionState('cancelling');
-
-	await runChannel('channel');
-	expect(mocks.setModerationStatus).toHaveBeenLastCalledWith(['comment'], 'published', false, 'access-token', undefined, true);
-	expectActionState('superseded');
-});
-
-test('a dispatched hold superseded by a decided comment publishes it back instead of stranding it held', async () => {
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'approved' };
-	mocks.state.moderationActions = [dispatchedAction({ action: 'hold' })];
-
-	await runChannel('channel');
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'published', false, 'access-token', undefined, true);
-	expect(mocks.setModerationStatus).not.toHaveBeenCalledWith(['comment'], 'heldForReview', false, 'access-token', undefined, true);
-	expectActionState('superseded');
-});
-
-test('a hold on a restoring comment is not converged — the human flow and the next sweep resolve it', async () => {
-	// codex: terminalizing the row while 'restoring' would drop the only
-	// mechanism that re-writes remote state if the hold landed after the
-	// human's write. The intent conflicts with the hold's outcome, so
-	// finalize keeps it 'cancelling' — the next sweep's corrective write is
-	// guaranteed to land after any in-flight hold.
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'restoring' };
-	mocks.state.moderationActions = [dispatchedAction({ action: 'hold' })];
-	mocks.state.commentRestoreIntentIds = { comment: 1 };
-	mocks.state.insertedAudits = [
-		{ id: 1, channelId: 'channel', commentId: 'comment', action: 'reject', reason: 'queue UI', actor: 'user', createdAt: '2026-01-04T00:00:01.000Z' }
-	];
-
-	await runChannel('channel');
-
-	// The recorded intent replays; the raced hold stays outstanding — its
-	// write may land after the human's reject, so 'completed' would lie.
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'rejected', false, 'access-token', undefined, true);
-	expectActionState('cancelling');
-	expect(mocks.state.insertedAudits).not.toContainEqual(expect.objectContaining({ commentId: 'comment', action: 'hold', actor: 'system' }));
-
-	// Next sweep: the corrective reject re-asserts the decided state and the
-	// row goes terminal — remote truth converges to 'rejected'.
-	await runChannel('channel');
-	expect(mocks.setModerationStatus).toHaveBeenLastCalledWith(['comment'], 'rejected', false, 'access-token', undefined, true);
-	expectActionState('superseded');
-});
-
-test('a dispatched hold on a restoring comment stays outstanding without a user intent', async () => {
-	// No user intent audit → reconcile leaves the comment alone, and the hold
-	// row must NOT be falsely converged — it stays dispatched for a later
-	// sweep to resolve once the status decides (codex).
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'restoring' };
-	mocks.state.moderationActions = [dispatchedAction({ action: 'hold' })];
-
-	await runChannel('channel');
-
-	expectNoYoutubeWrites();
-	expectActionState('dispatched');
-	expect(mocks.state.insertedAudits).toEqual([]);
-});
-
-test('a dispatched reject on a restoring comment stays reconcilable — the corrective write lands last', async () => {
-	// codex: the reject's remote write may still be in flight when the
-	// owner's publish lands. Completing the row claims an ordering no one
-	// can prove — remote would stay 'rejected' over a local 'approved' with
-	// nothing reconciling. 'cancelling' keeps it outstanding until the next
-	// sweep's corrective publish lands LAST.
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'restoring' };
-	mocks.state.moderationActions = [dispatchedAction({ action: 'reject' })];
-	mocks.state.commentRestoreIntentIds = { comment: 1 };
-	mocks.state.insertedAudits = [
-		{ id: 1, channelId: 'channel', commentId: 'comment', action: 'restore', reason: 'undo', actor: 'user', createdAt: '2026-01-04T00:00:01.000Z' }
-	];
-
-	await runChannel('channel');
-
-	// 'restore' publishes and finalizes 'approved'; the raced reject is
-	// kept outstanding, never completed over an unproven ordering — and the
-	// stale reject intent never touches YouTube again (converge publishes).
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'published', false, 'access-token', undefined, true);
-	expect(mocks.setModerationStatus).not.toHaveBeenCalledWith(['comment'], 'rejected', false, 'access-token', undefined, true);
-	expectActionState('cancelling');
-	expect(mocks.state.commentStatuses.comment).toBe('approved');
-	expect(mocks.state.insertedAudits).not.toContainEqual(expect.objectContaining({ commentId: 'comment', action: 'reject', actor: 'system' }));
-
-	// Next sweep: the corrective publish re-asserts the approved state — it
-	// lands after any late-landing reject — then the row goes terminal.
-	await runChannel('channel');
-	expect(mocks.setModerationStatus).toHaveBeenLastCalledWith(['comment'], 'published', false, 'access-token', undefined, true);
-	expect(mocks.setModerationStatus).not.toHaveBeenCalledWith(['comment'], 'rejected', false, 'access-token', undefined, true);
-	expectActionState('superseded');
-});
-
-test('a reject write resolving after a rescan re-approval stays reconcilable', async () => {
-	// codex: the write resolved but the comment re-decided 'approved'
-	// meanwhile — the reject may land remotely AFTER whatever published it.
-	// Completing the row would claim an ordering that never happened;
-	// 'cancelling' makes the next sweep's corrective publish land last.
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'rejected' };
-	mocks.state.moderationActions = [dispatchedAction({ action: 'reject' })];
-	mocks.setModerationStatus.mockImplementationOnce(async () => {
-		mocks.state.commentStatuses.comment = 'approved';
-	});
-
-	await runChannel('channel');
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'rejected', false, 'access-token', undefined);
-	expectActionState('cancelling');
-
-	await runChannel('channel');
-	expect(mocks.setModerationStatus).toHaveBeenLastCalledWith(['comment'], 'published', false, 'access-token', undefined, true);
-	expectActionState('superseded');
-});
-
-test('a dispatched action AGREEING with the human outcome completes at finalize', async () => {
-	// Both writes land 'rejected' either way — ordering is irrelevant, so the
-	// row completes and audits normally.
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'restoring' };
-	mocks.state.moderationActions = [dispatchedAction({ action: 'reject' })];
-	mocks.state.commentRestoreIntentIds = { comment: 1 };
-	mocks.state.insertedAudits = [
-		{ id: 1, channelId: 'channel', commentId: 'comment', action: 'reject', reason: 'queue UI', actor: 'user', createdAt: '2026-01-04T00:00:01.000Z' }
-	];
-
-	await runChannel('channel');
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'rejected', false, 'access-token', undefined, true);
-	expect(mocks.state.commentStatuses.comment).toBe('rejected');
-	expectActionState('completed');
-	expect(mocks.state.insertedAudits).toContainEqual(expect.objectContaining({ commentId: 'comment', action: 'reject', actor: 'system' }));
-});
-
-test('a comment claimed mid-convergence keeps its cancelling action outstanding', async () => {
-	// codex: the corrective write lands, but a human restore claims the
-	// comment ('restoring') while it was in flight — the pre-write status read
-	// is stale. Superseding now would leave nothing outstanding while the two
-	// remote writes' ordering is unprovable; the row must stay 'cancelling'
-	// for the next sweep (or the human flow) to resolve.
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'rejected' };
-	mocks.state.moderationActions = [dispatchedAction({ action: 'hold', state: 'cancelling' })];
-	mocks.setModerationStatus.mockImplementationOnce(async () => {
-		mocks.state.commentStatuses.comment = 'restoring';
-	});
-
-	await runChannel('channel');
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'rejected', false, 'access-token', undefined, true);
-	expectActionState('cancelling');
-});
-
-test('a rescan replacing the restoring claim keeps its freshly staged action', async () => {
-	// codex: finalizeHumanIntent guards its comment update on 'restoring' but
-	// never checked whether a row matched — a rescan that replaced the claim
-	// mid-write would still see its fresh pending action superseded.
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'restoring' };
-	mocks.state.commentRestoreIntentIds = { comment: 1 };
-	mocks.state.insertedAudits = [
-		{ id: 1, channelId: 'channel', commentId: 'comment', action: 'reject', reason: 'queue UI', actor: 'user', createdAt: '2026-01-04T00:00:01.000Z' }
-	];
-	mocks.setModerationStatus.mockImplementationOnce(async () => {
-		// The rescan stages a fresh verdict + action while the human's remote
-		// write is in flight — the claim finalize relied on is gone.
-		mocks.state.commentStatuses.comment = 'pending';
-		mocks.state.moderationActions = [dispatchedAction({ action: 'reject', state: 'pending' })];
-	});
-
-	await runChannel('channel');
-
-	// The rescan's pending reject survives: finalize owned no claim, so it
-	// must not have terminalized the newer action row.
-	expect(mocks.state.moderationActions).toEqual([expect.objectContaining({ commentId: 'comment', action: 'reject', state: 'pending' })]);
-});
-
-test.each([
-	['hold', 'held', 'heldForReview'],
-	['hold', 'pending', 'heldForReview'],
-	['reject', 'rejected', 'rejected'],
-	['ban', 'rejected', 'rejected'],
-	['delete', 'deleted', 'deleted']
-] as const)('a completed replacement %s for a %s comment reconciles after a late human publish', async (action, status, remoteOutcome) => {
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'restoring' };
-	mocks.state.commentRestoreIntentIds = { comment: 1 };
-	mocks.state.insertedAudits = [
-		{ id: 1, channelId: 'channel', commentId: 'comment', action: 'restore', reason: 'log UI', actor: 'user', createdAt: '2026-01-04T00:00:01.000Z' }
-	];
-	let remoteStatus = 'rejected';
-	mocks.setModerationStatus.mockImplementation(async (_ids, moderationStatus) => {
-		remoteStatus = moderationStatus;
-	});
-	mocks.setModerationStatus.mockImplementationOnce(async () => {
-		mocks.state.commentStatuses.comment = status;
-		mocks.state.moderationActions = [dispatchedAction({ action, state: 'completed' })];
-		remoteStatus = 'published';
-	});
-	mocks.deleteComment.mockImplementation(async () => {
-		remoteStatus = 'deleted';
-	});
-
-	await runChannel('channel');
-
-	expect(remoteStatus).toBe('published');
-	expect(mocks.state.commentStatuses.comment).toBe(status);
-	expectActionState(status === 'held' || status === 'pending' ? 'pending' : 'cancelling');
-
-	await runChannel('channel');
-
-	expect(remoteStatus).toBe(remoteOutcome);
-	expectActionState(status === 'held' || status === 'pending' ? 'completed' : 'superseded');
-});
-
-test('a completed replacement already agreeing with the landed human write stays completed', async () => {
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'restoring' };
-	mocks.state.commentRestoreIntentIds = { comment: 1 };
-	mocks.state.insertedAudits = [
-		{ id: 1, channelId: 'channel', commentId: 'comment', action: 'reject', reason: 'queue UI', actor: 'user', createdAt: '2026-01-04T00:00:01.000Z' }
-	];
-	mocks.setModerationStatus.mockImplementationOnce(async () => {
-		mocks.state.commentStatuses.comment = 'rejected';
-		mocks.state.moderationActions = [dispatchedAction({ action: 'reject', state: 'completed' })];
-	});
-
-	await runChannel('channel');
-
-	expect(mocks.state.commentStatuses.comment).toBe('rejected');
-	expectActionState('completed');
-});
-
-test('acted counts only rows this run terminalized — a failed corrective write is not counted', async () => {
-	// codex: applicable.length was added wholesale — a hold whose corrective
-	// write failed stayed outstanding yet still counted. It counts when a
-	// later sweep completes it.
-	mocks.state.existingIds = ['a', 'b'];
-	mocks.state.commentStatuses = { a: 'held', b: 'held' };
-	mocks.state.moderationActions = [
-		dispatchedAction({ commentId: 'a', action: 'hold' }),
-		dispatchedAction({ commentId: 'b', action: 'hold' })
-	];
-	mocks.setModerationStatus
-		.mockImplementationOnce(async () => {
-			// A human approves 'b' while the batch hold write is in flight.
-			mocks.state.commentStatuses.b = 'approved';
-		})
-		.mockRejectedValueOnce(new Error('socket hang up')); // the corrective publish for b fails
-	const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	try {
-		const result = await runChannel('channel');
-		expect(result.acted).toBe(1);
-		expect(mocks.state.moderationActions).toEqual([
-			expect.objectContaining({ commentId: 'a', state: 'completed' }),
-			expect.objectContaining({ commentId: 'b', state: 'dispatched' })
-		]);
-		expect(warning).toHaveBeenCalled();
-	} finally {
-		warning.mockRestore();
+async function seed(rows: Row[]) {
+	await wipeTables(TABLES);
+	youtube.reset();
+	const db = testDb().db;
+	await db.insert(organizations).values({ id: 'org', name: 'Org' });
+	await db.insert(channels).values({ id: 'UC1', orgId: 'org', title: 'Channel', ...EXPECTED });
+	const ids = rows.map((_, index) => idOf(index));
+	for (const [index, row] of rows.entries()) {
+		await db.insert(comments).values({ id: ids[index], channelId: 'UC1', text: 'words', publishedAt: '2026-01-01T00:00:00.000Z', status: row.status, decidedBy: 'ai', humanDispatchToken: row.claimed ? 'owner' : null, humanDispatchState: row.claimed ? 'uncertain' : null });
+		await db.insert(moderationActions).values({ commentId: ids[index], channelId: 'UC1', action: row.verb, reason: `reason ${index}`, authorHandle: index % 2 ? 'a.handle' : null, state: row.state });
 	}
-});
+	return modelRemote(youtube, rows.map((row, index) => [ids[index], row.remote]));
+}
+async function stored() {
+	const db = testDb().db;
+	return {
+		actions: new Map((await db.select().from(moderationActions).all()).map((row) => [row.commentId, row])),
+		comments: new Map((await db.select().from(comments).all()).map((row) => [row.id, row])),
+		audits: await db.select().from(auditLog).all()
+	};
+}
+const auditOf = (row: Row, index: number) => expect.objectContaining({ channelId: 'UC1', commentId: idOf(index), action: row.verb, reason: `reason ${index}`, actor: 'system', authorHandle: index % 2 ? 'a.handle' : null });
+const byComment = <T extends { commentId: string }>(rows: T[]) => [...rows].sort((a, b) => a.commentId.localeCompare(b.commentId));
 
-test('a 404 moderation batch retries each hold and completes a comment still missing individually', async () => {
-	const ids = ['a', 'b', 'c'];
-	mocks.state.existingIds = ids;
-	mocks.fetchNewComments.mockResolvedValue({ comments: [], nextPageToken: null, reachedCursor: true });
-	mocks.state.commentStatuses = Object.fromEntries(ids.map((id) => [id, 'pending']));
-	mocks.state.moderationActions = ids.map((commentId) => dispatchedAction({ commentId, action: 'hold' }));
-	mocks.setModerationStatus
-		.mockRejectedValueOnce(new CommentNotFoundError(ids))
-		.mockResolvedValueOnce(undefined)
-		.mockResolvedValueOnce(undefined)
-		.mockRejectedValueOnce(new CommentNotFoundError(['c']));
-	const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-	const result = await runChannel('channel');
-
-	expect(result.acted).toBe(2);
-	expect(mocks.setModerationStatus.mock.calls.map(([batch]) => batch)).toEqual([ids, ['a'], ['b'], ['c']]);
-	expect(mocks.state.moderationActions).toEqual(ids.map((commentId) => expect.objectContaining({ commentId, state: 'completed' })));
-	expect(mocks.state.insertedAudits).toHaveLength(3);
-	expect(warning).toHaveBeenCalledWith('comment c no longer exists on YouTube — completing hold');
-});
-
-test('a non-404 moderation failure leaves dispatched actions retryable', async () => {
-	mocks.state.existingIds = ['comment'];
-	mocks.state.moderationActions = [dispatchedAction({ action: 'reject' })];
-	mocks.setModerationStatus.mockRejectedValueOnce(new Error('socket hang up'));
-
-	await expect(runChannel('channel')).rejects.toThrow('socket hang up');
-
-	expectActionState('dispatched');
-	expect(mocks.state.insertedAudits).toEqual([]);
-});
-
-test('stops without new writes or YouTube calls when account deletion deactivates the channel mid-run', async () => {
-	mocks.scoreComment.mockImplementation(async () => {
-		// Account deletion commits active = 0 while the run is scoring comments.
-		mocks.state.channel = { ...mocks.state.channel, active: 0 };
-		return moderation(0.95);
-	});
-
-	const result = await runChannel('channel');
-
-	expect(mocks.state.insertedComments).toEqual([]);
-	expect(mocks.state.insertedAudits).toEqual([]);
-	expect(mocks.state.moderationActions).toEqual([]);
-	expectNoYoutubeWrites();
-	expect(mocks.state.channelUpdates).toEqual([]);
-	expect(result).toMatchObject({ fetched: 1, partial: true, dryRun: false });
-});
-
-test('stops when account deletion replaces the shared-channel connector identity', async () => {
-	mocks.scoreComment.mockImplementation(async () => {
-		mocks.state.channel = { ...mocks.state.channel, userId: null, refreshTokenEnc: 'erased:account-deletion' };
-		return moderation(0.95);
-	});
-
-	const result = await runChannel('channel');
-
-	expect(result).toMatchObject({ partial: true, skipped: false });
-	expect(mocks.state.insertedComments).toEqual([]);
-	expectNoYoutubeWrites();
-});
-
-test('does not dispatch staged enforcement when the channel is deactivated after decisions are staged', async () => {
-	mocks.state.ruleRows = [{ id: 1, channelId: 'channel', type: 'keyword', pattern: 'comment', action: 'reject' }];
-	// Deletion commits during the staging transaction: the staged rows belong to
-	// the pre-delete run, but no YouTube enforcement may follow.
-	mocks.db.transaction.mockImplementationOnce(async (callback: (value: typeof mocks.db.transactionValue) => Promise<unknown>) => {
-		mocks.state.channel = { ...mocks.state.channel, active: 0 };
-		return callback(mocks.db.transactionValue);
-	});
-
-	const result = await runChannel('channel');
-
-	expect(mocks.state.insertedComments).toEqual([]);
-	expect(mocks.state.insertedAudits).toEqual([]);
-	expect(mocks.state.moderationActions).toEqual([]);
-	expectNoYoutubeWrites();
-	expect(mocks.state.channelUpdates).toEqual([]);
-	expect(result).toMatchObject({ partial: true });
-});
-
-test('skips a pending action already claimed by a concurrent run', async () => {
-	mocks.state.ruleRows = [{ id: 1, channelId: 'channel', type: 'keyword', pattern: 'comment', action: 'reject' }];
-	mocks.state.unclaimedIds = ['comment'];
-
-	const result = await runChannel('channel');
-
-	expectNoYoutubeWrites();
-	expect(mocks.state.insertedAudits).toEqual([]);
-	expectActionState('pending');
-	expect(result).toMatchObject({ fetched: 1, acted: 0, skipped: false, dryRun: false });
-});
-
-test('rule delete action enforces deleteComment end-to-end', async () => {
-	mocks.state.ruleRows = [{ id: 1, channelId: 'channel', type: 'keyword', pattern: 'comment', action: 'delete' }];
-
-	const result = await runChannel('channel');
-
-	expect(mocks.state.moderationActions).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'delete', state: 'completed' })
-	]);
-	// markDispatched stamps the attempt before the YouTube call (I3).
-	expect(mocks.state.moderationActions[0].lastAttemptAt).toEqual(expect.any(String));
-	expect(mocks.deleteComment).toHaveBeenCalledWith('comment', 'access-token', undefined);
-	expect(mocks.setModerationStatus).not.toHaveBeenCalled();
-	expect(result).toMatchObject({ fetched: 1, acted: 1, dryRun: false });
-});
-
-test('rule ban action rejects the comment with banAuthor set', async () => {
-	mocks.state.ruleRows = [{ id: 1, channelId: 'channel', type: 'keyword', pattern: 'comment', action: 'ban' }];
-
-	const result = await runChannel('channel');
-
-	expect(mocks.state.moderationActions).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'ban', state: 'completed' })
-	]);
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'rejected', true, 'access-token', undefined);
-	expect(mocks.deleteComment).not.toHaveBeenCalled();
-	expect(result).toMatchObject({ fetched: 1, acted: 1, dryRun: false });
-});
-
-test('rule hold action dispatches heldForReview to YouTube', async () => {
-	mocks.state.ruleRows = [{ id: 1, channelId: 'channel', type: 'keyword', pattern: 'comment', action: 'hold' }];
-
-	const result = await runChannel('channel');
-
-	expectHeldForReview();
-	expect(mocks.deleteComment).not.toHaveBeenCalled();
-	expect(result).toMatchObject({ fetched: 1, acted: 1, dryRun: false });
-});
-
-test('returns a partial result when the deadline hits during a dispatched action', async () => {
-	mocks.state.existingIds = ['comment'];
-	mocks.state.moderationActions = [dispatchedAction()];
-	mocks.setModerationStatus.mockRejectedValue(new mocks.DeadlineExceededError('out of time'));
-
-	const result = await runChannel('channel');
-
-	expect(result).toEqual({ fetched: 1, acted: 0, queued: 0, partial: true, skipped: false, dryRun: false, stoppedReason: 'deadline' });
-	expectActionState('dispatched');
-});
-
-test('fails loudly on an unknown stored moderation action', async () => {
-	mocks.state.existingIds = ['comment'];
-	mocks.state.moderationActions = [dispatchedAction({ action: 'explode' })];
-
-	await expect(runChannel('channel')).rejects.toThrow('moderation action is invalid: explode');
-
-	expectNoYoutubeWrites();
-});
-
-test('does not run the claim update when there is nothing pending to claim', async () => {
-	mocks.state.existingIds = ['comment'];
-	mocks.state.moderationActions = [dispatchedAction()];
-
-	await runChannel('channel');
-
-	expectActionState('completed');
-	// The empty claim short-circuits; the run still persists its cursor.
-	expect(mocks.state.channelUpdates).toContainEqual(expect.objectContaining({ cursor: expect.anything() }));
-});
-
-test('applies YouTube moderation in batches of 50', async () => {
-	mocks.state.ruleRows = [{ id: 1, channelId: 'channel', type: 'keyword', pattern: 'spam', action: 'reject' }];
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: Array.from({ length: 51 }, (_, index) => newComment({ id: `c${index}`, text: `spam ${index}` })),
-		nextPageToken: null,
-		reachedCursor: true
-	});
-
-	const result = await runChannel('channel');
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledTimes(2);
-	expect(mocks.setModerationStatus.mock.calls[0][0]).toHaveLength(50);
-	expect(mocks.setModerationStatus.mock.calls[1][0]).toHaveLength(1);
-	expect(result).toMatchObject({ fetched: 51, acted: 51, dryRun: false });
-});
-
-test('fails the run with every per-comment failure joined, each naming its comment', async () => {
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [newComment({ id: 'bad1', text: 'bad one' }), newComment({ id: 'bad2', text: 'bad two' })],
-		nextPageToken: null,
-		reachedCursor: true
-	});
-	mocks.scoreComment.mockResolvedValue(moderation(0.7));
-	mocks.serializeScores.mockImplementation(() => {
-		throw new Error('scores failed to serialize');
-	});
-
-	await expect(runChannel('channel')).rejects.toThrow(
-		'moderation decision failed for 2 comment(s): comment bad1: scores failed to serialize; comment bad2: scores failed to serialize'
+test('a run applies every outstanding action once, in batches YouTube accepts, audits each and writes nothing the next time', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.oneof({ weight: 4, arbitrary: stagedRowArb }, settledRowArb), { minLength: 1, maxLength: 120, size: 'max' }), async (rows) => {
+			const remote = await seed(rows);
+			const live = rows.map((row, index) => ({ row, index })).filter(({ row }) => !TERMINAL.includes(row.state));
+			const unrecorded: string[] = [];
+			remote.intercept = async (write) => {
+				const { actions } = await stored();
+				unrecorded.push(...write.ids.filter((id) => actions.get(id)!.state !== 'dispatched' || !actions.get(id)!.lastAttemptAt));
+			};
+			await expect(enforce()).resolves.toEqual({ acted: live.length, outOfCredits: false, replyActionFailures: 0 });
+			expect(remote.writes.every((write) => write.ids.length <= 50)).toBe(true);
+			// The attempt is on record before each request leaves.
+			expect(unrecorded).toEqual([]);
+			expect(remote.writes.flatMap((write) => write.ids).sort()).toEqual(live.map(({ index }) => idOf(index)));
+			for (const [index, row] of rows.entries()) {
+				const isLive = !TERMINAL.includes(row.state);
+				expect(remote.comments.get(idOf(index))).toEqual({ state: isLive ? OUTCOME[row.verb] : 'published', banned: isLive && row.verb === 'ban' });
+			}
+			const after = await stored();
+			expect(rows.map((_, index) => after.actions.get(idOf(index))!.state)).toEqual(rows.map((row) => (TERMINAL.includes(row.state) ? row.state : 'completed')));
+			expect(byComment(after.audits)).toEqual(live.map(({ row, index }) => auditOf(row, index)));
+			const writes = remote.writes.length;
+			await expect(enforce().then(acted)).resolves.toBe(0);
+			expect(remote.writes).toHaveLength(writes);
+			expect((await stored()).audits).toHaveLength(live.length);
+		}),
+		{ numRuns: 40 }
 	);
 });
 
-test('a dry run never issues a YouTube write for a queued comment (I8)', async () => {
-	mocks.state.env.DRY_RUN = 'true';
-	mocks.scoreComment.mockResolvedValue(moderation(0.6));
-
-	const result = await runChannel('channel');
-
-	expect(result).toMatchObject({ fetched: 1, queued: 1, dryRun: true });
-	expectNoYoutubeWrites();
-	expect(mocks.state.insertedComments).toEqual([]);
-	expect(mocks.state.moderationActions).toEqual([]);
-	expect(mocks.state.insertedAudits).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'dry-run' })
-	]);
+test('whatever was decided while an action was outstanding, or lands during its write, is what YouTube ends up showing', async () => {
+	const rowArb: fc.Arbitrary<Row & { later: Status | null }> = fc
+		.record({
+			verb: verbArb,
+			status: fc.constantFrom<Status>('pending', 'held', 'approved', 'rejected', 'deleted', 'restoring'),
+			state: fc.constantFrom<State>('pending', 'dispatched', 'cancelling'),
+			claimed: fc.oneof({ weight: 6, arbitrary: fc.constant(false) }, fc.constant(true)),
+			landed: fc.boolean(),
+			later: fc.option(fc.constantFrom<Status>('approved', 'rejected', 'restoring', 'pending'), { nil: null })
+		})
+		.map(({ landed, ...row }) => {
+			const decided = DECIDED[row.status] ?? 'published';
+			// A dispatched or cancelled write may already be live; a pending one never left.
+			return { ...row, remote: landed && row.state !== 'pending' ? OUTCOME[row.verb] : decided };
+		});
+	await fc.assert(
+		fc.asyncProperty(fc.array(rowArb, { minLength: 1, maxLength: 5 }), async (rows) => {
+			const remote = await seed(rows);
+			const later = new Map(rows.map((row, index) => [idOf(index), row.later]));
+			remote.intercept = async (write) => {
+				for (const id of write.ids) {
+					const status = later.get(id);
+					if (!status) continue;
+					later.set(id, null);
+					// Nobody can decide on a comment YouTube no longer has.
+					if (remote.comments.get(id)!.state === 'deleted') continue;
+					// Another decision commits, and writes YouTube itself, while ours is in flight.
+					await testDb().db.update(comments).set({ status }).where(eq(comments.id, id));
+					const shown = DECIDED[status];
+					if (shown) remote.comments.set(id, { state: shown, banned: false });
+				}
+			};
+			const before = await stored();
+			for (let run = 0; run < 4; run++) await enforce();
+			const after = await stored();
+			const written = new Set(remote.writes.flatMap((write) => write.ids));
+			for (const [index, row] of rows.entries()) {
+				const id = idOf(index);
+				const action = after.actions.get(id)!;
+				const status = after.comments.get(id)!.status as Status;
+				if (row.claimed || row.status === 'restoring') {
+					expect(written.has(id)).toBe(false);
+					expect(action).toEqual(before.actions.get(id));
+				} else if (status === 'restoring') {
+					// The owner's click is mid-flight: the row waits for it.
+					expect(TERMINAL).not.toContain(action.state);
+				} else {
+					expect(TERMINAL).toContain(action.state);
+					const shown = DECIDED[status];
+					if (shown && (written.has(id) || row.state !== 'pending')) expect(remote.comments.get(id)!.state).toBe(shown);
+					// A decided comment whose staged hold never left is not held after the fact.
+					if (row.verb === 'hold' && row.state === 'pending' && DECIDED[row.status]) expect(written.has(id)).toBe(false);
+				}
+			}
+			const completed = [...after.actions.values()].filter((action) => action.state === 'completed').map((action) => action.commentId);
+			expect(after.audits.map((entry) => entry.commentId).sort()).toEqual(completed.sort());
+		}),
+		{ numRuns: 150 }
+	);
 });
 
-test('a completed queue hold is never re-issued — reruns are idempotent (I4)', async () => {
-	mocks.scoreComment.mockResolvedValue(moderation(0.6));
-
-	await runChannel('channel');
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledTimes(1);
-
-	// The second run dedupes the stored comment and never reselects the
-	// completed hold — no second YouTube write.
-	await runChannel('channel');
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledTimes(1);
-	expectActionState('completed');
+test('a comment already gone from YouTube never blocks the rest, and is recorded as deleted when a decision expected it to exist', async () => {
+	const cancelledArb = fc.oneof({ weight: 3, arbitrary: fc.constant(null) }, fc.constantFrom<Status>('approved', 'rejected', 'restoring'));
+	const rowArb = fc
+		.record({ row: stagedRowArb, gone: fc.boolean(), cancelledOnto: cancelledArb })
+		.map(({ row, gone, cancelledOnto }): Row & { gone: boolean } => ({ ...row, ...(cancelledOnto ? { state: 'cancelling' as const, status: cancelledOnto } : {}), gone, remote: gone ? 'deleted' : 'published' }));
+	await fc.assert(
+		fc.asyncProperty(fc.array(rowArb, { minLength: 2, maxLength: 8 }), async (rows) => {
+			const remote = await seed(rows);
+			vi.mocked(console.warn).mockClear();
+			const result = await enforce();
+			const reported = vi.mocked(console.warn).mock.calls.join();
+			const after = await stored();
+			for (const [index, row] of rows.entries()) {
+				const id = idOf(index);
+				const action = after.actions.get(id)!;
+				const status = after.comments.get(id)!.status;
+				if (row.status === 'restoring') {
+					expect([action.state, status]).toEqual(['cancelling', 'restoring']);
+					continue;
+				}
+				// A delete finds what it wanted; anything else reports the comment it could not find.
+				if (row.gone && (row.state === 'cancelling' || row.verb !== 'delete')) expect(reported).toContain(id);
+				if (row.state === 'cancelling') {
+					expect(action.state).toBe('superseded');
+					expect(status).toBe(row.gone ? 'deleted' : row.status);
+				} else {
+					expect(action.state).toBe('completed');
+					if (!row.gone) expect(remote.comments.get(id)!.state).toBe(OUTCOME[row.verb]);
+				}
+			}
+			expect(result.acted).toBe(rows.filter((row) => row.state !== 'cancelling' && (!row.gone || row.verb === 'delete')).length);
+			const writes = remote.writes.length;
+			await enforce();
+			expect(remote.writes).toHaveLength(writes);
+		}),
+		{ numRuns: 80 }
+	);
 });
 
-test.each([
-	{ state: 'pending', published: false },
-	{ state: 'dispatched', published: true }
-])('a human decision supersedes an unapplied queue hold ($state) — it is never held', async ({ state, published }) => {
-	// The review queue claimed the comment while its staged 'hold' was still
-	// outstanding: the hold must not be applied after the fact. A row already
-	// dispatched may have landed remotely, so the sweep writes the approved
-	// state once to guarantee remote truth; a pending row never touched
-	// YouTube and needs no write.
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'approved' };
-	mocks.state.moderationActions = [dispatchedAction({ action: 'hold', reason: 'ai score 0.60', state })];
+test('a decision that lands during a write keeps its action open, and a raced hold is corrected at once', async () => {
+	const laterArb = fc.oneof({ weight: 2, arbitrary: fc.constant(null) }, fc.constantFrom<Status>('approved', 'restoring'));
+	await fc.assert(
+		// With a missing comment in the batch, YouTube refuses it whole and each comment is written alone.
+		fc.asyncProperty(fc.constantFrom<Verb>('hold', 'reject'), fc.array(laterArb, { minLength: 1, maxLength: 5 }), fc.boolean(), async (verb, laters, oneMissing) => {
+			const row: Row = { verb, status: STAGED[verb][0], state: 'pending', claimed: false, remote: 'published' };
+			const remote = await seed([...laters.map(() => row), ...(oneMissing ? [{ ...row, remote: 'deleted' as const }] : [])]);
+			const due = new Map(laters.map((later, index) => [idOf(index), later]));
+			remote.intercept = async (write) => {
+				if (oneMissing && write.ids.length > 1) return;
+				for (const id of write.ids) {
+					const later = due.get(id);
+					due.delete(id);
+					if (later) await testDb().db.update(comments).set({ status: later }).where(eq(comments.id, id));
+				}
+			};
 
-	const result = await runChannel('channel');
+			const result = await enforce();
 
-	if (published) {
-		expect(mocks.setModerationStatus).toHaveBeenCalledTimes(1);
-		expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'published', false, 'access-token', undefined, true);
-	} else {
-		expectNoYoutubeWrites();
-	}
-	expectActionState('superseded');
-	// A never-applied hold writes no completion audit row.
-	expect(mocks.state.insertedAudits).toEqual([]);
-	expect(result).toMatchObject({ acted: 0 });
+			expect(result.acted).toBe(laters.filter((later) => later === null).length);
+			const after = await stored();
+			for (const [index, later] of laters.entries()) {
+				const id = idOf(index);
+				const state = after.actions.get(id)!.state;
+				if (later === null) expect(state).toBe('completed');
+				else if (verb === 'hold') {
+					expect(state).toBe(later === 'approved' ? 'cancelling' : 'dispatched');
+					if (later === 'approved') expect(remote.comments.get(id)!.state).toBe('published');
+				} else expect(state).toBe('cancelling');
+			}
+		}),
+		{ numRuns: 60 }
+	);
 });
 
-test('a hold is not superseded when the comment returned to pending before the supersede commit', async () => {
-	// partitionHolds read 'approved' and queued the row for supersede; a failed
-	// human action then restored 'pending' before markSuperseded's transaction
-	// read — superseding now would strand it (public on YouTube while the
-	// queue calls it held, nothing retrying). The in-transaction re-check must
-	// leave the hold dispatched.
-	mocks.state.existingIds = ['comment'];
-	mocks.state.commentStatuses = { comment: 'approved' };
-	mocks.state.moderationActions = [dispatchedAction({ action: 'hold', reason: 'ai score 0.60' })];
-	// comments reads: #1 stored-ids dedupe, #2 partitionHolds, #3 the
-	// convergence read, #4 the supersede re-check — flip to 'pending'
-	// exactly at the re-check.
-	mocks.state.onCommentsSelect = (callIndex) => {
-		if (callIndex === 4) mocks.state.commentStatuses = { comment: 'pending' };
-	};
+test('a correction that fails, or that the owner overtakes, stays open without stopping the others; running out of time stops the run', async () => {
+	const faultArb = fc.constantFrom('none', 'refused', 'overtaken');
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.record({ fault: faultArb, status: fc.constantFrom<Status>('approved', 'rejected') }), { minLength: 1, maxLength: 5 }), fc.array(stagedRowArb, { maxLength: 3 }), fc.integer({ min: 1, max: 4_000 }), async (corrections, staged, tooLittle) => {
+			const rows = [...corrections.map(({ fault, status }): Row => ({ verb: 'hold', status, state: 'cancelling', claimed: false, remote: fault === 'overtaken' ? 'deleted' : 'heldForReview' })), ...staged];
+			const remote = await seed(rows);
+			// A corrective write needs 5 seconds; with less left the run ends before any request.
+			await expect(runEnforcement('UC1', 'token', Date.now() + tooLittle, null, 0, EXPECTED)).rejects.toBeInstanceOf(DeadlineExceededError);
+			expect(remote.writes).toEqual([]);
+			const faultOf = (id: string) => corrections[Number(id.slice(1))]?.fault;
+			remote.intercept = async ({ ids: [id] }) => {
+				if (faultOf(id) === 'refused') return refusal(400, 'processingFailure');
+				if (faultOf(id) === 'overtaken') await testDb().db.update(comments).set({ status: 'restoring' }).where(eq(comments.id, id));
+			};
+			vi.mocked(console.warn).mockClear();
 
-	await runChannel('channel');
+			await expect(enforce().then(acted)).resolves.toBe(staged.length);
 
-	expectActionState('dispatched');
-	expect(mocks.state.insertedAudits).toEqual([]);
+			const after = await stored();
+			const reported = vi.mocked(console.warn).mock.calls.filter(([message]) => String(message).startsWith('remote convergence failed')).map(([, id]) => id);
+			expect(reported).toEqual(rows.flatMap((_, index) => (faultOf(idOf(index)) === 'refused' ? [idOf(index)] : [])));
+			for (const [index, { fault, status }] of corrections.entries()) {
+				expect(after.actions.get(idOf(index))!.state).toBe(fault === 'none' ? 'superseded' : 'cancelling');
+				expect(after.comments.get(idOf(index))!.status).toBe(fault === 'overtaken' ? 'restoring' : status);
+			}
+			remote.intercept = async () => {};
+			await enforce();
+			const settled = await stored();
+			for (const [index, { fault, status }] of corrections.entries()) {
+				if (fault === 'overtaken') continue;
+				expect(settled.actions.get(idOf(index))!.state).toBe('superseded');
+				expect(remote.comments.get(idOf(index))!.state).toBe(DECIDED[status]);
+			}
+		}),
+		{ numRuns: 50 }
+	);
 });
 
-test('a completed transition never rewrites a concurrently superseded row nor audits it', async () => {
-	// The human queue decision superseded the action while our remote call was
-	// in flight: completion must skip the row — no terminal-state rewrite, and
-	// no audit row for a remote write the record says never landed.
-	mocks.state.existingIds = ['comment'];
-	mocks.state.moderationActions = [dispatchedAction({ action: 'reject', reason: 'rule #1 (keyword)' })];
-	mocks.setModerationStatus.mockImplementation(async () => {
-		mocks.state.moderationActions[0].state = 'superseded';
-	});
+test('a refused or failed write stops the run, keeps what succeeded and leaves the rest to a later run', async () => {
+	const faultArb = fc.constantFrom<[number, string]>([401, 'authError'], [403, 'quotaExceeded'], [403, 'forbidden'], [429, 'rateLimitExceeded'], [500, 'backendError']);
+	await fc.assert(
+		fc.asyncProperty(fc.array(stagedRowArb, { minLength: 1, maxLength: 7 }), fc.nat(3), faultArb, async (rows, failFrom, [status, reason]) => {
+			const remote = await seed(rows);
+			let broken = true;
+			remote.intercept = async (_, index) => (broken && index >= failFrom ? refusal(status, reason) : undefined);
+			const failed = await enforce().then(() => false, () => true);
+			expect(failed).toBe(remote.writes.length > failFrom);
+			const succeeded = new Set(remote.accepted.flatMap((write) => write.ids));
+			const middle = await stored();
+			for (const [index, row] of rows.entries()) {
+				const id = idOf(index);
+				expect(middle.actions.get(id)!.state).toEqual(succeeded.has(id) ? 'completed' : expect.stringMatching(/^(pending|dispatched)$/));
+				if (!succeeded.has(id)) expect(remote.comments.get(id)!.state).toBe(row.remote);
+			}
+			expect(middle.audits.map((entry) => entry.commentId).sort()).toEqual([...succeeded].sort());
 
-	await runChannel('channel');
-
-	expect(mocks.state.moderationActions[0].state).toBe('superseded');
-	expect(mocks.state.insertedAudits).toEqual([]);
+			broken = false;
+			await enforce();
+			expect(remote.accepted.flatMap((write) => write.ids).sort()).toEqual(rows.map((_, index) => idOf(index)));
+			const after = await stored();
+			expect(byComment(after.audits)).toEqual(rows.map(auditOf));
+			expect([...after.actions.values()].every((action) => action.state === 'completed')).toBe(true);
+		}),
+		{ numRuns: 60 }
+	);
 });
 
-test('a crashed human action is re-executed and finalized by the reconcile sweep', async () => {
-	// The queue claim left the comment 'restoring' with a durable intent audit
-	// (I3) and crashed before finishing: the next run must finish exactly the
-	// recorded intent and land the final status — not leave it dangling.
-	mocks.state.insertedComments = [
-		{ id: 'comment', channelId: 'channel', text: 'x', publishedAt: '2026-01-01T00:00:00Z', status: 'restoring', decidedBy: 'human', restoreIntentId: 1 }
-	];
-	mocks.fetchNewComments.mockResolvedValue({ comments: [], nextPageToken: null, reachedCursor: true });
-	mocks.state.insertedAudits = [
-		{ id: 1, channelId: 'channel', commentId: 'comment', action: 'reject', reason: 'manual review', actor: 'user', createdAt: '2026-01-01T00:00:00Z' }
-	];
-
-	await runChannel('channel');
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'rejected', false, 'access-token', undefined, true);
-	expect(mocks.state.insertedComments[0].status).toBe('rejected');
+test('a channel paused, reconnected, taken over or removed takes no further YouTube write', async () => {
+	const changeArb = fc.constantFrom<Partial<typeof channels.$inferInsert> | null>({ active: 0 }, { userId: 'someone-else' }, { refreshTokenEnc: 'new-grant' }, null);
+	const rowArb = fc.record({ row: stagedRowArb, cancelled: fc.boolean() }).map(({ row, cancelled }): Row => (cancelled ? { ...row, state: 'cancelling', status: 'approved' } : row));
+	await fc.assert(
+		fc.asyncProperty(fc.array(rowArb, { minLength: 1, maxLength: 6 }), changeArb, fc.integer({ min: -1, max: 3 }), async (rows, change, at) => {
+			const remote = await seed(rows);
+			const apply = async () => {
+				const where = eq(channels.id, 'UC1');
+				if (change) await testDb().db.update(channels).set(change).where(where);
+				else await testDb().db.delete(channels).where(where);
+			};
+			// A deleted channel takes its rows with it, so only the other changes can be seen afterwards.
+			fc.pre(change !== null || at === -1);
+			if (at === -1) await apply();
+			remote.intercept = async (_, index) => {
+				if (index === at) await apply();
+			};
+			const failure = await enforce().catch((error: unknown) => error);
+			if (at === -1) {
+				expect(failure).toBeInstanceOf(ChannelDeactivatedError);
+				expect(remote.writes).toEqual([]);
+			} else if (remote.writes.length > at) {
+				expect(failure).toBeInstanceOf(ChannelDeactivatedError);
+				expect(remote.writes).toHaveLength(at + 1);
+				const earlier = new Set(remote.writes.slice(0, at).flatMap((write) => write.ids));
+				const audited = (await stored()).audits.map((entry) => entry.commentId);
+				expect(audited.every((id) => earlier.has(id))).toBe(true);
+			}
+		}),
+		{ numRuns: 60 }
+	);
 });
 
-test('a crashed approve intent is republished and finalized by the reconcile sweep', async () => {
-	mocks.state.insertedComments = [
-		{ id: 'comment', channelId: 'channel', text: 'x', publishedAt: '2026-01-01T00:00:00Z', status: 'restoring', decidedBy: 'human', restoreIntentId: 1 }
-	];
-	mocks.fetchNewComments.mockResolvedValue({ comments: [], nextPageToken: null, reachedCursor: true });
-	mocks.state.insertedAudits = [
-		{ id: 1, channelId: 'channel', commentId: 'comment', action: 'approve', reason: 'manual review', actor: 'user', createdAt: '2026-01-01T00:00:00Z' }
-	];
-
-	await runChannel('channel');
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'published', false, 'access-token', undefined, true);
-	expect(mocks.state.insertedComments[0].status).toBe('approved');
+test('an action another worker claims or settles first is neither written, completed nor audited', async () => {
+	const holdArb = fc.constantFrom<Row>({ verb: 'hold', status: 'pending', state: 'pending', claimed: false, remote: 'published' });
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.record({ row: holdArb, taken: fc.boolean() }), { minLength: 1, maxLength: 6 }), fc.boolean(), async (entries, duringWrite) => {
+			const remote = await seed(entries.map((entry) => entry.row));
+			const taken = entries.flatMap((entry, index) => (entry.taken ? [idOf(index)] : []));
+			const state = duringWrite ? 'superseded' : 'dispatched';
+			const take = () => testDb().db.update(moderationActions).set({ state }).where(inArray(moderationActions.commentId, taken));
+			if (duringWrite) remote.intercept = async () => void (await take());
+			else {
+				const transaction = testDb().db.transaction.bind(testDb().db);
+				// The run has read its pending rows and is about to claim them.
+				vi.spyOn(testDb().db, 'transaction').mockImplementationOnce(async (work) => {
+					await take();
+					return transaction(work);
+				});
+			}
+			const result = await enforce();
+			vi.restoreAllMocks();
+			vi.stubGlobal('fetch', youtube.fetch);
+			vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const free = entries.length - taken.length;
+			expect(result.acted).toBe(free);
+			const after = await stored();
+			for (const [index, entry] of entries.entries()) expect(after.actions.get(idOf(index))!.state).toBe(entry.taken ? state : 'completed');
+			expect(after.audits).toHaveLength(free);
+			if (!duringWrite) expect(remote.writes.flatMap((write) => write.ids).filter((id) => taken.includes(id))).toEqual([]);
+		}),
+		{ numRuns: 30 }
+	);
 });
 
-test('a missing comment during a crashed intent warns and finalizes the real outcome — deleted', async () => {
-	// codex: the replayed 'reject' intent 404s — YouTube has no comment to
-	// reject. Finalizing 'rejected' would record a remote state that does not
-	// exist; the comment is gone, so the honest terminal status is 'deleted'.
-	mocks.state.insertedComments = [
-		{ id: 'comment', channelId: 'channel', text: 'x', publishedAt: '2026-01-01T00:00:00Z', status: 'restoring', decidedBy: 'human', restoreIntentId: 1 }
-	];
-	mocks.fetchNewComments.mockResolvedValue({ comments: [], nextPageToken: null, reachedCursor: true });
-	mocks.state.insertedAudits = [
-		{ id: 1, channelId: 'channel', commentId: 'comment', action: 'reject', reason: 'manual review', actor: 'user', createdAt: '2026-01-01T00:00:00Z' }
-	];
-	const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	mocks.setModerationStatus.mockRejectedValueOnce(new CommentNotFoundError(['comment']));
-
-	await runChannel('channel');
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'rejected', false, 'access-token', undefined, true);
-	expect(warning).toHaveBeenCalledWith('comment comment no longer exists on YouTube — completing reject');
-	expect(mocks.state.insertedComments[0].status).toBe('deleted');
+test('a hold is not dropped when its comment returns to review before the drop commits', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom<Status>('approved', 'rejected', 'deleted'), fc.constantFrom<Status>('pending', 'held'), async (decided, back) => {
+			await seed([{ verb: 'hold', status: decided, state: 'pending', claimed: false, remote: 'published' }]);
+			const transaction = testDb().db.transaction.bind(testDb().db);
+			const spy = vi.spyOn(testDb().db, 'transaction');
+			// Claim and dispatch commit first; the third transaction is the one that drops the hold.
+			spy.mockImplementationOnce(transaction).mockImplementationOnce(transaction).mockImplementationOnce(async (work) => {
+				await testDb().db.update(comments).set({ status: back });
+				return transaction(work);
+			});
+			await enforce();
+			spy.mockRestore();
+			expect((await stored()).actions.get(idOf(0))!.state).toBe('dispatched');
+			await expect(enforce().then(acted)).resolves.toBe(1);
+		}),
+		{ numRuns: 8 }
+	);
 });
 
-test('the reconcile sweep ignores a restoring comment without a user intent audit', async () => {
-	// 'restoring' rows with only system audits have no human intent to finish.
-	mocks.state.insertedComments = [
-		{ id: 'comment', channelId: 'channel', text: 'x', publishedAt: '2026-01-01T00:00:00Z', status: 'restoring', decidedBy: 'human' }
-	];
-	mocks.fetchNewComments.mockResolvedValue({ comments: [], nextPageToken: null, reachedCursor: true });
-	mocks.state.insertedAudits = [
-		{ channelId: 'channel', commentId: 'comment', action: 'reject', reason: 'rule #1 (keyword)', actor: 'system', createdAt: '2026-01-01T00:00:00Z' }
-	];
+test('an unknown stored action stops the run by name before anything is written', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.stringMatching(/^[a-z]{1,12}$/).filter((word) => !(word in OUTCOME)), fc.array(stagedRowArb, { maxLength: 3 }), async (word, rows) => {
+			const remote = await seed([...rows, { verb: word as Verb, status: 'pending', state: 'pending', claimed: false, remote: 'published' }]);
+			await expect(enforce()).rejects.toThrow(`invalid: ${word}`);
+			expect(remote.writes).toEqual([]);
+		}),
+		{ numRuns: 15 }
+	);
+});
 
-	await runChannel('channel');
-
-	expectNoYoutubeWrites();
-	expect(mocks.state.insertedComments[0].status).toBe('restoring');
+test('each run for an organization offers it one automatic top-up, whose failure never fails the run', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(null, 'org'), fc.nat(3), fc.boolean(), fc.array(stagedRowArb, { maxLength: 3 }), async (org, deferred, fails, rows) => {
+			await seed(rows);
+			topUp.mockReset().mockImplementation(async () => {
+				if (fails) throw new Error('card declined');
+			});
+			await expect(runEnforcement('UC1', 'token', undefined, org, deferred, EXPECTED)).resolves.toEqual({ acted: rows.length, outOfCredits: deferred > 0, replyActionFailures: 0 });
+			expect(topUp.mock.calls).toEqual(org ? [[org]] : []);
+		}),
+		{ numRuns: 30 }
+	);
 });

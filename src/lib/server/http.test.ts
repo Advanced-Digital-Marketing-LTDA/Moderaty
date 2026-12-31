@@ -1,230 +1,200 @@
+import fc from 'fast-check';
 import { afterEach, expect, test, vi } from 'vitest';
-import { assertBeforeDeadline, DeadlineExceededError, fetchSingleAttempt, fetchWithRetry } from './http';
+import { assertBeforeDeadline, DeadlineExceededError, fetchSingleAttempt, fetchWithRetry, HttpResponseError, HttpTransportError, jsonResponse, RequestNotSentError } from './http';
+import './testarbitraries';
+
+const URL_ = 'https://example.test';
+const START = Date.parse('2026-05-05T00:00:00.000Z');
 
 afterEach(() => {
 	vi.unstubAllGlobals();
-	// Restore spies BEFORE swapping real timers back in: a setTimeout spy
-	// captured the fake timer as its "original", so restoring after
-	// useRealTimers would reinstall the fake one for the next test.
 	vi.restoreAllMocks();
 	vi.useRealTimers();
 });
 
-test('a single attempt distinguishes an expired deadline before sending from an in-flight timeout', async () => {
-	const fetch = vi.fn();
-	vi.stubGlobal('fetch', fetch);
-	await expect(fetchSingleAttempt('https://example.test', {}, Date.now() - 1)).rejects.toMatchObject({
-		name: 'RequestNotSentError', cause: expect.any(DeadlineExceededError)
-	});
-	expect(fetch).not.toHaveBeenCalled();
-});
-
-test('deadline expiry after a single fetch begins remains an ambiguous in-flight failure', async () => {
-	vi.spyOn(Date, 'now').mockReturnValue(1_000);
-	const fetch = vi.fn().mockImplementation(async () => {
-		vi.spyOn(Date, 'now').mockReturnValue(2_000);
-		throw new DOMException('timed out', 'TimeoutError');
-	});
-	vi.stubGlobal('fetch', fetch);
-	await expect(fetchSingleAttempt('https://example.test', {}, 1_500)).rejects.toBeInstanceOf(DeadlineExceededError);
-	expect(fetch).toHaveBeenCalledTimes(1);
-});
-
-// Stubs fetch to respond with `first` once, then 200: the request must
-// succeed after exactly one retry. Returns the fetch call count.
-async function expectSingleRetry(first: Response): Promise<number> {
-	let calls = 0;
-	vi.stubGlobal('fetch', async () => {
-		calls++;
-		return calls === 1 ? first : new Response('', { status: 200 });
-	});
-	expect((await fetchWithRetry('https://example.test')).status).toBe(200);
-	return calls;
+/** Fresh fake clock. Returns the delays the retry loop slept for. */
+function clock() {
+	vi.restoreAllMocks();
+	vi.useRealTimers();
+	vi.useFakeTimers();
+	vi.setSystemTime(START);
+	const timers = vi.spyOn(globalThis, 'setTimeout');
+	return () => timers.mock.calls.map(([, delay]) => delay);
 }
 
-// Stubs fetch to respond with `responses` in order, then 200; runs
-// fetchWithRetry under fake timers, advancing `advances` ms per step, and
-// returns the delays setTimeout was called with.
-async function retryDelays(
-	responses: Response[],
-	advances: number[],
-	setup?: () => void
-): Promise<unknown[]> {
-	vi.useFakeTimers();
-	setup?.();
-	const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-	const fetch = vi.fn();
-	for (const response of responses) fetch.mockResolvedValueOnce(response);
-	fetch.mockResolvedValue(new Response('', { status: 200 }));
-	vi.stubGlobal('fetch', fetch);
-
-	const promise = fetchWithRetry('https://example.test');
-	for (const ms of advances) await vi.advanceTimersByTimeAsync(ms);
-	expect((await promise).status).toBe(200);
-
-	return setTimeoutSpy.mock.calls.map((call) => call[1]);
+/** Runs the request while the fake clock moves, and returns what it resolved or rejected with. */
+async function settle(request: Promise<unknown>): Promise<unknown> {
+	const outcome = request.then((value) => value, (error: unknown) => error);
+	await vi.runAllTimersAsync();
+	return outcome;
 }
 
-test('retries transient responses but not client errors', async () => {
-	expect(
-		await expectSingleRetry(new Response('', { status: 429, headers: { 'Retry-After': '0' } }))
-	).toBe(2);
+const networkArb = fc.constantFrom('TypeError', 'AbortError', 'TimeoutError', 'NetworkError');
+const networkFailure = (name: string) => (name === 'TypeError' ? new TypeError('fetch failed') : new DOMException('dropped', name));
 
-	let calls = 0;
-	vi.stubGlobal('fetch', async () => {
-		calls++;
-		return new Response('', { status: 400 });
-	});
-	expect((await fetchWithRetry('https://example.test')).status).toBe(400);
-	expect(calls).toBe(1);
-});
+const replyArb = fc.oneof(fc.constantFrom(200, 204, 301, 400, 401, 403, 404, 429, 500, 502, 503, 599), networkArb);
+const retried = (reply: number | string) => typeof reply === 'string' || reply === 429 || reply >= 500;
+const respond = (status: number) => new Response(null, { status });
 
-test('caps retry sleeps at the remaining deadline', async () => {
-	vi.useFakeTimers();
-	const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', {
-		status: 429,
-		headers: { 'Retry-After': '60' }
-	})));
+test('only throttling, server errors and network failures are retried, at most three times', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(replyArb, { minLength: 4, maxLength: 4 }), async (replies) => {
+			clock();
+			const fetch = vi.fn(async () => {
+				const reply = replies[fetch.mock.calls.length - 1];
+				if (typeof reply === 'string') throw networkFailure(reply);
+				return respond(reply);
+			});
+			vi.stubGlobal('fetch', fetch);
 
-	void fetchWithRetry('https://example.test', {}, Date.now() + 10).catch(() => undefined);
-	await vi.advanceTimersByTimeAsync(0);
+			const outcome = await settle(fetchWithRetry(URL_));
 
-	expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 10);
-});
-
-test('fails before fetching when the deadline has passed', async () => {
-	const fetch = vi.fn();
-	vi.stubGlobal('fetch', fetch);
-
-	await expect(fetchWithRetry('https://example.test', {}, Date.now())).rejects.toThrow(
-		'request deadline exceeded'
+			const first = replies.findIndex((reply) => !retried(reply));
+			const last = first === -1 ? 3 : first;
+			expect(fetch).toHaveBeenCalledTimes(last + 1);
+			const final = replies[last];
+			if (typeof final === 'string') expect(outcome).toBeInstanceOf(HttpTransportError);
+			else expect((outcome as Response).status).toBe(final);
+		})
 	);
-	expect(fetch).not.toHaveBeenCalled();
 });
 
-test('honours a caller-provided abort signal instead of overwriting it', async () => {
-	// I5: the caller's signal must be composed into the request, not replaced
-	// by the timeout signal — and a caller abort must not be retried.
-	const controller = new AbortController();
-	controller.abort();
-	const fetch = vi.fn().mockImplementation((_input: unknown, init?: RequestInit) =>
-		init?.signal?.aborted
-			? Promise.reject(new DOMException('The operation was aborted.', 'AbortError'))
-			: Promise.resolve(new Response('', { status: 200 }))
+const retryAfterArb = fc.oneof(
+	fc.record({ kind: fc.constant('seconds' as const), value: fc.integer({ min: -5, max: 60 }) }),
+	fc.record({ kind: fc.constant('date' as const), value: fc.integer({ min: -60, max: 60 }) }),
+	fc.record({ kind: fc.constant('junk' as const), value: fc.constantFrom('soon', 'later', '') }),
+	fc.record({ kind: fc.constant('none' as const), value: fc.constant(null) })
+);
+
+test('each retry waits as long as Retry-After asks, else doubles from a second, and never past the deadline', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(retryAfterArb, { minLength: 3, maxLength: 3 }), fc.option(fc.integer({ min: 1, max: 30_000 })), async (headers, budget) => {
+			const slept = clock();
+			const deadline = budget === null ? undefined : START + budget;
+			const fetch = vi.fn(async () => {
+				const header = headers[fetch.mock.calls.length - 1];
+				if (!header || header.kind === 'none') return new Response('', { status: 429 });
+				const value = header.kind === 'seconds' ? String(header.value) : header.kind === 'date' ? new Date(Date.now() + header.value * 1000).toUTCString() : header.value;
+				return new Response('', { status: 429, headers: { 'Retry-After': value } });
+			});
+			vi.stubGlobal('fetch', fetch);
+
+			const outcome = await settle(fetchWithRetry(URL_, {}, deadline));
+
+			const waits: number[] = [];
+			let elapsed = 0;
+			for (const [retry, header] of headers.entries()) {
+				const asked = header.kind === 'seconds' || header.kind === 'date' ? Math.max(0, header.value * 1000) : Math.min(1000 * 2 ** retry, 10_000);
+				const wait = budget === null ? asked : Math.min(asked, budget - elapsed);
+				waits.push(wait);
+				elapsed += wait;
+				if (budget !== null && elapsed >= budget) break;
+			}
+			expect(slept()).toEqual(waits);
+			if (budget !== null && elapsed >= budget) {
+				expect(outcome).toBeInstanceOf(DeadlineExceededError);
+				expect(fetch).toHaveBeenCalledTimes(waits.length);
+			} else {
+				expect((outcome as Response).status).toBe(429);
+				expect(fetch).toHaveBeenCalledTimes(4);
+			}
+		})
 	);
-	vi.stubGlobal('fetch', fetch);
+});
 
-	await expect(fetchWithRetry('https://example.test', { signal: controller.signal })).rejects.toThrow(
-		'aborted'
+test('a deadline already reached sends nothing, and each request is given only the time left, up to ten seconds', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: -20_000, max: 20_000 }), async (left) => {
+			clock();
+			const timeout = vi.spyOn(AbortSignal, 'timeout');
+			const fetch = vi.fn(async () => new Response(''));
+			vi.stubGlobal('fetch', fetch);
+			const deadline = START + left;
+
+			const single = await settle(fetchSingleAttempt(URL_, {}, deadline));
+			const bounded = await settle(fetchWithRetry(URL_, {}, deadline));
+
+			if (left <= 0) {
+				expect(single).toBeInstanceOf(RequestNotSentError);
+				expect((single as Error).name).toBe(RequestNotSentError.name);
+				expect((single as Error).cause).toBeInstanceOf(DeadlineExceededError);
+				expect(bounded).toBeInstanceOf(DeadlineExceededError);
+				expect(() => assertBeforeDeadline(deadline)).toThrow(DeadlineExceededError);
+				expect(fetch).not.toHaveBeenCalled();
+			} else {
+				expect((single as Response).ok && (bounded as Response).ok).toBe(true);
+				expect(() => assertBeforeDeadline(deadline)).not.toThrow();
+				expect(timeout.mock.calls).toEqual([[Math.min(10_000, left)], [Math.min(10_000, left)]]);
+			}
+			expect(() => assertBeforeDeadline()).not.toThrow();
+		})
 	);
-	expect(fetch).toHaveBeenCalledTimes(1);
 });
 
-test('honours Retry-After in seconds', async () => {
-	vi.useFakeTimers();
-	vi.stubGlobal('fetch', vi.fn()
-		.mockResolvedValueOnce(new Response('', { status: 429, headers: { 'Retry-After': '2' } }))
-		.mockResolvedValue(new Response('', { status: 200 })));
+test('a failure in flight is a deadline once time is up, a transport failure before that, and anything else unchanged', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.oneof(networkArb, fc.constant('other')), fc.integer({ min: 1, max: 5_000 }), fc.integer({ min: -100, max: 100 }), async (name, budget, past) => {
+			clock();
+			const cause = name === 'other' ? new RangeError('bug') : networkFailure(name);
+			const fetch = vi.fn(async () => {
+				vi.setSystemTime(START + Math.max(0, budget + past));
+				throw cause;
+			});
+			vi.stubGlobal('fetch', fetch);
 
-	// Seconds, not milliseconds — treating the header as ms hammers a
-	// throttled API a thousand times faster than it asked for.
-	const promise = fetchWithRetry('https://example.test');
-	let settled = false;
-	void promise.then(() => {
-		settled = true;
-	});
-	await vi.advanceTimersByTimeAsync(1999);
-	expect(settled).toBe(false);
-	await vi.advanceTimersByTimeAsync(1);
-	expect(settled).toBe(true);
-	expect((await promise).status).toBe(200);
-});
+			const outcome = await fetchSingleAttempt(URL_, {}, START + budget).catch((error: unknown) => error);
 
-test('retries server errors and network failures', async () => {
-	expect(
-		await expectSingleRetry(new Response('', { status: 500, headers: { 'Retry-After': '0' } }))
-	).toBe(2);
-
-	let calls = 0;
-	vi.stubGlobal('fetch', async () => {
-		calls++;
-		if (calls === 1) throw new TypeError('fetch failed');
-		return new Response('', { status: 200 });
-	});
-	// The deadline bounds the exponential sleep while leaving room for the retry.
-	expect((await fetchWithRetry('https://example.test', {}, Date.now() + 1100)).status).toBe(200);
-	expect(calls).toBe(2);
-});
-
-test('assertBeforeDeadline passes with no deadline or a future one', () => {
-	expect(() => assertBeforeDeadline()).not.toThrow();
-	expect(() => assertBeforeDeadline(Date.now() + 60_000)).not.toThrow();
-});
-
-test('assertBeforeDeadline throws once the deadline is reached', () => {
-	expect(() => assertBeforeDeadline(Date.now() - 1)).toThrow(DeadlineExceededError);
-	expect(() => assertBeforeDeadline(Date.now() - 1)).toThrow('request deadline exceeded');
-
-	vi.useFakeTimers();
-	vi.setSystemTime(1_000);
-	// At the exact deadline the request is already too late (>=, not >).
-	expect(() => assertBeforeDeadline(1_000)).toThrow(DeadlineExceededError);
-});
-
-test('backs off exponentially when a retryable response has no Retry-After header', async () => {
-	const delays = await retryDelays(
-		[new Response('', { status: 429 }), new Response('', { status: 429 })],
-		[1_000, 2_000]
+			if (Math.max(0, budget + past) >= budget) expect(outcome).toBeInstanceOf(DeadlineExceededError);
+			else if (name === 'other') expect(outcome).toBe(cause);
+			else {
+				expect(outcome).toBeInstanceOf(HttpTransportError);
+				expect((outcome as Error).cause).toBe(cause);
+			}
+			expect(fetch).toHaveBeenCalledTimes(1);
+		})
 	);
-
-	// 1s then 2s: a missing header must fall back to exponential backoff
-	// (doubling per attempt), not to zero delay or a flat 1s.
-	expect(delays).toEqual([1_000, 2_000]);
 });
 
-test('honours Retry-After as an HTTP date and ignores an unparseable value', async () => {
-	const delays = await retryDelays(
-		[
-			new Response('', {
-				status: 429,
-				headers: { 'Retry-After': new Date(1_000_000 + 2_000).toUTCString() }
-			}),
-			new Response('', {
-				status: 429,
-				headers: { 'Retry-After': 'not-a-date' }
-			})
-		],
-		[2_000, 2_000],
-		() => vi.setSystemTime(1_000_000)
+test('the caller’s abort signal stays in charge of the request and is never retried', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.boolean(), fc.string(), async (before, why) => {
+			clock();
+			const controller = new AbortController();
+			const reason = new DOMException(why, 'AbortError');
+			if (before) controller.abort(reason);
+			const fetch = vi.fn(async (_input: unknown, init?: RequestInit) => {
+				controller.abort(reason);
+				expect(init?.signal?.aborted).toBe(true);
+				throw init!.signal!.reason;
+			});
+			vi.stubGlobal('fetch', fetch);
+
+			expect(await settle(fetchWithRetry(URL_, { signal: controller.signal }))).toBe(reason);
+			expect(fetch).toHaveBeenCalledTimes(1);
+		})
 	);
-
-	// A valid HTTP date waits until that date; a value that is neither a
-	// number nor a parseable date must fall back to exponential backoff
-	// (2s for the second attempt), never to a NaN/0 delay.
-	expect(delays).toEqual([2_000, 2_000]);
 });
 
-test('fails immediately without a retry sleep when an error surfaces at the deadline', async () => {
-	vi.useFakeTimers();
-	vi.setSystemTime(1_000);
-	const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-	const fetch = vi.fn().mockRejectedValue(new TypeError('fetch failed'));
-	vi.stubGlobal('fetch', fetch);
+test('a response body is read as JSON only when the status is good and the body parses', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.constantFrom(200, 201, 400, 404, 500),
+			fc.oneof(fc.jsonValue().map((value) => JSON.stringify(value)), fc.stringMatching(/^<[a-z]{1,10}>$/)),
+			fc.stringMatching(/^[a-z. ]{1,20}$/),
+			async (status, body, label) => {
+				const outcome = await jsonResponse(new Response(body, { status }), label).catch((error: unknown) => error);
 
-	let caught: unknown;
-	const promise = fetchWithRetry('https://example.test', {}, 1_000).catch((error: unknown) => {
-		caught = error;
-	});
-	// advanceTimersByTimeAsync(0) drains any zero-delay retry sleeps: if the
-	// error were (wrongly) retried instead of failing fast, the loop would
-	// burn through its remaining attempts here and `caught` would still be
-	// set — but only after scheduling sleeps, which the spy must never see.
-	await vi.advanceTimersByTimeAsync(0);
-	await promise;
-
-	expect(caught).toBeInstanceOf(DeadlineExceededError);
-	expect((caught as Error).message).toBe('request deadline exceeded');
-	expect(setTimeoutSpy).not.toHaveBeenCalled();
-	expect(fetch).not.toHaveBeenCalled();
+				if (status >= 400) expect(outcome).toEqual(new HttpResponseError(`${label} failed: ${status} ${body}`));
+				else if (body.startsWith('<')) expect(outcome).toEqual(new HttpResponseError(`${label} returned invalid JSON`));
+				else expect(outcome).toEqual(JSON.parse(body));
+			}
+		)
+	);
+	await fc.assert(
+		fc.asyncProperty(networkArb, async (name) => {
+			const response = new Response('');
+			response.text = () => Promise.reject(networkFailure(name));
+			await expect(jsonResponse(response, 'label')).rejects.toBeInstanceOf(HttpTransportError);
+		})
+	);
 });

@@ -1,749 +1,398 @@
+import fc from 'fast-check';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import '$lib/server/testarbitraries';
+import { expectInformativeLogs } from '$lib/server/testlogs';
 
-const mocks = vi.hoisted(() => ({
-	env: {
-		GOOGLE_CLIENT_ID: 'client-id',
-		GOOGLE_CLIENT_SECRET: 'client-secret'
-	} as Record<string, string | undefined>
-}));
+const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
 
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 
-import { CommentNotFoundError, HandleNotFoundError, deleteComment, fetchNewComments, fetchVideoMetadata, refreshAccessToken, resolveHandleChannelId, setModerationStatus, YOUTUBE_ID_BATCH_SIZE } from './youtube';
+import { CommentNotFoundError, HandleNotFoundError, YoutubeWriteRefusedError, deleteComment, fetchNewComments, fetchVideoMetadata, refreshAccessToken, resolveHandleChannelId, setModerationStatus } from './youtube';
 
-// Pins the shared constant to YouTube's documented `id`-list cap — a change
-// here is a provider-limit change, not a refactor, and must be deliberate.
-test('YOUTUBE_ID_BATCH_SIZE matches the YouTube API id-list cap of 50', () => {
-	expect(YOUTUBE_ID_BATCH_SIZE).toBe(50);
-});
+// YouTube caps an id list at 50.
+const ID_CAP = 50;
+const chunks = <T>(list: T[]) => Array.from({ length: Math.ceil(list.length / ID_CAP) }, (_, i) => list.slice(i * ID_CAP, (i + 1) * ID_CAP));
+const idsArb = fc.uniqueArray(fc.stringMatching(/^[A-Za-z0-9_-]{1,12}$/), { maxLength: 130, size: 'max' });
+const tokenArb = fc.stringMatching(/^[A-Za-z0-9._-]{1,20}$/);
+
+interface Call { url: URL; method: string; headers: Record<string, string>; body: string }
+function stubFetch(answer: (call: Call) => Response | Promise<Response>) {
+	const calls: Call[] = [];
+	vi.stubGlobal('fetch', async (input: string, init: RequestInit = {}) => {
+		const call = { url: new URL(input), method: init.method ?? 'GET', headers: (init.headers ?? {}) as Record<string, string>, body: String(init.body ?? '') };
+		calls.push(call);
+		return answer(call);
+	});
+	return calls;
+}
+const settled = <T>(promise: Promise<T>) => promise.then(() => undefined, (error: unknown) => error as Error);
 
 beforeEach(() => {
 	mocks.env.GOOGLE_CLIENT_ID = 'client-id';
 	mocks.env.GOOGLE_CLIENT_SECRET = 'client-secret';
+	vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
-
-function comment(id: string, publishedAt: string, text = `Comment ${id}`) {
-	return {
-		id: `thread-${id}`,
-		snippet: {
-			topLevelComment: {
-				id,
-				snippet: {
-					videoId: `video-${id}`,
-					authorChannelId: { value: `author-${id}` },
-					authorDisplayName: `Author ${id}`,
-					textDisplay: text,
-					publishedAt
-				}
-			}
-		}
-	};
-}
-
-function page(items: ReturnType<typeof comment>[], nextPageToken?: string) {
-	return new Response(JSON.stringify({
-		items,
-		...(nextPageToken ? { nextPageToken } : {})
-	}), { status: 200 });
-}
-
-/** Stubs fetch with the given commentThread pages, captures warnings, and runs one fetch. */
-async function fetchComments(...pages: Response[]) {
-	const fetch = vi.fn();
-	for (const response of pages) fetch.mockResolvedValueOnce(response);
-	vi.stubGlobal('fetch', fetch);
-	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	const result = await fetchNewComments('channel', 'token', null);
-	return { result, warn };
-}
-
 afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
+	vi.useRealTimers();
 });
 
-test('stops pagination after the third page', async () => {
-	const fetch = vi.fn()
-		.mockResolvedValueOnce(page([comment('1', '2026-01-04T00:00:00.000Z')], 'page-2'))
-		.mockResolvedValueOnce(page([comment('2', '2026-01-03T00:00:00.000Z')], 'page-3'))
-		.mockResolvedValueOnce(page([comment('3', '2026-01-02T00:00:00.000Z')], 'page-4'));
-	vi.stubGlobal('fetch', fetch);
+const instantArb = fc.integer({ min: Date.UTC(1960, 0, 1), max: Date.UTC(2035, 0, 1) });
+/** The same instant written with an arbitrary UTC offset. */
+const written = (instant: number, offsetHours: number) =>
+	offsetHours === 0 ? new Date(instant).toISOString() : new Date(instant + offsetHours * 3_600_000).toISOString().replace('Z', `${offsetHours < 0 ? '-' : '+'}${String(Math.abs(offsetHours)).padStart(2, '0')}:00`);
+const offsetArb = fc.integer({ min: -12, max: 12 });
 
-	const result = await fetchNewComments('channel', 'token', null);
-
-	expect(fetch).toHaveBeenCalledTimes(3);
-	expect(result.comments.map((item) => item.id)).toEqual(['1', '2', '3']);
-	expect(result).toMatchObject({ nextPageToken: 'page-4', reachedCursor: false });
+const comment = (id: string, publishedAt: unknown) => ({
+	id: `thread-${id}`,
+	snippet: { topLevelComment: { id, snippet: { videoId: `video-${id}`, authorChannelId: { value: `author-${id}` }, authorDisplayName: `Author ${id}`, textDisplay: `text ${id}`, publishedAt } } }
 });
 
-test('stops pagination when a comment is older than the cursor', async () => {
-	const fetch = vi.fn().mockResolvedValue(page([
-		comment('new', '2026-01-04T00:00:00.000Z'),
-		comment('old', '2026-01-01T00:00:00.000Z')
-	], 'page-2'));
-	vi.stubGlobal('fetch', fetch);
+test('pages are walked in time order until the page limit, the last page, or a comment older than the cursor', async () => {
+	const pagesArb = fc.array(fc.array(fc.record({ instant: instantArb, offset: offsetArb }), { maxLength: 4 }), { minLength: 1, maxLength: 6 });
+	const cursorArb = fc.option(fc.record({ pick: fc.nat(), shift: fc.constantFrom(-1, 0, 1), offset: offsetArb }), { nil: null });
+	await fc.assert(
+		fc.asyncProperty(pagesArb, cursorArb, fc.integer({ min: 1, max: 5 }), fc.option(tokenArb, { nil: null }), tokenArb, async (raw, chosen, maxPages, start, accessToken) => {
+			// Newest first across the whole list, as order=time returns it.
+			const instants = raw.flat().map((entry) => entry.instant).sort((a, b) => b - a);
+			let n = 0;
+			const pages = raw.map((page) => page.map((entry) => ({ id: `c${n}`, instant: instants[n++], offset: entry.offset })));
+			const cursorMs = chosen === null || instants.length === 0 ? null : instants[chosen.pick % instants.length] + chosen.shift;
+			const calls = stubFetch(({ url }) => {
+				const sent = url.searchParams.get('pageToken');
+				const index = sent === null || sent === start ? 0 : Number(sent.slice(5));
+				const items = pages[index].map((c) => comment(c.id, written(c.instant, c.offset)));
+				return Response.json({ items, nextPageToken: index + 1 < pages.length ? `page-${index + 1}` : null });
+			});
+			const result = await fetchNewComments('channel', accessToken, cursorMs === null ? null : written(cursorMs, chosen!.offset), { maxPages, pageToken: start });
 
-	const result = await fetchNewComments('channel', 'token', '2026-01-02T00:00:00.000Z');
-
-	expect(fetch).toHaveBeenCalledTimes(1);
-	expect(result.comments.map((item) => item.id)).toEqual(['new']);
-	expect(result).toMatchObject({ nextPageToken: null, reachedCursor: true });
-});
-
-test('compares the cursor by instant, not lexicographically', async () => {
-	const fetch = vi.fn().mockResolvedValue(page([
-		comment('same-instant', '2026-01-02T00:00:00.000Z'),
-		comment('older-offset', '2026-01-01T20:00:00-02:00')
-	], 'page-2'));
-	vi.stubGlobal('fetch', fetch);
-
-	const result = await fetchNewComments('channel', 'token', '2026-01-02T00:00:00Z');
-
-	expect(fetch).toHaveBeenCalledTimes(1);
-	expect(result.comments.map((item) => item.id)).toEqual(['same-instant']);
-	expect(result).toMatchObject({ nextPageToken: null, reachedCursor: true });
-});
-
-test('rejects a cursor that is not a valid timestamp', async () => {
-	await expect(fetchNewComments('channel', 'token', 'not-a-date')).rejects.toThrow(
-		'fetchNewComments cursor is invalid: not-a-date'
+			const expected: string[] = [];
+			let fetched = 0;
+			let reached = false;
+			while (fetched < Math.min(maxPages, pages.length) && !reached) {
+				for (const c of pages[fetched++]) {
+					if (cursorMs !== null && c.instant < cursorMs) { reached = true; break; }
+					expected.push(c.id);
+				}
+			}
+			expect(result.comments.map((c) => c.id)).toEqual(expected);
+			expect(result).toMatchObject({ reachedCursor: reached, nextPageToken: reached || fetched === pages.length ? null : `page-${fetched}` });
+			expect(calls.map((call) => call.url.searchParams.get('pageToken'))).toEqual(Array.from({ length: fetched }, (_, i) => (i === 0 ? start : `page-${i}`)));
+			for (const call of calls) {
+				expect(call.url.pathname).toBe('/youtube/v3/commentThreads');
+				expect(Object.fromEntries(call.url.searchParams)).toMatchObject({ part: 'snippet', allThreadsRelatedToChannelId: 'channel', order: 'time', maxResults: '100', textFormat: 'plainText' });
+				expect(call.headers.Authorization).toBe(`Bearer ${accessToken}`);
+			}
+		}),
+		{ numRuns: 200 }
 	);
 });
 
-test('returns the complete comment text for moderation', async () => {
-	const text = 'x'.repeat(501);
-	const fetch = vi.fn().mockResolvedValue(page([
-		comment('long', '2026-01-04T00:00:00.000Z', text)
-	]));
-	vi.stubGlobal('fetch', fetch);
-
-	const result = await fetchNewComments('channel', 'token', null);
-
-	expect(result.comments[0]?.text).toBe(text);
-});
-
-test('normalizes missing author metadata instead of failing the page', async () => {
-	const deletedAuthor = comment('deleted', '2026-01-04T00:00:00.000Z');
-	delete (deletedAuthor.snippet.topLevelComment.snippet as Record<string, unknown>).authorChannelId;
-	delete (deletedAuthor.snippet.topLevelComment.snippet as Record<string, unknown>).authorDisplayName;
-
-	const { result, warn } = await fetchComments(page([
-		deletedAuthor,
-		comment('normal', '2026-01-03T00:00:00.000Z')
-	]));
-
-	expect(result.comments.map((item) => item.id)).toEqual(['deleted', 'normal']);
-	expect(result.comments[0]).toMatchObject({ authorChannelId: '', authorName: '[unavailable author]' });
-	expect(warn).toHaveBeenCalled();
-});
-
-test('skips a malformed comment without failing the page', async () => {
-	const malformed = comment('malformed', '2026-01-04T00:00:00.000Z');
-	delete (malformed.snippet.topLevelComment.snippet as Record<string, unknown>).textDisplay;
-
-	const { result, warn } = await fetchComments(
-		page([malformed, comment('normal', '2026-01-03T00:00:00.000Z')], 'page-2'),
-		page([comment('next', '2026-01-02T00:00:00.000Z')])
+test('the page limit is three when none is given', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 4, max: 8 }), async (total) => {
+			let served = 0;
+			const calls = stubFetch(() => Response.json({ items: [], nextPageToken: ++served < total ? `page-${served}` : null }));
+			await expect(fetchNewComments('channel', 'token', null)).resolves.toEqual({ comments: [], reachedCursor: false, nextPageToken: 'page-3' });
+			expect(calls).toHaveLength(3);
+		}),
+		{ numRuns: 5 }
 	);
-
-	expect(result.comments.map((item) => item.id)).toEqual(['normal', 'next']);
-	expect(result).toMatchObject({ nextPageToken: null, reachedCursor: false });
-	expect(warn).toHaveBeenCalled();
 });
 
-test('batches moderation-status updates into groups of fifty', async () => {
-	const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
-	vi.stubGlobal('fetch', fetch);
-	const ids = Array.from({ length: 101 }, (_, index) => `comment-${index + 1}`);
-
-	await setModerationStatus(ids, 'rejected', false, 'token');
-
-	expect(fetch).toHaveBeenCalledTimes(3);
-	const batches = fetch.mock.calls.map(([url]) => new URL(String(url)).searchParams.get('id')!.split(','));
-	expect(batches).toEqual([ids.slice(0, 50), ids.slice(50, 100), ids.slice(100)]);
-});
-
-test('restores a comment by posting moderationStatus=published without banAuthor', async () => {
-	const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
-	vi.stubGlobal('fetch', fetch);
-
-	await setModerationStatus(['comment'], 'published', false, 'token');
-
-	const url = new URL(String(fetch.mock.calls[0]?.[0]));
-	expect(url.searchParams.get('moderationStatus')).toBe('published');
-	// banAuthor is only valid alongside 'rejected' — a restore must omit it.
-	expect(url.searchParams.get('banAuthor')).toBeNull();
-	expect(url.searchParams.get('id')).toBe('comment');
-});
-
-test('sends banAuthor=true when banning a comment author', async () => {
-	const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
-	vi.stubGlobal('fetch', fetch);
-
-	await setModerationStatus(['comment'], 'rejected', true, 'token');
-
-	const url = new URL(String(fetch.mock.calls[0]?.[0]));
-	// Dropping this parameter silently degrades every ban to a plain reject.
-	expect(url.searchParams.get('banAuthor')).toBe('true');
-	expect(url.searchParams.get('moderationStatus')).toBe('rejected');
-});
-
-test('posts the moderation update and fails loudly on a non-OK response', async () => {
-	const fetch = vi.fn().mockResolvedValue(new Response('forbidden', { status: 403 }));
-	vi.stubGlobal('fetch', fetch);
-
-	// A failed write must throw — otherwise the pipeline confirms an action
-	// YouTube never enforced (I3).
-	await expect(setModerationStatus(['comment'], 'rejected', false, 'token')).rejects.toThrow(
-		'setModerationStatus failed: 403 forbidden'
-	);
-	expect(fetch.mock.calls[0]?.[1]).toMatchObject({ method: 'POST' });
-});
-
-test('throws CommentNotFoundError with the requested IDs when moderation status update returns 404', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('not found', { status: 404 })));
-
-	const failure = await setModerationStatus(['comment-1', 'comment-2'], 'heldForReview', false, 'token').catch((error: unknown) => error);
-
-	expect(failure).toBeInstanceOf(CommentNotFoundError);
-	expect(failure).toMatchObject({
-		commentIds: ['comment-1', 'comment-2'],
-		message: 'comments not found on YouTube: comment-1, comment-2'
+test('a degraded comment is kept and warned about, one that cannot be moderated is skipped, and siblings are untouched', async () => {
+	const bad = fc.constantFrom(undefined, null, '', 7);
+	const good = <T>(value: T) => fc.constant({ value });
+	const field = <T>(value: T, faults: fc.Arbitrary<unknown> = bad) => fc.oneof({ weight: 5, arbitrary: good(value as unknown) }, { weight: 1, arbitrary: faults.map((fault) => ({ value: fault })) });
+	const itemArb = fc.record({
+		text: fc.string({ minLength: 1, maxLength: 900 }),
+		id: field('id'),
+		threadId: field('thread'),
+		body: field('body'),
+		publishedAt: field('2026-01-04T00:00:00.000Z', fc.oneof(bad, fc.constant('not-a-date'))),
+		videoId: field('video'),
+		threadVideoId: field('thread-video'),
+		channel: field({ value: 'author' }, fc.constantFrom(undefined, null, 'plain', 7, [{ value: 'x' }], {}, { value: '' }, { value: 9 })),
+		name: field('Author')
 	});
-});
+	await fc.assert(
+		fc.asyncProperty(fc.array(itemArb, { minLength: 1, maxLength: 5 }), async (specs) => {
+			const items = specs.map((spec, i) => ({
+				id: spec.threadId.value === 'thread' ? `thread-${i}` : spec.threadId.value,
+				snippet: {
+					videoId: spec.threadVideoId.value,
+					topLevelComment: {
+						id: spec.id.value === 'id' ? `c${i}` : spec.id.value,
+						snippet: { textDisplay: spec.body.value === 'body' ? spec.text : spec.body.value, publishedAt: spec.publishedAt.value, videoId: spec.videoId.value, authorChannelId: spec.channel.value, authorDisplayName: spec.name.value }
+					}
+				}
+			}));
+			stubFetch(() => Response.json({ items }));
+			vi.mocked(console.warn).mockClear();
+			const result = await fetchNewComments('channel', 'token', null);
 
-test('keeps a 500 moderation update failure generic', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('provider unavailable', { status: 500 })));
-
-	const failure = await setModerationStatus(['comment'], 'rejected', false, 'token').catch((error: unknown) => error);
-
-	expect(failure).toBeInstanceOf(Error);
-	expect(failure).not.toBeInstanceOf(CommentNotFoundError);
-	expect(failure).toMatchObject({ message: 'setModerationStatus failed: 500 provider unavailable' });
-});
-
-test('a human mutation never retries a transport failure hidden behind a later success', async () => {
-	vi.useFakeTimers();
-	const fetch = vi.fn().mockRejectedValueOnce(new TypeError('connection lost')).mockResolvedValue(new Response(null, { status: 204 }));
-	vi.stubGlobal('fetch', fetch);
-	try {
-		const result = setModerationStatus(['comment'], 'rejected', false, 'token', undefined, true).catch((cause: unknown) => cause);
-		await vi.runAllTimersAsync();
-		expect(await result).toBeInstanceOf(Error);
-		expect(fetch).toHaveBeenCalledTimes(1);
-	} finally {
-		vi.useRealTimers();
-	}
-});
-
-test('a settled human write refusal is distinguished from an uncertain server failure', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('forbidden', { status: 403 })));
-	const failure = await setModerationStatus(['comment'], 'rejected', false, 'token', undefined, true).catch((cause: unknown) => cause);
-	expect(failure).toMatchObject({ name: 'YoutubeWriteRefusedError' });
-});
-
-test('deletes a comment with a DELETE request and tolerates an already-deleted comment', async () => {
-	const fetch = vi.fn()
-		.mockResolvedValueOnce(new Response(null, { status: 204 }))
-		.mockResolvedValueOnce(new Response(null, { status: 404 }));
-	vi.stubGlobal('fetch', fetch);
-
-	await expect(deleteComment('comment id/with+chars', 'token')).resolves.toBeUndefined();
-	expect(String(fetch.mock.calls[0]?.[0])).toContain(`id=${encodeURIComponent('comment id/with+chars')}`);
-	expect(fetch.mock.calls[0]?.[1]).toMatchObject({ method: 'DELETE' });
-
-	// 404 means the comment is already gone — that IS a successful delete (I4).
-	await expect(deleteComment('gone', 'token')).resolves.toBeUndefined();
-});
-
-test('fails loudly when a comment delete is rejected', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('quota exceeded', { status: 403 })));
-
-	await expect(deleteComment('comment', 'token')).rejects.toThrow('comments.delete failed: 403');
-});
-
-test('requests new comments in time order for the watched channel', async () => {
-	const fetch = vi.fn().mockResolvedValue(page([comment('1', '2026-01-04T00:00:00.000Z')]));
-	vi.stubGlobal('fetch', fetch);
-
-	await fetchNewComments('channel', 'token', null);
-
-	const url = new URL(String(fetch.mock.calls[0]?.[0]));
-	// The cursor logic assumes time ordering; relevance ordering silently
-	// skips comments on every run.
-	expect(url.searchParams.get('order')).toBe('time');
-	expect(url.searchParams.get('allThreadsRelatedToChannelId')).toBe('channel');
-	expect(url.searchParams.get('maxResults')).toBe('100');
-});
-
-test('parses each comment\'s video ID for tone context', async () => {
-	const { result } = await fetchComments(page([comment('1', '2026-01-04T00:00:00.000Z')]));
-
-	expect(result.comments[0]).toMatchObject({ id: '1', videoId: 'video-1' });
-});
-
-test('falls back to the thread video ID when the comment snippet lacks one', async () => {
-	const fallback = comment('1', '2026-01-04T00:00:00.000Z');
-	delete (fallback.snippet.topLevelComment.snippet as Record<string, unknown>).videoId;
-	(fallback.snippet as Record<string, unknown>).videoId = 'video-thread';
-
-	const { result } = await fetchComments(page([fallback]));
-
-	expect(result.comments[0]).toMatchObject({ id: '1', videoId: 'video-thread' });
-});
-
-test('keeps a comment with no video ID so omni and rules still moderate it', async () => {
-	const noVideo = comment('no-video', '2026-01-04T00:00:00.000Z');
-	delete (noVideo.snippet.topLevelComment.snippet as Record<string, unknown>).videoId;
-
-	const { result, warn } = await fetchComments(page([
-		noVideo,
-		comment('normal', '2026-01-03T00:00:00.000Z')
-	]));
-
-	expect(result.comments.map((item) => item.id)).toEqual(['no-video', 'normal']);
-	expect(result.comments[0]).toMatchObject({ id: 'no-video', videoId: null });
-	expect(warn).toHaveBeenCalled();
-});
-
-function videoItem(id: string, title = `Title ${id}`, description = `Description ${id}`) {
-	return { id, snippet: { title, description } };
-}
-
-test('fetches video metadata in batches of fifty', async () => {
-	const ids = Array.from({ length: 51 }, (_, index) => `video-${index + 1}`);
-	const fetch = vi.fn()
-		.mockResolvedValueOnce(new Response(JSON.stringify({ items: ids.slice(0, 50).map((id) => videoItem(id)) }), { status: 200 }))
-		.mockResolvedValueOnce(new Response(JSON.stringify({ items: [videoItem('video-51')] }), { status: 200 }));
-	vi.stubGlobal('fetch', fetch);
-
-	const result = await fetchVideoMetadata(ids, 'token');
-
-	expect(fetch).toHaveBeenCalledTimes(2);
-	expect(String(fetch.mock.calls[0]?.[0])).toContain('part=snippet');
-	const batches = fetch.mock.calls.map(([url]) => new URL(String(url)).searchParams.get('id')!.split(','));
-	expect(batches).toEqual([ids.slice(0, 50), ['video-51']]);
-	expect(result.get('video-1')).toEqual({ title: 'Title video-1', description: 'Description video-1' });
-	expect(result.get('video-51')).toEqual({ title: 'Title video-51', description: 'Description video-51' });
-});
-
-test('fetches video metadata batches in parallel so a slow first batch cannot stall the run', async () => {
-	const ids = Array.from({ length: 51 }, (_, index) => `video-${index + 1}`);
-	const deferred: Array<() => void> = [];
-	const fetch = vi.fn().mockImplementation(
-		() => new Promise<Response>((resolve) => deferred.push(() => resolve(new Response(JSON.stringify({ items: [] }), { status: 200 }))))
-	);
-	vi.stubGlobal('fetch', fetch);
-
-	const pending = fetchVideoMetadata(ids, 'token');
-	await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-	for (const resolve of deferred) resolve();
-	const result = await pending;
-	expect(result.size).toBe(0);
-});
-
-test('truncates long video descriptions for the tone prompt', async () => {
-	const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-		items: [videoItem('video-1', 'Title', 'd'.repeat(600))]
-	}), { status: 200 }));
-	vi.stubGlobal('fetch', fetch);
-
-	const result = await fetchVideoMetadata(['video-1'], 'token');
-
-	expect(result.get('video-1')?.description).toBe('d'.repeat(500));
-});
-
-test('skips malformed video metadata items without failing the batch', async () => {
-	const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-		items: [{ id: 'bad', snippet: {} }, videoItem('good')]
-	}), { status: 200 }));
-	vi.stubGlobal('fetch', fetch);
-	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-	const result = await fetchVideoMetadata(['bad', 'good'], 'token');
-
-	expect(result.has('bad')).toBe(false);
-	expect(result.get('good')).toEqual({ title: 'Title good', description: 'Description good' });
-	expect(warn).toHaveBeenCalled();
-});
-
-test('fails loudly when the videos.list request fails', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('quota exceeded', { status: 403 })));
-
-	await expect(fetchVideoMetadata(['video-1'], 'token')).rejects.toThrow('videos.list failed: 403');
-});
-
-function rawPage(payload: unknown) {
-	return new Response(JSON.stringify(payload), { status: 200 });
-}
-
-test('does not warn for a fully-populated comment', async () => {
-	const fetch = vi.fn().mockResolvedValue(page([comment('1', '2026-01-04T00:00:00.000Z')]));
-	vi.stubGlobal('fetch', fetch);
-	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	// The spy may be shared with earlier tests in this file — start from zero.
-	warn.mockClear();
-
-	const result = await fetchNewComments('channel', 'token', null);
-
-	expect(result.comments[0]).toMatchObject({
-		id: '1',
-		threadId: 'thread-1',
-		videoId: 'video-1',
-		authorChannelId: 'author-1',
-		authorName: 'Author 1',
-		publishedAt: '2026-01-04T00:00:00.000Z'
-	});
-	expect(warn).not.toHaveBeenCalled();
-});
-
-test('rejects a commentThreads response without an items array', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(rawPage({})));
-
-	await expect(fetchNewComments('channel', 'token', null)).rejects.toThrow(
-		'commentThreads.list response items is missing or invalid'
+			const expected: unknown[] = [];
+			let warnings = 0;
+			specs.forEach((spec, i) => {
+				if (spec.id.value !== 'id' || spec.threadId.value !== 'thread' || spec.body.value !== 'body' || spec.publishedAt.value !== '2026-01-04T00:00:00.000Z') {
+					warnings += 1;
+					return;
+				}
+				const videoId = spec.videoId.value === 'video' ? 'video' : spec.threadVideoId.value === 'thread-video' ? 'thread-video' : null;
+				const known = (spec.channel.value as { value?: unknown })?.value === 'author';
+				const named = spec.name.value === 'Author';
+				warnings += [videoId !== null, known, named].filter((present) => !present).length;
+				expected.push({ id: `c${i}`, threadId: `thread-${i}`, videoId, authorChannelId: known ? 'author' : '', authorName: named ? 'Author' : '[unavailable author]', text: spec.text, publishedAt: '2026-01-04T00:00:00.000Z' });
+			});
+			expect(result.comments).toEqual(expected);
+			expect(console.warn).toHaveBeenCalledTimes(warnings);
+			expectInformativeLogs(console.warn);
+		}),
+		{ numRuns: 300 }
 	);
 });
 
-test.each([
-	[null, 'commentThreads.list response item 0 is missing or invalid'],
-	[42, 'commentThreads.list response item 0 is missing or invalid'],
-	[[], 'commentThreads.list response item 0 is missing or invalid'],
-	[{ snippet: null }, 'commentThreads.list response item 0.snippet is missing or invalid'],
-	[{ snippet: 42 }, 'commentThreads.list response item 0.snippet is missing or invalid'],
-	[{ snippet: [] }, 'commentThreads.list response item 0.snippet is missing or invalid'],
-	[{ snippet: {} }, 'commentThreads.list response item 0.topLevelComment is missing or invalid'],
-	[
-		{ snippet: { topLevelComment: {} } },
-		'commentThreads.list response item 0.topLevelComment.snippet is missing or invalid'
-	]
-])('rejects a structurally malformed comment thread %j', async (item, message) => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(rawPage({ items: [item] })));
-
-	// A malformed response fails loudly (I1) — the cron run must not treat a
-	// garbled page as "no new comments".
-	await expect(fetchNewComments('channel', 'token', null)).rejects.toThrow(message);
-});
-
-function brokenComment(missing: 'id' | 'threadId' | 'publishedAt' | 'validDate') {
-	const broken = comment('broken', '2026-01-04T00:00:00.000Z');
-	if (missing === 'id') delete (broken.snippet.topLevelComment as Record<string, unknown>).id;
-	if (missing === 'threadId') delete (broken as Record<string, unknown>).id;
-	if (missing === 'publishedAt') {
-		delete (broken.snippet.topLevelComment.snippet as Record<string, unknown>).publishedAt;
-	}
-	if (missing === 'validDate') broken.snippet.topLevelComment.snippet.publishedAt = 'not-a-date';
-	return broken;
-}
-
-test.each(['id', 'threadId', 'publishedAt', 'validDate'] as const)(
-	'skips a comment with a missing or invalid %s without failing the page',
-	async (missing) => {
-		const { result, warn } = await fetchComments(page([
-			brokenComment(missing),
-			comment('normal', '2026-01-03T00:00:00.000Z')
-		]));
-
-		expect(result.comments.map((item) => item.id)).toEqual(['normal']);
-		expect(warn).toHaveBeenCalledWith(
-			expect.stringContaining('commentThreads.list response item 0 is malformed')
-		);
-	}
-);
-
-test.each([
-	['an empty string', ''],
-	['a number', 42]
-])('normalizes %s videoId to null and warns', async (_label, videoId) => {
-	const weird = comment('weird', '2026-01-04T00:00:00.000Z');
-	(weird.snippet.topLevelComment.snippet as Record<string, unknown>).videoId = videoId;
-
-	const { result, warn } = await fetchComments(page([weird]));
-
-	expect(result.comments[0]?.videoId).toBeNull();
-	expect(warn).toHaveBeenCalledWith(expect.stringContaining('has no videoId'));
-});
-
-test('does not trip the cursor boundary on a pre-1970 comment when no cursor is set', async () => {
-	const { result } = await fetchComments(page([comment('ancient', '1965-06-01T00:00:00.000Z')]));
-
-	expect(result.comments.map((item) => item.id)).toEqual(['ancient']);
-	expect(result.reachedCursor).toBe(false);
-});
-
-test.each([
-	['a string', 'plain-string'],
-	['a number', 7],
-	['an array', [{ value: 'x' }]],
-	['an explicit null', null]
-])('normalizes %s authorChannelId to empty and warns', async (_label, authorChannelId) => {
-	const weird = comment('weird', '2026-01-04T00:00:00.000Z');
-	(weird.snippet.topLevelComment.snippet as Record<string, unknown>).authorChannelId = authorChannelId;
-
-	const { result, warn } = await fetchComments(page([weird]));
-
-	expect(result.comments[0]?.authorChannelId).toBe('');
-	expect(warn).toHaveBeenCalledWith(expect.stringContaining('has no authorChannelId'));
-});
-
-test('warns loudly for each missing author field', async () => {
-	const deleted = comment('deleted', '2026-01-04T00:00:00.000Z');
-	delete (deleted.snippet.topLevelComment.snippet as Record<string, unknown>).authorChannelId;
-	delete (deleted.snippet.topLevelComment.snippet as Record<string, unknown>).authorDisplayName;
-
-	const { result, warn } = await fetchComments(page([deleted]));
-
-	expect(result.comments[0]).toMatchObject({ authorChannelId: '', authorName: '[unavailable author]' });
-	expect(warn).toHaveBeenCalledWith(expect.stringContaining('has no authorChannelId'));
-	expect(warn).toHaveBeenCalledWith(expect.stringContaining('has no authorDisplayName'));
-});
-
-test('sends an authenticated request without a page token by default', async () => {
-	const fetch = vi.fn().mockResolvedValue(page([comment('1', '2026-01-04T00:00:00.000Z')]));
-	vi.stubGlobal('fetch', fetch);
-
-	await fetchNewComments('channel', 'token', null);
-
-	const url = new URL(String(fetch.mock.calls[0]?.[0]));
-	expect(url.searchParams.get('part')).toBe('snippet');
-	expect(url.searchParams.get('textFormat')).toBe('plainText');
-	expect(url.searchParams.has('pageToken')).toBe(false);
-	// A dropped Authorization header turns every call into a 401 quota failure.
-	expect(fetch.mock.calls[0]?.[1]?.headers).toMatchObject({ Authorization: 'Bearer token' });
-});
-
-test('sends the provided page token for checkpoint resumes', async () => {
-	const fetch = vi.fn().mockResolvedValue(page([comment('1', '2026-01-04T00:00:00.000Z')]));
-	vi.stubGlobal('fetch', fetch);
-
-	await fetchNewComments('channel', 'token', null, { pageToken: 'checkpoint' });
-
-	const url = new URL(String(fetch.mock.calls[0]?.[0]));
-	expect(url.searchParams.get('pageToken')).toBe('checkpoint');
-});
-
-test('treats an explicit null nextPageToken as the end of the list', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(rawPage({ items: [], nextPageToken: null })));
-
-	const result = await fetchNewComments('channel', 'token', null);
-
-	expect(result).toEqual({ comments: [], nextPageToken: null, reachedCursor: false });
-});
-
-test('rejects a non-string nextPageToken instead of echoing it back to YouTube', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(rawPage({ items: [], nextPageToken: 42 })));
-
-	await expect(fetchNewComments('channel', 'token', null)).rejects.toThrow(
-		'commentThreads.list response nextPageToken is missing or invalid'
+test('a list response that is not well formed fails the call instead of reading as no comments', async () => {
+	const itemArb = fc.constantFrom(null, 42, 'x', [], {}, { snippet: null }, { snippet: 42 }, { snippet: [] }, { snippet: {} }, { snippet: { topLevelComment: null } }, { snippet: { topLevelComment: {} } }, { snippet: { topLevelComment: { snippet: 'x' } } });
+	const bodyArb = fc.oneof(
+		fc.constantFrom('not json', '', '[]', 'null', '"items"', '{}', '{"items":{}}', '{"items":"x"}', '{"items":[],"nextPageToken":42}', '{"items":[],"nextPageToken":""}'),
+		itemArb.map((item) => JSON.stringify({ items: [item] }))
+	);
+	await fc.assert(
+		fc.asyncProperty(bodyArb, fc.boolean(), async (body, includeReplies) => {
+			stubFetch(() => new Response(body));
+			await expect(fetchNewComments('channel', 'token', null, { includeReplies })).rejects.toThrow('commentThreads.list');
+		}),
+		{ numRuns: 60 }
 	);
 });
 
-test('rejects a commentThreads response that is not a JSON object', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('[]', { status: 200 })));
+test('a cursor that is not a timestamp is rejected before any request', async () => {
+	const calls = stubFetch(() => Response.json({ items: [] }));
+	await fc.assert(
+		fc.asyncProperty(fc.stringMatching(/^[a-z ]{1,12}$/), async (cursor) => {
+			await expect(fetchNewComments('channel', 'token', cursor)).rejects.toThrow('cursor is invalid');
+		})
+	);
+	expect(calls).toEqual([]);
+});
 
-	await expect(fetchNewComments('channel', 'token', null)).rejects.toThrow(
-		'commentThreads.list response is missing or invalid'
+const videoArb = fc.record({
+	fault: fc.constantFrom('none', 'none', 'none', 'item', 'id', 'snippet', 'title-missing', 'title-empty', 'title-number'),
+	description: fc.oneof(fc.string({ maxLength: 20 }), fc.string({ minLength: 495, maxLength: 700 }), fc.constantFrom(undefined, null, 42))
+});
+
+test('video metadata is asked for in parallel batches of 50, with descriptions cut to 500 and bad items left out loudly', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(videoArb, { maxLength: 130, size: 'max' }), async (videos) => {
+			const ids = videos.map((_, i) => `v${i}`);
+			const release: (() => void)[] = [];
+			const calls = stubFetch(({ url }) => {
+				const items = url.searchParams.get('id')!.split(',').map((id) => {
+					const { fault, description } = videos[Number(id.slice(1))];
+					if (fault === 'item') return null;
+					const title = fault === 'title-empty' ? '' : fault === 'title-number' ? 3 : fault === 'title-missing' ? undefined : `title ${id}`;
+					return { id: fault === 'id' ? undefined : id, snippet: fault === 'snippet' ? undefined : { title, description } };
+				});
+				return new Promise<Response>((resolve) => release.push(() => resolve(Response.json({ items }))));
+			});
+			vi.mocked(console.warn).mockClear();
+			const pending = fetchVideoMetadata(ids, 'token');
+			// Every batch is in flight before any has answered.
+			expect(calls.map((call) => call.url.searchParams.get('id')!.split(','))).toEqual(chunks(ids));
+			for (const call of calls) expect(call.url.searchParams.get('part')).toBe('snippet');
+			for (const answer of release) answer();
+			const good = ids.filter((_, i) => videos[i].fault === 'none');
+			expect([...(await pending)]).toEqual(good.map((id) => {
+				const { description } = videos[Number(id.slice(1))];
+				return [id, { title: `title ${id}`, description: typeof description === 'string' ? description.slice(0, 500) : '' }];
+			}));
+			expect(console.warn).toHaveBeenCalledTimes(ids.length - good.length);
+			expectInformativeLogs(console.warn);
+		}),
+		{ numRuns: 40 }
 	);
 });
 
-test('requests exactly one videos.list batch for fifty IDs', async () => {
-	const ids = Array.from({ length: 50 }, (_, index) => `video-${index + 1}`);
-	const fetch = vi.fn().mockResolvedValue(rawPage({ items: [] }));
-	vi.stubGlobal('fetch', fetch);
-
-	await fetchVideoMetadata(ids, 'token');
-
-	// An off-by-one here sends an empty batch (id=) to YouTube on every run.
-	expect(fetch).toHaveBeenCalledTimes(1);
-	const url = new URL(String(fetch.mock.calls[0]?.[0]));
-	expect(url.searchParams.get('part')).toBe('snippet');
-	expect(url.searchParams.get('id')?.split(',')).toEqual(ids);
-});
-
-test('rejects a videos.list response without an items array', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(rawPage({})));
-
-	await expect(fetchVideoMetadata(['video-1'], 'token')).rejects.toThrow(
-		'videos.list response items is missing or invalid'
+test('a video list that fails or is not well formed fails the call', async () => {
+	const answerArb = fc.oneof(
+		fc.constantFrom('not json', '[]', 'null', '{}', '{"items":{}}').map((body) => ({ body, status: 200 })),
+		// invalid_grant only means an expired grant when the token endpoint says it.
+		fc.constantFrom(400, 401, 403, 404).map((status) => ({ body: '{"error":"invalid_grant"}', status }))
+	);
+	await fc.assert(
+		fc.asyncProperty(answerArb, async ({ body, status }) => {
+			stubFetch(() => new Response(body, { status }));
+			const error = await settled(fetchVideoMetadata(['v1'], 'token'));
+			expect(error!.message).toContain('videos.list');
+			expect(error!.name).toBe('Error');
+		}),
+		{ numRuns: 30 }
 	);
 });
 
-test('rejects a videos.list response that is not a JSON object', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('[]', { status: 200 })));
+const statusArb = fc.constantFrom('heldForReview' as const, 'rejected' as const, 'published' as const);
 
-	await expect(fetchVideoMetadata(['video-1'], 'token')).rejects.toThrow(
-		'videos.list response is missing or invalid'
+test('a moderation change posts every id once in batches of 50, banning only when asked', async () => {
+	await fc.assert(
+		fc.asyncProperty(idsArb, statusArb, fc.boolean(), tokenArb, async (ids, status, ban, accessToken) => {
+			const calls = stubFetch(() => new Response(null, { status: 204 }));
+			await setModerationStatus(ids, status, ban, accessToken);
+			expect(calls.map((call) => call.url.searchParams.get('id')!.split(','))).toEqual(chunks(ids));
+			for (const call of calls) {
+				expect(call.url.pathname).toBe('/youtube/v3/comments/setModerationStatus');
+				expect(call.method).toBe('POST');
+				expect(call.url.searchParams.get('moderationStatus')).toBe(status);
+				expect(call.url.searchParams.get('banAuthor')).toBe(ban ? 'true' : null);
+				expect(call.headers.Authorization).toBe(`Bearer ${accessToken}`);
+			}
+		}),
+		{ numRuns: 40 }
 	);
 });
 
-test('defaults a missing or non-string video description to empty', async () => {
-	const fetch = vi.fn().mockResolvedValue(rawPage({
-		items: [
-			{ id: 'missing', snippet: { title: 'Title missing' } },
-			{ id: 'numeric', snippet: { title: 'Title numeric', description: 42 } }
-		]
-	}));
-	vi.stubGlobal('fetch', fetch);
-
-	const result = await fetchVideoMetadata(['missing', 'numeric'], 'token');
-
-	expect(result.get('missing')).toEqual({ title: 'Title missing', description: '' });
-	expect(result.get('numeric')).toEqual({ title: 'Title numeric', description: '' });
-});
-
-test.each([
-	['missing', undefined],
-	['empty', ''],
-	['non-string', 42]
-])('skips a video item with a %s title and logs the failing field', async (_label, title) => {
-	const fetch = vi.fn().mockResolvedValue(rawPage({
-		items: [{ id: 'bad', snippet: { title, description: 'd' } }]
-	}));
-	vi.stubGlobal('fetch', fetch);
-	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-	const result = await fetchVideoMetadata(['bad'], 'token');
-
-	expect(result.has('bad')).toBe(false);
-	expect(warn).toHaveBeenCalledWith(
-		'videos.list response item is malformed; skipping it:',
-		'videos.list response item 0',
-		expect.objectContaining({
-			message: expect.stringContaining('videos.list response item 0.snippet.title is missing or invalid')
+test('a delete names exactly the given comment, and an already deleted one counts as done', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.string({ minLength: 1, unit: 'grapheme' }), fc.constantFrom(200, 204, 404), async (id, status) => {
+			const calls = stubFetch(() => new Response(null, { status }));
+			await expect(deleteComment(id, 'token')).resolves.toBeUndefined();
+			expect(calls.map((call) => [call.method, call.url.pathname, [...call.url.searchParams]])).toEqual([['DELETE', '/youtube/v3/comments', [['id', id]]]]);
 		})
 	);
 });
 
-test.each([
-	[{ snippet: { title: 'T' } }, 'videos.list response item 0.id is missing or invalid'],
-	[{ id: 'x' }, 'videos.list response item 0.snippet is missing or invalid']
-])('skips a malformed video item %j and logs the failing field', async (item, message) => {
-	const fetch = vi.fn().mockResolvedValue(rawPage({ items: [item] }));
-	vi.stubGlobal('fetch', fetch);
-	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-	const result = await fetchVideoMetadata(['x'], 'token');
-
-	expect(result.has('x')).toBe(false);
-	expect(warn).toHaveBeenCalledWith(
-		'videos.list response item is malformed; skipping it:',
-		'videos.list response item 0',
-		expect.objectContaining({ message: expect.stringContaining(message) })
+test('a failed write says whether YouTube refused it, cannot find the comment, or may have applied it', async () => {
+	await fc.assert(
+		fc.asyncProperty(idsArb.filter((ids) => ids.length > 0), fc.nat(), fc.constantFrom(400, 401, 403, 404, 405, 409, 422, 429, 500, 502, 503), fc.boolean(), tokenArb, async (ids, pick, status, remove, detail) => {
+			const failing = remove ? 0 : pick % chunks(ids).length;
+			let sent = 0;
+			const calls = stubFetch(() => new Response(sent++ === failing ? detail : null, { status: sent - 1 === failing ? status : 200 }));
+			const error = await settled(remove ? deleteComment(ids[0], 'token', undefined, true) : setModerationStatus(ids, 'rejected', false, 'token', undefined, true));
+			expect(calls).toHaveLength(failing + 1);
+			if (status === 404 && remove) return void expect(error).toBeUndefined();
+			if (status === 404) {
+				expect(error).toBeInstanceOf(CommentNotFoundError);
+				expect((error as CommentNotFoundError).commentIds).toEqual(chunks(ids)[failing]);
+				expect(error!.message.split(/[\s,]+/)).toEqual(expect.arrayContaining(chunks(ids)[failing]));
+				return;
+			}
+			expect(error).not.toBeInstanceOf(CommentNotFoundError);
+			expect(error instanceof YoutubeWriteRefusedError).toBe([400, 401, 403, 405, 422, 429].includes(status));
+			if (error instanceof YoutubeWriteRefusedError) expect(error.name).toBe(YoutubeWriteRefusedError.name);
+			expect(error!.message).toContain(String(status));
+			expect(error!.message).toContain(detail);
+		}),
+		{ numRuns: 200 }
 	);
 });
 
-test('posts exactly one moderation batch for fifty comment IDs', async () => {
-	const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
-	vi.stubGlobal('fetch', fetch);
-	const ids = Array.from({ length: 50 }, (_, index) => `comment-${index + 1}`);
-
-	await setModerationStatus(ids, 'heldForReview', false, 'token');
-
-	expect(fetch).toHaveBeenCalledTimes(1);
-});
-
-test('fails loudly when a commentThreads page is not valid JSON', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('not json', { status: 200 })));
-
-	await expect(fetchNewComments('channel', 'token', null)).rejects.toThrow(
-		'commentThreads.list returned invalid JSON'
+test('a single-attempt write is never sent again, whatever goes wrong', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom<'transport' | number>('transport', 429, 500, 503), fc.boolean(), async (failure, remove) => {
+			vi.useFakeTimers();
+			let sent = 0;
+			const calls = stubFetch(() => {
+				if (sent++ > 0) return new Response(null, { status: 204 });
+				if (failure === 'transport') throw new TypeError('connection lost');
+				return new Response('', { status: failure });
+			});
+			const write = settled(remove ? deleteComment('c', 'token', undefined, true) : setModerationStatus(['c'], 'rejected', false, 'token', undefined, true));
+			await vi.runAllTimersAsync();
+			expect(await write).toBeInstanceOf(Error);
+			expect(calls).toHaveLength(1);
+			vi.useRealTimers();
+		}),
+		{ numRuns: 16 }
 	);
 });
 
-test.each(['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'both'] as const)(
-	'refreshAccessToken fails loudly when %s is not configured',
-	async (which) => {
-		if (which !== 'GOOGLE_CLIENT_SECRET') mocks.env.GOOGLE_CLIENT_ID = undefined;
-		if (which !== 'GOOGLE_CLIENT_ID') mocks.env.GOOGLE_CLIENT_SECRET = undefined;
-		const fetch = vi.fn();
-		vi.stubGlobal('fetch', fetch);
-
-		await expect(refreshAccessToken('refresh-token')).rejects.toThrow(
-			'GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required'
-		);
-		expect(fetch).not.toHaveBeenCalled();
-	}
-);
-
-test('refreshAccessToken posts the refresh grant to the Google token endpoint', async () => {
-	const fetch = vi.fn().mockResolvedValue(rawPage({ access_token: 'fresh-token' }));
-	vi.stubGlobal('fetch', fetch);
-
-	await expect(refreshAccessToken('refresh-token')).resolves.toBe('fresh-token');
-
-	expect(fetch).toHaveBeenCalledTimes(1);
-	const [url, init] = fetch.mock.calls[0] as [string, RequestInit];
-	expect(url).toBe('https://oauth2.googleapis.com/token');
-	expect(init.method).toBe('POST');
-	expect(init.headers).toEqual({ 'Content-Type': 'application/x-www-form-urlencoded' });
-	const body = String(init.body);
-	expect(body).toContain('client_id=client-id');
-	expect(body).toContain('client_secret=client-secret');
-	expect(body).toContain('refresh_token=refresh-token');
-	expect(body).toContain('grant_type=refresh_token');
-});
-
-test('refreshAccessToken fails loudly when the token endpoint rejects the grant', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('invalid_grant', { status: 400 })));
-
-	await expect(refreshAccessToken('refresh-token')).rejects.toThrow(
-		'token refresh failed: 400 invalid_grant'
+test('outside a single attempt, a read or write that fails in transit is tried again', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom<'transport' | number>('transport', 503), fc.constantFrom('read', 'hold', 'delete'), async (failure, operation) => {
+			vi.useFakeTimers();
+			let sent = 0;
+			const calls = stubFetch(() => {
+				if (sent++ > 0) return operation === 'read' ? Response.json({ items: [] }) : new Response(null, { status: 204 });
+				if (failure === 'transport') throw new TypeError('connection lost');
+				return new Response('', { status: failure });
+			});
+			const run = operation === 'read' ? fetchNewComments('channel', 'token', null) : operation === 'hold' ? setModerationStatus(['c'], 'heldForReview', false, 'token') : deleteComment('c', 'token');
+			const outcome = settled<unknown>(run);
+			await vi.runAllTimersAsync();
+			expect(await outcome).toBeUndefined();
+			expect(calls).toHaveLength(2);
+			vi.useRealTimers();
+		}),
+		{ numRuns: 12 }
 	);
 });
 
-test('refreshAccessToken fails loudly when the token response is not JSON', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('not json', { status: 200 })));
+const secretArb = fc.string({ minLength: 1, unit: 'grapheme' });
 
-	await expect(refreshAccessToken('refresh-token')).rejects.toThrow('token refresh returned invalid JSON');
-});
-
-test('refreshAccessToken fails loudly when the token response is not a JSON object', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('[]', { status: 200 })));
-
-	await expect(refreshAccessToken('refresh-token')).rejects.toThrow(
-		'token refresh response is missing or invalid'
+test('a token refresh sends exactly the refresh grant and returns the new token', async () => {
+	await fc.assert(
+		fc.asyncProperty(secretArb, secretArb, secretArb, tokenArb, async (clientId, clientSecret, refreshToken, fresh) => {
+			mocks.env.GOOGLE_CLIENT_ID = clientId;
+			mocks.env.GOOGLE_CLIENT_SECRET = clientSecret;
+			const calls = stubFetch(() => Response.json({ access_token: fresh }));
+			await expect(refreshAccessToken(refreshToken)).resolves.toBe(fresh);
+			expect(calls.map((call) => [call.method, call.url.href, call.headers])).toEqual([['POST', 'https://oauth2.googleapis.com/token', { 'Content-Type': 'application/x-www-form-urlencoded' }]]);
+			expect(Object.fromEntries(new URLSearchParams(calls[0].body))).toEqual({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: 'refresh_token' });
+		})
 	);
 });
 
-test('refreshAccessToken fails loudly when the token response lacks an access token', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(rawPage({})));
+test('a refresh without a configured client sends nothing', async () => {
+	const calls = stubFetch(() => Response.json({ access_token: 't' }));
+	const unset = fc.constantFrom(undefined, '');
+	await fc.assert(
+		fc.asyncProperty(unset, fc.constantFrom('GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'), async (value, name) => {
+			mocks.env.GOOGLE_CLIENT_ID = 'id';
+			mocks.env.GOOGLE_CLIENT_SECRET = 'secret';
+			mocks.env[name] = value;
+			await expect(refreshAccessToken('refresh')).rejects.toThrow('GOOGLE_CLIENT_ID');
+		}),
+		{ numRuns: 10 }
+	);
+	expect(calls).toEqual([]);
+});
 
-	await expect(refreshAccessToken('refresh-token')).rejects.toThrow(
-		'token refresh response access_token is missing or invalid'
+test('only an invalid_grant refusal of the refresh is an expired grant; every other bad answer is a plain error', async () => {
+	const bodyArb = fc.constantFrom('{"error":"invalid_grant"}', '{"error":"invalid_client"}', '["invalid_grant"]', 'invalid_grant', 'null', '', '{}', '{"access_token":""}', '{"access_token":7}', '[]');
+	await fc.assert(
+		fc.asyncProperty(bodyArb, fc.constantFrom(200, 400, 401, 403, 404), async (body, status) => {
+			stubFetch(() => new Response(body, { status }));
+			const error = await settled(refreshAccessToken('refresh'));
+			expect(error!.message).toContain('token refresh');
+			expect(error!.name).toBe(body === '{"error":"invalid_grant"}' && (status === 400 || status === 401) ? 'GoogleGrantExpiredError' : 'Error');
+		}),
+		{ numRuns: 200 }
 	);
 });
 
-test('handle lookup uses the authoritative forHandle filter, never the display name', async () => {
-	const fetch = vi.fn().mockResolvedValue(Response.json({ items: [{ id: 'verified-author' }] }));
-	vi.stubGlobal('fetch', fetch);
-	expect(await resolveHandleChannelId('protected_handle', 'token')).toBe('verified-author');
-	const url = new URL(fetch.mock.calls[0][0]);
-	expect(url.searchParams.get('forHandle')).toBe('protected_handle');
-	expect(url.searchParams.get('part')).toBe('id');
-	expect(url.searchParams.has('id')).toBe(false);
-});
-test.each([{}, { items: [] }, { items: [{ id: '' }] }, { items: [{ id: 1 }] }, { items: [{ id: 'a' }, { id: 'b' }] }])('handle lookup rejects missing or ambiguous identity: %j', async (payload) => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(payload)));
-	await expect(resolveHandleChannelId('protected_handle', 'token')).rejects.toThrow();
-});
-test('handle lookup rejects provider failure', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 403 })));
-	await expect(resolveHandleChannelId('protected_handle', 'token')).rejects.toThrow('YouTube handle lookup failed: HTTP 403');
+test('a handle resolves to the single channel YouTube names for it', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.string({ unit: 'grapheme' }), tokenArb, async (handle, id) => {
+			const calls = stubFetch(() => Response.json({ items: [{ id }] }));
+			await expect(resolveHandleChannelId(handle, 'token')).resolves.toBe(id);
+			expect(calls.map((call) => [call.url.pathname, Object.fromEntries(call.url.searchParams)])).toEqual([['/youtube/v3/channels', { part: 'id', forHandle: handle }]]);
+		})
+	);
 });
 
-test.each([{ items: [] }])('handle lookup distinguishes zero results from malformed data: %j', async (payload) => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(payload)));
-	await expect(resolveHandleChannelId('unknown_handle', 'token')).rejects.toThrow('No YouTube channel uses this handle');
-});
-
-test.each([{}, { items: null }, null, [], { items: 0 }, { items: {} }, { items: [null] }, { items: [{ id: ' ' }] }])('handle lookup still rejects malformed responses: %j', async (payload) => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(payload)));
-	const error = await resolveHandleChannelId('unknown_handle', 'token').catch(error => error);
-	expect(error).toBeInstanceOf(Error);
-	expect(error).not.toBeInstanceOf(HandleNotFoundError);
-});
-
-test('a structured expired refresh grant is distinguishable from other provider failures', async () => {
-	vi.stubGlobal('fetch', async () => Response.json({error:'invalid_grant',error_description:'synthetic-private-detail'},{status:400}));
-	await expect(refreshAccessToken('synthetic-refresh')).rejects.toMatchObject({name:'GoogleGrantExpiredError'});
+test('a handle answer with no channel says so, and an ambiguous or malformed one is another error', async () => {
+	const payloadArb = fc.constantFrom<unknown>(
+		{ items: [] }, {}, null, [], { items: null }, { items: 0 }, { items: {} }, { items: [null] }, { items: [{}] }, { items: [{ id: '' }] }, { items: [{ id: ' ' }] }, { items: [{ id: ' a' }] }, { items: [{ id: 'a ' }] }, { items: [{ id: 1 }] }, { items: [{ id: 'a' }, { id: 'b' }] }
+	);
+	await fc.assert(
+		fc.asyncProperty(payloadArb, async (payload) => {
+			stubFetch(() => Response.json(payload));
+			const error = await settled(resolveHandleChannelId('handle', 'token'));
+			expect(error).toBeInstanceOf(Error);
+			const none = JSON.stringify(payload) === '{"items":[]}';
+			expect(error instanceof HandleNotFoundError).toBe(none);
+		}),
+		{ numRuns: 60 }
+	);
 });

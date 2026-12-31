@@ -1,526 +1,315 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { auditLog, channelAllowedHandles, channels, comments, creditTransactions, moderationActions, organizations, rules } from '$lib/server/db/schema';
-import {
-	dispatchedAction,
-	expectActionState,
-	expectAiUnavailableQueued,
-	expectHeldForReview,
-	expectNoYoutubeWrites,
-	getMocks,
-	moderation,
-	newComment,
-	queueHoldAudits,
-	resetPipelineMocks,
-	protectHandle,
-	runWindowPage,
-	restoreDryRun,
-	runChannel
-} from './test-support';
+import fc from 'fast-check';
+import { beforeEach, expect, test, vi } from 'vitest';
+import '$lib/server/testarbitraries';
 
-const mocks = getMocks();
+const mocks = vi.hoisted(() => ({
+	detectJailbreak: vi.fn(),
+	scoreComment: vi.fn(),
+	scoreTone: vi.fn(),
+	fetchVideoMetadata: vi.fn(),
+	fetchAuthorHandles: vi.fn(),
+	resolveHandleChannelId: vi.fn(),
+	checkSync: vi.fn(() => ({ status: 'safe' }))
+}));
 
-beforeEach(resetPipelineMocks);
-afterEach(restoreDryRun);
+vi.mock('$env/dynamic/private', () => ({ env: {} }));
+vi.mock('recheck', () => ({ checkSync: mocks.checkSync }));
+vi.mock('$lib/server/jailbreak', () => ({ detectJailbreak: mocks.detectJailbreak }));
+vi.mock('$lib/server/tone', () => ({ scoreTone: mocks.scoreTone }));
+vi.mock('$lib/server/moderation', async (original) => ({ ...(await original<typeof import('$lib/server/moderation')>()), scoreComment: mocks.scoreComment }));
+vi.mock('$lib/server/youtube', async (original) => ({
+	...(await original<typeof import('$lib/server/youtube')>()),
+	fetchVideoMetadata: mocks.fetchVideoMetadata,
+	fetchAuthorHandles: mocks.fetchAuthorHandles,
+	resolveHandleChannelId: mocks.resolveHandleChannelId
+}));
+vi.mock('$lib/server/billing/unlimitedAccess', () => ({ orgHasUnlimitedAccess: async () => false }));
 
-test.each([
-	{ score: 0.5, status: 'approved', queued: 0, acted: 0, api: 'none', audits: ['approve'] },
-	{ score: 0.51, status: 'pending', queued: 1, acted: 1, api: 'hold', audits: ['queue', 'hold'] },
-	{ score: 0.75, status: 'pending', queued: 1, acted: 1, api: 'hold', audits: ['queue', 'hold'] },
-	{ score: 0.76, status: 'deleted', queued: 0, acted: 1, api: 'delete', audits: ['delete'] },
-	{ score: 0.94, status: 'deleted', queued: 0, acted: 1, api: 'delete', audits: ['delete'] },
-	{ score: 0.95, status: 'rejected', queued: 0, acted: 1, api: 'ban', audits: ['ban'] }
-])('categorizes score $score as $status', async ({ score, status, queued, acted, api, audits }) => {
-	mocks.scoreComment.mockResolvedValue(moderation(score));
+import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { channelAllowedHandles, comments, organizations, rules } from '$lib/server/db/schema';
+import { DeadlineExceededError } from '$lib/server/http';
+import { prepareRules } from '$lib/server/rules';
+import type { NewComment } from '$lib/server/youtube';
+import { decide } from './decisions';
+import { decideNewComments } from './scoring';
+import type { AiOptions, Decision } from './types';
 
-	const result = await runChannel('channel');
+const TABLES = ['comments', 'rules', 'channel_allowed_handles', 'organizations'];
+setupTestDb(TABLES);
 
-	expect(mocks.state.insertedComments).toEqual([expect.objectContaining({ id: 'comment', status, decidedBy: 'ai' })]);
-	expect(mocks.state.insertedAudits).toEqual(audits.map((action) =>
-		expect.objectContaining({ commentId: 'comment', action, reason: `ai score ${score.toFixed(2)}` })
-	));
-	if (api === 'delete') {
-		expect(mocks.deleteComment).toHaveBeenCalledWith('comment', 'access-token', undefined);
-		expect(mocks.setModerationStatus).not.toHaveBeenCalled();
-	} else if (api === 'hold') {
-		// A queued comment is genuinely non-public: the staged 'hold' was
-		// enforced to heldForReview before the queue ever presents it.
-		expectHeldForReview();
-		expect(mocks.state.moderationActions).toEqual([
-			expect.objectContaining({ commentId: 'comment', action: 'hold', state: 'completed' })
-		]);
-		expect(mocks.deleteComment).not.toHaveBeenCalled();
-	} else if (api === 'reject') {
-		expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'rejected', false, 'access-token', undefined);
-		expect(mocks.deleteComment).not.toHaveBeenCalled();
-	} else if (api === 'ban') {
-		expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'rejected', true, 'access-token', undefined);
-		expect(mocks.deleteComment).not.toHaveBeenCalled();
-	} else {
-		expectNoYoutubeWrites();
-	}
-	expect(result).toMatchObject({ fetched: 1, acted, queued, partial: false, skipped: false, dryRun: false });
+beforeEach(() => {
+	vi.clearAllMocks();
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+	vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
-test('does not apply another channel’s rules', async () => {
-	mocks.state.ruleRows = [
-		{ id: 1, channelId: 'other-channel', type: 'keyword', pattern: 'comment', action: 'ban' },
-		{ id: 2, channelId: 'channel', type: 'keyword', pattern: 'comment', action: 'hold' }
-	];
-
-	await runChannel('channel');
-
-	expectHeldForReview();
+const round = (score: number) => Math.round(score * 100) / 100;
+// Scores on and around the published band edges, plus any score.
+const scoreArb = fc.oneof(
+	fc.constantFrom(0, 0.5, 0.504999, 0.505, 0.51, 0.7549, 0.755, 0.76, 0.9449, 0.945, 0.95, 1),
+	fc.double({ min: 0, max: 1, noNaN: true })
+);
+const comment = (overrides: Partial<NewComment> = {}): NewComment => ({
+	id: 'c1', threadId: 'c1', videoId: 'v1', authorChannelId: 'viewer', authorName: 'Viewer', text: 'some words', publishedAt: '2026-01-04T00:00:00.000Z', ...overrides
 });
+const unprotected = () => ({ byChannelId: new Map<string, string>(), unresolved: false, configured: false });
+const options = (overrides: Partial<AiOptions> = {}): AiOptions => ({ protections: { protectLgbtqia: 0, protectWomen: 0 }, deadline: undefined, openAiKey: 'sk-test', ...overrides });
+const scored = (score: number) => ({ score, scores: { harassment: score, hate: score } });
+const outcome = ({ status, auditAction, youtubeAction }: Decision) => [status, auditAction, youtubeAction];
 
-test('validates and compiles each regex rule once per run, not per comment', async () => {
-	mocks.state.ruleRows = [{ id: 1, channelId: 'channel', type: 'regex', pattern: 'spam', action: 'hold' }];
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [newComment({ id: 'a', text: 'spam one' }), newComment({ id: 'b', text: 'spam two' })],
-		nextPageToken: null,
-		reachedCursor: true
-	});
+/** What the published bands say for the safety classifier and for the tone pass, which only ever hides. */
+const SAFETY = (s: number) => (s >= 0.95 ? ['rejected', 'ban', 'ban'] : s >= 0.76 ? ['deleted', 'delete', 'delete'] : s >= 0.51 ? ['pending', 'queue', 'hold'] : ['approved', 'approve', null]);
+const TONE = (s: number) => (s >= 0.76 ? ['held', 'hold', 'hold'] : SAFETY(s));
 
-	await runChannel('channel');
+test('the stronger signal decides by its band, a tie goes to the safety score, and tone never deletes or bans', async () => {
+	await fc.assert(
+		fc.asyncProperty(scoreArb, fc.option(scoreArb, { nil: null }), fc.string(), fc.string(), fc.constantFrom(0, 1), fc.constantFrom(0, 1), async (safety, tone, text, videoTitle, protectLgbtqia, protectWomen) => {
+			vi.clearAllMocks();
+			mocks.detectJailbreak.mockResolvedValue({ flagged: false, confidence: 0.2 });
+			mocks.scoreComment.mockResolvedValue(scored(safety));
+			mocks.scoreTone.mockResolvedValue({ score: tone });
+			const context = tone === null ? null : { context: { videoTitle, videoDescription: 'd' } };
+			const protections = { protectLgbtqia, protectWomen };
+			const budget = { remaining: 3 };
+			const subject = comment({ text });
+			const decision = await decide(subject, [], unprotected(), context, budget, options({ protections, deadline: 12345, openAiKey: 'sk-org' }));
 
-	expect(mocks.checkSync).toHaveBeenCalledTimes(1);
-});
-
-test('scores with the org-resolved OpenAI key (BYOK), threaded to both scorers', async () => {
-	mocks.state.channel.orgId = 'org-1';
-	mocks.state.channel.toneLevel = 2;
-	mocks.scoreComment.mockResolvedValue(moderation(0.1));
-	mocks.scoreTone.mockResolvedValue({ score: 0.2 });
-
-	await runChannel('channel');
-
-	expect(mocks.resolveOpenAiKey).toHaveBeenCalledWith('org-1');
-	expect(mocks.detectJailbreak).toHaveBeenCalledWith('A comment', 'sk-resolved-key', undefined);
-	expect(mocks.scoreComment).toHaveBeenCalledWith('A comment', undefined, 'sk-resolved-key');
-	expect(mocks.scoreTone).toHaveBeenCalledWith(
-		'A comment',
-		{ videoTitle: 'Video title', videoDescription: 'Video description' },
-		undefined,
-		{ protectLgbtqia: 0, protectWomen: 0 },
-		'sk-resolved-key'
+			const s = round(safety);
+			const toneRuns = tone !== null && s < 0.76;
+			const toneWins = toneRuns && round(tone) > s;
+			const used = toneWins ? round(tone) : s;
+			expect(outcome(decision)).toEqual(toneWins ? TONE(used) : SAFETY(used));
+			expect(decision).toMatchObject({ decidedBy: 'ai', matchedRuleId: null, billable: true, comment: subject });
+			expect(decision.reason).toBe(`${toneWins ? 'tone' : 'ai'} score ${used.toFixed(2)}`);
+			expect(JSON.parse(decision.aiScore!)).toEqual(scored(safety).scores);
+			expect(budget.remaining).toBe(2);
+			expect(mocks.detectJailbreak.mock.calls).toEqual([[text, 'sk-org', 12345]]);
+			expect(mocks.scoreComment.mock.calls).toEqual([[text, 12345, 'sk-org']]);
+			expect(mocks.scoreTone.mock.calls).toEqual(toneRuns ? [[text, context!.context, 12345, protections, 'sk-org']] : []);
+		}),
+		{ numRuns: 400 }
 	);
 });
 
-test('flags jailbreak attempts for human review before moderation scoring', async () => {
-	mocks.state.channel.orgId = 'org-1';
-	mocks.state.channel.toneLevel = 2;
-	mocks.detectJailbreak.mockResolvedValue({ flagged: true, confidence: 0.7 });
-
-	const result = await runChannel('channel');
-
-	expect(mocks.detectJailbreak).toHaveBeenCalledWith('A comment', 'sk-resolved-key', undefined);
-	expect(mocks.scoreComment).not.toHaveBeenCalled();
-	expect(mocks.scoreTone).not.toHaveBeenCalled();
-	expect(mocks.state.insertedComments).toEqual([
-		expect.objectContaining({ id: 'comment', status: 'pending', decidedBy: 'ai', matchedRuleId: null, aiScore: null })
-	]);
-	expect(mocks.state.insertedAudits).toEqual(queueHoldAudits('jailbreak guard flagged (0.70)'));
-	expectHeldForReview();
-	expect(mocks.state.insertedCredits).toEqual([expect.objectContaining({ orgId: 'org-1', delta: -1, refId: 'comment' })]);
-	expect(result).toMatchObject({ fetched: 1, acted: 1, queued: 1, partial: false, skipped: false });
-});
-
-test('routes jailbreak detector failures to the review queue instead of scoring', async () => {
-	mocks.detectJailbreak.mockRejectedValue(new Error('guardrail provider response contains sensitive details'));
-
-	const result = await runChannel('channel');
-
-	expectAiUnavailableQueued(result);
-	expect(mocks.scoreComment).not.toHaveBeenCalled();
-	expect(mocks.scoreTone).not.toHaveBeenCalled();
-	expect(mocks.state.insertedAudits[0].reason).toBe('ai unavailable: scoring unavailable');
-});
-
-test('routes a missing resolved key to review without invoking AI classifiers', async () => {
-	mocks.state.channel.orgId = null;
-	mocks.resolveOpenAiKey.mockResolvedValue(undefined);
-
-	const result = await runChannel('channel');
-
-	expect(mocks.resolveOpenAiKey).toHaveBeenCalledWith(null);
-	expectAiUnavailableQueued(result, { fetched: 1, partial: false, skipped: false });
-	expect(mocks.detectJailbreak).not.toHaveBeenCalled();
-	expect(mocks.scoreComment).not.toHaveBeenCalled();
-	expect(mocks.scoreTone).not.toHaveBeenCalled();
-});
-
-test('a jailbreak deadline aborts the run without durable writes', async () => {
-	mocks.detectJailbreak.mockRejectedValue(new mocks.DeadlineExceededError());
-
-	const result = await runChannel('channel');
-
-	expect(result).toMatchObject({ fetched: 1, acted: 0, queued: 0, partial: true, stoppedReason: 'deadline' });
-	expect(mocks.state.insertedComments).toEqual([]);
-	expect(mocks.state.insertedAudits).toEqual([]);
-	expect(mocks.state.insertedCredits).toEqual([]);
-	expect(mocks.state.channelUpdates).toEqual([]);
-	expect(mocks.scoreComment).not.toHaveBeenCalled();
-});
-
-test('routes AI scoring failures to the review queue instead of failing the run (I11)', async () => {
-	mocks.scoreComment.mockRejectedValue(new Error('moderation response has missing or out-of-range category scores'));
-
-	const result = await runChannel('channel');
-
-	expectAiUnavailableQueued(result, { fetched: 1, partial: false, skipped: false });
-});
-
-test('redacts sensitive Error messages from the persisted audit reason', async () => {
-	mocks.scoreComment.mockRejectedValue(new Error('OpenAI response Authorization: Bearer sk-secret-token'));
-
-	const result = await runChannel('channel');
-
-	expectAiUnavailableQueued(result);
-	const audit = mocks.state.insertedAudits[0];
-	expect(audit.reason).toBe('ai unavailable: scoring unavailable');
-	expect(JSON.stringify(audit)).not.toContain('sk-secret-token');
-	expect(JSON.stringify(audit)).not.toContain('Bearer');
-});
-
-test('never serializes a non-Error rejection into the audit reason (credentials stay out of the log)', async () => {
-	// SDK/fetch rejections can carry enumerable credentials (Authorization
-	// headers, response bodies). errorText must persist a safe scalar, never
-	// JSON.stringify the object graph into the channel-visible reason.
-	mocks.scoreComment.mockRejectedValue({
-		code: 'ETIMEDOUT',
-		request: { headers: { authorization: 'Bearer sk-secret-token' } }
-	});
-
-	const result = await runChannel('channel');
-
-	expectAiUnavailableQueued(result, { fetched: 1, partial: false, skipped: false });
-	const audit = mocks.state.insertedAudits[0];
-	expect(JSON.stringify(audit)).not.toContain('sk-secret-token');
-	expect(JSON.stringify(audit)).not.toContain('Bearer');
-	// The safe scalar is still present.
-	expect(audit.reason).toBe('ai unavailable: scoring unavailable');
-});
-
-test.each([
-	{ toneLevel: null },
-	{ toneLevel: 1 }
-])('never calls the tone classifier at sensitivity level $toneLevel', async ({ toneLevel }) => {
-	mocks.state.channel.toneLevel = toneLevel;
-	mocks.scoreComment.mockResolvedValue(moderation(0.1));
-
-	await runChannel('channel');
-
-	expect(mocks.fetchVideoMetadata).not.toHaveBeenCalled();
-	expect(mocks.scoreTone).not.toHaveBeenCalled();
-	expect(mocks.state.insertedComments).toEqual([expect.objectContaining({ id: 'comment', status: 'approved' })]);
-});
-
-test('holds a demeaning comment the omni score alone would approve — tone flags only hide, never delete', async () => {
-	mocks.state.channel.toneLevel = 2;
-	mocks.scoreComment.mockResolvedValue(moderation(0.1));
-	mocks.scoreTone.mockResolvedValue({ score: 0.82 });
-
-	const result = await runChannel('channel');
-
-	expect(mocks.scoreTone).toHaveBeenCalledWith(
-		'A comment',
-		{ videoTitle: 'Video title', videoDescription: 'Video description' },
-		undefined,
-		{ protectLgbtqia: 0, protectWomen: 0 },
-		'sk-resolved-key'
-	);
-	expect(mocks.state.insertedComments).toEqual([expect.objectContaining({ id: 'comment', status: 'held' })]);
-	expect(mocks.state.insertedAudits).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'hold', reason: 'tone score 0.82' })
-	]);
-	expectHeldForReview();
-	expect(mocks.deleteComment).not.toHaveBeenCalled();
-	expect(result).toMatchObject({ acted: 1, queued: 0 });
-});
-
-test('holds — never bans — a genuinely harmful tone attack (≥0.95)', async () => {
-	mocks.state.channel.toneLevel = 2;
-	mocks.scoreComment.mockResolvedValue(moderation(0.1));
-	mocks.scoreTone.mockResolvedValue({ score: 0.97 });
-
-	await runChannel('channel');
-
-	expect(mocks.state.insertedComments).toEqual([expect.objectContaining({ id: 'comment', status: 'held' })]);
-	expect(mocks.state.insertedAudits).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'hold', reason: 'tone score 0.97' })
-	]);
-	expectHeldForReview();
-	expect(mocks.deleteComment).not.toHaveBeenCalled();
-});
-
-test('queues a borderline tone score (0.51–0.75)', async () => {
-	mocks.state.channel.toneLevel = 2;
-	mocks.scoreComment.mockResolvedValue(moderation(0.1));
-	mocks.scoreTone.mockResolvedValue({ score: 0.6 });
-
-	const result = await runChannel('channel');
-
-	expect(mocks.state.insertedComments).toEqual([expect.objectContaining({ id: 'comment', status: 'pending' })]);
-	expect(mocks.state.insertedAudits).toEqual(queueHoldAudits('tone score 0.60'));
-	expectHeldForReview();
-	expect(result).toMatchObject({ acted: 1, queued: 1 });
-});
-
-test('keeps the omni outcome when it is the stronger signal', async () => {
-	mocks.state.channel.toneLevel = 2;
-	mocks.scoreComment.mockResolvedValue(moderation(0.6));
-	mocks.scoreTone.mockResolvedValue({ score: 0.2 });
-
-	await runChannel('channel');
-
-	expect(mocks.state.insertedComments).toEqual([expect.objectContaining({ id: 'comment', status: 'pending' })]);
-	expect(mocks.state.insertedAudits).toEqual(queueHoldAudits('ai score 0.60'));
-});
-
-test('skips the tone call entirely when the omni score already deletes', async () => {
-	mocks.state.channel.toneLevel = 2;
-	mocks.scoreComment.mockResolvedValue(moderation(0.8));
-
-	await runChannel('channel');
-
-	expect(mocks.scoreTone).not.toHaveBeenCalled();
-	expect(mocks.deleteComment).toHaveBeenCalledWith('comment', 'access-token', undefined);
-});
-
-test('routes tone scoring failures to the review queue (I11)', async () => {
-	mocks.state.channel.toneLevel = 2;
-	mocks.scoreComment.mockResolvedValue(moderation(0.1));
-	mocks.scoreTone.mockRejectedValue(new Error('tone response has missing or out-of-range score'));
-
-	const result = await runChannel('channel');
-
-	expectAiUnavailableQueued(result);
-});
-
-test('continues rule and safety decisions when video metadata fails', async () => {
-	mocks.state.channel.toneLevel = 2;
-	mocks.state.ruleRows = [{ id: 1, channelId: 'channel', type: 'keyword', pattern: 'comment', action: 'reject' }];
-	mocks.scoreComment.mockResolvedValue(moderation(0.1));
-	mocks.fetchVideoMetadata.mockRejectedValue(new Error('videos.list failed with 500'));
-
-	const result = await runChannel('channel');
-
-	expect(mocks.scoreComment).not.toHaveBeenCalled();
-	expect(mocks.scoreTone).not.toHaveBeenCalled();
-	expect(mocks.state.insertedComments).toEqual([expect.objectContaining({ status: 'rejected', decidedBy: 'rule' })]);
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['comment'], 'rejected', false, 'access-token', undefined);
-	expect(result).toMatchObject({ fetched: 1, acted: 1, queued: 0, partial: false });
-});
-
-test('queues an unruled comment when video metadata fails', async () => {
-	mocks.state.channel.toneLevel = 2;
-	mocks.fetchVideoMetadata.mockRejectedValue(new Error('videos.list failed with 500'));
-
-	const result = await runChannel('channel');
-
-	expectAiUnavailableQueued(result);
-	expect(mocks.scoreComment).not.toHaveBeenCalled();
-	expect(mocks.scoreTone).not.toHaveBeenCalled();
-});
-
-test('scores tone with empty context when a comment has no video ID', async () => {
-	mocks.state.channel.toneLevel = 2;
-	mocks.scoreComment.mockResolvedValue(moderation(0.1));
-	mocks.scoreTone.mockResolvedValue({ score: 0.2 });
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [newComment({ videoId: null })],
-		nextPageToken: null,
-		reachedCursor: true
-	});
-
-	await runChannel('channel');
-
-	expect(mocks.fetchVideoMetadata).not.toHaveBeenCalled();
-	expect(mocks.scoreTone).toHaveBeenCalledWith(
-		'A comment',
-		{ videoTitle: '', videoDescription: '' },
-		undefined,
-		{ protectLgbtqia: 0, protectWomen: 0 },
-		'sk-resolved-key'
+test('a flagged jailbreak goes to a person unscored', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.double({ min: 0.7, max: 1, noNaN: true }), fc.boolean(), async (confidence, withTone) => {
+			vi.clearAllMocks();
+			mocks.detectJailbreak.mockResolvedValue({ flagged: true, confidence });
+			const decision = await decide(comment(), [], unprotected(), withTone ? { context: { videoTitle: '', videoDescription: '' } } : null, { remaining: 1 }, options());
+			expect(outcome(decision)).toEqual(['pending', 'queue', 'hold']);
+			expect(decision).toMatchObject({ decidedBy: 'ai', aiScore: null, billable: true });
+			expect(decision.reason).toContain(confidence.toFixed(2));
+			expect(mocks.scoreComment).not.toHaveBeenCalled();
+			expect(mocks.scoreTone).not.toHaveBeenCalled();
+		}),
+		{ numRuns: 20 }
 	);
 });
 
-test('a protected handle is approved without rules, scoring, or enforcement — identity beats text', async () => {
-	// A ban rule matches the comment text, but the protected handle decides
-	// first: no rule decision, no AI call, no YouTube enforcement.
-	protectHandle('protected_handle'); // bound to authorChannelId, not the display name
-	mocks.state.ruleRows = [{ id: 1, channelId: 'channel', type: 'keyword', pattern: 'toxic', action: 'ban' }];
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [newComment({ text: 'this is toxic' })],
-		nextPageToken: null,
-		reachedCursor: true
-	});
-
-	const result = await runChannel('channel');
-
-	expect(mocks.state.insertedComments).toEqual([
-		expect.objectContaining({ id: 'comment', status: 'approved', decidedBy: 'allowlist', matchedRuleId: null, aiScore: null })
-	]);
-	expect(mocks.state.insertedAudits).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'approve', reason: 'protected handle', actor: 'system' })
-	]);
-	expect(mocks.state.moderationActions).toEqual([]);
-	expect(mocks.detectJailbreak).not.toHaveBeenCalled();
-	expect(mocks.scoreComment).not.toHaveBeenCalled();
-	expectNoYoutubeWrites();
-	expect(result).toMatchObject({ fetched: 1, acted: 0, queued: 0, dryRun: false });
-});
-
-test('only the protected identity is exempt — the same toxic text still bans another commenter in the same run', async () => {
-	protectHandle('author');
-	mocks.state.ruleRows = [{ id: 1, channelId: 'channel', type: 'keyword', pattern: 'toxic', action: 'ban' }];
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [
-			newComment({ id: 'protected', text: 'this is toxic' }),
-			newComment({ id: 'troll', authorName: 'Troll', authorChannelId: 'troll-id', text: 'this is toxic' })
-		],
-		nextPageToken: null,
-		reachedCursor: true
-	});
-
-	const result = await runChannel('channel');
-
-	expect(mocks.state.insertedComments).toEqual(expect.arrayContaining([
-		expect.objectContaining({ id: 'protected', status: 'approved', decidedBy: 'allowlist' }),
-		expect.objectContaining({ id: 'troll', status: 'rejected', decidedBy: 'rule', matchedRuleId: 1 })
-	]));
-	expect(mocks.state.moderationActions).toEqual([
-		expect.objectContaining({ commentId: 'troll', action: 'ban', state: 'completed' })
-	]);
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['troll'], 'rejected', true, 'access-token', undefined);
-	expect(mocks.detectJailbreak).not.toHaveBeenCalled();
-	expect(mocks.scoreComment).not.toHaveBeenCalled();
-	expect(result).toMatchObject({ fetched: 2, acted: 1, queued: 0 });
-});
-
-test('changing the display name does not change verified identity protection', async () => {
-	protectHandle('some.user');
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [newComment({ authorName: 'Completely Different Name' })],
-		nextPageToken: null,
-		reachedCursor: true
-	});
-
-	await runChannel('channel');
-
-	expect(mocks.state.insertedComments).toEqual([
-		expect.objectContaining({ id: 'comment', status: 'approved', decidedBy: 'allowlist' })
-	]);
-	expect(mocks.scoreComment).not.toHaveBeenCalled();
-});
-
-test('queues AI scoring failures for human review and never rescores them (I11)', async () => {
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [newComment({ id: 'good', text: 'good' }), newComment({ id: 'bad', text: 'bad' })],
-		nextPageToken: 'next-page',
-		reachedCursor: false
-	});
-	mocks.scoreComment.mockImplementation(async (text: string) => {
-		if (text === 'bad') throw new Error('OpenAI overloaded');
-		return moderation(0.34);
-	});
-
-	const first = await runChannel('channel');
-
-	expect(mocks.state.insertedComments).toEqual(expect.arrayContaining([
-		expect.objectContaining({ id: 'good', status: 'approved' }),
-		expect.objectContaining({ id: 'bad', status: 'pending', decidedBy: 'none' })
-	]));
-	expect(mocks.state.insertedAudits).toEqual(expect.arrayContaining([
-		expect.objectContaining({ commentId: 'bad', action: 'queue', reason: expect.stringContaining('ai unavailable') })
-	]));
-	expect(first).toMatchObject({ fetched: 2, queued: 1, partial: false, skipped: false, dryRun: false });
-
-	mocks.scoreComment.mockClear();
-	const second = await runChannel('channel');
-
-	expect(mocks.scoreComment).not.toHaveBeenCalled();
-	expect(second).toMatchObject({ partial: false, skipped: false, dryRun: false });
-});
-
-test('a ticked protection flag forces the tone pass even below sensitivity level 2', async () => {
-	mocks.state.channel.toneLevel = 1;
-	mocks.state.channel.protectLgbtqia = 0;
-	mocks.state.channel.protectWomen = 1;
-	mocks.scoreComment.mockResolvedValue(moderation(0.1));
-	mocks.scoreTone.mockResolvedValue({ score: 0.9 });
-
-	const result = await runChannel('channel');
-
-	// Video context is fetched and the persisted flags reach the scorer.
-	expect(mocks.fetchVideoMetadata).toHaveBeenCalled();
-	expect(mocks.scoreTone).toHaveBeenCalledWith(
-		'A comment',
-		{ videoTitle: 'Video title', videoDescription: 'Video description' },
-		undefined,
-		{ protectLgbtqia: 0, protectWomen: 1 },
-		'sk-resolved-key'
-	);
-	expect(mocks.state.insertedComments).toEqual([expect.objectContaining({ id: 'comment', status: 'held' })]);
-	expect(mocks.state.insertedAudits).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'hold', reason: 'tone score 0.90' })
-	]);
-	expectHeldForReview();
-	expect(result).toMatchObject({ acted: 1, queued: 0 });
-});
-
-test('level 2 passes the persisted protection flags through to the scorer', async () => {
-	mocks.state.channel.toneLevel = 2;
-	mocks.state.channel.protectLgbtqia = 1;
-	mocks.state.channel.protectWomen = 1;
-	mocks.scoreComment.mockResolvedValue(moderation(0.1));
-	mocks.scoreTone.mockResolvedValue({ score: 0.2 });
-
-	await runChannel('channel');
-
-	expect(mocks.scoreTone).toHaveBeenCalledWith(
-		'A comment',
-		{ videoTitle: 'Video title', videoDescription: 'Video description' },
-		undefined,
-		{ protectLgbtqia: 1, protectWomen: 1 },
-		'sk-resolved-key'
+test('any AI failure holds the comment for a person without leaking the error, and a deadline aborts instead', async () => {
+	const secretArb = fc.stringMatching(/^sk-[A-Za-z0-9]{12}$/);
+	const errorArb = fc.tuple(secretArb, fc.constantFrom('error', 'object', 'string')).map(([secret, shape]) => ({
+		secret,
+		error: shape === 'error' ? new Error(`Authorization: Bearer ${secret}`) : shape === 'object' ? { request: { headers: { authorization: secret } } } : secret
+	}));
+	await fc.assert(
+		fc.asyncProperty(errorArb, fc.constantFrom('key', 'jailbreak', 'safety', 'tone'), fc.boolean(), async ({ secret, error }, stage, expired) => {
+			vi.clearAllMocks();
+			const failure = expired ? new DeadlineExceededError() : error;
+			mocks.detectJailbreak.mockImplementation(async () => {
+				if (stage === 'jailbreak') throw failure;
+				return { flagged: false, confidence: 0 };
+			});
+			mocks.scoreComment.mockImplementation(async () => {
+				if (stage === 'safety') throw failure;
+				return scored(0.1);
+			});
+			mocks.scoreTone.mockImplementation(async () => {
+				if (stage === 'tone') throw failure;
+				return { score: 0 };
+			});
+			const run = decide(comment(), [], unprotected(), { context: { videoTitle: '', videoDescription: '' } }, { remaining: 1 }, options(stage === 'key' ? { openAiKey: undefined } : {}));
+			if (expired && stage !== 'key') return void (await expect(run).rejects.toBe(failure));
+			const decision = await run;
+			expect(outcome(decision)).toEqual(['pending', 'queue', 'hold']);
+			expect(decision).toMatchObject({ decidedBy: 'none', matchedRuleId: null, aiScore: null, billable: true });
+			expect(decision.reason).toMatch(/^ai unavailable: (?!undefined)\w/);
+			expect(JSON.stringify(decision)).not.toContain(secret);
+			const reached = { key: 0, jailbreak: 1, safety: 2, tone: 3 }[stage];
+			expect([mocks.detectJailbreak, mocks.scoreComment, mocks.scoreTone].map((mock) => mock.mock.calls.length)).toEqual([1, 2, 3].map((step) => (step <= reached ? 1 : 0)));
+		}),
+		{ numRuns: 100 }
 	);
 });
 
-test('no flags and sensitivity below 2 keeps the tone pass off (no extra AI spend)', async () => {
-	mocks.state.channel.toneLevel = 1;
-	mocks.state.channel.protectLgbtqia = 0;
-	mocks.state.channel.protectWomen = 0;
-	mocks.scoreComment.mockResolvedValue(moderation(0.1));
+test('a rule’s stored reason carries at most the first 80 characters of its pattern', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.stringMatching(/^[a-z]{1,256}$/, { size: 'max' }), async (pattern) => {
+			const prepared = prepareRules([{ id: 7, type: 'keyword', pattern, action: 'hold' }]);
+			const decision = await decide(comment({ text: pattern }), prepared, unprotected(), null, { remaining: 0 }, options());
 
-	await runChannel('channel');
-
-	expect(mocks.fetchVideoMetadata).not.toHaveBeenCalled();
-	expect(mocks.scoreTone).not.toHaveBeenCalled();
-	expect(mocks.state.insertedComments).toEqual([expect.objectContaining({ id: 'comment', status: 'approved' })]);
+			expect(decision.reason).toBe(`rule #7 (keyword: ${pattern.slice(0, 80)})`);
+		})
+	);
 });
 
-test('skips the tone pass at exactly the auto-delete threshold (0.76)', async () => {
-	mocks.state.channel.toneLevel = 2;
-	mocks.scoreComment.mockResolvedValue(moderation(0.76));
+const RULE_OUTCOMES = { hold: ['held', 'hold', 'hold'], reject: ['rejected', 'reject', 'reject'], delete: ['deleted', 'delete', 'delete'], ban: ['rejected', 'ban', 'ban'] } as const;
+const WORDS = ['alpha', 'bravo', 'charlie'];
+const AUTHORS = ['', 'ann', 'bob', 'cat'];
+const subjectArb = fc.record({ author: fc.constantFrom(...AUTHORS), word: fc.constantFrom(...WORDS, 'delta'), posesAs: fc.constantFrom(...AUTHORS) });
 
-	await runChannel('channel');
+test('protection beats rules, rules beat AI, and only unmatched comments spend the AI budget', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.array(subjectArb, { minLength: 1, maxLength: 6 }),
+			fc.subarray(WORDS),
+			fc.array(fc.constantFrom('hold', 'reject', 'delete', 'ban'), { minLength: 3, maxLength: 3 }),
+			fc.record({ protectedAuthors: fc.subarray(AUTHORS.slice(1)), unresolved: fc.boolean() }),
+			fc.constantFrom(0, Number.NaN, 1, 2, 3, Number.POSITIVE_INFINITY),
+			async (subjects, ruled, actions, protection, credit) => {
+				vi.clearAllMocks();
+				mocks.detectJailbreak.mockResolvedValue({ flagged: false, confidence: 0 });
+				mocks.scoreComment.mockResolvedValue(scored(0.1));
+				const prepared = prepareRules(ruled.map((pattern, i) => ({ id: i + 1, type: 'keyword', pattern, action: actions[i] })));
+				const allowlist = {
+					byChannelId: new Map(protection.protectedAuthors.map((id) => [id, `handle-${id}`])),
+					unresolved: protection.unresolved,
+					configured: protection.protectedAuthors.length > 0 || protection.unresolved
+				};
+				const budget = { remaining: credit };
+				// Display names copy a protected handle; only the verified id may count.
+				const list = subjects.map((s, i) => comment({ id: `c${i}`, authorChannelId: s.author, authorName: `@handle-${s.posesAs}`, text: `say ${s.word} now` }));
+				const decisions = await Promise.all(list.map((c) => decide(c, prepared, allowlist, null, budget, options())));
 
-	expect(mocks.scoreTone).not.toHaveBeenCalled();
-	expect(mocks.state.insertedComments).toEqual([
-		expect.objectContaining({ id: 'comment', status: 'deleted', decidedBy: 'ai' })
-	]);
-	expect(mocks.state.insertedAudits).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'delete', reason: 'ai score 0.76' })
-	]);
-	expect(mocks.deleteComment).toHaveBeenCalledWith('comment', 'access-token', undefined);
+				let available = Number.isNaN(credit) ? 0 : credit;
+				let ai = 0;
+				decisions.forEach((decision, i) => {
+					const { author, word } = subjects[i];
+					const ruleIndex = ruled.indexOf(word);
+					if (protection.protectedAuthors.includes(author)) {
+						expect(outcome(decision)).toEqual(['approved', 'approve', null]);
+						expect(decision).toMatchObject({ decidedBy: 'allowlist', comment: { authorHandle: `handle-${author}` } });
+					} else if (protection.unresolved || (allowlist.configured && !author)) {
+						expect(outcome(decision)).toEqual(['pending', 'queue', 'hold']);
+						expect(decision.decidedBy).toBe('none');
+					} else if (ruleIndex >= 0) {
+						expect(outcome(decision)).toEqual(RULE_OUTCOMES[actions[ruleIndex] as keyof typeof RULE_OUTCOMES]);
+						expect(decision).toMatchObject({ decidedBy: 'rule', matchedRuleId: ruleIndex + 1, comment: list[i] });
+						expect(decision.reason).toContain(word);
+					} else if (available > 0) {
+						available -= 1;
+						ai += 1;
+						expect(decision).toMatchObject({ decidedBy: 'ai', billable: true });
+						return;
+					} else {
+						expect(outcome(decision)).toEqual(['pending', null, null]);
+						expect(decision).toMatchObject({ deferred: true, decidedBy: 'none' });
+					}
+					expect(decision.billable).toBeUndefined();
+				});
+				expect(mocks.scoreComment).toHaveBeenCalledTimes(ai);
+				expect(budget.remaining).toBe(Number.isNaN(credit) ? Number.NaN : credit - ai);
+			}
+		),
+		{ numRuns: 200 }
+	);
 });
 
-test('keeps the ai signal when the tone score ties it', async () => {
-	mocks.state.channel.toneLevel = 2;
-	mocks.scoreComment.mockResolvedValue(moderation(0.6));
-	mocks.scoreTone.mockResolvedValue({ score: 0.6 });
+const pageArb = fc.array(fc.record({ id: fc.nat(8), author: fc.nat(3), video: fc.option(fc.nat(2), { nil: null }), ruled: fc.boolean() }), { minLength: 1, maxLength: 8 });
+const settingsArb = fc.record({
+	toneLevel: fc.constantFrom(0, 1, 2, 3),
+	protectLgbtqia: fc.constantFrom(0, 0, 1),
+	protectWomen: fc.constantFrom(0, 0, 1),
+	stored: fc.subarray([0, 1, 2, 3, 4, 5, 6, 7, 8]),
+	rescore: fc.boolean(),
+	credits: fc.option(fc.nat(5), { nil: null }),
+	consumeCredits: fc.boolean(),
+	metadata: fc.constantFrom('ok', 'ok', 'fails', 'deadline')
+});
 
-	await runChannel('channel');
+test('a page is scored once per new comment, with this channel’s rules, its org’s credit and video context', async () => {
+	await fc.assert(
+		fc.asyncProperty(pageArb, settingsArb, async (specs, settings) => {
+			vi.clearAllMocks();
+			await wipeTables(TABLES);
+			const db = testDb().db;
+			await db.insert(organizations).values({ id: 'org', name: 'Org', creditsRemaining: settings.credits });
+			await db.insert(rules).values([
+				{ channelId: 'mine', type: 'regex', pattern: 'ruled', action: 'reject', createdAt: '2026-01-01T00:00:00.000Z' },
+				{ channelId: 'other', type: 'keyword', pattern: 'words', action: 'ban', createdAt: '2026-01-01T00:00:00.000Z' }
+			]);
+			for (const n of settings.stored) await db.insert(comments).values({ id: `c${n}`, channelId: 'mine', status: 'approved', decidedBy: 'ai', text: '', publishedAt: '2026-01-01T00:00:00.000Z', createdAt: '2026-01-01T00:00:00.000Z' });
+			mocks.detectJailbreak.mockResolvedValue({ flagged: false, confidence: 0 });
+			mocks.scoreComment.mockResolvedValue(scored(0.1));
+			mocks.scoreTone.mockResolvedValue({ score: 0 });
+			mocks.fetchAuthorHandles.mockResolvedValue(new Map([['a0', 'handle0']]));
+			mocks.fetchVideoMetadata.mockImplementation(async () => {
+				if (settings.metadata === 'deadline') throw new DeadlineExceededError();
+				if (settings.metadata === 'fails') throw new Error('videos.list failed');
+				return new Map([['v0', { title: 'title 0', description: 'about 0' }]]);
+			});
+			const page = specs.map((s) => Object.freeze(comment({ id: `c${s.id}`, threadId: `c${s.id}`, authorChannelId: `a${s.author}`, videoId: s.video === null ? null : `v${s.video}`, text: s.ruled ? `ruled words ${s.id}` : `plain words ${s.id}` })));
+			const run = decideNewComments('mine', { comments: page, nextPageToken: null, reachedCursor: true }, {
+				accessToken: 'token', toneLevel: settings.toneLevel, protections: settings, openAiKey: 'sk-org', deadline: undefined,
+				rescore: settings.rescore, orgId: 'org', scanStamp: null, consumeCredits: settings.consumeCredits
+			});
 
-	expect(mocks.state.insertedAudits).toEqual(queueHoldAudits('ai score 0.60'));
+			const fresh = specs.filter((s, i) => specs.findIndex((other) => other.id === s.id) === i && (settings.rescore || !settings.stored.includes(s.id)));
+			const toneOn = settings.toneLevel >= 2 || settings.protectLgbtqia === 1 || settings.protectWomen === 1;
+			const videos = [...new Set(fresh.flatMap((s) => (s.video === null ? [] : [`v${s.video}`])))];
+			const asksVideos = toneOn && videos.length > 0;
+			if (asksVideos && settings.metadata === 'deadline') return void (await expect(run).rejects.toBeInstanceOf(DeadlineExceededError));
+			const result = await run;
+			expect(mocks.fetchVideoMetadata.mock.calls.map((call) => call[0])).toEqual(asksVideos ? [videos] : []);
+
+			const lost = asksVideos && settings.metadata === 'fails';
+			const unruled = fresh.filter((s) => !s.ruled);
+			const metered = settings.consumeCredits && settings.credits !== null;
+			const scoredCount = lost ? 0 : metered ? Math.min(unruled.length, settings.credits!) : unruled.length;
+			expect(result.failures).toEqual([]);
+			expect(result.deferred).toBe(lost ? 0 : unruled.length - scoredCount);
+			expect(mocks.scoreComment).toHaveBeenCalledTimes(scoredCount);
+			expect(mocks.scoreTone).toHaveBeenCalledTimes(toneOn ? scoredCount : 0);
+			expect(result.decisions.filter((d) => d.decidedBy === 'rule').map((d) => d.comment.id)).toEqual(fresh.filter((s) => s.ruled).map((s) => `c${s.id}`));
+			expect(result.decisions.filter((d) => d.decidedBy === 'none').map((d) => d.comment.id)).toEqual(lost ? unruled.map((s) => `c${s.id}`) : []);
+			expect(result.decisions).toHaveLength(fresh.length - result.deferred);
+			// Each unsafe pattern check is costly, so a rule is prepared once per page.
+			expect(mocks.checkSync).toHaveBeenCalledTimes(1);
+			for (const [text, context] of mocks.scoreTone.mock.calls) {
+				const video = specs.find((s) => text.endsWith(` ${s.id}`))!.video;
+				expect(context).toEqual(video === 0 ? { videoTitle: 'title 0', videoDescription: 'about 0' } : { videoTitle: '', videoDescription: '' });
+			}
+			for (const d of result.decisions) expect(d.comment.authorHandle).toBe(d.comment.authorChannelId === 'a0' ? 'handle0' : null);
+			for (const original of page) expect(original).not.toHaveProperty('authorHandle');
+		}),
+		{ numRuns: 150 }
+	);
+});
+
+test('a failed or partial handle lookup is reported, protected handles are honored, and a deadline aborts', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('ok', 'partial', 'fails', 'deadline'), fc.constantFrom('viewer', 'someone-else'), async (lookup, holder) => {
+			vi.clearAllMocks();
+			await wipeTables(TABLES);
+			await testDb().db.insert(channelAllowedHandles).values({ channelId: 'mine', handle: 'kept', createdAt: '2026-01-01T00:00:00.000Z' });
+			mocks.detectJailbreak.mockResolvedValue({ flagged: false, confidence: 0 });
+			mocks.scoreComment.mockResolvedValue(scored(0.99));
+			mocks.resolveHandleChannelId.mockResolvedValue(holder);
+			mocks.fetchAuthorHandles.mockImplementation(async () => {
+				if (lookup === 'deadline') throw new DeadlineExceededError();
+				if (lookup === 'fails') throw new Error('channels.list failed');
+				return Object.assign(new Map<string, string>(), { skippedItems: lookup === 'partial' ? 1 : 0 });
+			});
+			const run = decideNewComments('mine', { comments: [comment()], nextPageToken: null, reachedCursor: true }, {
+				accessToken: 'token', toneLevel: 0, protections: {}, openAiKey: 'sk-org', deadline: undefined, rescore: false, orgId: null, scanStamp: null, consumeCredits: true
+			});
+			if (lookup === 'deadline') return void (await expect(run).rejects.toBeInstanceOf(DeadlineExceededError));
+			const result = await run;
+			expect(result.handleLookupError).toBe(lookup !== 'ok');
+			expect(result.protection.byChannelId).toEqual(new Map([[holder, 'kept']]));
+			expect(result.decisions.map((d) => d.decidedBy)).toEqual([holder === 'viewer' ? 'allowlist' : 'ai']);
+		}),
+		{ numRuns: 20 }
+	);
 });

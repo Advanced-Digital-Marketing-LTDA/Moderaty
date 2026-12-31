@@ -1,130 +1,189 @@
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { setupTestDb, testDb } from '$lib/server/testdb';
-import { auditLog, channelAllowedHandles, channels, comments, moderationActions } from '$lib/server/db/schema';
+import { eq } from 'drizzle-orm';
+import fc from 'fast-check';
+import { beforeEach, expect, test, vi } from 'vitest';
+import '$lib/server/testarbitraries';
+
+vi.mock('$env/dynamic/private', () => ({ env: { DRY_RUN: 'false' } }));
+
+import { setupTestDb, testDb, wipeTables } from './testdb';
+import { auditLog, channelAllowedHandles, channels, comments, moderationActions } from './db/schema';
 import { loadProtectedIdentities } from './allowlist';
 import { decide } from './pipeline/decisions';
 import { stageDecisions } from './pipeline/staging';
 import { runEnforcement } from './pipeline/enforcement';
+import { createFakeYoutube, modelRemote, refusal, type RemoteState } from './pipeline/fake-youtube';
 import { prepareRules } from './rules';
 
-setupTestDb(['channels', 'channel_allowed_handles', 'comments', 'moderation_actions', 'audit_log']);
-beforeEach(async () => {
-	vi.stubGlobal('fetch', async () => Response.json({items:[{id:'protected-author'}]}));
-	await testDb().db.insert(channels).values({ id: 'owner', title: 'Synthetic Channel', refreshTokenEnc: 'synthetic-grant' });
-});
-afterEach(() => vi.unstubAllGlobals());
-const resolver = async () => 'protected-author';
-const stage = (decisions: Parameters<typeof stageDecisions>[1]) => stageDecisions('owner', decisions, {accessToken:'synthetic-token'});
-const rules = prepareRules([{ id: 1, type: 'keyword', pattern: 'ban-trigger', action: 'ban' }]);
-const options = { protections: { protectLgbtqia: 0, protectWomen: 0 }, deadline: undefined, openAiKey: undefined };
-const comment = { id: 'protected-comment', threadId: 'thread', videoId: null, authorChannelId: 'protected-author', authorName: 'Different Display Name', text: 'ban-trigger', publishedAt: '2026-10-09T00:00:00Z' };
+const TABLES = ['channels', 'channel_allowed_handles', 'comments', 'moderation_actions', 'audit_log'];
+setupTestDb(TABLES);
 
-test('new protection replaces a stale ban before staging, with an unprotected ban control', async () => {
-	const snapshot = await loadProtectedIdentities('owner');
-	const decisions = await Promise.all([comment, { ...comment, id: 'control-comment', authorChannelId: 'other-author' }].map(c => decide(c, rules, snapshot, null, { remaining: 0 }, options)));
-	expect(decisions.map(d => d.youtubeAction)).toEqual(['ban', 'ban']);
-	// The owner's verification commits after the scoring snapshot was taken.
-	await testDb().db.insert(channelAllowedHandles).values({ channelId: 'owner', handle: 'protected_handle' });
-	expect(await stage(decisions)).toMatchObject({ acted: 1, queued: 0 });
-	expect(await testDb().db.select().from(moderationActions).all()).toEqual([expect.objectContaining({ commentId: 'control-comment', action: 'ban', state: 'pending' })]);
-	expect(await testDb().db.select().from(comments).all()).toEqual(expect.arrayContaining([
-		expect.objectContaining({ id: 'protected-comment', status: 'approved', decidedBy: 'allowlist', authorName: null, authorChannelId: null }),
-		expect.objectContaining({ id: 'control-comment', status: 'rejected', decidedBy: 'rule' })
-	]));
-	expect(await testDb().db.select().from(auditLog).all()).toEqual([expect.objectContaining({ commentId: 'protected-comment', authorHandle: 'protected_handle', reason: 'protected handle' })]);
-	const writes: string[] = [];
-	// Only the external YouTube HTTP boundary is replaced. Enforcement and
-	// completion transactions remain real, and any unexpected request fails.
-	vi.stubGlobal('fetch', async (input: string | URL | Request) => {
-		const url = new URL(input instanceof Request ? input.url : String(input));
-		expect(url.origin).toBe('https://www.googleapis.com');
-		if (url.pathname === '/youtube/v3/channels') return Response.json({items:[{id:'protected-author'}]});
-		if (url.pathname === '/youtube/v3/comments') return Response.json({items:[{id:'control-comment',snippet:{authorChannelId:{value:'other-author'}}}]});
-		expect(url.pathname).toBe('/youtube/v3/comments/setModerationStatus');
-		writes.push(url.href);
-		return new Response(null, { status: 204 });
-	});
-	expect(await runEnforcement('owner', 'synthetic-token', undefined, null, 0)).toMatchObject({ acted: 1 });
-	expect(writes).toHaveLength(1);
-	expect(new URL(writes[0]).searchParams.get('id')).toBe('control-comment');
-	expect(new URL(writes[0]).searchParams.get('banAuthor')).toBe('true');
-	expect(await testDb().db.select().from(moderationActions).all()).toEqual([expect.objectContaining({ commentId: 'control-comment', action: 'ban', state: 'completed' })]);
+const youtube = createFakeYoutube();
+beforeEach(() => {
+	youtube.reset();
+	vi.stubGlobal('fetch', youtube.fetch);
+	vi.spyOn(console, 'warn').mockImplementation(() => {});
+	vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
-test('new unresolved protection replaces stale destructive actions with review holds', async () => {
-	const stale = await decide(comment, rules, await loadProtectedIdentities('owner', undefined, resolver), null, { remaining: 0 }, options);
-	expect(stale.youtubeAction).toBe('ban');
-	await testDb().db.insert(channelAllowedHandles).values({ channelId: 'owner', handle: 'unresolved_handle' });
-	vi.stubGlobal('fetch', async () => new Response('synthetic-provider-outage', {status:503}));
-	expect(await stage([stale])).toMatchObject({ acted: 1, queued: 1 });
-	expect(await testDb().db.select().from(moderationActions).all()).toEqual([expect.objectContaining({ action: 'hold' })]);
-	expect(await testDb().db.select().from(comments).all()).toEqual([expect.objectContaining({ status: 'pending', decidedBy: 'none' })]);
+const VERBS = ['hold', 'reject', 'ban', 'delete'] as const;
+type Verb = (typeof VERBS)[number];
+const OUTCOME: Record<Verb, RemoteState> = { hold: 'heldForReview', reject: 'rejected', ban: 'rejected', delete: 'deleted' };
+const HELD: Record<Verb, string> = { hold: 'held', reject: 'rejected', ban: 'rejected', delete: 'deleted' };
+const rules = prepareRules(VERBS.map((action, id) => ({ id: id + 1, type: 'keyword', pattern: `${action}-trigger`, action })));
+const idOf = (index: number) => `c${index}`;
+const authorOf = (id: string) => `author-${id}`;
+
+/** How protection stands for one comment's author. */
+type Protection = 'none' | 'verified' | 'missing';
+const entryArb = fc.record({ verb: fc.constantFrom<Verb>(...VERBS), protection: fc.constantFrom<Protection>('none', 'none', 'verified', 'missing') });
+type Entry = { verb: Verb; protection: Protection };
+
+async function seed(entries: Entry[]) {
+	await wipeTables(TABLES);
+	youtube.reset();
+	await testDb().db.insert(channels).values({ id: 'owner', title: 'Channel', refreshTokenEnc: 'grant' });
+	const remote = modelRemote(youtube, entries.map((_, index) => [idOf(index), 'published']));
+	youtube.handlers.identities = (params) => ({ items: params.get('id')!.split(',').map((id) => ({ id, snippet: { authorChannelId: { value: authorOf(id) } } })) });
+	// A handle answers with its author while verified, and names nobody otherwise.
+	youtube.handlers.listing = (params) => {
+		const handle = params.get('forHandle')?.replace('@', '');
+		if (!handle) return { items: [] };
+		return { items: handle.startsWith('person-') ? [{ id: authorOf(handle.slice('person-'.length)) }] : [] };
+	};
+	return remote;
+}
+async function protect(entries: Entry[]) {
+	for (const [index, entry] of entries.entries()) {
+		if (entry.protection === 'none') continue;
+		const handle = entry.protection === 'verified' ? `person-${idOf(index)}` : `gone-${idOf(index)}`;
+		await testDb().db.insert(channelAllowedHandles).values({ channelId: 'owner', handle });
+	}
+}
+const comment = (index: number, verb: Verb) => ({ id: idOf(index), threadId: idOf(index), videoId: null, authorChannelId: authorOf(idOf(index)), authorName: 'Display Name', text: `${verb}-trigger`, publishedAt: '2026-01-01T00:00:00Z' });
+const scored = async (entries: Entry[], resolve?: (handle: string) => Promise<string>) => {
+	const snapshot = await loadProtectedIdentities('owner', undefined, resolve);
+	return Promise.all(entries.map((entry, index) => decide(comment(index, entry.verb), rules, snapshot, null, { remaining: 0 }, { protections: { protectLgbtqia: 0, protectWomen: 0 }, deadline: undefined, openAiKey: undefined })));
+};
+const stage = (decisions: Awaited<ReturnType<typeof scored>>) => stageDecisions('owner', decisions, { accessToken: 'token' });
+const enforce = () => runEnforcement('owner', 'token', undefined, null, 0);
+const stored = async () => ({
+	actions: new Map((await testDb().db.select().from(moderationActions).all()).map((row) => [row.commentId, row])),
+	comments: new Map((await testDb().db.select().from(comments).all()).map((row) => [row.id, row])),
+	audits: await testDb().db.select().from(auditLog).all()
+});
+const entriesArb = fc.array(entryArb, { minLength: 1, maxLength: 5 });
+
+test('protection added after scoring replaces the stale verdict before anything is staged', async () => {
+	await fc.assert(
+		fc.asyncProperty(entriesArb, async (entries) => {
+			await seed(entries);
+			const decisions = await scored(entries);
+			await protect(entries);
+			await stage(decisions);
+			const after = await stored();
+			for (const [index, entry] of entries.entries()) {
+				const id = idOf(index);
+				expect(after.comments.get(id)).toMatchObject({ authorName: null, authorChannelId: null });
+				if (entry.protection === 'verified') {
+					expect(after.comments.get(id)).toMatchObject({ status: 'approved', decidedBy: 'allowlist' });
+					expect(after.actions.get(id)).toBeUndefined();
+					expect(after.audits.filter((row) => row.commentId === id)).toEqual([expect.objectContaining({ action: 'approve', reason: 'protected handle', authorHandle: `person-${id}` })]);
+				} else {
+					expect(after.comments.get(id)).toMatchObject({ status: HELD[entry.verb], decidedBy: 'rule' });
+					expect(after.actions.get(id)).toMatchObject({ action: entry.verb, state: 'pending' });
+				}
+			}
+		}),
+		{ numRuns: 50 }
+	);
 });
 
-test('removing protection after scoring queues the stale approval and clears its protection label', async () => {
-	await testDb().db.insert(channelAllowedHandles).values({channelId: 'owner', handle: 'protected_handle'});
-	const stale = await decide(comment, rules, await loadProtectedIdentities('owner', undefined, resolver), null, {remaining: 0}, options);
-	expect(stale.decidedBy).toBe('allowlist');
-	await testDb().db.delete(channelAllowedHandles);
-	expect(await stage([stale])).toMatchObject({acted: 1, queued: 1});
-	expect(await testDb().db.select().from(comments).all()).toEqual([expect.objectContaining({status: 'pending', decidedBy: 'none'})]);
-	expect(await testDb().db.select().from(auditLog).all()).toEqual([expect.objectContaining({action: 'queue', authorHandle: null})]);
+test('a protection that cannot be resolved, or is removed, after scoring leaves the comment to a person', async () => {
+	await fc.assert(
+		fc.asyncProperty(entriesArb, fc.boolean(), async (entries, removed) => {
+			fc.pre(entries.some((entry) => entry.protection === 'verified'));
+			await seed(entries);
+			if (removed) await protect(entries);
+			const resolve = async (handle: string) => authorOf(handle.slice('person-'.length));
+			const decisions = await scored(entries, removed ? resolve : undefined);
+			if (removed) await testDb().db.delete(channelAllowedHandles);
+			else {
+				await protect(entries);
+				youtube.handlers.listing = () => refusal(503, 'backendError');
+			}
+			vi.useFakeTimers({ toFake: ['setTimeout'] });
+			let done = false;
+			const staging = stage(decisions).then(() => { done = true; });
+			while (!done) await vi.advanceTimersByTimeAsync(1_000);
+			await staging;
+			vi.useRealTimers();
+			const after = await stored();
+			for (const [index, entry] of entries.entries()) {
+				const id = idOf(index);
+				if (removed && entry.protection !== 'verified') continue;
+				expect(after.comments.get(id)).toMatchObject({ status: 'pending', decidedBy: 'none' });
+				expect(after.actions.get(id)).toMatchObject({ action: 'hold' });
+				expect(after.audits.filter((row) => row.commentId === id)).toEqual([expect.objectContaining({ action: 'queue', authorHandle: null })]);
+			}
+		}),
+		{ numRuns: 25 }
+	);
 });
 
-test('a protection added after staging supersedes a pending ban before YouTube dispatch', async () => {
-	const stale = await decide(comment, rules, await loadProtectedIdentities('owner'), null, {remaining:0}, options);
-	await stage([stale]);
-	await testDb().db.insert(channelAllowedHandles).values({channelId:'owner', handle:'protected_handle'});
-	const writes: string[] = [];
-	vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
-		const url = new URL(input instanceof Request ? input.url : String(input));
-		if (init?.method === 'POST') {writes.push(url.href); return new Response(null, {status:204});}
-		if (url.pathname.endsWith('/channels')) return Response.json({items:[{id:'protected-author'}]});
-		if (url.pathname.endsWith('/comments')) return Response.json({items:[{id:comment.id,snippet:{authorChannelId:{value:'protected-author'}}}]});
-		throw new Error('Unexpected provider request');
-	});
-	expect(await runEnforcement('owner', 'synthetic-token', undefined, null, 0)).toMatchObject({acted:0});
-	expect(writes).toEqual([]);
-	expect(await testDb().db.select().from(moderationActions).all()).toEqual([expect.objectContaining({state:'superseded', action:'ban'})]);
-	expect(await testDb().db.select().from(comments).all()).toEqual([expect.objectContaining({status:'approved', decidedBy:'allowlist'})]);
+test('protection added after staging stops every removal of that author, and undoes one already sent', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.record({ verb: fc.constantFrom<Verb>(...VERBS), protection: fc.constantFrom<Protection>('none', 'verified'), sent: fc.boolean() }), { minLength: 1, maxLength: 5 }), async (entries) => {
+			fc.pre(entries.some((entry) => entry.protection === 'verified'));
+			const remote = await seed(entries);
+			await stage(await scored(entries));
+			for (const [index, entry] of entries.entries()) {
+				// A dispatched write may already be live; a deletion cannot be undone, so none is sent here.
+				if (!entry.sent || entry.verb === 'delete') continue;
+				await testDb().db.update(moderationActions).set({ state: 'dispatched' }).where(eq(moderationActions.commentId, idOf(index)));
+				remote.comments.set(idOf(index), { state: OUTCOME[entry.verb], banned: false });
+			}
+			await protect(entries);
+			await enforce();
+			const first = await stored();
+			for (const [index, entry] of entries.entries()) {
+				// A removal that never left is dropped at once; one that may be live waits for its undo.
+				if (entry.protection === 'verified' && entry.verb !== 'hold') expect(first.actions.get(idOf(index))!.state).toBe(entry.sent && entry.verb !== 'delete' ? 'cancelling' : 'superseded');
+			}
+			await enforce();
+			const after = await stored();
+			for (const [index, entry] of entries.entries()) {
+				const id = idOf(index);
+				const writes = remote.writes.filter((write) => write.ids.includes(id));
+				if (entry.protection === 'none' || entry.verb === 'hold') {
+					expect(after.actions.get(id)).toMatchObject({ action: entry.verb, state: 'completed' });
+					expect(remote.comments.get(id)!.state).toBe(OUTCOME[entry.verb]);
+					continue;
+				}
+				expect(after.actions.get(id)!.state).toBe('superseded');
+				expect(after.comments.get(id)).toMatchObject({ status: 'approved', decidedBy: 'allowlist' });
+				expect(remote.comments.get(id)!.state).toBe('published');
+				expect(writes.map((write) => write.state)).toEqual(entry.sent && entry.verb !== 'delete' ? ['published'] : []);
+			}
+		}),
+		{ numRuns: 50 }
+	);
 });
 
-test('new protection cancels a dispatched ban before it can be retried', async () => {
-	const stale = await decide(comment, rules, await loadProtectedIdentities('owner'), null, {remaining:0}, options);
-	await stage([stale]);
-	await testDb().db.update(moderationActions).set({state:'dispatched'});
-	await testDb().db.insert(channelAllowedHandles).values({channelId:'owner',handle:'protected_handle'});
-	const writes: URL[] = [];
-	vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
-		const url = new URL(input instanceof Request ? input.url : String(input));
-		if (init?.method === 'POST') {writes.push(url); return new Response(null,{status:204});}
-		if (url.pathname.endsWith('/channels')) return Response.json({items:[{id:'protected-author',snippet:{customUrl:'@protected_handle'}}]});
-		if (url.pathname.endsWith('/comments')) return Response.json({items:[{id:comment.id,snippet:{authorChannelId:{value:'protected-author'}}}]});
-		throw new Error('Unexpected provider request');
-	});
-	await runEnforcement('owner','synthetic-token',undefined,null,0);
-	expect(writes).toEqual([]);
-	expect(await testDb().db.select().from(moderationActions).all()).toEqual([expect.objectContaining({state:'cancelling'})]);
-	await runEnforcement('owner','synthetic-token',undefined,null,0);
-	expect(writes.map(url=>url.searchParams.get('moderationStatus'))).toEqual(['published']);
-	expect(writes.every(url=>url.searchParams.get('banAuthor') !== 'true')).toBe(true);
-	expect(await testDb().db.select().from(moderationActions).all()).toEqual([expect.objectContaining({state:'superseded'})]);
-});
-
-test('author lookup outage still applies unrelated holds while retaining destructive intents for retry', async () => {
-	const stale = await decide(comment, rules, await loadProtectedIdentities('owner'), null, {remaining:0}, options);
-	await stage([stale, {...stale, comment:{...comment,id:'safe-hold'},status:'held',youtubeAction:'hold'}]);
-	await testDb().db.insert(channelAllowedHandles).values({channelId:'owner',handle:'protected_handle'});
-	const writes: URL[] = [];
-	vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
-		const url = new URL(input instanceof Request ? input.url : String(input));
-		if (init?.method === 'POST') {writes.push(url);return new Response(null,{status:204});}
-		return new Response('synthetic-quota-outage',{status:403});
-	});
-	await expect(runEnforcement('owner','synthetic-token',undefined,null,0)).rejects.toThrow('403');
-	expect(writes.map(url=>url.searchParams.get('moderationStatus'))).toEqual(['heldForReview']);
-	expect(await testDb().db.select().from(moderationActions).all()).toEqual(expect.arrayContaining([
-		expect.objectContaining({commentId:comment.id,state:'pending',action:'ban'}),
-		expect.objectContaining({commentId:'safe-hold',state:'completed',action:'hold'})
-	]));
+test('when authors cannot be looked up, holds still go out and every removal waits', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(entryArb.map((entry) => ({ ...entry, protection: 'none' as const })), { minLength: 1, maxLength: 6 }), async (entries) => {
+			fc.pre(entries.some((entry) => entry.verb !== 'hold'));
+			const remote = await seed(entries);
+			await stage(await scored(entries));
+			await protect([{ verb: 'hold', protection: 'verified' }]);
+			youtube.handlers.identities = () => refusal(403, 'quotaExceeded');
+			await expect(enforce()).rejects.toThrow('403');
+			const after = await stored();
+			for (const [index, entry] of entries.entries()) {
+				expect(after.actions.get(idOf(index))).toMatchObject({ action: entry.verb, state: entry.verb === 'hold' ? 'completed' : 'pending' });
+				expect(remote.comments.get(idOf(index))!.state).toBe(entry.verb === 'hold' ? 'heldForReview' : 'published');
+			}
+		}),
+		{ numRuns: 30 }
+	);
 });

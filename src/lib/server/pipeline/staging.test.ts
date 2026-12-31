@@ -1,343 +1,126 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { auditLog, channelAllowedHandles, channels, comments, creditTransactions, moderationActions, organizations, rules } from '$lib/server/db/schema';
-import {
-	dispatchedAction,
-	expectActionState,
-	expectAiUnavailableQueued,
-	getMocks,
-	moderation,
-	newComment,
-	resetPipelineMocks,
-	protectHandle,
-	runWindowPage,
-	restoreDryRun,
-	runChannel
-} from './test-support';
+import fc from 'fast-check';
+import { beforeEach, expect, test, vi } from 'vitest';
+import '$lib/server/testarbitraries';
 
-const mocks = getMocks();
+vi.mock('$env/dynamic/private', () => ({ env: { UNLIMITED_ACCESS_EMAILS: '', MODERATY_DEPLOYMENT: 'official-hosted' } }));
 
-beforeEach(resetPipelineMocks);
-afterEach(restoreDryRun);
+import { countDbStatements, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { auditLog, channels, comments, creditTransactions, moderationActions, organizations } from '$lib/server/db/schema';
+import { decisionSetArb } from '$lib/server/pbt-support';
+import { stageOrAuditDecisions } from './staging';
+import type { Decision } from './types';
 
-test('the organizations fake reports no row for an org that was never seeded', async () => {
-	// The real ledger throws `org not found` for an unknown org — a fake that
-	// invents a row for every id lets a run charge an org the harness never
-	// seeded instead of failing loudly (codeant nitpick).
-	mocks.state.channel.orgId = 'org-1';
-	// Dynamic import like runChannel: a static top-level import evaluates the
-	// ledger before this module's vi.mock('$lib/server/db') registers.
-	const { orgIsMetered } = await import('$lib/server/billing/ledger');
-	await expect(orgIsMetered('org-missing')).rejects.toThrow('org not found: org-missing');
-	await expect(orgIsMetered('org-1')).resolves.toBe(true);
+const TABLES = ['comments', 'audit_log', 'moderation_actions', 'channels', 'organizations', 'credit_transactions', 'channel_allowed_handles'];
+setupTestDb(TABLES);
+beforeEach(() => vi.spyOn(console, 'warn').mockImplementation(() => {}));
+
+const IDENTITY = { userId: 'user', refreshTokenEnc: 'grant' };
+
+async function seed(credits: number | null, plan = 'free', channel: Partial<typeof channels.$inferInsert> = {}) {
+	await wipeTables(TABLES);
+	await testDb().db.insert(organizations).values({ id: 'org', name: 'Org', creditsRemaining: credits, plan });
+	await testDb().db.insert(channels).values({ id: 'UC1', title: 'Channel', orgId: 'org', ...IDENTITY, ...channel });
+}
+async function written() {
+	const db = testDb().db;
+	return {
+		comments: await db.select().from(comments).all(),
+		actions: await db.select().from(moderationActions).all(),
+		audits: await db.select().from(auditLog).all(),
+		charges: await db.select().from(creditTransactions).all(),
+		balance: (await db.select().from(organizations).get())!.creditsRemaining
+	};
+}
+const counts = (decisions: Decision[]) => ({
+	acted: decisions.filter((d) => d.youtubeAction).length,
+	queued: decisions.filter((d) => d.auditAction === 'queue').length,
+	stagedCount: decisions.length
+});
+const byId = <T>(rows: T[], id: (row: T) => string) => [...rows].sort((a, b) => id(a).localeCompare(id(b)));
+const audit = (d: Decision, action: string) => ({ channelId: 'UC1', commentId: d.comment.id, action, reason: d.reason, actor: 'system', authorHandle: d.comment.authorHandle ?? null });
+const pick = <T extends object, K extends keyof T>(row: T, keys: K[]) => Object.fromEntries(keys.map((key) => [key, row[key]]));
+const AUDIT_KEYS: (keyof typeof auditLog.$inferSelect)[] = ['channelId', 'commentId', 'action', 'reason', 'actor', 'authorHandle'];
+
+test('a live run stores each comment without its author, one pending action per remote verdict, and each billable comment charged once', async () => {
+	await fc.assert(
+		fc.asyncProperty(decisionSetArb, fc.constantFrom(null, 100), fc.constantFrom('free', 'lifetime'), async (decisions, credits, plan) => {
+			await seed(credits, plan);
+			await expect(stageOrAuditDecisions('UC1', decisions, false, { orgId: 'org', expected: IDENTITY })).resolves.toEqual(counts(decisions));
+			const after = await written();
+			const sorted = byId(decisions, (d) => d.comment.id);
+			expect(byId(after.comments, (row) => row.id)).toEqual(sorted.map((d) => expect.objectContaining({
+				id: d.comment.id, channelId: 'UC1', text: d.comment.text.slice(0, 500), publishedAt: d.comment.publishedAt, status: d.status,
+				decidedBy: d.decidedBy, matchedRuleId: d.matchedRuleId, aiScore: d.aiScore, parentId: d.comment.parentId ?? null, authorName: null, authorChannelId: null
+			})));
+			expect(byId(after.actions, (row) => row.commentId)).toEqual(sorted.filter((d) => d.youtubeAction).map((d) => expect.objectContaining({
+				commentId: d.comment.id, channelId: 'UC1', action: d.youtubeAction, reason: d.reason, authorHandle: d.comment.authorHandle ?? null, state: 'pending', lastAttemptAt: null
+			})));
+			// An enforced verdict is audited when YouTube confirms it; a queued one also records why it waits.
+			expect(byId(after.audits, (row) => row.commentId).map((row) => pick(row, AUDIT_KEYS))).toEqual(sorted.filter((d) => !d.youtubeAction || d.auditAction === 'queue').map((d) => audit(d, d.auditAction!)));
+			expect(after.audits.map((row) => row.text).filter(Boolean)).toEqual([]);
+			const billed = credits !== null && plan === 'free' ? sorted.filter((d) => d.billable) : [];
+			expect(after.charges.map((row) => row.refId).sort()).toEqual(billed.map((d) => d.comment.id));
+			expect(after.balance).toBe(credits === null ? null : credits - billed.length);
+		}),
+		{ numRuns: 60 }
+	);
 });
 
-test('writes an approval audit entry for a low-risk AI decision', async () => {
-	mocks.scoreComment.mockResolvedValue(moderation(0.34));
-
-	await runChannel('channel');
-
-	expect(mocks.state.insertedAudits).toEqual([expect.objectContaining({
-		commentId: 'comment',
-		action: 'approve',
-		reason: 'ai score 0.34',
-		actor: 'system'
-	})]);
-	// An approved comment has no YouTube action, so no moderation action row at all.
-	expect(mocks.state.moderationActions).toEqual([]);
+test('a dry run writes only audit rows, one per decision, with the text cut to 500', async () => {
+	await fc.assert(
+		fc.asyncProperty(decisionSetArb, async (decisions) => {
+			await seed(100);
+			await expect(stageOrAuditDecisions('UC1', decisions, true, { orgId: 'org', expected: IDENTITY })).resolves.toEqual(counts(decisions));
+			const { audits, ...rest } = await written();
+			expect(rest).toEqual({ comments: [], actions: [], charges: [], balance: 100 });
+			const sorted = byId(decisions, (d) => d.comment.id);
+			expect(byId(audits, (row) => row.commentId).map((row) => pick(row, [...AUDIT_KEYS, 'text']))).toEqual(sorted.map((d) => ({ ...audit(d, 'dry-run'), text: d.comment.text.slice(0, 500) })));
+		}),
+		{ numRuns: 40 }
+	);
 });
 
-test('a dry run counts the protected comment as implicit approved and audits the approve intent', async () => {
-	protectHandle('author');
-	mocks.state.ruleRows = [{ id: 1, channelId: 'channel', type: 'keyword', pattern: 'toxic', action: 'ban' }];
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [newComment({ text: 'this is toxic' })],
-		nextPageToken: null,
-		reachedCursor: true
-	});
-
-	const result = await runChannel('channel', { forceDryRun: true });
-
-	// Neither acted nor queued: the implicit approved bucket (fetched − acted − queued).
-	expect(result).toMatchObject({ fetched: 1, acted: 0, queued: 0, dryRun: true });
-	expect(mocks.state.insertedComments).toEqual([]);
-	expect(mocks.state.insertedAudits).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'dry-run', reason: 'protected handle', authorHandle: 'author', text: 'this is toxic' })
-	]);
-	expect(mocks.db.transaction).toHaveBeenCalledTimes(1);
-	expect(mocks.scoreComment).not.toHaveBeenCalled();
-	expect(mocks.setModerationStatus).not.toHaveBeenCalled();
+test('a balance that runs out during the run stages nothing at all', async () => {
+	await fc.assert(
+		fc.asyncProperty(decisionSetArb, fc.nat(7), async (decisions, balance) => {
+			const billable = decisions.filter((d) => d.billable);
+			fc.pre(billable.length > balance);
+			await seed(balance);
+			const failure = await stageOrAuditDecisions('UC1', decisions, false, { orgId: 'org', expected: IDENTITY }).catch((error: Error) => error.message);
+			// The first comment left uncharged is named.
+			expect(failure).toContain(`comment ${billable[balance].comment.id}`);
+			expect(await written()).toEqual({ comments: [], actions: [], audits: [], charges: [], balance });
+		}),
+		{ numRuns: 30 }
+	);
 });
 
-test.each([
-	{ score: 0.34, audit: 'approve', count: 1 },
-	// A queued comment writes TWO rows carrying the handle: 'queue' at staging
-	// (why it waits) and 'hold' at enforcement completion (the remote action).
-	{ score: 0.6, audit: 'queue', count: 2 }
-])('an auto-action ($audit) never treats an @-prefixed display name as a handle', async ({ score, audit, count }) => {
-	// YouTube comments supply display names, not verified handles.
-	mocks.scoreComment.mockResolvedValue(moderation(score));
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [newComment({ authorName: '@Some.User' })],
-		nextPageToken: null,
-		reachedCursor: true
-	});
-
-	await runChannel('channel');
-
-	expect(mocks.state.insertedAudits).toHaveLength(count);
-	expect(mocks.state.insertedAudits).toEqual(expect.arrayContaining([
-		expect.objectContaining({ commentId: 'comment', action: audit, authorHandle: null })
-	]));
-	if (audit === 'queue') {
-		// The completion audit preserves NULL through the staged action.
-		expect(mocks.state.insertedAudits).toContainEqual(expect.objectContaining({
-			commentId: 'comment',
-			action: 'hold',
-			actor: 'system',
-			authorHandle: null,
-			reason: expect.any(String)
-		}));
-	}
+test('a channel paused, reconnected or taken over during the run takes no writes', async () => {
+	const changeArb = fc.constantFrom<Partial<typeof channels.$inferInsert>>({ active: 0 }, { userId: 'someone-else' }, { userId: null }, { refreshTokenEnc: 'new-grant' });
+	await fc.assert(
+		fc.asyncProperty(decisionSetArb, changeArb, fc.boolean(), async (decisions, change, dryRun) => {
+			await seed(100, 'free', change);
+			await expect(stageOrAuditDecisions('UC1', decisions, dryRun, { orgId: 'org', expected: IDENTITY })).rejects.toThrow('UC1');
+			expect(await written()).toEqual({ comments: [], actions: [], audits: [], charges: [], balance: 100 });
+		}),
+		{ numRuns: 20 }
+	);
 });
 
-test('a dry-run audit row keeps an unverified handle null alongside the capped text', async () => {
-	// Even a handle-shaped display name cannot become a stored handle.
-	mocks.state.env.DRY_RUN = 'false';
-	mocks.scoreComment.mockResolvedValue(moderation(0.95));
-	const text = `comment ${'x'.repeat(600)}`;
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [newComment({ authorName: '@Mixed.Case', text })],
-		nextPageToken: null,
-		reachedCursor: true
-	});
-
-	await runChannel('channel', { forceDryRun: true });
-
-	expect(mocks.state.insertedAudits).toEqual([
-		expect.objectContaining({
-			commentId: 'comment',
-			action: 'dry-run',
-			authorHandle: null,
-			text: text.slice(0, 500)
-		})
-	]);
-});
-
-test('a blank display name leaves the unavailable handle null', async () => {
-	// '@' is a display name, not a verified handle.
-	mocks.scoreComment.mockResolvedValue(moderation(0.34));
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [newComment({ authorName: '@' })],
-		nextPageToken: null,
-		reachedCursor: true
-	});
-
-	await runChannel('channel');
-
-	expect(mocks.state.insertedAudits).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'approve', authorHandle: null })
-	]);
-	expect(mocks.state.insertedAudits[0].authorHandle).toBeNull();
-});
-
-test('real enforcement keeps an unverified handle null in staged actions and completion audits', async () => {
-	// The completion audit reads the action row after in-memory identity is gone.
-	mocks.state.ruleRows = [{ id: 1, channelId: 'channel', type: 'keyword', pattern: 'toxic', action: 'ban' }];
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [newComment({ authorName: '@Some.User', text: 'this is toxic' })],
-		nextPageToken: null,
-		reachedCursor: true
-	});
-
-	const result = await runChannel('channel');
-
-	expect(mocks.state.moderationActions).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'ban', state: 'completed', authorHandle: null })
-	]);
-	expect(mocks.state.insertedAudits).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'ban', authorHandle: null })
-	]);
-	expect(result).toMatchObject({ acted: 1, queued: 0 });
-});
-
-test('a display name of @ cannot produce a handle on a completed action', async () => {
-	// Display-name formatting cannot invent an author handle.
-	mocks.state.ruleRows = [{ id: 1, channelId: 'channel', type: 'keyword', pattern: 'toxic', action: 'ban' }];
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [newComment({ authorName: '@', text: 'this is toxic' })],
-		nextPageToken: null,
-		reachedCursor: true
-	});
-
-	await runChannel('channel');
-
-	expect(mocks.state.moderationActions).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'ban', authorHandle: null })
-	]);
-	expect(mocks.state.insertedAudits).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'ban', authorHandle: null })
-	]);
-	expect(mocks.state.insertedAudits[0].authorHandle).toBeNull();
-});
-
-test('a completion audit row for a legacy action row with no stored handle stores null', async () => {
-	// Rows staged before migration 0021 (or nulled by the retention sweep)
-	// carry no handle — completion must write NULL, never crash or invent one.
-	mocks.state.existingIds = ['comment'];
-	mocks.state.moderationActions = [dispatchedAction({ authorHandle: null })];
-
-	await runChannel('channel');
-
-	expect(mocks.state.insertedAudits).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'ban', authorHandle: null })
-	]);
-	expect(mocks.state.insertedAudits[0].authorHandle).toBeNull();
-});
-
-test('scores full comment text but truncates the stored copy', async () => {
-	const text = 'x'.repeat(501);
-	mocks.scoreComment.mockResolvedValue(moderation(0.34));
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [newComment({ text })],
-		nextPageToken: null,
-		reachedCursor: true
-	});
-
-	await runChannel('channel');
-
-	expect(mocks.scoreComment).toHaveBeenCalledWith(text, undefined, 'sk-resolved-key');
-	expect(mocks.state.insertedComments).toEqual([expect.objectContaining({ text: text.slice(0, 500) })]);
-});
-
-test('stores the comment text but never author identifiers', async () => {
-	mocks.scoreComment.mockResolvedValue(moderation(0.1));
-
-	await runChannel('channel');
-
-	expect(mocks.state.insertedComments).toHaveLength(1);
-	const stored = mocks.state.insertedComments[0] as Record<string, unknown>;
-	expect(stored.text).toBe('A comment');
-	expect(stored).not.toHaveProperty('authorName');
-	expect(stored).not.toHaveProperty('authorChannelId');
-});
-
-test('decides a duplicated comment id only once when fetch pages overlap', async () => {
-	// commentThreads pagination can repeat an item across page boundaries; the
-	// dedupe against already-stored comments does not catch a duplicate within
-	// the same batch, and two rows with one id violate the comments.id PRIMARY
-	// KEY — failing the whole staging transaction (prod incident: history drain
-	// 500ing on UNIQUE constraint failed: comments.id).
-	mocks.scoreComment.mockResolvedValue(moderation(0.34));
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [newComment(), newComment({ threadId: 'thread-2' })],
-		nextPageToken: null,
-		reachedCursor: true
-	});
-
-	const result = await runChannel('channel');
-
-	expect(mocks.scoreComment).toHaveBeenCalledTimes(1);
-	expect(mocks.state.insertedComments).toEqual([expect.objectContaining({ id: 'comment', status: 'approved' })]);
-	expect(result).toMatchObject({ fetched: 2, acted: 0, skipped: false, dryRun: false });
-});
-
-test('truncates the rule pattern in the stored reason at 80 characters', async () => {
-	const pattern = 'p'.repeat(100);
-	mocks.state.ruleRows = [{ id: 7, channelId: 'channel', type: 'keyword', pattern, action: 'reject' }];
-	mocks.fetchNewComments.mockResolvedValue({
-		comments: [newComment({ text: `prefix ${pattern}` })],
-		nextPageToken: null,
-		reachedCursor: true
-	});
-
-	await runChannel('channel');
-
-	const reason = `rule #7 (keyword: ${pattern.slice(0, 80)})`;
-	expect(mocks.state.insertedComments).toEqual([
-		expect.objectContaining({ id: 'comment', status: 'rejected', decidedBy: 'rule', matchedRuleId: 7 })
-	]);
-	expect(mocks.state.moderationActions[0]).toEqual(expect.objectContaining({ reason }));
-	expect(mocks.state.insertedAudits).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'reject', reason, actor: 'system' })
-	]);
-	// Exactly one audit insert happens: completion, not an empty staging batch.
-	expect(mocks.db.transactionValue.insert.mock.calls.filter(([table]) => table === auditLog)).toHaveLength(1);
-});
-
-test('truncates the ai-unavailable reason at 200 characters', async () => {
-	mocks.scoreComment.mockRejectedValue(new Error('e'.repeat(300)));
-
-	await runChannel('channel');
-
-	// Exactly two rows: 'queue' (why it waits for a human) and 'hold' (the
-	// remote action at enforcement completion) — no extra rows, and no raw
-	// error text leaking into either reason field.
-	expect(mocks.state.insertedAudits).toHaveLength(2);
-	expect(mocks.state.insertedAudits).toContainEqual(expect.objectContaining({
-		commentId: 'comment',
-		action: 'queue',
-		reason: 'ai unavailable: scoring unavailable',
-		actor: 'system'
-	}));
-	expect(mocks.state.insertedAudits).toContainEqual(expect.objectContaining({
-		commentId: 'comment',
-		action: 'hold',
-		reason: 'ai unavailable: scoring unavailable',
-		actor: 'system'
-	}));
-});
-
-test('a dry run counts only enforceable decisions as acted', async () => {
-	mocks.state.env.DRY_RUN = 'true';
-	mocks.scoreComment.mockResolvedValue(moderation(0.34));
-
-	const result = await runChannel('channel');
-
-	expect(result).toMatchObject({ fetched: 1, acted: 0, queued: 0, partial: false, skipped: false, dryRun: true });
-	expect(mocks.state.insertedComments).toEqual([]);
-	expect(mocks.state.insertedAudits).toEqual([expect.objectContaining({ commentId: 'comment', action: 'dry-run' })]);
-});
-
-test('a dry run with no new comments writes nothing at all', async () => {
-	mocks.state.env.DRY_RUN = 'true';
-	mocks.fetchNewComments.mockResolvedValue({ comments: [], nextPageToken: null, reachedCursor: true });
-
-	const result = await runChannel('channel');
-
-	expect(result).toEqual({ fetched: 0, acted: 0, queued: 0, partial: false, skipped: false, dryRun: true });
-	expect(mocks.db.insert).not.toHaveBeenCalled();
-	expect(mocks.state.insertedAudits).toEqual([]);
-	expect(mocks.state.channelUpdates).toEqual([]);
-});
-
-test('staging inserts no empty action batch for an approved comment', async () => {
-	// Unmetered, as default runs were before the gate: no credit debit row.
-	mocks.state.plan = 'lifetime';
-	mocks.scoreComment.mockResolvedValue(moderation(0.34));
-
-	await runChannel('channel');
-
-	// Two transaction inserts: the comments row and its approve audit. No empty
-	// moderationActions batch is attempted.
-	expect(mocks.db.transactionValue.insert).toHaveBeenCalledTimes(2);
-	expect(mocks.db.transactionValue.insert).toHaveBeenCalledWith(comments);
-	expect(mocks.db.transactionValue.insert).toHaveBeenCalledWith(auditLog);
-	expect(mocks.db.transactionValue.insert).not.toHaveBeenCalledWith(moderationActions);
-});
-
-test.each([
-	{ score: 0.8, audit: 'delete' },
-	{ score: 0.95, audit: 'ban' }
-])('a dry run still writes the audit row for an ai $audit decision', async ({ score }) => {
-	// The dry-run audit covers every decision, including the ones that carry a
-	// YouTube action — the auditAction field is what keeps the row in the set.
-	mocks.state.env.DRY_RUN = 'true';
-	mocks.scoreComment.mockResolvedValue(moderation(score));
-
-	const result = await runChannel('channel');
-
-	expect(mocks.state.insertedAudits).toEqual([
-		expect.objectContaining({ commentId: 'comment', action: 'dry-run', text: 'A comment' })
-	]);
-	expect(result).toMatchObject({ fetched: 1, acted: 1, dryRun: true });
+test('the number of database statements does not grow with the batch', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 20, max: 300 }), async (size) => {
+			await seed(1000);
+			const batch = (count: number, prefix: string): Decision[] => Array.from({ length: count }, (_, i) => ({
+				comment: { id: `${prefix}-${i}`, threadId: 't', videoId: null, authorChannelId: 'a', authorName: 'Ann', text: 'words', publishedAt: '2026-01-01T00:00:00.000Z' },
+				status: 'pending', decidedBy: 'ai', matchedRuleId: null, aiScore: '{}', auditAction: 'queue', reason: 'why', youtubeAction: 'hold', billable: true
+			}));
+			const run = (decisions: Decision[]) => countDbStatements(testDb().db, () => stageOrAuditDecisions('UC1', decisions, false, { orgId: 'org', expected: IDENTITY }));
+			const small = await run(batch(2, 'small'));
+			const large = await run(batch(size, 'large'));
+			expect(large.count).toBe(small.count);
+			expect((await written()).charges).toHaveLength(size + 2);
+		}),
+		{ numRuns: 4 }
+	);
 });
