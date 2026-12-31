@@ -309,7 +309,7 @@ test('an unchanged page is answered 304 only for a successful read whose tag mat
 				expect([response.headers.get('etag'), response.headers.get('cache-control'), response.headers.get('vary'), response.headers.get('set-cookie')]).toEqual([etag, 'private, max-age=0', 'cookie', 'one=1']);
 			}
 		),
-		{ numRuns: 300 }
+		{ numRuns: 3000 }
 	);
 });
 

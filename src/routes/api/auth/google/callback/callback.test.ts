@@ -137,11 +137,13 @@ test('every valid channel on every followed page is offered, and only a lone one
 			const skipped = items.length - found.length;
 			const truncated = endless || pages.length > 10;
 			expect(said).toHaveLength((skipped > 0 ? 1 : 0) + (truncated ? 1 : 0));
+			for (const line of said) expect(line).toMatch(/\S/);
 			if (skipped > 0) expect(said.join('\n')).toMatch(new RegExp(`skipped ${skipped} `));
 
 			const parked = readPendingChannelPick(cookies as never, state, TEST_OWNER.id);
 			if (found.length === 0) {
 				expect(result.status).toBe(400);
+				expect(result.body?.message).toMatch(/\S/);
 				expect(parked).toBeNull();
 				expect(await channelRows()).toEqual([]);
 			} else if (found.length === 1) {
@@ -209,6 +211,7 @@ test('connecting takes over a channel only inside the same team, and spends the 
 				const after = await channelRows();
 				if (owner === 'another team') {
 					expect(result.status).toBe(409);
+					expect(result.body?.message).toMatch(/\S/);
 					expect(after).toEqual(before);
 					return;
 				}

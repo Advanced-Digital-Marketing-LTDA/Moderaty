@@ -136,7 +136,7 @@ test('the page is only shown to the person the consent is for, with the sentence
 			const result = await settled(() => load({ cookies, url, locals: { user } } as never));
 
 			expect(cookies.setCalls).toHaveLength(written);
-			if (someoneElses) return void expect(result).toMatchObject({ status: 400 });
+			if (someoneElses) return void expect(result).toMatchObject({ status: 400, body: { message: expect.stringMatching(/\S/) } });
 			if (!pending && !user) return void expect(result).toMatchObject({ status: 302, location: '/login' });
 			if (!pending && situation.consented) {
 				return void expect(result).toMatchObject({ status: 302, location: '/dashboard' });
