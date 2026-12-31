@@ -244,17 +244,20 @@ test('each well-formed comment becomes a card, replies only when they contain th
 			});
 			const cards: unknown[] = [];
 			let skipped = 0;
-			threads.forEach((thread, i) => {
+			for (const [i, thread] of threads.entries()) {
 				const total = thread.total;
-				if (thread.broken || total === -2 || total === 'x' || !good(thread.top)) return void skipped++;
+				if (thread.broken || total === -2 || total === 'x' || !good(thread.top)) {
+					skipped++;
+					continue;
+				}
 				cards.push(card(thread.top, `t${i}`, false, (total as number | undefined) ?? null));
 				thread.replies.forEach((reply, j) => {
 					if (!good(reply)) skipped++;
 					else if ((reply.text as { matches: boolean }).matches) cards.push(card(reply, `t${i}.r${j}`, true, null));
 				});
-			});
+			}
 			expect(result).toEqual({ value: { comments: cards, nextPageToken: next ?? null, skipped } });
-			expect(warn.mock.calls.length).toBe(skipped > 0 ? 1 : 0);
+			expect(warn.mock.calls).toHaveLength(skipped > 0 ? 1 : 0);
 			if (skipped > 0) expect(warn.mock.calls[0][0]).toContain(`skipped ${skipped} malformed item(s)`);
 		})
 	);

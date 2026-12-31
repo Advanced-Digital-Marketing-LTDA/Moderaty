@@ -4,7 +4,7 @@
 // human queue on scoring failures are in pipeline*.pbt.test.ts; the billing gate
 // and claimed previews are in run.unpaid.test.ts and run.preview-cap.test.ts.
 
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import fc from 'fast-check';
 import { expect, test, vi } from 'vitest';
 

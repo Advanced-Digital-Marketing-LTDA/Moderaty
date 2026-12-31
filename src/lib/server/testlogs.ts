@@ -17,5 +17,5 @@ export function expectInformativeLogs(...spies: unknown[]): void {
 
 /** The `key=value` fields written on the lines a console spy caught; a later line wins. */
 export function loggedFields(...spies: unknown[]): Record<string, string> {
-	return Object.fromEntries((spies as Mock[]).flatMap((spy) => spy.mock.calls).flatMap(([message]) => [...String(message).matchAll(/(\w+)=(\w+)/g)].map(([, key, value]) => [key, value])));
+	return Object.fromEntries((spies as Mock[]).flatMap((spy) => spy.mock.calls).flatMap(([message]) => [...String(message).matchAll(/\b(\w+)=(\w+)/g)].map(([, key, value]) => [key, value])));
 }
