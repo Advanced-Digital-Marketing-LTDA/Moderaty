@@ -15399,7 +15399,7 @@
 				"name": "stale finalization cannot clear a newer restoring claim"
 			},
 			"to": null,
-			"reason": "Covered by \"a finalizer holding an older intent cannot settle a newer claim, and re-arms what had completed\" in the same file."
+			"reason": "Covered by \"a finalizer holding an older intent changes no claim, and re-arms a completed action only when no other write owns the comment\" in the same file."
 		},
 		{
 			"from": {
