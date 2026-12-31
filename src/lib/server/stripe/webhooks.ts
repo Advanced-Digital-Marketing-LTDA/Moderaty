@@ -716,7 +716,8 @@ async function pauseRefundedCharge(charge: Stripe.Charge, paymentIntentId: strin
  * (refId = charge id) — so the full lifecycle applies exactly once per step:
  * a dispute reversal, a won-dispute restore (refType 'dispute', refId =
  * dispute id), and a later legitimate full refund each clear their own anchor
- * and can never block or double-apply one another. The reason field
+ * and can never double-apply one another, except that a dispute on a charge
+ * already fully refunded takes nothing. The reason field
  * ('refund' vs 'dispute') keeps the ledger legible.
  *
  * @param chargeId - The Stripe charge identifier
@@ -830,7 +831,7 @@ export async function reverseDispute(disputeId: string): Promise<boolean> {
 		console.error(`stripe: dispute ${disputeId} has no charge`);
 		return false;
 	}
-	if (dispute.status === 'won') return restoreWonDispute(disputeId);
+	if (closedWithoutLoss(dispute.status)) return restoreWonDispute(disputeId);
 	// The org is identified through the grant (a dispute on a charge that
 	// never granted credits has no org to disable — logged by reverseCharge).
 	const match = await findGrantForStripe(db, { chargeId });
@@ -843,15 +844,18 @@ export async function reverseDispute(disputeId: string): Promise<boolean> {
 	return reverseCharge(chargeId, 'dispute', disputeId);
 }
 
+/** A won dispute, or an inquiry that closed without becoming one: the money stays. */
+const closedWithoutLoss = (status: Stripe.Dispute.Status): boolean => status === 'won' || status === 'warning_closed';
+
 /**
- * Restores credits reversed for a charge when its dispute is won.
+ * Restores what was reversed for a charge when its dispute closes without loss.
  *
  * @param disputeId - The Stripe dispute identifier
- * @returns `true` if credits were restored, `false` if the dispute is not won, no matching grant or reversal exists, or the restoration was already applied
+ * @returns `true` if credits were restored, `false` if the dispute is open or lost, no matching grant or reversal exists, or the restoration was already applied
  */
 export async function restoreWonDispute(disputeId: string): Promise<boolean> {
 	const dispute = await getStripe().disputes.retrieve(disputeId);
-	if (dispute.status !== 'won') return false;
+	if (!closedWithoutLoss(dispute.status)) return false;
 	const reversal = await db.select().from(stripeDisputeReversals).where(eq(stripeDisputeReversals.disputeId, disputeId)).get();
 	if (!reversal || reversal.status === 'ignored' || reversal.status === 'restored') return false;
 	if (reversal.status === 'pending') {
@@ -1164,23 +1168,18 @@ async function handleCustomerUpdated(customer: Stripe.Customer, eventCreated: nu
 			lt(organizations.stripeCustomerLastEventCreated, eventCreated),
 			...(allowTie ? [eq(organizations.stripeCustomerLastEventCreated, eventCreated)] : [])
 		);
-		const set: OrgSet =
-			pmId === org.stripeDefaultPmId
-				? // No card change, but the cursor must still advance — otherwise a
-					// stale snapshot arriving later could resurrect the previous card.
-					{ stripeCustomerLastEventCreated: eventCreated, stripeCustomerLastEventId: eventId }
-				: ({
-						stripeDefaultPmId: pmId,
-						stripeCustomerLastEventCreated: eventCreated,
-						stripeCustomerLastEventId: eventId,
-						// Atomic consent reset (codex P1): the CASE decides at row-lock
-						// time, so an enable landing INSIDE the read-write window is
-						// still disabled — the consent never covered the new card.
-						// An org with top-up off keeps its state (no spurious
-						// failure-paused 'disabled').
-						autoTopupEnabled: sql`CASE WHEN ${organizations.autoTopupEnabled} = 1 THEN 0 ELSE ${organizations.autoTopupEnabled} END`,
-						autoTopupState: sql`CASE WHEN ${organizations.autoTopupEnabled} = 1 THEN 'disabled' ELSE ${organizations.autoTopupState} END`
-					});
+		// Atomic consent reset (codex P1): the CASE decides at row-lock time,
+		// against the card saved THEN, not the one read above — so a concurrent
+		// write is seen, and an enable landing inside the read-write window is
+		// still disabled. An org with top-up off keeps its state.
+		const unconsented = sql`${organizations.stripeDefaultPmId} IS NOT ${pmId} AND ${organizations.autoTopupEnabled} = 1`;
+		const set: OrgSet = {
+			stripeDefaultPmId: pmId,
+			stripeCustomerLastEventCreated: eventCreated,
+			stripeCustomerLastEventId: eventId,
+			autoTopupEnabled: sql`CASE WHEN ${unconsented} THEN 0 ELSE ${organizations.autoTopupEnabled} END`,
+			autoTopupState: sql`CASE WHEN ${unconsented} THEN 'disabled' ELSE ${organizations.autoTopupState} END`
+		};
 		const res = await db.update(organizations).set(set).where(and(eq(organizations.id, org.id), cursorAppliable));
 		return res.rowsAffected > 0;
 	};

@@ -201,7 +201,7 @@ export const stripeLifetimeEntitlements = sqliteTable('stripe_lifetime_entitleme
 	checkoutSessionId: text('checkout_session_id').notNull().unique(),
 	paymentIntentId: text('payment_intent_id'),
 	chargeId: text('charge_id'),
-	status: text('status').notNull().default('active'), // active | disputed | released
+	status: text('status').notNull().default('active'), // active | parked | disputed | released
 	createdAt: text('created_at').notNull().default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`),
 	releasedAt: text('released_at')
 }, (table) => [
