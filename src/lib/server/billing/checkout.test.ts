@@ -197,6 +197,35 @@ test('a plan is sold exactly when the org does not already hold it and a slot is
 	);
 });
 
+test('each reason a purchase is refused gets its own explanation', async () => {
+	const subscribed = { plan: 'hosted', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active' };
+	const refusals = [
+		{ org: {}, product: HIDDEN[0].id },
+		{ org: { plan: 'lifetime' }, product: PURCHASABLE[0].id },
+		{ org: subscribed, product: 'hosted' },
+		{ org: subscribed, product: 'lifetime' },
+		{ org: { plan: 'lifetime' }, product: 'lifetime' },
+		{ org: {}, product: 'lifetime', soldOut: true }
+	];
+	const explain = async ({ org, product, soldOut }: (typeof refusals)[number]) => {
+		await reset();
+		await seedOrg(org);
+		if (soldOut) {
+			await testDb().db.insert(organizations).values({ id: 'org-2', name: 'Other' });
+			await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-2' });
+		}
+		const shown = checkoutRejectionMessage(await failureOf(startCheckout('org-1', product, undefined)));
+		expect(shown).toEqual(expect.any(String));
+		return shown;
+	};
+	await fc.assert(
+		fc.asyncProperty(fc.uniqueArray(fc.nat(refusals.length - 1), { minLength: 2, maxLength: 2 }), async ([one, other]) => {
+			expect(await explain(refusals[one])).not.toBe(await explain(refusals[other]));
+		}),
+		{ numRuns: 60 }
+	);
+});
+
 test('a bundle is sold at its own price and size; a hidden one only resumes, and an unmetered org buys none', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom(...CREDIT_BUNDLES), fc.boolean(), fc.constantFrom('free', 'hosted', 'lifetime'), attemptIdArb, async (bundle, started, plan, attemptId) => {
@@ -496,7 +525,8 @@ test('STRIPE_TEST_PRODUCT resolves to one price that decides the mode; a bad set
 			// A smoke test is not a sale: no fiscal data is collected.
 			expect(params).not.toHaveProperty('billing_address_collection');
 			expect(params).not.toHaveProperty('tax_id_collection');
-			expect((await attemptRows())[0]).toMatchObject({ product: 'test', status: 'open', stripeSessionId: sessions[0].id });
+			// The session is opened under the attempt's own key, so a retry after a lost answer gets the same one.
+			expect((await attemptRows())[0]).toMatchObject({ product: 'test', status: 'open', stripeSessionId: sessions[0].id, idempotencyKey: sessions[0].key });
 		})
 	);
 });
