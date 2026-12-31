@@ -71,7 +71,7 @@ test('a decision needs a signed-in caller, a comment id, and a comment waiting i
 	await fc.assert(
 		fc.asyncProperty(verbArb, fc.constantFrom('true', 'false'), requestArb, async (verb, dryRun, request) => {
 			const { why } = request;
-			const reserved = why === 'token held' ? { humanDispatchToken: 'owner' } : why === 'state held' ? { humanDispatchState: 'uncertain' } : {};
+			const reserved: { humanDispatchToken?: string; humanDispatchState?: 'uncertain' } = why === 'token held' ? { humanDispatchToken: 'owner' } : why === 'state held' ? { humanDispatchState: 'uncertain' } : {};
 			await seed('c1', { dryRun, ...('status' in request ? { status: request.status } : {}), ...(why === 'other channel' ? { channelId: 'UC2' } : {}), ...reserved });
 			if (why === 'foreign channel') await testDb().db.update(channels).set({ orgId: 'org-2' });
 			const before = await snapshot(TABLES);

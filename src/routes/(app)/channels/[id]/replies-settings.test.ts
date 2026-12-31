@@ -44,7 +44,7 @@ test('only the team owner may change reply moderation, only on a channel of the 
 		fc.record({ why: fc.constant('role'), role: fc.constantFrom('member', 'admin') }),
 		fc.record({ why: fc.constantFrom('signed out', 'foreign', 'missing', 'dry run'), role: fc.constant('owner') }),
 		fc.record({ why: fc.constant('misconfigured'), role: fc.constant('owner'), dryRun: fc.constantFrom(undefined, '', 'ture', 'TRUE') }),
-		fc.record({ why: fc.constant('value'), role: fc.constant('owner'), value: fc.constantFrom([], [''], ['on'], ['maybe'], ['1', 'true']) })
+		fc.record({ why: fc.constant('value'), role: fc.constant('owner'), value: fc.constantFrom<string[][]>([], [''], ['on'], ['maybe'], ['1', 'true']) })
 	);
 	const STATUS: Record<string, number> = { role: 403, 'signed out': 401, foreign: 404, missing: 404, misconfigured: 500, value: 400, 'dry run': 409 };
 	await fc.assert(
