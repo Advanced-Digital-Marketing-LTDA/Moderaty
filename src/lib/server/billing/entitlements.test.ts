@@ -77,6 +77,8 @@ test('each invoice grants its paid period once, taking any reversal that arrived
 					if (first) {
 						const status = early[i].refund ? 'refunded' : early[i].dispute === 'open' ? 'disputed' : 'paid';
 						granted.set(i, { includedCredits: delivery.credits, consumedCredits: delivery.spent, status });
+						const fresh = await db().select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, `in-${i}`)).get();
+						expect(fresh).toMatchObject({ includedCredits: delivery.credits, consumedCredits: 0 });
 						// Spending between deliveries must survive a replay.
 						await db().update(stripeSubscriptionPeriods).set({ consumedCredits: delivery.spent }).where(eq(stripeSubscriptionPeriods.invoiceId, `in-${i}`));
 					}
