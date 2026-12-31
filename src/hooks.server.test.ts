@@ -240,7 +240,7 @@ test('a failure is answered in the form the client asked for, and never with the
 	await fc.assert(
 		fc.asyncProperty(
 			fc.option(fc.uniqueArray(range, { minLength: 1, maxLength: 4, selector: (one) => one.media }), { nil: undefined }),
-			fc.oneof({ weight: 4, arbitrary: fc.constant('navigation') }, { weight: 1, arbitrary: fc.constantFrom('data', 'enhanced form') }),
+			fc.oneof({ weight: 4, arbitrary: fc.constant('navigation') }, { weight: 1, arbitrary: fc.constantFrom('data', 'enhanced form', 'plain post', 'tagged read') }),
 			fc.constantFrom('refused', 'crashed', 'hostile'),
 			message,
 			secret,
@@ -248,10 +248,11 @@ test('a failure is answered in the form the client asked for, and never with the
 			async (accept, client, kind, text, leak, path) => {
 				reset();
 				const headers: Record<string, string> = accept ? { accept: accept.map(({ media, q, spaced }) => media + (q === undefined ? '' : `${spaced ? ' ; ' : ';'}q=${q}`)).join(', ') } : {};
-				if (client === 'enhanced form') headers['x-sveltekit-action'] = 'true';
+				// Only a POST that carries the action header is an enhanced form; either alone is not.
+				if (client === 'enhanced form' || client === 'tagged read') headers['x-sveltekit-action'] = 'true';
 				const hostile = Object.defineProperty({}, 'message', { get() { throw new Error(leak); } });
 				const failure = kind === 'refused' ? HttpFailure(409, text) : kind === 'crashed' ? new Error(leak) : hostile;
-				const event = makeEvent({ route: path, path, method: client === 'enhanced form' ? 'POST' : 'GET', headers, cookies: { [LOCALE_COOKIE]: 'pt-BR' }, isDataRequest: client === 'data' });
+				const event = makeEvent({ route: path, path, method: client === 'enhanced form' || client === 'plain post' ? 'POST' : 'GET', headers, cookies: { [LOCALE_COOKIE]: 'pt-BR' }, isDataRequest: client === 'data' });
 
 				const response = await run(event, () => { throw failure; }).response;
 

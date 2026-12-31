@@ -183,6 +183,8 @@ test('each run sends the oldest due alert and records exactly what happened to i
 					expect(said).not.toContain('secret-reply');
 					expect(said.includes('token is not configured')).toBe(failed && result === 'misconfigured');
 					expect(said.includes('APP_URL is not configured')).toBe(failed && result === 'no address');
+					expect(said.includes('claim was lost')).toBe(failed && result === 'stolen');
+					if (failed) expect(said).toContain(due.userId);
 					expect(await rows()).toMatchObject(
 						model.map((user) => ({
 							userId: user.userId,

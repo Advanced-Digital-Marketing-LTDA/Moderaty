@@ -264,7 +264,7 @@ const inviteArb = fc.record({
 type InviteSpec = typeof inviteArb extends fc.Arbitrary<infer I> ? I : never;
 
 test('an invite admits one person once, to a shared team, while it is open — and only admins manage it', async () => {
-	const actionArb = fc.record({
+	const anyActionArb = fc.record({
 		action: fc.constantFrom('create', 'revoke', 'accept', 'accept', 'preview', 'switch'),
 		caller: userArb,
 		sessionOf: fc.option(userArb, { nil: undefined, freq: 4 }),
@@ -272,6 +272,11 @@ test('an invite admits one person once, to a shared team, while it is open — a
 		role: fc.constantFrom('admin', 'member', 'owner'),
 		pick: fc.nat()
 	});
+	// The owner of a personal team asking to invite into it must come up in every run.
+	const actionArb = fc.oneof(
+		{ arbitrary: anyActionArb, weight: 9 },
+		{ arbitrary: anyActionArb.map((one) => ({ ...one, action: 'create', caller: 'u0', orgId: 'P' })), weight: 1 }
+	);
 	await fc.assert(
 		fc.asyncProperty(
 			membershipsArb,

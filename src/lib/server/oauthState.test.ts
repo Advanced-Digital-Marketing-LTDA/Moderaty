@@ -19,9 +19,8 @@ test('auth cookies are Secure exactly when the app is served over https, and pro
 		fc.property(
 			fc.record({
 				appUrl: fc.oneof(
-					fc.constant(undefined),
-					fc.constant(''),
-					fc.tuple(fc.constantFrom('https://', 'http://'), fc.domain()).map((parts) => parts.join(''))
+					{ arbitrary: fc.constantFrom(undefined, ''), weight: 1 },
+					{ arbitrary: fc.tuple(fc.constantFrom('https://', 'http://'), fc.domain()).map((parts) => parts.join('')), weight: 4 }
 				),
 				context: fc.constantFrom(undefined, 'production', 'deploy-preview', 'dev'),
 				nodeEnv: fc.constantFrom(undefined, 'production', 'development', 'test'),
@@ -60,7 +59,8 @@ test('auth cookies are Secure exactly when the app is served over https, and pro
 					]);
 				}
 			}
-		)
+		),
+		{ numRuns: 300 }
 	);
 });
 
