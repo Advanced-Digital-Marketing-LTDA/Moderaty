@@ -831,7 +831,7 @@ export async function reverseDispute(disputeId: string): Promise<boolean> {
 		console.error(`stripe: dispute ${disputeId} has no charge`);
 		return false;
 	}
-	if (dispute.status === 'won') return restoreWonDispute(disputeId);
+	if (closedWithoutLoss(dispute.status)) return restoreWonDispute(disputeId);
 	// The org is identified through the grant (a dispute on a charge that
 	// never granted credits has no org to disable — logged by reverseCharge).
 	const match = await findGrantForStripe(db, { chargeId });
@@ -844,15 +844,18 @@ export async function reverseDispute(disputeId: string): Promise<boolean> {
 	return reverseCharge(chargeId, 'dispute', disputeId);
 }
 
+/** A won dispute, or an inquiry that closed without becoming one: the money stays. */
+const closedWithoutLoss = (status: Stripe.Dispute.Status): boolean => status === 'won' || status === 'warning_closed';
+
 /**
- * Restores credits reversed for a charge when its dispute is won.
+ * Restores what was reversed for a charge when its dispute closes without loss.
  *
  * @param disputeId - The Stripe dispute identifier
- * @returns `true` if credits were restored, `false` if the dispute is not won, no matching grant or reversal exists, or the restoration was already applied
+ * @returns `true` if credits were restored, `false` if the dispute is open or lost, no matching grant or reversal exists, or the restoration was already applied
  */
 export async function restoreWonDispute(disputeId: string): Promise<boolean> {
 	const dispute = await getStripe().disputes.retrieve(disputeId);
-	if (dispute.status !== 'won') return false;
+	if (!closedWithoutLoss(dispute.status)) return false;
 	const reversal = await db.select().from(stripeDisputeReversals).where(eq(stripeDisputeReversals.disputeId, disputeId)).get();
 	if (!reversal || reversal.status === 'ignored' || reversal.status === 'restored') return false;
 	if (reversal.status === 'pending') {

@@ -296,6 +296,16 @@ function adjustedCreditBalance(delta: number, reason: CreditReason, floorAtZero?
 }
 
 /** Applies a credit adjustment exactly once; duplicate anchors return false. */
+/** True while a dispute's reversal of this charge stands: no won dispute gave it back. */
+async function disputeHoldsCredits(tx: LedgerHandle, orgId: string, chargeId: string): Promise<boolean> {
+	const rows = await tx
+		.select({ reason: creditTransactions.reason, refType: creditTransactions.refType })
+		.from(creditTransactions)
+		.where(and(eq(creditTransactions.orgId, orgId), eq(creditTransactions.chargeId, chargeId)))
+		.all();
+	return rows.some((row) => row.reason === 'dispute') && !rows.some((row) => row.reason === 'adjust' && row.refType === 'dispute');
+}
+
 export async function applyLedgerDelta(
 	handle: LedgerHandle,
 	{ orgId, delta, reason, refType, refId, paymentIntentId, chargeId, refundOccurredAt, refundRecovery, floorAtZero }: LedgerDelta
@@ -336,11 +346,14 @@ export async function applyLedgerDelta(
 		// refunded by the caller (review: TOCTOU). Only positive deltas are
 		// blocked; reversals must always be able to claw a stranded balance back.
 		if (delta > 0 && isUnmeteredPlan(org.plan)) throw new Error(UNMETERED_CREDIT_GRANT_ERROR);
+		// The mirror case: a dispute that still holds this charge's credits leaves
+		// nothing for a refund to take. The row is still written, at zero.
+		const amount = reason === 'refund' && chargeId && await disputeHoldsCredits(tx, orgId, chargeId) ? 0 : delta;
 		const inserted = await tx
 			.insert(creditTransactions)
 			.values({
 				orgId,
-				delta,
+				delta: amount,
 				reason,
 				refType,
 				refId,
@@ -365,7 +378,7 @@ export async function applyLedgerDelta(
 			// only math that restores correctly.
 			.set({
 				creditsRemaining:
-					adjustedCreditBalance(delta, reason, floorAtZero)
+					adjustedCreditBalance(amount, reason, floorAtZero)
 			})
 			.where(eq(organizations.id, orgId))
 			.returning({ balance: organizations.creditsRemaining });

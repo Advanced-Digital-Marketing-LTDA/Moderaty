@@ -193,6 +193,12 @@ export interface LifetimeClaimResult {
  */
 async function downgradeOrgPlanAfterLifetimeLoss(tx: Tx, orgId: string): Promise<void> {
 	if (await hasActiveLifetime(tx, orgId)) return;
+	// A purchase parked behind the lost one takes over.
+	const parked = await tx.select({ id: stripeLifetimeEntitlements.id }).from(stripeLifetimeEntitlements).where(and(eq(stripeLifetimeEntitlements.orgId, orgId), eq(stripeLifetimeEntitlements.status, 'parked'))).limit(1).get();
+	if (parked) {
+		await tx.update(stripeLifetimeEntitlements).set({ status: 'active' }).where(eq(stripeLifetimeEntitlements.id, parked.id));
+		return;
+	}
 	const subscription = await tx.select({ id: organizations.stripeSubscriptionId, status: organizations.stripeSubscriptionStatus }).from(organizations).where(eq(organizations.id, orgId)).get();
 	const nextPlan = subscription?.id && subscription.status && isActiveSubscriptionStatus(subscription.status) ? 'hosted' : 'free';
 	await tx.update(organizations).set({ plan: nextPlan }).where(eq(organizations.id, orgId));
@@ -279,7 +285,7 @@ export async function releaseLifetimeForPayment(input: StripeIdentifiers): Promi
 		const entitlement = matches[0];
 		if (!entitlement) return false;
 		if (entitlement.status === 'released') return true;
-		if (entitlement.status !== 'active' && entitlement.status !== 'disputed') return true;
+		if (entitlement.status !== 'active' && entitlement.status !== 'disputed' && entitlement.status !== 'parked') return true;
 		await tx.update(stripeLifetimeEntitlements).set({ status: 'released', releasedAt: sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))` }).where(eq(stripeLifetimeEntitlements.id, entitlement.id));
 		await tx.update(stripeLifetimeSlots).set({ activeOrgId: null, activeEntitlementId: null, releasedAt: sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))` }).where(and(eq(stripeLifetimeSlots.slot, entitlement.slot), eq(stripeLifetimeSlots.activeOrgId, entitlement.orgId)));
 		await downgradeOrgPlanAfterLifetimeLoss(tx, entitlement.orgId);
@@ -295,7 +301,7 @@ export async function revokeLifetimeForDispute(input: StripeIdentifiers): Promis
 		const entitlement = matches[0];
 		if (!entitlement) return false;
 		if (entitlement.status === 'disputed') return true;
-		if (entitlement.status !== 'active') return false;
+		if (entitlement.status !== 'active' && entitlement.status !== 'parked') return false;
 		await tx.update(stripeLifetimeEntitlements).set({ status: 'disputed' }).where(eq(stripeLifetimeEntitlements.id, entitlement.id));
 		await downgradeOrgPlanAfterLifetimeLoss(tx, entitlement.orgId);
 		return true;
@@ -309,6 +315,13 @@ export async function restoreLifetimeForDispute(input: StripeIdentifiers): Promi
 		assertUnambiguous(matches, input);
 		const entitlement = matches[0];
 		if (!entitlement) return false;
+		// One active purchase per org: an org that rebought during the dispute
+		// keeps this one parked, paid and holding its slot.
+		if (await hasActiveLifetime(tx, entitlement.orgId)) {
+			await tx.update(stripeLifetimeEntitlements).set({ status: 'parked' }).where(eq(stripeLifetimeEntitlements.id, entitlement.id));
+			console.error(`stripe: org ${entitlement.orgId} has paid for lifetime twice — refund one of the two by hand`);
+			return true;
+		}
 		await tx.update(stripeLifetimeEntitlements).set({ status: 'active', releasedAt: null }).where(eq(stripeLifetimeEntitlements.id, entitlement.id));
 		// The same atomic mandate reset as claimLifetimeSlot: during the
 		// dispute downgrade the org read as metered, so the owner could have
