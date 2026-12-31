@@ -143,6 +143,17 @@ test('any AI failure holds the comment for a person without leaking the error, a
 	);
 });
 
+test('a rule’s stored reason carries at most the first 80 characters of its pattern', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.stringMatching(/^[a-z]{1,256}$/, { size: 'max' }), async (pattern) => {
+			const prepared = prepareRules([{ id: 7, type: 'keyword', pattern, action: 'hold' }]);
+			const decision = await decide(comment({ text: pattern }), prepared, unprotected(), null, { remaining: 0 }, options());
+
+			expect(decision.reason).toBe(`rule #7 (keyword: ${pattern.slice(0, 80)})`);
+		})
+	);
+});
+
 const RULE_OUTCOMES = { hold: ['held', 'hold', 'hold'], reject: ['rejected', 'reject', 'reject'], delete: ['deleted', 'delete', 'delete'], ban: ['rejected', 'ban', 'ban'] } as const;
 const WORDS = ['alpha', 'bravo', 'charlie'];
 const AUTHORS = ['', 'ann', 'bob', 'cat'];

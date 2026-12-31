@@ -181,6 +181,7 @@ test('a search reaches YouTube only when the video, text and page token are well
 				const badRest = !text || text.length > 200 || (pageToken !== null && !/^[\w=-]{1,1024}$/.test(pageToken));
 				if (badId || badRest) {
 					expect(result).toEqual({ kind: badId ? 'invalid_link' : 'invalid_query' });
+					if (badId) expect(await outcome(() => fetchSearchVideo(videoId, 'key', 7))).toEqual({ kind: 'invalid_link' });
 					expect(fetchWithRetry).not.toHaveBeenCalled();
 					return;
 				}
