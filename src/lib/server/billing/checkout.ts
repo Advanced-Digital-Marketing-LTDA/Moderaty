@@ -285,10 +285,30 @@ async function createCheckoutAttempt(
 	const attempt = await loadOrCreateCheckoutAttempt(orgId, product, suppliedAttemptId);
 	const existing = await resolveExistingCheckout(attempt);
 	if (existing.url) return existing.url;
-	const session = createdCheckoutSession(await create(existing.idempotencyKey));
-	const updated = await db.update(stripeCheckoutAttempts).set({ stripeSessionId: session.id, status: 'open', updatedAt: sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))` }).where(eq(stripeCheckoutAttempts.attemptId, attempt.attemptId)).returning({ id: stripeCheckoutAttempts.id });
-	if (updated.length !== 1) throw new Error(`checkout attempt ${attempt.attemptId} disappeared while saving Stripe Session ${session.id}`);
-	return session.url;
+	try {
+		const session = createdCheckoutSession(await create(existing.idempotencyKey));
+		const updated = await db.update(stripeCheckoutAttempts).set({ stripeSessionId: session.id, status: 'open', updatedAt: sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))` }).where(eq(stripeCheckoutAttempts.attemptId, attempt.attemptId)).returning({ id: stripeCheckoutAttempts.id });
+		if (updated.length !== 1) throw new Error(`checkout attempt ${attempt.attemptId} disappeared while saving Stripe Session ${session.id}`);
+		return session.url;
+	} catch (cause) {
+		await closeUnstartedAttempt(orgId, attempt.attemptId);
+		throw cause;
+	}
+}
+
+/**
+ * No Checkout URL reached the buyer, so nothing is in flight: a record left
+ * pending would keep the account from ever being removed for having no
+ * credits. The same attempt id can still be retried under the same Stripe key.
+ * A session another request already saved is left open.
+ */
+async function closeUnstartedAttempt(orgId: string, attemptId: string): Promise<void> {
+	try {
+		await db.update(stripeCheckoutAttempts).set({ status: 'expired', updatedAt: sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))` }).where(and(eq(stripeCheckoutAttempts.attemptId, attemptId), isNull(stripeCheckoutAttempts.stripeSessionId)));
+	} catch (closeError) {
+		// The caller gets the checkout error, so this one is only logged.
+		console.error('checkout attempt stays pending: it could not be closed', { orgId, attemptId, closeError });
+	}
 }
 
 export async function markCheckoutAttemptFulfilled(sessionId: string): Promise<void> {
@@ -328,8 +348,9 @@ async function assertPlanAvailable(orgId: string, plan: PaidPlan): Promise<void>
 export async function createPlanCheckout(orgId: string, user: SessionUser, plan: PaidPlan, attemptId?: string): Promise<string> {
 	requireOrgRole(user, 'owner');
 	const appUrl = checkoutAppUrl();
+	// Refused before an attempt row is planted, like the credit bundles.
+	await assertPlanAvailable(orgId, plan);
 	return createCheckoutAttempt(orgId, plan, attemptId, async (idempotencyKey) => {
-		await assertPlanAvailable(orgId, plan);
 		const customer = await getOrCreateStripeCustomer(orgId, user);
 		const metadata = { org_id: orgId, product: plan };
 		return getStripe().checkout.sessions.create(
