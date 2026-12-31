@@ -291,7 +291,7 @@ export async function pauseForObservedStripeRefund(handle: LedgerHandle, orgId: 
 
 function adjustedCreditBalance(delta: number, reason: CreditReason, floorAtZero?: boolean) {
 	// Keep the comparison reversed for Codacy's TypeScript parser.
-	if (0 > delta && (reason === 'refund' || floorAtZero)) return sql`MAX(0, COALESCE(${organizations.creditsRemaining}, 0) + ${delta})`;
+	if (reason === 'refund' || (0 > delta && floorAtZero)) return sql`MAX(0, COALESCE(${organizations.creditsRemaining}, 0) + ${delta})`;
 	return sql`COALESCE(${organizations.creditsRemaining}, 0) + ${delta}`;
 }
 
@@ -347,7 +347,8 @@ export async function applyLedgerDelta(
 		// blocked; reversals must always be able to claw a stranded balance back.
 		if (delta > 0 && isUnmeteredPlan(org.plan)) throw new Error(UNMETERED_CREDIT_GRANT_ERROR);
 		// The mirror case: a dispute that still holds this charge's credits leaves
-		// nothing for a refund to take. The row is still written, at zero.
+		// nothing for a refund to take. The row is still written, at zero, and the
+		// refund's floor still clears any debt the dispute left.
 		const amount = reason === 'refund' && chargeId && await disputeHoldsCredits(tx, orgId, chargeId) ? 0 : delta;
 		const inserted = await tx
 			.insert(creditTransactions)

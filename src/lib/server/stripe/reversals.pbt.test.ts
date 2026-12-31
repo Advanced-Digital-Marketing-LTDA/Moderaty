@@ -127,6 +127,31 @@ test('a refunded and disputed charge takes its credits exactly once, in either o
 	);
 });
 
+test('a full refund leaves no debt however much of the pack was spent, disputed or not', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 0, max: 2000 }), fc.integer({ min: 1, max: 1000 }), fc.nat(3000), fc.constantFrom('never', 'before the refund', 'after the refund'), fc.constantFrom('needs_response', 'warning_needs_response'), async (other, pack, wanted, disputed, status) => {
+			await freshOrg();
+			mocks.dispute.mockResolvedValue({ id: 'du_1', charge: 'ch_1', status });
+			const charge = (amount_refunded: number) => mocks.charge.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1', amount: 500, amount_refunded });
+			const { db } = testDb();
+			if (other) await applyLedgerDelta(db, { orgId: 'org-1', delta: other, reason: 'purchase', refType: 'checkout_session', refId: 'cs_other', chargeId: 'ch_other' });
+			await applyLedgerDelta(db, { orgId: 'org-1', delta: pack, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', chargeId: 'ch_1', paymentIntentId: 'pi_1' });
+			const spent = wanted % (other + pack + 1);
+			if (spent) await applyLedgerDelta(db, { orgId: 'org-1', delta: -spent, reason: 'consume', refType: 'comment', refId: 'c_1' });
+			const dispute = async () => {
+				charge(0);
+				await reverseCharge('ch_1', 'dispute', 'du_1');
+			};
+			if (disputed === 'before the refund') await dispute();
+			charge(500);
+			await reverseCharge('ch_1', 'refund');
+			if (disputed === 'after the refund') await dispute();
+			expect(await getCredits('org-1')).toBe(Math.max(0, other - spent));
+		}),
+		{ numRuns: 150 }
+	);
+});
+
 test('a dispute holds the purchase until it closes: a win or a closed inquiry gives it back, a loss keeps it, redeliveries change nothing', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom('credits', 'subscription', 'lifetime'), fc.integer({ min: 0, max: 2000 }), fc.boolean(), fc.integer({ min: 1, max: 3 }), fc.constantFrom('warning_closed', 'won', 'lost'), async (bought, other, granted, redeliveries, outcome) => {
