@@ -1,7 +1,9 @@
-import { describe, expect, test, vi } from 'vitest';
+import fc from 'fast-check';
+import { expect, test, vi } from 'vitest';
 import { publicToolVideoUses } from '$lib/server/db/schema';
-import { setupTestDb, testDb } from '$lib/server/testdb';
-import { visitorHash } from './rateLimit';
+import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import '$lib/server/testarbitraries';
+import { COMMENT_SEARCH_VIDEO_ALLOWANCE } from '$lib/tools/commentSearchLimits';
 import { claimVideo, pacificDay, readVideoAllowance, releaseVideo, type AllowanceRequester } from './videoAllowance';
 
 const env = vi.hoisted(() => ({ ENCRYPTION_KEY: 'test-encryption-key' }));
@@ -9,95 +11,142 @@ vi.mock('$env/dynamic/private', () => ({ env }));
 
 setupTestDb(['public_tool_video_uses']);
 
-// 12:00 UTC on 7 December is 04:00 Pacific (PST, UTC-8).
-const T0 = Date.parse('2026-12-07T12:00:00.000Z');
-const VISITOR: AllowanceRequester = { clientAddress: '203.0.113.7', account: null };
-const FREE: AllowanceRequester = { clientAddress: '203.0.113.7', account: { userId: 'user-1', paid: false } };
-const PAID: AllowanceRequester = { clientAddress: '203.0.113.7', account: { userId: 'user-1', paid: true } };
-const ids = (n: number) => Array.from({ length: n }, (_, i) => `video${String(i).padStart(6, '0')}`);
+const HOUR = 60 * 60 * 1000;
+const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+const instant = fc.integer({ min: Date.UTC(2026, 0, 1), max: Date.UTC(2030, 0, 1) });
 
-async function rows() {
-	return testDb().db.select().from(publicToolVideoUses).all();
+test('a day is a Pacific calendar day in both standard and daylight time', () => {
+	fc.assert(
+		fc.property(instant, instant, (a, b) => {
+			// Pacific time is UTC-8 or UTC-7.
+			expect([utcDay(a - 8 * HOUR), utcDay(a - 7 * HOUR)]).toContain(pacificDay(a));
+			expect(pacificDay(Math.min(a, b)) <= pacificDay(Math.max(a, b))).toBe(true);
+		})
+	);
+	// January is standard time and July daylight time: midnight falls at 08:00 and 07:00 UTC.
+	fc.assert(
+		fc.property(fc.integer({ min: 2026, max: 2030 }), fc.constantFrom({ month: 0, hour: 8 }, { month: 6, hour: 7 }), fc.integer({ min: 2, max: 28 }), (year, { month, hour }, date) => {
+			const midnight = Date.UTC(year, month, date, hour);
+			expect(pacificDay(midnight)).toBe(utcDay(midnight));
+			expect(pacificDay(midnight - 1)).toBe(utcDay(midnight - 24 * HOUR));
+		})
+	);
+});
+
+const ADDRESSES = ['203.0.113.7', '198.51.100.9'];
+const ACCOUNTS = ['user-ann', 'user-ben'];
+const requesterArb: fc.Arbitrary<AllowanceRequester> = fc.record({
+	clientAddress: fc.constantFrom(...ADDRESSES),
+	account: fc.option(fc.record({ userId: fc.constantFrom(...ACCOUNTS), paid: fc.boolean() }))
+});
+const video = fc.nat(39).map((n) => `video${String(n).padStart(6, '0')}`);
+// Mostly short gaps, sometimes past midnight.
+const gap = fc.oneof({ weight: 6, arbitrary: fc.nat(60_000) }, { weight: 1, arbitrary: fc.integer({ min: 12 * HOUR, max: 40 * HOUR }) });
+const stepArb = fc.record({
+	kind: fc.constantFrom('claim' as const, 'claim' as const, 'claim' as const, 'release' as const, 'read' as const),
+	who: requesterArb,
+	videos: fc.oneof({ weight: 5, arbitrary: fc.array(video, { minLength: 1, maxLength: 1 }) }, { weight: 1, arbitrary: fc.uniqueArray(video, { minLength: 10, maxLength: 30 }) }),
+	gap
+});
+
+/** Whose count this is and how large it may grow. An account keeps one count whatever it pays. */
+function countOf(who: AllowanceRequester) {
+	const tier = !who.account ? 'visitor' : who.account.paid ? 'paid' : 'free';
+	return { key: who.account ? `account ${who.account.userId}` : `visitor ${who.clientAddress}`, tier, limit: COMMENT_SEARCH_VIDEO_ALLOWANCE[tier] };
 }
 
-describe('pacificDay', () => {
-	test.each([
-		['2026-12-08T07:59:59.000Z', '2026-12-07'], // 23:59:59 PST
-		['2026-12-08T08:00:00.000Z', '2026-12-08'], // midnight PST
-		['2026-07-01T06:59:59.000Z', '2026-06-30'], // 23:59:59 PDT
-		['2026-07-01T07:00:00.000Z', '2026-07-01'] // midnight PDT
-	])('%s is %s in Pacific time', (instant, day) => {
-		expect(pacificDay(Date.parse(instant))).toBe(day);
-	});
+test('each requester gets its tier of different videos per Pacific day, counted once and given back on release', async () => {
+	await fc.assert(
+		fc.asyncProperty(instant, fc.array(stepArb, { minLength: 1, maxLength: 20 }), async (start, steps) => {
+			await wipeTables(['public_tool_video_uses']);
+			const db = testDb().db;
+			const used = new Map<string, Set<string>>();
+			let now = start;
+			for (const step of steps) {
+				now += step.gap;
+				const day = pacificDay(now);
+				const { key, tier, limit } = countOf(step.who);
+				const set = used.get(`${key} ${day}`) ?? new Set<string>();
+				used.set(`${key} ${day}`, set);
+				for (const id of step.videos) {
+					if (step.kind === 'claim') {
+						const allowed = set.has(id) || set.size < limit;
+						if (allowed) set.add(id);
+						expect(await claimVideo(db, step.who, id, now)).toEqual({ allowed, allowance: { used: set.size, limit, tier } });
+					} else if (step.kind === 'release') {
+						set.delete(id);
+						await releaseVideo(db, step.who, id, now);
+					}
+					expect(await readVideoAllowance(db, step.who, now)).toEqual({ used: set.size, limit, tier });
+				}
+			}
+			const stored = await db.select().from(publicToolVideoUses).all();
+			const text = JSON.stringify(stored);
+			for (const secret of [...ADDRESSES, ...ACCOUNTS]) expect(text).not.toContain(secret);
+		}),
+		{ numRuns: 40 }
+	);
 });
 
-describe('claimVideo', () => {
-	test('a visitor gets 3 different videos a day; a 4th is refused', async () => {
-		const db = testDb().db;
-		const [a, b, c, d] = ids(4);
-		for (const [i, id] of [a, b, c].entries()) {
-			expect(await claimVideo(db, VISITOR, id, T0)).toEqual({ allowed: true, allowance: { used: i + 1, limit: 3, tier: 'visitor' } });
-		}
-		expect(await claimVideo(db, VISITOR, d, T0)).toEqual({ allowed: false, allowance: { used: 3, limit: 3, tier: 'visitor' } });
-	});
-
-	test('a video already counted today stays allowed at the limit and is not counted twice', async () => {
-		const db = testDb().db;
-		const [a, b, c] = ids(3);
-		for (const id of [a, b, c]) await claimVideo(db, VISITOR, id, T0);
-		expect(await claimVideo(db, VISITOR, b, T0 + 60_000)).toEqual({ allowed: true, allowance: { used: 3, limit: 3, tier: 'visitor' } });
-		expect(await rows()).toHaveLength(3);
-	});
-
-	test('a free account gets 3 videos a day, counted apart from its IP address', async () => {
-		const db = testDb().db;
-		const [a, b, c, d] = ids(4);
-		for (const id of [a, b, c]) await claimVideo(db, VISITOR, id, T0);
-		for (const [i, id] of [a, b, c].entries()) {
-			expect(await claimVideo(db, FREE, id, T0)).toEqual({ allowed: true, allowance: { used: i + 1, limit: 3, tier: 'free' } });
-		}
-		expect(await claimVideo(db, FREE, d, T0)).toEqual({ allowed: false, allowance: { used: 3, limit: 3, tier: 'free' } });
-	});
-
-	test('a paid account gets 25 videos a day, and keeps what it used while free', async () => {
-		const db = testDb().db;
-		const videos = ids(26);
-		for (const id of videos.slice(0, 3)) await claimVideo(db, FREE, id, T0);
-		for (const id of videos.slice(3, 25)) expect((await claimVideo(db, PAID, id, T0)).allowed).toBe(true);
-		expect(await claimVideo(db, PAID, videos[25], T0)).toEqual({ allowed: false, allowance: { used: 25, limit: 25, tier: 'paid' } });
-		expect(await claimVideo(db, VISITOR, videos[25], T0)).toEqual({ allowed: true, allowance: { used: 1, limit: 3, tier: 'visitor' } });
-	});
-
-	test('the allowance resets at midnight Pacific and past days are swept', async () => {
-		const db = testDb().db;
-		const [a, b, c, d] = ids(4);
-		for (const id of [a, b, c]) await claimVideo(db, VISITOR, id, T0);
-		const nextMidnight = Date.parse('2026-12-08T08:00:00.000Z');
-		expect((await claimVideo(db, VISITOR, d, nextMidnight - 1)).allowed).toBe(false);
-		expect(await claimVideo(db, VISITOR, d, nextMidnight)).toEqual({ allowed: true, allowance: { used: 1, limit: 3, tier: 'visitor' } });
-		expect((await rows()).map((row) => [row.day, row.videoId])).toEqual([['2026-12-08', d]]);
-	});
-
-	test('stores keyed hashes, never the address or the account id', async () => {
-		const db = testDb().db;
-		await claimVideo(db, VISITOR, 'jNQXAC9IVRw', T0);
-		await claimVideo(db, FREE, 'jNQXAC9IVRw', T0);
-		const stored = await rows();
-		expect(stored.map((row) => row.subjectHash).sort()).toEqual([visitorHash('203.0.113.7'), visitorHash('account:user-1')].sort());
-		expect(JSON.stringify(stored)).not.toContain('203.0.113.7');
-		expect(JSON.stringify(stored)).not.toContain('user-1');
-	});
+test('what is stored for a requester depends on the deployment key', async () => {
+	const secretKey = fc.stringMatching(/^[A-Za-z0-9]{16,40}$/);
+	const storedUnder = async (key: string, who: AllowanceRequester, now: number) => {
+		await wipeTables(['public_tool_video_uses']);
+		env.ENCRYPTION_KEY = key;
+		await claimVideo(testDb().db, who, 'video000001', now);
+		return (await testDb().db.select().from(publicToolVideoUses).all()).map((row) => row.subjectHash);
+	};
+	const original = env.ENCRYPTION_KEY;
+	try {
+		await fc.assert(
+			fc.asyncProperty(secretKey, secretKey, requesterArb, instant, async (first, second, who, now) => {
+				fc.pre(first !== second);
+				const hashes = await storedUnder(first, who, now);
+				expect(hashes).toHaveLength(1);
+				expect(await storedUnder(first, who, now)).toEqual(hashes);
+				expect(await storedUnder(second, who, now)).not.toEqual(hashes);
+			}),
+			{ numRuns: 20 }
+		);
+	} finally {
+		env.ENCRYPTION_KEY = original;
+	}
 });
 
-describe('readVideoAllowance and releaseVideo', () => {
-	test('reading counts today without claiming; releasing frees the slot', async () => {
-		const db = testDb().db;
-		expect(await readVideoAllowance(db, VISITOR, T0)).toEqual({ used: 0, limit: 3, tier: 'visitor' });
-		await claimVideo(db, VISITOR, 'jNQXAC9IVRw', T0);
-		expect(await readVideoAllowance(db, VISITOR, T0)).toEqual({ used: 1, limit: 3, tier: 'visitor' });
-		expect(await readVideoAllowance(db, FREE, T0)).toEqual({ used: 0, limit: 3, tier: 'free' });
-		expect(await readVideoAllowance(db, PAID, T0)).toEqual({ used: 0, limit: 25, tier: 'paid' });
-		await releaseVideo(db, VISITOR, 'jNQXAC9IVRw', T0);
-		expect(await readVideoAllowance(db, VISITOR, T0)).toEqual({ used: 0, limit: 3, tier: 'visitor' });
-	});
+test('each claim sweeps a bounded batch of past rows until none is left, and none of the day it claims in', async () => {
+	const backlog = fc.oneof(fc.integer({ min: 1, max: 100 }), fc.integer({ min: 101, max: 130 }));
+	await fc.assert(
+		fc.asyncProperty(instant, fc.integer({ min: 25, max: 100 }), backlog, requesterArb, async (now, hours, past, who) => {
+			await wipeTables(['public_tool_video_uses']);
+			const db = testDb().db;
+			const later = now + hours * HOUR;
+			await db.insert(publicToolVideoUses).values(Array.from({ length: past }, (_, n) => ({ scope: 'comment-search-visitor', subjectHash: `past-${n}`, day: pacificDay(now), videoId: 'video000000' })));
+			let left = past;
+			let batch = 0;
+			for (let claim = 0; left > 0; claim++) {
+				await claimVideo(db, who, `video99999${claim}`, later);
+				const stored = await db.select().from(publicToolVideoUses).all();
+				const remaining = stored.filter((row) => row.day !== pacificDay(later)).length;
+				batch ||= past - remaining;
+				expect(batch).toBeGreaterThan(0);
+				expect(batch).toBeLessThanOrEqual(100);
+				expect(remaining).toBe(Math.max(0, left - batch));
+				expect(stored).toHaveLength(remaining + Math.min(claim + 1, countOf(who).limit));
+				left = remaining;
+			}
+		}),
+		{ numRuns: 30 }
+	);
+});
+
+test('parallel claims never take more than the allowance', async () => {
+	await fc.assert(
+		fc.asyncProperty(instant, requesterArb, fc.uniqueArray(video, { minLength: 1, maxLength: 35 }), async (now, who, videos) => {
+			await wipeTables(['public_tool_video_uses']);
+			const db = testDb().db;
+			const results = await Promise.all(videos.map((id) => claimVideo(db, who, id, now)));
+			expect(results.filter((result) => result.allowed)).toHaveLength(Math.min(videos.length, countOf(who).limit));
+		}),
+		{ numRuns: 30 }
+	);
 });

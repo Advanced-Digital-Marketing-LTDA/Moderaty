@@ -1,10 +1,15 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 
-import { TEST_OWNER, setupTestDb, testDb } from '$lib/server/testdb';
-import { creditTransactions, organizations, stripeCheckoutAttempts, stripeEvents, stripeLifetimeEntitlements, stripeLifetimeSlots } from '$lib/server/db/schema';
-import { applyLedgerDelta, getCredits } from '$lib/server/billing/ledger';
-import { handleStripeEvent } from '$lib/server/stripe/webhooks';
 import { eq } from 'drizzle-orm';
+import fc from 'fast-check';
+import { afterEach, expect, test, vi } from 'vitest';
+
+import { TEST_OWNER, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { creditTransactions, organizations, stripeCheckoutAttempts, stripeEvents, stripeLifetimeEntitlements, stripeLifetimeSlots } from '$lib/server/db/schema';
+import '$lib/server/testarbitraries';
+import { applyLedgerDelta, getCredits } from '$lib/server/billing/ledger';
+import { bundleById } from '$lib/server/stripe/bundles';
+import { handleStripeEvent } from '$lib/server/stripe/webhooks';
 
 const mocks = vi.hoisted(() => ({
 	sessionsRetrieve: vi.fn(),
@@ -17,456 +22,211 @@ vi.mock('$lib/server/stripe/client', () => ({
 		refunds: { create: mocks.refundsCreate }
 	})
 }));
-vi.mock('$env/dynamic/private', () => ({ env: {} }));
+vi.mock('$env/dynamic/private', () => ({ env: { MODERATY_DEPLOYMENT: 'self-hosted', UNLIMITED_ACCESS_EMAILS: '' } }));
 
 import { load } from './+page.server';
 
-setupTestDb(['organizations', 'credit_transactions', 'stripe_events', 'stripe_checkout_attempts', 'stripe_lifetime_slots', 'stripe_lifetime_entitlements', 'stripe_pending_reversals']);
+const TABLES = ['organizations', 'credit_transactions', 'stripe_events', 'stripe_checkout_attempts', 'stripe_lifetime_slots', 'stripe_lifetime_entitlements', 'stripe_pending_reversals'];
 
-const OWNER = TEST_OWNER;
+setupTestDb(TABLES);
+afterEach(() => vi.restoreAllMocks());
 
-function paidSession(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-	return {
-		id: 'cs_1',
-		payment_status: 'paid',
-		metadata: { org_id: 'org-1', bundle: 'credits_500' },
-		...overrides
-	};
+const OUTCOMES = ['granted', 'pending', 'failed', 'refunded', 'manualRefund'] as const;
+type Outcome = (typeof OUTCOMES)[number];
+
+const logged: string[] = [];
+
+async function fresh(plan: 'free' | 'lifetime' = 'free'): Promise<void> {
+	vi.restoreAllMocks();
+	await wipeTables(TABLES);
+	logged.length = 0;
+	vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => void logged.push(args.join(' ')));
+	vi.spyOn(console, 'info').mockImplementation(() => {});
+	vi.spyOn(console, 'warn').mockImplementation(() => {});
+	mocks.sessionsRetrieve.mockReset();
+	mocks.refundsCreate.mockReset().mockResolvedValue({ id: 're_1', status: 'succeeded' });
+	await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan });
 }
 
-function loadWith(sessionId: string | null) {
-	// Build from a fixed base URL; the query value goes through searchParams
-	// (repo guideline: new URL(path, base), never interpolation — coderabbit).
+async function loadPage(sessionId: string | null) {
 	const url = new URL('/usage/success', 'http://localhost');
 	if (sessionId !== null) url.searchParams.set('session_id', sessionId);
-	return load({ locals: { user: OWNER } as never, url } as never);
+	return (await load({ locals: { user: TEST_OWNER }, url } as never)) as Exclude<Awaited<ReturnType<typeof load>>, void>;
 }
 
-beforeEach(() => {
-	vi.clearAllMocks();
-	mocks.refundsCreate.mockResolvedValue({ id: 're_1', status: 'succeeded' });
+/** The one outcome the page claims; fails if it claims none or several. */
+function outcomeOf(data: Record<string, unknown>): Outcome {
+	for (const o of OUTCOMES) expect(typeof data[o]).toBe('boolean');
+	const claimed = OUTCOMES.filter((o) => data[o]);
+	expect(claimed).toHaveLength(1);
+	return claimed[0];
+}
+
+const sessionIdArb = fc.stringMatching(/^cs_[a-z0-9]{16}$/);
+const attemptArb = fc.constantFrom(null, 'open', 'manual_refund_required');
+
+async function seedAttempt(sessionId: string, status: string | null): Promise<void> {
+	if (status) await testDb().db.insert(stripeCheckoutAttempts).values({ attemptId: 'att', orgId: 'org-1', product: 'test', idempotencyKey: 'k', stripeSessionId: sessionId, status });
+}
+
+const attemptStatus = async () => (await testDb().db.select().from(stripeCheckoutAttempts).get())?.status ?? null;
+
+const chargeArb = fc.constantFrom('clean', 'refunded', 'disputed');
+const chargeFor = (state: string) => ({ id: 'ch_1', amount: 100, amount_refunded: state === 'refunded' ? 100 : 0, refunded: state === 'refunded', disputed: state === 'disputed' });
+
+test('a test checkout is only observed: it passes when the webhook both delivered and granted, and the money is still there', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			sessionIdArb,
+			fc.constantFrom('paid', 'paid', 'paid', 'unpaid', 'no_payment_required'),
+			chargeArb,
+			fc.boolean(),
+			fc.constantFrom(null, 'unprocessed', 'processed', 'otherEvent'),
+			fc.constantFrom('checkout.session.completed', 'checkout.session.async_payment_succeeded'),
+			attemptArb,
+			async (sessionId, paymentStatus, charge, granted, event, eventType, attempt) => {
+				await fresh();
+				await seedAttempt(sessionId, attempt);
+				if (granted) await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: 1, reason: 'purchase', refType: 'checkout_session', refId: sessionId });
+				if (event) {
+					await testDb().db.insert(stripeEvents).values({
+						eventId: 'evt_1', objectId: sessionId, objectType: 'checkout.session',
+						eventType: event === 'otherEvent' ? 'checkout.session.expired' : eventType,
+						processedAt: event === 'unprocessed' ? null : '2026-01-01T00:00:00.000Z'
+					});
+				}
+				mocks.sessionsRetrieve.mockResolvedValue({ id: sessionId, payment_status: paymentStatus, metadata: { org_id: 'org-1', product: 'test' }, payment_intent: { id: 'pi_1', latest_charge: chargeFor(charge) } });
+
+				const data = await loadPage(sessionId);
+
+				const delivered = event === 'processed';
+				const expected: Outcome =
+					paymentStatus === 'unpaid' ? 'pending'
+					: paymentStatus === 'no_payment_required' ? 'failed'
+					: charge === 'disputed' ? 'failed'
+					: delivered && charge === 'refunded' ? 'refunded'
+					: delivered && granted ? 'granted'
+					: attempt === 'manual_refund_required' ? 'manualRefund'
+					: 'pending';
+				expect(data.test).toBe(true);
+				expect(outcomeOf(data)).toBe(expected);
+				// Looking at the page grants nothing and resolves nothing.
+				expect(await getCredits('org-1')).toBe(granted ? 1 : 0);
+				expect(await attemptStatus()).toBe(attempt);
+			}
+		),
+		{ numRuns: 150 }
+	);
 });
 
-describe('usage/success load', () => {
-	test('grants the credits when the user lands before the webhook', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(paidSession());
+const purchaseArb = fc.oneof(
+	fc.record({ kind: fc.constant('bundle' as const), bundle: fc.constantFrom('credits_100', 'credits_500', 'credits_2000') }),
+	fc.record({ kind: fc.constant('badBundle' as const), bundle: fc.stringMatching(/^credits_9[0-9]{3}$/) }),
+	fc.record({ kind: fc.constant('lifetime' as const), owned: fc.boolean(), refund: fc.constantFrom('succeeded', 'failed') })
+);
 
-		const data = (await loadWith('cs_1')) as { granted: boolean; pending: boolean; failed: boolean };
+test('a paid purchase is fulfilled once however often the page loads, and never reported granted when it was not', async () => {
+	await fc.assert(
+		fc.asyncProperty(sessionIdArb, purchaseArb, fc.constantFrom('paid', 'paid', 'unpaid'), fc.integer({ min: 2, max: 3 }), async (sessionId, purchase, paymentStatus, loads) => {
+			const owned = purchase.kind === 'lifetime' && purchase.owned;
+			await fresh(owned ? 'lifetime' : 'free');
+			if (owned) {
+				await testDb().db.insert(stripeLifetimeEntitlements).values({ id: 1, orgId: 'org-1', slot: 1, checkoutSessionId: 'cs_first' });
+				await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1', activeEntitlementId: 1 }).where(eq(stripeLifetimeSlots.slot, 1));
+			}
+			await seedAttempt(sessionId, 'open');
+			if (purchase.kind === 'lifetime') mocks.refundsCreate.mockResolvedValue({ id: 're_1', status: purchase.refund });
+			mocks.sessionsRetrieve.mockResolvedValue({
+				id: sessionId,
+				mode: 'payment',
+				payment_status: paymentStatus,
+				metadata: { org_id: 'org-1', ...(purchase.kind === 'lifetime' ? { product: 'lifetime' } : { bundle: purchase.bundle }) },
+				payment_intent: { id: 'pi_1', latest_charge: 'ch_1' }
+			});
+			const expected: Outcome =
+				paymentStatus === 'unpaid' ? 'pending'
+				: purchase.kind === 'badBundle' ? 'failed'
+				: owned ? (purchase.kind === 'lifetime' && purchase.refund === 'failed' ? 'manualRefund' : 'refunded')
+				: 'granted';
 
-		expect(data.granted).toBe(true);
-		expect(data.pending).toBe(false);
-		expect(data.failed).toBe(false);
-		expect(await getCredits('org-1')).toBe(500);
-	});
+			for (let i = 0; i < loads; i += 1) {
+				const data = await loadPage(sessionId);
+				expect(outcomeOf(data)).toBe(expected);
+				expect(data.test ?? false).toBe(false);
+			}
 
-	test('a paid session already granted by the webhook still shows success (never "No purchase found")', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(paidSession());
-		// First load: the page grants. Second load (refresh): the webhook has
-		// also granted — fulfillCheckout is an idempotent no-op.
-		await loadWith('cs_1');
-		expect(await getCredits('org-1')).toBe(500);
-
-		const data = (await loadWith('cs_1')) as { granted: boolean; pending: boolean; failed: boolean };
-
-		expect(data.granted).toBe(true);
-		expect(data.failed).toBe(false);
-		expect(await getCredits('org-1')).toBe(500); // still exactly once
-	});
-
-	test('an unpaid session stays pending', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(paidSession({ payment_status: 'unpaid' }));
-
-		const data = (await loadWith('cs_1')) as { granted: boolean; pending: boolean; failed: boolean };
-
-		expect(data.granted).toBe(false);
-		expect(data.pending).toBe(true);
-		expect(data.failed).toBe(false);
-	});
-
-	test('a paid session with missing/invalid bundle metadata FAILS — never a fake success', async () => {
-		// fulfillCheckout returns 'rejected' for a paid session whose bundle
-		// metadata is unusable: the page must NOT report success for credits
-		// that were never granted (coderabbit — the old boolean fallback
-		// `fulfillCheckout() || payment_status === 'paid'` showed success for
-		// any paid session, even when nothing was credited).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(paidSession({ metadata: { org_id: 'org-1', bundle: 'credits_999999' } }));
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-		const data = (await loadWith('cs_1')) as { granted: boolean; pending: boolean; failed: boolean };
-
-		expect(data.granted).toBe(false);
-		expect(data.pending).toBe(false);
-		expect(data.failed).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
-		errorSpy.mockRestore();
-	});
-
-	test('a paid checkout that cannot grant shows the refunded state, never "No purchase found"', async () => {
-		// A duplicate/sold-out lifetime checkout refunds the payment — the
-		// buyer must see a refunded outcome, not a generic failure (review).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime' });
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1', activeEntitlementId: 1 }).where(eq(stripeLifetimeSlots.slot, 1));
-		await testDb().db.insert(stripeLifetimeEntitlements).values({ id: 1, orgId: 'org-1', slot: 1, checkoutSessionId: 'cs_first' });
-		mocks.sessionsRetrieve.mockResolvedValue(
-			paidSession({ id: 'cs_dup', mode: 'payment', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_dup', latest_charge: 'ch_dup' } })
-		);
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try {
-			const data = (await loadWith('cs_dup')) as { granted: boolean; pending: boolean; failed: boolean; refunded: boolean };
-			expect(data.granted).toBe(false);
-			expect(data.failed).toBe(false);
-			expect(data.refunded).toBe(true);
-			expect(mocks.refundsCreate).toHaveBeenCalledWith({ payment_intent: 'pi_dup', metadata: { reason: 'ungrantable', org_id: 'org-1', checkout_session_id: 'cs_dup' } }, { idempotencyKey: 'refund:ungrantable:cs_dup' });
-		} finally {
-			errorSpy.mockRestore();
-		}
-	});
-
-	test('a failed automatic refund shows the manual-refund state — never pending or "No purchase found"', async () => {
-		// The refund resolved terminally FAILED at Stripe: pending claims money
-		// is coming back when none is, and the generic failure reads as "no
-		// purchase" to a buyer who was in fact charged — the honest state is
-		// the dedicated manual-refund message (codex P1).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime' });
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1', activeEntitlementId: 1 }).where(eq(stripeLifetimeSlots.slot, 1));
-		await testDb().db.insert(stripeLifetimeEntitlements).values({ id: 1, orgId: 'org-1', slot: 1, checkoutSessionId: 'cs_first' });
-		mocks.sessionsRetrieve.mockResolvedValue(
-			paidSession({ id: 'cs_dup', mode: 'payment', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_dup', latest_charge: 'ch_dup' } })
-		);
-		mocks.refundsCreate.mockResolvedValue({ id: 're_1', status: 'failed' });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try {
-			const data = (await loadWith('cs_dup')) as { granted: boolean; pending: boolean; failed: boolean; refunded: boolean; manualRefund: boolean };
-			expect(data.manualRefund).toBe(true);
-			expect(data.failed).toBe(false);
-			expect(data.pending).toBe(false);
-			expect(data.refunded).toBe(false);
-		} finally {
-			errorSpy.mockRestore();
-		}
-	});
-
-	test('a persisted manual_refund_required attempt surfaces even when the session retrieve fails transiently', async () => {
-		// The webhook-side refund.updated handler already marked the attempt —
-		// a transient Stripe outage must not mask that durable record behind
-		// the generic pending state (codex P1).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await testDb().db.insert(stripeCheckoutAttempts).values({
-			attemptId: 'att_1',
-			orgId: 'org-1',
-			product: 'lifetime',
-			idempotencyKey: 'checkout:att_1:k',
-			stripeSessionId: 'cs_1',
-			status: 'manual_refund_required'
-		});
-		mocks.sessionsRetrieve.mockRejectedValue(new Error('Connection reset by peer'));
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try {
-			const data = (await loadWith('cs_1')) as { pending: boolean; manualRefund: boolean };
-			expect(data.manualRefund).toBe(true);
-			expect(data.pending).toBe(false);
-		} finally {
-			errorSpy.mockRestore();
-		}
-	});
-
-	test('a retrieval failure logs a fixed category and a truncated id — never the raw error or full session id', async () => {
-		// The session id is query-controlled and the provider error can carry
-		// payment details — the log must stay restricted (coderabbit).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockRejectedValue(new Error('Connection reset by peer while retrieving session (transient)'));
-
-		const logged: string[] = [];
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
-			logged.push(String(args[0]));
-		});
-		try {
-			const data = (await loadWith('cs_1')) as { granted: boolean; pending: boolean; failed: boolean };
-			expect(data.pending).toBe(true);
-		} finally {
-			errorSpy.mockRestore();
-		}
-		expect(logged).toHaveLength(1);
-		expect(logged[0]).toContain('could not fulfill checkout');
-		expect(logged[0]).not.toContain('cs_1');
-		expect(logged[0]).not.toContain('transient');
-	});
-
-	test('a MISSING checkout session shows the failed state — never a false "payment received"', async () => {
-		// The session id is query-controlled: a bogus id must not be presented
-		// as a pending/successful payment. Stripe answers an
-		// StripeInvalidRequestError with code resource_missing for an unknown
-		// session — that is a definitive no-purchase, not a transient
-		// fulfillment failure (codex review).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockRejectedValue({
-			type: 'StripeInvalidRequestError',
-			code: 'resource_missing',
-			message: 'No such checkout session: cs_does_not_exist'
-		});
-
-		const data = (await loadWith('cs_does_not_exist')) as { granted: boolean; pending: boolean; failed: boolean };
-
-		expect(data.granted).toBe(false);
-		expect(data.pending).toBe(false);
-		expect(data.failed).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
-	});
-
-	test('a session for ANOTHER org is never fulfilled here', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(paidSession({ metadata: { org_id: 'org-other', bundle: 'credits_500' } }));
-
-		const data = (await loadWith('cs_1')) as { granted: boolean; pending: boolean; failed: boolean };
-
-		expect(data.granted).toBe(false);
-		expect(data.pending).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
-	});
+			expect(await getCredits('org-1')).toBe(expected === 'granted' && purchase.kind === 'bundle' ? bundleById(purchase.bundle).credits : 0);
+			if (expected === 'granted') expect(await attemptStatus()).toBe('fulfilled');
+			else expect(await attemptStatus()).not.toBe('fulfilled');
+		}),
+		{ numRuns: 60 }
+	);
 });
 
-describe('usage/success test-checkout branch', () => {
-	// codex P1: the STRIPE_TEST_PRODUCT smoke test exists to prove the
-	// deployment's webhook pipeline. If the success-page redirect fulfilled
-	// the session itself, a broken webhook endpoint would look green — so the
-	// test branch only OBSERVES, it never fulfills.
-	function paidTestSession(overrides: Record<string, unknown> = {}) {
-		return paidSession({
-			mode: 'payment',
-			metadata: { org_id: 'org-1', product: 'test' },
-			payment_intent: { id: 'pi_t', latest_charge: { id: 'ch_t', amount: 100, amount_refunded: 0, refunded: false }, payment_method: null },
-			customer: 'cus_1',
-			...overrides
-		});
-	}
+test('the webhook and the page agree on a test checkout whichever org plan it lands on', async () => {
+	await fc.assert(
+		fc.asyncProperty(sessionIdArb, fc.constantFrom('free' as const, 'lifetime' as const), async (sessionId, plan) => {
+			await fresh(plan);
+			const session = { id: sessionId, mode: 'payment', payment_status: 'paid', customer: 'cus_1', metadata: { org_id: 'org-1', product: 'test' }, payment_intent: { id: 'pi_1', payment_method: null, latest_charge: chargeFor('clean') } };
+			mocks.sessionsRetrieve.mockResolvedValue(session);
+			expect(outcomeOf(await loadPage(sessionId))).toBe('pending');
+			expect(await handleStripeEvent({ id: 'evt_1', type: 'checkout.session.completed', data: { object: { id: sessionId } } } as never)).toBe(true);
+			// An unmetered org is refunded rather than granted.
+			if (plan === 'lifetime') mocks.sessionsRetrieve.mockResolvedValue({ ...session, payment_intent: { ...session.payment_intent, latest_charge: chargeFor('refunded') } });
+			expect(outcomeOf(await loadPage(sessionId))).toBe(plan === 'lifetime' ? 'refunded' : 'granted');
+			expect(await testDb().db.select().from(creditTransactions)).toHaveLength(plan === 'lifetime' ? 0 : 1);
+		}),
+		{ numRuns: 20 }
+	);
+});
 
-	test('a paid test checkout is observed, never fulfilled — pending until the webhook grants', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(paidTestSession());
+test("another org's session is never fulfilled or described", async () => {
+	await fc.assert(
+		fc.asyncProperty(sessionIdArb, fc.constantFrom('org-2', '', undefined), fc.constantFrom('paid', 'unpaid'), fc.constantFrom('test', undefined), attemptArb, async (sessionId, orgId, paymentStatus, product, attempt) => {
+			await fresh();
+			await seedAttempt(sessionId, attempt);
+			mocks.sessionsRetrieve.mockResolvedValue({ id: sessionId, payment_status: paymentStatus, metadata: { org_id: orgId, bundle: 'credits_500', product } });
+			const data = await loadPage(sessionId);
+			expect(outcomeOf(data)).toBe('pending');
+			expect(data.test ?? false).toBe(false);
+			expect(await getCredits('org-1')).toBe(0);
+			expect(await attemptStatus()).toBe(attempt);
+		})
+	);
+});
 
-		const data = (await loadWith('cs_1')) as { granted: boolean; pending: boolean; failed: boolean; test: boolean };
+test('when Stripe cannot be read, an unknown id is no purchase and anything else waits or keeps its recorded refund', async () => {
+	await fc.assert(
+		fc.asyncProperty(sessionIdArb, fc.constantFrom('missing', 'invalid', 'transient'), attemptArb, fc.stringMatching(/^secret[a-z]{6}$/), async (sessionId, failure, attempt, secret) => {
+			await fresh();
+			await seedAttempt(sessionId, attempt);
+			mocks.sessionsRetrieve.mockRejectedValue(
+				failure === 'transient'
+					? new Error(`reset ${secret}`)
+					: { type: 'StripeInvalidRequestError', code: failure === 'missing' ? 'resource_missing' : 'parameter_invalid', message: secret }
+			);
 
-		expect(data.test).toBe(true);
-		expect(data.granted).toBe(false);
-		expect(data.pending).toBe(true);
-		expect(data.failed).toBe(false);
-		// The credit is NOT granted by the page — only the webhook's own
-		// fulfillCheckout may write it.
-		expect(await getCredits('org-1')).toBe(0);
-	});
+			const data = await loadPage(sessionId);
 
-	test('a test checkout shows granted once the webhook fulfillment landed', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(paidTestSession());
-		// The real webhook path: claim the delivery, fulfill, mark the
-		// attempt fulfilled, mark the event processed — the pass signal the
-		// observer trusts is the processed stripe_events row.
-		expect(
-			await handleStripeEvent({ id: 'evt_t', type: 'checkout.session.completed', data: { object: { id: 'cs_1' } } } as never)
-		).toBe(true);
-		expect(await getCredits('org-1')).toBe(1);
+			const expected: Outcome = failure === 'missing' ? 'failed' : attempt === 'manual_refund_required' ? 'manualRefund' : 'pending';
+			expect(outcomeOf(data)).toBe(expected);
+			expect(await getCredits('org-1')).toBe(0);
+			// The log carries a short hash for correlation, never the raw id or provider text.
+			const log = logged.join('\n');
+			expect(log).not.toContain(secret);
+			expect(log).not.toContain(sessionId);
+			if (expected !== 'manualRefund') expect(log).toContain(createHash('sha256').update(sessionId).digest('hex').slice(0, 12));
+		})
+	);
+});
 
-		const data = (await loadWith('cs_1')) as { granted: boolean; pending: boolean; test: boolean };
-
-		expect(data.test).toBe(true);
-		expect(data.granted).toBe(true);
-		expect(data.pending).toBe(false);
-		expect(await getCredits('org-1')).toBe(1); // still exactly once
-	});
-
-	test('a committed grant with no processed webhook event stays pending — never self-completes', async () => {
-		// codex P1 round 2: fulfillCreditPurchase commits the ledger grant
-		// BEFORE savePaymentMethod — a failing card save leaves the row while
-		// the event stays unprocessed and retrying. The grant alone must NOT
-		// read as a passed smoke test, and the page must never write the
-		// webhook-owned 'fulfilled' attempt status itself.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await testDb().db.insert(stripeCheckoutAttempts).values({
-			attemptId: 'att_t',
-			orgId: 'org-1',
-			product: 'test',
-			idempotencyKey: 'checkout:att_t:k',
-			stripeSessionId: 'cs_1',
-			status: 'open'
-		});
-		await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: 1, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1' });
-		mocks.sessionsRetrieve.mockResolvedValue(paidTestSession());
-
-		const data = (await loadWith('cs_1')) as { granted: boolean; pending: boolean; test: boolean };
-
-		expect(data.test).toBe(true);
-		expect(data.granted).toBe(false);
-		expect(data.pending).toBe(true);
-		// The attempt stays 'open' — only the webhook's own handler may mark
-		// it fulfilled; nothing the observer writes can fake that signal.
-		const attempt = await testDb().db
-			.select({ status: stripeCheckoutAttempts.status })
-			.from(stripeCheckoutAttempts)
-			.where(eq(stripeCheckoutAttempts.stripeSessionId, 'cs_1'))
-			.get();
-		expect(attempt?.status).toBe('open');
-	});
-
-	test('a processed event with no grant stays pending — the refunded path needs the charge', async () => {
-		// The event proves the delivery was HANDLED; the credit outcome is
-		// still read from the ledger/charge — a processed event alone is not
-		// a grant verdict.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await testDb().db.insert(stripeEvents).values({
-			eventId: 'evt_t',
-			eventType: 'checkout.session.completed',
-			objectId: 'cs_1',
-			objectType: 'checkout.session',
-			processedAt: '2026-01-01T00:00:00.000Z'
-		});
-		mocks.sessionsRetrieve.mockResolvedValue(paidTestSession());
-
-		const data = (await loadWith('cs_1')) as { granted: boolean; pending: boolean; test: boolean };
-
-		expect(data.test).toBe(true);
-		expect(data.granted).toBe(false);
-		expect(data.pending).toBe(true);
-	});
-
-	test('an unpaid test session keeps the smoke-test copy — pending, not buyer copy', async () => {
-		// A delayed-notification payment method redirects with
-		// payment_status 'unpaid'; the test flag must be decided BEFORE the
-		// status branch or the page renders ordinary buyer copy for a
-		// smoke-test payment still awaiting webhook confirmation (codex).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(paidTestSession({ payment_status: 'unpaid' }));
-
-		const data = (await loadWith('cs_1')) as { granted: boolean; pending: boolean; failed: boolean; test: boolean };
-
-		expect(data.test).toBe(true);
-		expect(data.pending).toBe(true);
-		expect(data.granted).toBe(false);
-		expect(data.failed).toBe(false);
-	});
-
-	test('a test checkout refunded by the webhook shows the refunded state', async () => {
-		// An unmetered org's paid test exercises the ungrantable→refund path —
-		// observed from the charge state, never by self-fulfilling. The
-		// processed event row is the webhook's own proof the refund came from
-		// the automatic path.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime' });
-		await testDb().db.insert(stripeEvents).values({
-			eventId: 'evt_t',
-			eventType: 'checkout.session.completed',
-			objectId: 'cs_1',
-			objectType: 'checkout.session',
-			processedAt: '2026-01-01T00:00:00.000Z'
-		});
-		mocks.sessionsRetrieve.mockResolvedValue(
-			paidTestSession({ payment_intent: { id: 'pi_t', latest_charge: { id: 'ch_t', amount: 100, amount_refunded: 100, refunded: true }, payment_method: null } })
-		);
-
-		const data = (await loadWith('cs_1')) as { granted: boolean; refunded: boolean; pending: boolean; test: boolean };
-
-		expect(data.test).toBe(true);
-		expect(data.refunded).toBe(true);
-		expect(data.granted).toBe(false);
-		expect(data.pending).toBe(false);
-	});
-
-	test('a refunded charge with no processed event stays pending — the refund must be webhook-attributed', async () => {
-		// A manual dashboard refund is a real outcome but proves nothing about
-		// the pipeline the smoke test exists to verify — without a processed
-		// delivery the page waits rather than claim the automatic path.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime' });
-		mocks.sessionsRetrieve.mockResolvedValue(
-			paidTestSession({ payment_intent: { id: 'pi_t', latest_charge: { id: 'ch_t', amount: 100, amount_refunded: 100, refunded: true }, payment_method: null } })
-		);
-
-		const data = (await loadWith('cs_1')) as { granted: boolean; refunded: boolean; pending: boolean; test: boolean };
-
-		expect(data.test).toBe(true);
-		expect(data.refunded).toBe(false);
-		expect(data.granted).toBe(false);
-		expect(data.pending).toBe(true);
-	});
-
-	test('a granted test checkout whose charge was later refunded shows refunded — terminal money state beats the grant', async () => {
-		// Grant + processed event both exist, but the charge was refunded
-		// afterwards (operator refund, dispute loss): reporting 'granted'
-		// would certify a pipeline whose money went back (coderabbit).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(paidTestSession());
-		expect(
-			await handleStripeEvent({ id: 'evt_t', type: 'checkout.session.completed', data: { object: { id: 'cs_1' } } } as never)
-		).toBe(true);
-		expect(await getCredits('org-1')).toBe(1);
-		// The refund lands AFTER fulfillment — the next retrieve shows it.
-		mocks.sessionsRetrieve.mockResolvedValue(
-			paidTestSession({ payment_intent: { id: 'pi_t', latest_charge: { id: 'ch_t', amount: 100, amount_refunded: 100, refunded: true }, payment_method: null } })
-		);
-
-		const data = (await loadWith('cs_1')) as { granted: boolean; refunded: boolean; pending: boolean; test: boolean };
-
-		expect(data.test).toBe(true);
-		expect(data.refunded).toBe(true);
-		expect(data.granted).toBe(false);
-		expect(data.pending).toBe(false);
-	});
-
-	test('a granted test checkout with a disputed charge is a failed smoke test', async () => {
-		// The money outcome is unresolved — neither granted nor refunded is
-		// the truth; the page must fail rather than claim a pass (coderabbit).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(paidTestSession());
-		expect(
-			await handleStripeEvent({ id: 'evt_t', type: 'checkout.session.completed', data: { object: { id: 'cs_1' } } } as never)
-		).toBe(true);
-		// The dispute lands after fulfillment — re-fetch shows it disputed.
-		mocks.sessionsRetrieve.mockResolvedValue(
-			paidTestSession({ payment_intent: { id: 'pi_t', latest_charge: { id: 'ch_t', amount: 100, amount_refunded: 0, refunded: false, disputed: true }, payment_method: null } })
-		);
-
-		const data = (await loadWith('cs_1')) as { granted: boolean; failed: boolean; pending: boolean; test: boolean };
-
-		expect(data.test).toBe(true);
-		expect(data.failed).toBe(true);
-		expect(data.granted).toBe(false);
-		expect(data.pending).toBe(false);
-	});
-
-	test('a test checkout whose refund failed terminally shows the manual-refund state', async () => {
-		// The webhook's refund.updated handler marks the attempt durable —
-		// the page reads it instead of sitting pending forever.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime' });
-		await testDb().db.insert(stripeCheckoutAttempts).values({
-			attemptId: 'att_t',
-			orgId: 'org-1',
-			product: 'test',
-			idempotencyKey: 'checkout:att_t:k',
-			stripeSessionId: 'cs_1',
-			status: 'manual_refund_required'
-		});
-		mocks.sessionsRetrieve.mockResolvedValue(paidTestSession());
-
-		const data = (await loadWith('cs_1')) as { manualRefund: boolean; pending: boolean; test: boolean };
-
-		expect(data.test).toBe(true);
-		expect(data.manualRefund).toBe(true);
-		expect(data.pending).toBe(false);
-	});
-
-	test('a no_payment_required test session is a failed smoke test, not pending', async () => {
-		// A $0-completed test checkout can never verify the paid pipeline —
-		// zero-priced Prices are rejected at creation, so only a stale session
-		// reaches this. It must read as a failure, not "waiting for webhook".
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(paidTestSession({ payment_status: 'no_payment_required' }));
-
-		const data = (await loadWith('cs_1')) as { granted: boolean; pending: boolean; failed: boolean; test: boolean };
-
-		expect(data.test).toBe(true);
-		expect(data.failed).toBe(true);
-		expect(data.pending).toBe(false);
-		expect(await getCredits('org-1')).toBe(0);
-	});
+test('without a session, a database or a sign-in there is nothing to report and Stripe is not asked', async () => {
+	await fresh();
+	const none = await loadPage(null);
+	expect(OUTCOMES.filter((o) => none[o])).toEqual([]);
+	expect(none.maintenance).toBe(false);
+	const url = new URL('http://localhost/usage/success?session_id=cs_1');
+	await expect(load({ locals: { dbDown: true }, url } as never)).resolves.toMatchObject({ maintenance: true, user: null, granted: false });
+	await expect(load({ locals: { user: null }, url } as never)).rejects.toMatchObject({ status: 401 });
+	expect(mocks.sessionsRetrieve).not.toHaveBeenCalled();
 });

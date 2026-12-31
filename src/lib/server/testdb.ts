@@ -20,7 +20,9 @@ export interface TestDb {
 	client: Client;
 }
 
-const holder: { current: TestDb | null } = { current: null };
+const holder: { current: TestDb | null; keeper?: Client } = { current: null };
+
+const MEMORY_URL = 'file::memory:?cache=shared';
 
 const SEED_LIFETIME_SLOTS = `WITH RECURSIVE slots(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM slots WHERE n < ${LIFETIME_SLOT_LIMIT}) INSERT INTO stripe_lifetime_slots (slot) SELECT n FROM slots`;
 
@@ -89,6 +91,10 @@ const WIPEABLE_TABLES: Set<string> = new Set([
 export function setupTestDb(tables: string[]): void {
 	beforeAll(async () => {
 		holder.current = await createTestDb();
+		// A transaction takes the client's connection with it, and SQLite drops a shared in-memory
+		// database when its last connection closes. This second client holds it open.
+		holder.keeper = createClient({ url: MEMORY_URL });
+		await holder.keeper.execute('SELECT 1 FROM users');
 	});
 	beforeEach(async () => {
 		await wipeTables(tables);
@@ -190,7 +196,7 @@ export async function seedConsent(userId: string, createdAt?: string, docVersion
  * @returns The initialized database and its underlying libSQL client
  */
 export async function createTestDb(): Promise<TestDb> {
-	const client = createClient({ url: 'file::memory:?cache=shared' });
+	const client = createClient({ url: MEMORY_URL });
 	// Match production Turso behavior so FK violations fail in tests too.
 	await client.execute('PRAGMA foreign_keys = ON');
 	await client.batch([

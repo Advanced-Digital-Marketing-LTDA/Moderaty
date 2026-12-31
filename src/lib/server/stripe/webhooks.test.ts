@@ -1,11 +1,27 @@
 import { eq } from 'drizzle-orm';
-import { beforeEach, describe, expect, test, vi, type MockInstance } from 'vitest';
+import fc from 'fast-check';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-import { setupTestDb, testDb } from '$lib/server/testdb';
-import { db } from '$lib/server/db';
-import { organizations, creditTransactions, stripeEvents, stripePendingReversals, stripeLifetimeEntitlements, stripeLifetimeSlots, stripeSubscriptionPeriods, stripeDisputeReversals, stripeCheckoutAttempts, stripeAutoTopupRecoveries, stripeRefundObservations } from '$lib/server/db/schema';
+import '$lib/server/testarbitraries';
+import { setupTestDb, statementSql, testDb, wipeTables } from '$lib/server/testdb';
+import {
+	creditTransactions,
+	organizations,
+	stripeAutoTopupRecoveries,
+	stripeCheckoutAttempts,
+	stripeDisputeReversals,
+	stripeEvents,
+	stripeLifetimeEntitlements,
+	stripeLifetimeSlots,
+	stripePendingReversals,
+	stripeRefundObservations,
+	stripeSubscriptionPeriods
+} from '$lib/server/db/schema';
+import { claimLifetimeSlot } from '$lib/server/billing/entitlements';
 import { applyLedgerDelta, getCredits } from '$lib/server/billing/ledger';
-import { claimEvent, fulfillAutoTopup, fulfillCheckout, handleStripeEvent, markEventProcessed, restoreWonDispute, reverseCharge, reverseDispute } from './webhooks';
+import { claimEvent, fulfillAutoTopup, fulfillCheckout, handleStripeEvent, markEventProcessed, releaseEventClaim, restoreWonDispute, reverseCharge, reverseDispute } from './webhooks';
+
+type Obj = Record<string, unknown>;
 
 const mocks = vi.hoisted(() => ({
 	sessionsRetrieve: vi.fn(),
@@ -42,2404 +58,1680 @@ vi.mock('$lib/server/stripe/client', () => ({
 	})
 }));
 vi.mock('$env/dynamic/private', () => ({ env: {} }));
-
-// The invoice line shape of API 2026-07-29.dahlia: the Price id sits under pricing.price_details.
-const linePricing = (price: unknown) => ({ type: 'price_details', price_details: { price, product: 'prod_hosted' } });
-const HOSTED_LINE_PRICING = linePricing('price_hosted');
-
-// claimLifetimeSlot stays a vi.fn delegate so one test can stage the
-// concurrent-loser throw — every other call runs the real implementation.
+// claimLifetimeSlot stays the real implementation; the race property replaces it once.
 vi.mock('$lib/server/billing/entitlements', async (importOriginal) => {
 	const mod = await importOriginal<typeof import('$lib/server/billing/entitlements')>();
 	return { ...mod, claimLifetimeSlot: vi.fn(mod.claimLifetimeSlot) };
 });
 
-import { claimLifetimeSlot } from '$lib/server/billing/entitlements';
+const TABLES = [
+	'stripe_auto_topup_recoveries',
+	'organizations',
+	'credit_transactions',
+	'stripe_events',
+	'stripe_pending_reversals',
+	'stripe_lifetime_entitlements',
+	'stripe_subscription_periods',
+	'stripe_lifetime_slots',
+	'stripe_dispute_reversals',
+	'stripe_checkout_attempts',
+	'stripe_refund_observations'
+];
+setupTestDb(TABLES);
 
-setupTestDb(['stripe_auto_topup_recoveries', 'organizations', 'credit_transactions', 'stripe_events', 'stripe_pending_reversals', 'stripe_lifetime_entitlements', 'stripe_subscription_periods', 'stripe_lifetime_slots', 'stripe_dispute_reversals', 'stripe_checkout_attempts', 'stripe_refund_observations']);
+/* A fake Stripe account: every client call reads and writes these maps. */
+const world = {
+	sessions: new Map<string, Obj>(),
+	subs: new Map<string, Obj>(),
+	invoices: new Map<string, Obj>(),
+	charges: new Map<string, Obj>(),
+	disputes: new Map<string, Obj>(),
+	intents: new Map<string, Obj>(),
+	customers: new Map<string, Obj>(),
+	prices: new Map<string, Obj>(),
+	refunds: new Map<string, Obj>()
+};
 
-function session(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-	return {
-		id: 'cs_123',
+const missing = (what: string) => Object.assign(new Error(`No such ${what}`), { type: 'StripeInvalidRequestError', code: 'resource_missing' });
+function need(map: Map<string, Obj>, id: string, what: string): Obj {
+	const value = map.get(id);
+	if (!value) throw missing(what);
+	return structuredClone(value);
+}
+const idOf = (value: unknown): unknown => (value && typeof value === 'object' ? (value as Obj).id : value);
+const TERMINAL = ['canceled', 'incomplete_expired'];
+const BILLING = ['active', 'trialing', 'past_due', 'unpaid'];
+const RUNNING = [...BILLING, 'incomplete', 'paused'];
+const STATUSES = [...RUNNING, ...TERMINAL];
+
+function resetStripe(): void {
+	for (const map of Object.values(world)) map.clear();
+	for (const mock of Object.values(mocks)) mock.mockReset();
+	vi.mocked(claimLifetimeSlot).mockClear();
+	mocks.sessionsRetrieve.mockImplementation(async (id: string) => need(world.sessions, id, 'session'));
+	mocks.sessionsList.mockImplementation(async ({ payment_intent }: Obj) => ({ data: [...world.sessions.values()].filter((s) => idOf(s.payment_intent) === payment_intent), has_more: false }));
+	mocks.paymentIntentsRetrieve.mockImplementation(async (id: string) => need(world.intents, id, 'intent'));
+	mocks.chargesRetrieve.mockImplementation(async (id: string) => need(world.charges, id, 'charge'));
+	mocks.disputesRetrieve.mockImplementation(async (id: string) => need(world.disputes, id, 'dispute'));
+	mocks.customersRetrieve.mockImplementation(async (id: string) => structuredClone(world.customers.get(id) ?? { id }));
+	mocks.customersUpdate.mockResolvedValue({});
+	mocks.paymentMethodsAttach.mockResolvedValue({});
+	mocks.subscriptionsRetrieve.mockImplementation(async (id: string) => need(world.subs, id, 'subscription'));
+	mocks.subscriptionsCancel.mockImplementation(async (id: string) => {
+		const sub = need(world.subs, id, 'subscription');
+		if (TERMINAL.includes(sub.status as string)) throw new Error('a terminal subscription cannot be canceled');
+		world.subs.set(id, { ...sub, status: 'canceled' });
+		return { ...sub, status: 'canceled' };
+	});
+	mocks.subscriptionsUpdate.mockImplementation(async (id: string, patch: Obj) => {
+		world.subs.set(id, { ...need(world.subs, id, 'subscription'), ...patch });
+		return {};
+	});
+	mocks.invoicesRetrieve.mockImplementation(async (id: string) => need(world.invoices, id, 'invoice'));
+	mocks.invoicesList.mockImplementation(async ({ subscription }: Obj) => ({ data: [...world.invoices.values()].filter((i) => i.subscription === subscription).map(({ id }) => ({ id })) }));
+	mocks.invoicePaymentsList.mockImplementation(async (params: { invoice?: string; payment?: { payment_intent: string }; status?: string }) => ({
+		data: [...world.invoices.values()]
+			// Every stored payment is a paid one.
+			.filter((i) => i.payment && (params.status === undefined || params.status === 'paid') && (params.invoice ? i.id === params.invoice : (i.payment as Obj).payment_intent === params.payment?.payment_intent))
+			.map((i) => ({ invoice: i.id, payment: i.payment }))
+	}));
+	mocks.refundsCreate.mockImplementation(async (params: Obj, options: { idempotencyKey: string }) => {
+		world.refunds.set(options.idempotencyKey, params);
+		return { id: `re_${world.refunds.size}`, status: 'succeeded' };
+	});
+	mocks.pricesRetrieve.mockImplementation(async (id: string) => need(world.prices, id, 'price'));
+}
+
+let errorLog: ReturnType<typeof vi.spyOn>;
+let infoLog: ReturnType<typeof vi.spyOn>;
+beforeEach(() => {
+	resetStripe();
+	errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+	infoLog = vi.spyOn(console, 'info').mockImplementation(() => {});
+});
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+});
+
+/** Fresh database and Stripe account for one generated case. */
+async function fresh(): Promise<void> {
+	await wipeTables(TABLES);
+	resetStripe();
+	errorLog.mockClear();
+	infoLog.mockClear();
+}
+const lines = (log: typeof errorLog) => log.mock.calls.map((call: unknown[]) => String(call[0])).join('\n');
+const logged = () => lines(errorLog);
+const informed = () => lines(infoLog);
+
+const seedOrg = (values: Partial<typeof organizations.$inferInsert> = {}) => testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', ...values });
+const orgRow = async (id = 'org-1') => (await testDb().db.select().from(organizations).where(eq(organizations.id, id)).get())!;
+const entitlements = () => testDb().db.select().from(stripeLifetimeEntitlements).all();
+const periods = () => testDb().db.select().from(stripeSubscriptionPeriods).all();
+const ledger = () => testDb().db.select().from(creditTransactions).all();
+const receipt = async (eventId: string) => testDb().db.select().from(stripeEvents).where(eq(stripeEvents.eventId, eventId)).get();
+const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
+
+/** Gives org-owned lifetime access: one entitlement holding the first slot. */
+async function seedLifetime(sessionId = 'cs_owned', orgId = 'org-1') {
+	await testDb().db.insert(stripeLifetimeEntitlements).values({ id: 1, orgId, slot: 1, checkoutSessionId: sessionId });
+	await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: orgId, activeEntitlementId: 1 }).where(eq(stripeLifetimeSlots.slot, 1));
+}
+async function sellOut() {
+	await testDb().db.insert(organizations).values({ id: 'org-other', name: 'Other' });
+	await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-other' });
+}
+
+const paidCharge = (over: Obj = {}) => ({ id: 'ch_1', disputed: false, amount: 500, amount_refunded: 0, ...over });
+function putSession(id: string, over: Obj = {}): Obj {
+	const session = {
+		id,
 		mode: 'payment',
 		status: 'complete',
 		payment_status: 'paid',
 		metadata: { org_id: 'org-1', bundle: 'credits_500' },
 		customer: 'cus_1',
 		payment_intent: { id: 'pi_1', latest_charge: 'ch_1', payment_method: 'pm_1' },
-		...overrides
+		...over
+	};
+	world.sessions.set(id, session);
+	return session;
+}
+const lifetimeSession = (id: string, over: Obj = {}) => putSession(id, { metadata: { org_id: 'org-1', product: 'lifetime' }, ...over });
+const hostedSession = (id: string, over: Obj = {}) => putSession(id, { mode: 'subscription', subscription: 'sub_new', metadata: { org_id: 'org-1', product: 'hosted' }, payment_intent: null, ...over });
+
+let eventSeq = 0;
+function stripeEvent(type: string, object: Obj, extra: { id?: string; created?: unknown } = {}): never {
+	eventSeq += 1;
+	return {
+		id: extra.id ?? `evt_${eventSeq}`,
+		type,
+		created: 'created' in extra ? extra.created : Math.floor(Date.now() / 1000),
+		data: { object: { object: 'test', ...object } }
+	} as never;
+}
+
+/** Runs `effect` in place of the first statement `match` accepts; `effect` may run it itself. */
+function intercept(match: (sql: string) => boolean, effect: (run: () => Promise<unknown>) => Promise<unknown>): () => void {
+	const client = testDb().client;
+	const original = client.execute;
+	let done = false;
+	client.execute = (async (statement: never) => {
+		const run = () => original.call(client, statement);
+		if (done || !match(statementSql(statement).toLowerCase())) return run();
+		done = true;
+		return effect(run);
+	}) as never;
+	return () => {
+		client.execute = original;
 	};
 }
+const NO_ROWS = { rows: [], columns: [], columnTypes: [], rowsAffected: 0, lastInsertRowid: undefined };
 
-function event(type: string, id: string, object: Record<string, unknown>, created?: number): { id: string; type: string; created?: number; data: { object: unknown } } {
-	return { id, type, ...(created === undefined ? (type === 'charge.refunded' ? { created: Math.floor(Date.now() / 1000) } : {}) : { created }), data: { object: { id, object: 'test', ...object } } };
-}
-
-// Shared arrange+act for the live-check lifetime tests: seed an org with
-// a stored subscription, point the session/live-sub mocks at the given
-// states, fulfill, and swallow the loud refund log (it is asserted via
-// refundsCreate, not the console).
-async function seedSubscribedOrgAndFulfillLifetime(opts: { cachedStatus: string; sessionId: string; live: Record<string, unknown> }) {
-	await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: opts.cachedStatus });
-	mocks.sessionsRetrieve.mockResolvedValue(session({ id: opts.sessionId, metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_1', latest_charge: 'ch_1' } }));
-	mocks.subscriptionsRetrieve.mockResolvedValue(opts.live);
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-	try {
-		return await fulfillCheckout(opts.sessionId);
-	} finally {
-		errorSpy.mockRestore();
-	}
-}
-
-beforeEach(() => {
-	vi.clearAllMocks();
-	mocks.sessionsList.mockReset().mockResolvedValue({ data: [], has_more: false });
-	mocks.customersRetrieve.mockReset().mockResolvedValue({ id: 'cus_1' });
-	// clearAllMocks resets call history but NOT implementations — a test that
-	// forgets to stub a Stripe read would otherwise inherit whatever the
-	// previous test configured (cubic). Give the read mocks neutral defaults;
-	// tests stub their own specifics on top.
-	mocks.invoicePaymentsList.mockReset().mockResolvedValue({ data: [] });
-	mocks.invoicesRetrieve.mockReset();
-	mocks.invoicesList.mockReset().mockResolvedValue({ data: [] });
-	mocks.subscriptionsRetrieve.mockReset();
-	mocks.subscriptionsCancel.mockReset();
-	// A hosted Price declares its own allowance in metadata; tests override per Price.
-	mocks.pricesRetrieve.mockReset().mockImplementation(async (id: string) => ({ id, metadata: { included_credits: '900' } }));
-	// Stripe's real refunds.create resolves a Refund — the status drives the
-	// helper's validate-before-ACK contract.
-	mocks.refundsCreate.mockResolvedValue({ id: 're_1', status: 'succeeded' });
-});
-
-
-
-describe('fenced Stripe event leases', () => {
-	test('a stale worker cannot complete an event after its lease is reclaimed', async () => {
-		const evt = event('checkout.session.completed', 'evt_fenced', { id: 'cs_fenced', object: 'checkout.session' });
-		const firstLease = await claimEvent(evt as never);
-		expect(firstLease).toEqual(expect.any(String));
-		await testDb().db.update(stripeEvents).set({ processingStartedAt: new Date(0).toISOString() }).where(eq(stripeEvents.eventId, evt.id));
-		const secondLease = await claimEvent(evt as never);
-		expect(secondLease).toEqual(expect.any(String));
-		expect(secondLease).not.toBe(firstLease);
-		expect(await markEventProcessed(evt.id, firstLease as string)).toBe(false);
-		expect((await testDb().db.select().from(stripeEvents).where(eq(stripeEvents.eventId, evt.id)).get())?.processedAt).toBeNull();
-		expect(await markEventProcessed(evt.id, secondLease as string)).toBe(true);
-	});
-});
-
-describe('paid hosted products', () => {
-	test('refunds a lifetime fulfillment while a hosted subscription is live and not ending', async () => {
-		// The stored status is only a cache: before refusing the grant the
-		// LIVE subscription is consulted — still billing and not scheduled to
-		// end means the paid session can never grant, so the money goes back
-		// (a bare 'rejected' would keep $49 for nothing).
-		expect(await seedSubscribedOrgAndFulfillLifetime({
-			cachedStatus: 'active', sessionId: 'cs_lifetime',
-			live: { id: 'sub_1', status: 'active', cancel_at_period_end: false, cancel_at: null }
-		})).toBe('refunded');
-		expect(mocks.refundsCreate).toHaveBeenCalledWith({ payment_intent: 'pi_1', metadata: { reason: 'ungrantable', org_id: 'org-1', checkout_session_id: 'cs_lifetime' } }, { idempotencyKey: 'refund:ungrantable:cs_lifetime' });
-		expect(await testDb().db.select().from(stripeLifetimeEntitlements)).toHaveLength(0);
-	});
-
-	test('a lifetime checkout consults the LIVE subscription even when the cached status is non-active', async () => {
-		// The stored status is only a cache: a missed subscription.deleted
-		// webhook (or a portal resume that never delivered) can leave it
-		// 'canceled' while Stripe still has the subscription live and billing.
-		// Gating the live check on the cache would grant lifetime while the
-		// customer keeps paying monthly (codeant P1) — Stripe decides, always.
-		expect(await seedSubscribedOrgAndFulfillLifetime({
-			cachedStatus: 'canceled', sessionId: 'cs_lt_stale',
-			live: { id: 'sub_1', status: 'active', cancel_at_period_end: false, cancel_at: null }
-		})).toBe('refunded');
-		expect(mocks.subscriptionsRetrieve).toHaveBeenCalled();
-		expect(mocks.refundsCreate).toHaveBeenCalledWith({ payment_intent: 'pi_1', metadata: { reason: 'ungrantable', org_id: 'org-1', checkout_session_id: 'cs_lt_stale' } }, { idempotencyKey: 'refund:ungrantable:cs_lt_stale' });
-		expect(await testDb().db.select().from(stripeLifetimeEntitlements)).toHaveLength(0);
-	});
-
-	test('a lifetime checkout grants when the stored subscription is actually dead at Stripe', async () => {
-		// The other side of the live check: a stale cache saying 'active' for
-		// a sub Stripe knows is canceled must NOT block the upgrade — the
-		// record is wrong, the live lookup is the truth.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_lt_dead', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_1', latest_charge: 'ch_1' } }));
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_1', status: 'canceled' });
-		expect(await fulfillCheckout('cs_lt_dead')).toBe('granted');
-		expect(await testDb().db.select().from(stripeLifetimeEntitlements)).toHaveLength(1);
-	});
-
-	test('a concurrent hosted fulfillment that loses the subscription claim tears its own sub down', async () => {
-		// Two paid subscription checkouts for the same org can interleave
-		// read→write: both observe no stored subscription, and an unconditional
-		// UPDATE lets the second overwrite the first winner — orphaning a live,
-		// billing subscription the org row no longer names (codeant P1). The
-		// claim is conditional instead: the loser sees the foreign winner, and
-		// cancels + refunds the subscription ITS session just minted.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		const client = testDb().client;
-		const originalExecute = client.execute.bind(client);
-		let injected = false;
-		client.execute = (async (stmt: unknown) => {
-			const sqlText = String((stmt as { sql?: string }).sql ?? stmt);
-			if (!injected && /update\s+"organizations"/i.test(sqlText) && /stripe_subscription_id/i.test(sqlText)) {
-				injected = true;
-				// The concurrent winner commits between the loser's read and write.
-				await testDb().db.update(organizations).set({ stripeSubscriptionId: 'sub_winner' }).where(eq(organizations.id, 'org-1'));
-			}
-			return originalExecute(stmt as never);
-		}) as never;
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_loser', mode: 'subscription', subscription: 'sub_loser', metadata: { org_id: 'org-1', product: 'hosted' }, payment_intent: null }));
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_loser', status: 'active', default_payment_method: null });
-		mocks.subscriptionsCancel.mockResolvedValue({ id: 'sub_loser', status: 'canceled', latest_invoice: 'in_loser' });
-		mocks.invoicePaymentsList.mockResolvedValue({ data: [{ invoice: 'in_loser', payment: { payment_intent: 'pi_loser', charge: 'ch_loser' } }] });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			expect(await fulfillCheckout('cs_loser')).toBe('refunded');
-		} finally {
-			client.execute = originalExecute;
-			errorSpy.mockRestore();
-		}
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionId).toBe('sub_winner');
-		expect(mocks.subscriptionsCancel).toHaveBeenCalledWith('sub_loser');
-		expect(mocks.refundsCreate).toHaveBeenCalledWith({ payment_intent: 'pi_loser', metadata: { reason: 'ungrantable', org_id: 'org-1', checkout_session_id: 'cs_loser' } }, { idempotencyKey: 'refund:ungrantable:subscription:sub_loser:payment:pi_loser' });
-	});
-
-	test('a lifetime checkout grants while the hosted subscription is scheduled to end', async () => {
-		// The cancel-pending window is the supported upgrade path: the stored
-		// flag says the sub is ending and the LIVE check confirms Stripe still
-		// has it scheduled (cancel_at), so lifetime claims a slot — the hosted
-		// allowance simply runs out at period end.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active', stripeSubscriptionCancelAtPeriodEnd: 1 });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_lt_pending', metadata: { org_id: 'org-1', product: 'lifetime' } }));
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_1', status: 'active', cancel_at_period_end: false, cancel_at: 1_802_678_400, current_period_end: 1_802_678_400 });
-		expect(await fulfillCheckout('cs_lt_pending')).toBe('granted');
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.plan).toBe('lifetime');
-		expect(await testDb().db.select().from(stripeLifetimeEntitlements)).toHaveLength(1);
-	});
-
-	test('a lifetime checkout refunds when the subscription was resumed mid-checkout', async () => {
-		// The org's row still says cancel-pending, but Stripe shows the
-		// subscription resumed (no cancel_at, no cancel_at_period_end): the
-		// grant would overlap hosted access, so the payment is ungrantable.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active', stripeSubscriptionCancelAtPeriodEnd: 1 });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_lt_resumed', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_1', latest_charge: 'ch_1' } }));
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_1', status: 'active', cancel_at_period_end: false, cancel_at: null });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			expect(await fulfillCheckout('cs_lt_resumed')).toBe('refunded');
-		} finally {
-			errorSpy.mockRestore();
-		}
-		expect(mocks.refundsCreate).toHaveBeenCalledWith(expect.objectContaining({ payment_intent: 'pi_1' }), expect.objectContaining({ idempotencyKey: expect.stringContaining('cs_lt_resumed') }));
-		expect(await testDb().db.select().from(stripeLifetimeEntitlements)).toHaveLength(0);
-	});
-
-	test('a paid hosted checkout overlapping lifetime cancels and refunds the subscription it minted', async () => {
-		// payment_status was already 'paid' when fulfillCheckout dispatched —
-		// a bare 'rejected' ACKs the event and keeps a live, billing
-		// subscription running for a customer who can never receive hosted
-		// access (coderabbit CRITICAL). The paid duplicate gets the standard
-		// teardown: cancel + refund its paid invoice.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1', activeEntitlementId: 1 }).where(eq(stripeLifetimeSlots.slot, 1));
-		await testDb().db.insert(stripeLifetimeEntitlements).values({ id: 1, orgId: 'org-1', slot: 1, checkoutSessionId: 'cs_old' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_hosted', mode: 'subscription', subscription: 'sub_1', metadata: { org_id: 'org-1', product: 'hosted' }, payment_intent: null }));
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_1', status: 'active' });
-		mocks.subscriptionsCancel.mockResolvedValue({ id: 'sub_1', status: 'canceled', latest_invoice: 'in_dup' });
-		mocks.invoicePaymentsList.mockResolvedValue({ data: [{ invoice: 'in_dup', payment: { payment_intent: 'pi_dup', charge: 'ch_dup' } }] });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			expect(await fulfillCheckout('cs_hosted')).toBe('refunded');
-		} finally {
-			errorSpy.mockRestore();
-		}
-		expect(mocks.subscriptionsCancel).toHaveBeenCalledWith('sub_1');
-		expect(mocks.refundsCreate).toHaveBeenCalledWith(expect.objectContaining({ payment_intent: 'pi_dup' }), { idempotencyKey: 'refund:ungrantable:subscription:sub_1:payment:pi_dup' });
-	});
-
-	test('checkout completion records the subscription but does not grant monthly allowance', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ mode: 'subscription', subscription: 'sub_1', metadata: { org_id: 'org-1', product: 'hosted' }, payment_intent: null }));
-		expect(await fulfillCheckout('cs_hosted')).toBe('granted');
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionId).toBe('sub_1');
-		expect(org?.plan).toBe('free');
-		expect(await testDb().db.select().from(stripeSubscriptionPeriods)).toHaveLength(0);
-	});
-
-	test('lifetime completion claims one slot and is replay-safe', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		expect((await testDb().db.select().from(stripeLifetimeEntitlements)).length).toBe(0);
-		mocks.sessionsRetrieve.mockResolvedValue(session({ metadata: { org_id: 'org-1', product: 'lifetime' } }));
-		expect(await fulfillCheckout('cs_lifetime')).toBe('granted');
-		expect(await fulfillCheckout('cs_lifetime')).toBe('already');
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.plan).toBe('lifetime');
-		expect(await testDb().db.select().from(stripeLifetimeEntitlements)).toHaveLength(1);
-	});
-
-	test('logs a paid lifetime checkout that cannot claim a slot', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await testDb().db.insert(stripePendingReversals).values({ chargeId: 'ch_1', reason: 'refund' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_sold', metadata: { org_id: 'org-1', product: 'lifetime' } }));
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			expect(await fulfillCheckout('cs_sold')).toBe('rejected');
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('PAID but claimed no slot'));
-		} finally {
-			errorSpy.mockRestore();
-		}
-	});
-
-	test('a failed refund propagates so Stripe retries the delivery', async () => {
-		// ACKing after a transient refund failure would leave the customer
-		// charged until a human reads the log — rethrow so the redelivery
-		// retries the refund under the same idempotency key (review).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_lifetime', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_1', latest_charge: 'ch_1' } }));
-		mocks.refundsCreate.mockRejectedValue(new Error('rate limited'));
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try {
-			await expect(fulfillCheckout('cs_lifetime')).rejects.toThrow('rate limited');
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('MANUAL REFUND REQUIRED'));
-		} finally {
-			// clearAllMocks does not reset implementations — restore the
-			// resolved default or the rejection leaks into later tests.
-			mocks.refundsCreate.mockReset();
-			mocks.refundsCreate.mockResolvedValue({ id: 're_1', status: 'succeeded' });
-			errorSpy.mockRestore();
-		}
-	});
-
-	test('a paid lifetime checkout that finds no slot auto-refunds and stays rejected', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		// Occupy every slot so claimLifetimeSlot throws sold-out (MOD-38).
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_lifetime', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_1', latest_charge: 'ch_1' } }));
-		expect(await fulfillCheckout('cs_lifetime')).toBe('refunded');
-		expect(mocks.refundsCreate).toHaveBeenCalledWith({ payment_intent: 'pi_1', metadata: { reason: 'ungrantable', org_id: 'org-1', checkout_session_id: 'cs_lifetime' } }, { idempotencyKey: 'refund:ungrantable:cs_lifetime' });
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.plan).not.toBe('lifetime');
-		expect(await testDb().db.select().from(stripeLifetimeEntitlements)).toHaveLength(0);
-	});
-
-	test('a slotless checkout whose charge is already refunded is not refunded twice', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_1', latest_charge: { id: 'ch_1', refunded: true } } }));
-		expect(await fulfillCheckout('cs_lifetime')).toBe('refunded');
-		expect(mocks.refundsCreate).not.toHaveBeenCalled();
-	});
-
-	test('a credit purchase granted before the upgrade replays as already — never refunds the completed purchase', async () => {
-		// The grant committed while the org was metered; a redelivery arriving
-		// after the upgrade must no-op on the ledger idempotency anchor BEFORE
-		// the unmetered-plan guard runs — refunding it would hand the customer
-		// their granted credits AND their money back (codex P1).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_1', metadata: { org_id: 'org-1', bundle: 'credits_500' }, payment_intent: { id: 'pi_1', latest_charge: 'ch_1' } }));
-		expect(await fulfillCheckout('cs_1')).toBe('granted');
-		await testDb().db.update(organizations).set({ plan: 'lifetime' }).where(eq(organizations.id, 'org-1'));
-		expect(await fulfillCheckout('cs_1')).toBe('already');
-		expect(mocks.refundsCreate).not.toHaveBeenCalled();
-	});
-
-	test('a refund that resolves failed propagates — the customer is still charged', async () => {
-		// refunds.create can RESOLVE with a non-succeeded refund: logging
-		// success and ACKing would leave the customer charged with no retry
-		// (codex P1). A failed/canceled refund is loud and retryable; a pending
-		// one is genuinely in flight and accepted.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_lifetime', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_1', latest_charge: 'ch_1' } }));
-		mocks.refundsCreate.mockResolvedValue({ id: 're_1', status: 'failed' });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			await expect(fulfillCheckout('cs_lifetime')).rejects.toThrow(/MANUAL REFUND REQUIRED/);
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('MANUAL REFUND REQUIRED'));
-		} finally {
-			errorSpy.mockRestore();
-		}
-	});
-
-	test.each([undefined, null, '', 123, {}])('a paid ungrantable checkout rejects malformed refund ID %s', async (id) => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_lifetime', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_1', latest_charge: 'ch_1' } }));
-		mocks.refundsCreate.mockResolvedValue({ id, status: 'pending' });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			await expect(fulfillCheckout('cs_lifetime')).rejects.toThrow(/MANUAL REFUND REQUIRED/);
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('MANUAL REFUND REQUIRED'));
-		} finally { errorSpy.mockRestore(); }
-	});
-
-	test('a pending refund is accepted — the money is genuinely in flight', async () => {
-		// Retrying a pending refund under the same idempotency key returns the
-		// same pending object forever — treating it as a failure would retry a
-		// storm against a refund Stripe is already processing (codex P1).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_lifetime', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_1', latest_charge: 'ch_1' } }));
-		mocks.refundsCreate.mockResolvedValue({ id: 're_1', status: 'pending' });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			expect(await fulfillCheckout('cs_lifetime')).toBe('refunded');
-		} finally {
-			errorSpy.mockRestore();
-		}
-	});
-
-	test('a paid ungrantable checkout with no payment intent throws — never claims a refund', async () => {
-		// A paid session missing its payment intent is a malformed Stripe
-		// response (I2): ACKing 'refunded' would tell the buyer money is
-		// coming back when none was requested. Throw so the delivery retries
-		// and the MANUAL REFUND REQUIRED line keeps firing (codex P1).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_lifetime', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: null }));
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			await expect(fulfillCheckout('cs_lifetime')).rejects.toThrow(/no payment intent/);
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('MANUAL REFUND REQUIRED'));
-		} finally {
-			errorSpy.mockRestore();
-		}
-	});
-
-	test('a paid duplicate lifetime checkout for an org that already has lifetime auto-refunds', async () => {
-		// Same class as sold-out: the checkout is paid but can grant nothing.
-		// Covers the sequential duplicate AND the concurrent race whose loser
-		// dies on the unique active-org index — the recovery re-read sees the
-		// winner's committed row either way.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime' });
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1', activeEntitlementId: 1 }).where(eq(stripeLifetimeSlots.slot, 1));
-		await testDb().db.insert(stripeLifetimeEntitlements).values({ id: 1, orgId: 'org-1', slot: 1, checkoutSessionId: 'cs_first' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_dup', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_2', latest_charge: 'ch_2' } }));
-		expect(await fulfillCheckout('cs_dup')).toBe('refunded');
-		expect(mocks.refundsCreate).toHaveBeenCalledWith({ payment_intent: 'pi_2', metadata: { reason: 'ungrantable', org_id: 'org-1', checkout_session_id: 'cs_dup' } }, { idempotencyKey: 'refund:ungrantable:cs_dup' });
-		expect(await testDb().db.select().from(stripeLifetimeEntitlements)).toHaveLength(1);
-	});
-
-	test('a same-session concurrent fulfillment sees its own claim and returns already — never refunds the winner', async () => {
-		// The success redirect and the webhook can fulfill the SAME session
-		// concurrently: the loser's recovery re-read observes the winner's
-		// active entitlement and must recognize it belongs to THIS session —
-		// refunding it would hand the org lifetime access for free (codex P1).
-		// The by-session SELECT is forced to miss, replaying the read window.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime' });
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1', activeEntitlementId: 1 }).where(eq(stripeLifetimeSlots.slot, 1));
-		await testDb().db.insert(stripeLifetimeEntitlements).values({ id: 1, orgId: 'org-1', slot: 1, checkoutSessionId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_1', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_1', latest_charge: 'ch_1' } }));
-		const client = testDb().client;
-		const originalExecute = client.execute.bind(client);
-		client.execute = (async (stmt: unknown) => {
-			const sqlText = String((stmt as { sql?: string }).sql ?? stmt);
-			if (/from "stripe_lifetime_entitlements"/i.test(sqlText) && /where[\s\S]*checkout_session_id/i.test(sqlText)) {
-				return { rows: [], columns: [], rowsAffected: 0, lastInsertRowid: undefined };
-			}
-			return originalExecute(stmt as never);
-		}) as never;
-		try {
-			expect(await fulfillCheckout('cs_1')).toBe('already');
-		} finally {
-			client.execute = originalExecute;
-		}
-		expect(mocks.refundsCreate).not.toHaveBeenCalled();
-	});
-
-	test('a same-session claim that loses on the unique index sees its own winner — never refunds it', async () => {
-		// Deeper window: the reads before the claim all miss (the winner has
-		// not committed), the claim's insert dies on the unique active-org
-		// index, and the recovery re-read observes the winner — a same-session
-		// winner ACKs as 'already', never a refund (codex P1).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_1', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_1', latest_charge: 'ch_1' } }));
-		// The winner commits inside the claim (the concurrent winner's tx) —
-		// the loser's recovery re-read then observes it.
-		vi.mocked(claimLifetimeSlot).mockImplementationOnce(async () => {
-			await testDb().db.insert(stripeLifetimeEntitlements).values({ orgId: 'org-1', slot: 1, checkoutSessionId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-			throw new Error('UNIQUE constraint failed: stripe_lifetime_entitlements_active_org_idx');
-		});
-
-		expect(await fulfillCheckout('cs_1')).toBe('already');
-		expect(mocks.refundsCreate).not.toHaveBeenCalled();
-	});
-
-	test('a concurrent same-session delivery never refunds the winning entitlement', async () => {
-		// The success-page load and the webhook can fulfill the same session
-		// concurrently: the loser's by-session read can return a pre-commit
-		// snapshot and then observe the winner's active org entitlement — it
-		// must return 'already', never refund the PaymentIntent that paid for
-		// that entitlement (refunding it would hand the org lifetime for free).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		const client = testDb().client;
-		const originalExecute = client.execute.bind(client);
-		let interleaved = false;
-		client.execute = (async (stmt: unknown) => {
-			const sqlText = String((stmt as { sql?: string }).sql ?? stmt);
-			if (!interleaved && /select .*from "stripe_lifetime_entitlements"/i.test(sqlText) && sqlText.includes('checkout_session_id')) {
-				interleaved = true;
-				await testDb().db.insert(stripeLifetimeEntitlements).values({ id: 1, orgId: 'org-1', slot: 1, checkoutSessionId: 'cs_1' });
-				await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1', activeEntitlementId: 1 }).where(eq(stripeLifetimeSlots.slot, 1));
-				return { rows: [], rowsAffected: 0, columns: [], columnTypes: [] };
-			}
-			return originalExecute(stmt as never);
-		}) as never;
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_1', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_1', latest_charge: 'ch_1' } }));
-		try {
-			expect(await fulfillCheckout('cs_1')).toBe('already');
-			expect(mocks.refundsCreate).not.toHaveBeenCalled();
-		} finally {
-			client.execute = originalExecute;
-		}
-	});
-
-	test('a winner landing after the org-scoped read is never refunded by the losing delivery', async () => {
-		// Deeper interleave of the same race: both pre-claim reads return a
-		// pre-commit snapshot, and this session's own entitlement only becomes
-		// visible at claim time — the loser must report a success verdict and
-		// never refund the PaymentIntent behind the winning grant (codex P1).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		const client = testDb().client;
-		const originalExecute = client.execute.bind(client);
-		let fakesLeft = 2;
-		client.execute = (async (stmt: unknown) => {
-			const sqlText = String((stmt as { sql?: string }).sql ?? stmt);
-			if (fakesLeft > 0 && /select .*from "stripe_lifetime_entitlements"/i.test(sqlText)) {
-				fakesLeft -= 1;
-				if (fakesLeft === 0) {
-					await testDb().db.insert(stripeLifetimeEntitlements).values({ id: 1, orgId: 'org-1', slot: 1, checkoutSessionId: 'cs_1' });
-					await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1', activeEntitlementId: 1 }).where(eq(stripeLifetimeSlots.slot, 1));
+describe('event inbox', () => {
+	test('one live lease per event: only the latest holder can finish it, and a finished event is never leased again', async () => {
+		const op = fc.oneof(
+			fc.record({ kind: fc.constant('claim' as const), event: fc.nat(1) }),
+			fc.record({ kind: fc.constantFrom('mark' as const, 'release' as const), event: fc.nat(1), token: fc.nat(3) }),
+			fc.record({ kind: fc.constant('wait' as const), ms: fc.constantFrom(1000, 299_999, 300_000, 300_001) })
+		);
+		await fc.assert(
+			fc.asyncProperty(fc.array(op, { minLength: 3, maxLength: 14 }), async (ops) => {
+				await fresh();
+				vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 0, 1) });
+				const model = [0, 1].map(() => ({ done: false, lease: null as string | null, since: 0, tokens: [] as string[] }));
+				for (const step of ops) {
+					if (step.kind === 'wait') {
+						vi.setSystemTime(Date.now() + step.ms);
+						continue;
+					}
+					const state = model[step.event];
+					const id = `evt_${step.event}`;
+					if (step.kind === 'claim') {
+						const event = stripeEvent('customer.updated', { id: 'cus_1' }, { id });
+						if (state.done) expect(await claimEvent(event)).toBe(false);
+						else if (state.lease && Date.now() - state.since <= 300_000) await expect(claimEvent(event)).rejects.toThrow('already being processed');
+						else {
+							const token = (await claimEvent(event)) as string;
+							expect(token).toBeTruthy();
+							expect(state.tokens).not.toContain(token);
+							state.tokens.push(token);
+							state.lease = token;
+							state.since = Date.now();
+							expect((await receipt(id))?.processingAttempts).toBe(state.tokens.length);
+						}
+						continue;
+					}
+					if (!state.tokens.length) continue;
+					const token = state.tokens[step.token % state.tokens.length];
+					const holds = !state.done && state.lease === token;
+					expect(await (step.kind === 'mark' ? markEventProcessed : releaseEventClaim)(id, token)).toBe(holds);
+					if (holds) {
+						state.lease = null;
+						state.done = step.kind === 'mark';
+					}
+					if (state.tokens.length) expect(Boolean((await receipt(id))?.processedAt)).toBe(state.done);
 				}
-				return { rows: [], rowsAffected: 0, columns: [], columnTypes: [] };
+				vi.useRealTimers();
+			}),
+			{ numRuns: 60 }
+		);
+	});
+
+	test('a failing delivery stays unprocessed until one succeeds, then every redelivery is a no-op; a new event id cannot grant twice', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.nat(3), fc.integer({ min: 1, max: 3 }), async (failures, redeliveries) => {
+				await fresh();
+				await seedOrg();
+				putSession('cs_1');
+				for (let i = 0; i < failures; i += 1) mocks.customersUpdate.mockRejectedValueOnce(new Error('network blip'));
+				const event = stripeEvent('checkout.session.completed', { id: 'cs_1' }, { id: 'evt_same' });
+				for (let i = 0; i < failures; i += 1) {
+					await expect(handleStripeEvent(event)).rejects.toThrow('could not save payment method');
+					expect(await receipt('evt_same')).toMatchObject({ processedAt: null, processingStartedAt: null, processingAttempts: i + 1 });
+				}
+				expect(await handleStripeEvent(event)).toBe(true);
+				expect(await receipt('evt_same')).toMatchObject({ processingAttempts: failures + 1, processedAt: expect.any(String) });
+				const reads = mocks.sessionsRetrieve.mock.calls.length;
+				for (let i = 0; i < redeliveries; i += 1) expect(await handleStripeEvent(event)).toBe(true);
+				expect(mocks.sessionsRetrieve.mock.calls).toHaveLength(reads);
+				expect(await handleStripeEvent(stripeEvent('checkout.session.completed', { id: 'cs_1' }))).toBe(true);
+				expect(mocks.sessionsRetrieve.mock.calls).toHaveLength(reads + 1);
+				expect(await getCredits('org-1')).toBe(500);
+				expect((await orgRow()).stripeDefaultPmId).toBe('pm_1');
+			}),
+			{ numRuns: 15 }
+		);
+	});
+
+	test('unhandled types report false once and are recorded; dispute funds events are acknowledged for review; objects without ids are refused', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.stringMatching(/^[a-z]{3,8}\.[a-z]{3,8}$/), fc.constantFrom('charge.dispute.funds_withdrawn', 'charge.dispute.funds_reinstated'), async (unknown, funds) => {
+				await fresh();
+				const event = stripeEvent(`x_${unknown}`, { id: 'obj_1' });
+				expect(await handleStripeEvent(event)).toBe(false);
+				expect(logged()).toContain(`x_${unknown}`);
+				expect(await handleStripeEvent(event)).toBe(true);
+				expect(await handleStripeEvent(stripeEvent(funds, { id: 'du_1' }))).toBe(true);
+				expect(logged()).toContain('manual review');
+				for (const id of [undefined, '', 7]) await expect(handleStripeEvent(stripeEvent(funds, { id }))).rejects.toThrow('no object id');
+				expect(await testDb().db.select().from(stripeEvents)).toHaveLength(2);
+			}),
+			{ numRuns: 10 }
+		);
+	});
+});
+
+describe('checkout fulfillment', () => {
+	test('only a paid, well-formed, undisputed, unrefunded checkout grants, exactly once, and the right thing', async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				fc.record({
+					paymentStatus: fc.oneof({ weight: 5, arbitrary: fc.constant('paid') }, { weight: 1, arbitrary: fc.constantFrom('unpaid', 'no_payment_required', 'processing') }),
+					hasOrg: fc.oneof({ weight: 5, arbitrary: fc.constant(true) }, { weight: 1, arbitrary: fc.constant(false) }),
+					noMetadata: fc.oneof({ weight: 8, arbitrary: fc.constant(false) }, { weight: 1, arbitrary: fc.constant(true) }),
+					product: fc.constantFrom(undefined, 'hosted', 'lifetime', 'test', 'bogus'),
+					bundle: fc.constantFrom(undefined, 'credits_100', 'credits_500', 'credits_2000', 'credits_999'),
+					mode: fc.constantFrom('payment', 'subscription', 'setup'),
+					charge: fc.constantFrom('id', 'healthy', 'partial', 'disputed', 'refunded'),
+					lifetimeOrg: fc.boolean(),
+					upgradeAfter: fc.boolean()
+				}),
+				async (c) => {
+					await fresh();
+					await seedOrg({ plan: c.lifetimeOrg ? 'lifetime' : 'free' });
+					const charge = { id: 'ch_1', healthy: paidCharge(), partial: paidCharge({ amount_refunded: 499 }), disputed: paidCharge({ disputed: true }), refunded: paidCharge({ amount_refunded: 500 }) };
+					world.subs.set('sub_1', { id: 'sub_1', status: 'active', default_payment_method: null });
+					putSession('cs_1', {
+						payment_status: c.paymentStatus,
+						mode: c.mode,
+						subscription: c.mode === 'subscription' ? 'sub_1' : null,
+						metadata: c.noMetadata ? null : { ...(c.hasOrg ? { org_id: 'org-1' } : {}), ...(c.product ? { product: c.product } : {}), ...(c.bundle ? { bundle: c.bundle } : {}) },
+						payment_intent: c.mode === 'payment' ? { id: 'pi_1', payment_method: 'pm_1', latest_charge: c.charge === 'id' ? 'ch_1' : charge[c.charge] } : null
+					});
+					const hasCharge = c.mode === 'payment';
+					const catalog: Record<string, number> = { credits_100: 100, credits_500: 500, credits_2000: 2000 };
+					const shape = c.product === undefined ? c.bundle !== undefined : c.bundle === undefined && c.product !== 'bogus';
+					let grant: { credits: number } | 'hosted' | 'lifetime' | null = null;
+					let refused: 'rejected' | 'refunded' = 'rejected';
+					if (c.paymentStatus !== 'paid' || !c.hasOrg || c.noMetadata || !shape) grant = null;
+					else if (hasCharge && c.charge === 'disputed') grant = null;
+					else if (hasCharge && c.charge === 'refunded') refused = 'refunded';
+					else if (c.product === 'hosted') grant = c.mode === 'subscription' ? 'hosted' : null;
+					else if (c.product === 'lifetime') grant = c.mode === 'payment' ? 'lifetime' : null;
+					else if (c.product === 'test') grant = c.mode === 'setup' ? null : { credits: 1 };
+					else grant = catalog[c.bundle!] ? { credits: catalog[c.bundle!] } : null;
+					// A lifetime org cannot hold credits, and a second lifetime or hosted purchase on it is returned.
+					const ungrantable = grant !== null && c.lifetimeOrg && typeof grant === 'object';
+					if (grant === 'hosted' && c.lifetimeOrg) return; // covered by the hosted exclusivity property
+					if (ungrantable && !hasCharge) {
+						await expect(fulfillCheckout('cs_1')).rejects.toThrow('no payment intent');
+						expect(await ledger()).toEqual([]);
+						return;
+					}
+					const verdict = await fulfillCheckout('cs_1');
+					if (ungrantable) {
+						expect(verdict).toBe('refunded');
+						expect(world.refunds.get('refund:ungrantable:cs_1')).toEqual({ payment_intent: 'pi_1', metadata: { reason: 'ungrantable', org_id: 'org-1', checkout_session_id: 'cs_1' } });
+						expect(await ledger()).toEqual([]);
+						return;
+					}
+					if (grant === null) {
+						expect(verdict).toBe(refused);
+						expect(await ledger()).toEqual([]);
+						expect(await entitlements()).toEqual([]);
+						expect((await orgRow()).stripeSubscriptionId).toBeNull();
+						expect(world.refunds.size).toBe(0);
+						expect(mocks.customersUpdate).not.toHaveBeenCalled();
+						if (c.paymentStatus === 'paid' && (!c.hasOrg || c.noMetadata)) expect(logged()).toContain('cs_1');
+						if (c.paymentStatus === 'paid' && c.hasOrg && !c.noMetadata && shape && !(hasCharge && (c.charge === 'disputed' || c.charge === 'refunded')) && c.product === undefined && c.bundle === 'credits_999') expect(logged()).toContain(c.bundle);
+						return;
+					}
+					expect(verdict).toBe('granted');
+					if (c.upgradeAfter && typeof grant === 'object') await testDb().db.update(organizations).set({ plan: 'lifetime' });
+					expect(await fulfillCheckout('cs_1')).toBe('already');
+					expect(world.refunds.size).toBe(0);
+					const org = await orgRow();
+					if (grant === 'hosted') {
+						expect(org.stripeSubscriptionId).toBe('sub_1');
+						expect(org.plan).toBe('free');
+						expect(await periods()).toEqual([]);
+						expect(await ledger()).toEqual([]);
+					} else if (grant === 'lifetime') {
+						expect(org.plan).toBe('lifetime');
+						expect(await entitlements()).toMatchObject([{ status: 'active', paymentIntentId: 'pi_1', chargeId: 'ch_1' }]);
+					} else {
+						expect(await getCredits('org-1')).toBe(grant.credits);
+						expect(await ledger()).toMatchObject([{ delta: grant.credits, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', ...(hasCharge ? { paymentIntentId: 'pi_1', chargeId: 'ch_1' } : {}) }]);
+						expect(org.stripeSubscriptionId).toBeNull();
+					}
+				}
+			),
+			{ numRuns: 250 }
+		);
+	});
+
+	test('the paid card is saved through any number of failed saves, and a different card turns automatic top-up off', async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				fc.record({
+					prior: fc.constantFrom(null, 'pm_old', 'pm_new'),
+					enabled: fc.constantFrom(null, 0, 1),
+					expanded: fc.boolean(),
+					customer: fc.constantFrom('string', 'object', 'none'),
+					hasCard: fc.boolean(),
+					failures: fc.nat(2),
+					failAt: fc.constantFrom('attach', 'update')
+				}),
+				async (c) => {
+					await fresh();
+					await seedOrg({ stripeDefaultPmId: c.prior, autoTopupEnabled: c.enabled, autoTopupState: 'idle' });
+					putSession('cs_1', {
+						customer: c.customer === 'none' ? null : c.customer === 'object' ? { id: 'cus_1' } : 'cus_1',
+						payment_intent: { id: 'pi_1', latest_charge: 'ch_1', payment_method: !c.hasCard ? null : c.expanded ? { id: 'pm_new' } : 'pm_new' }
+					});
+					const saves = c.hasCard && c.customer !== 'none';
+					const fails = saves && (c.failAt === 'update' || c.expanded) ? c.failures : 0;
+					const failing = c.failAt === 'update' ? mocks.customersUpdate : mocks.paymentMethodsAttach;
+					for (let i = 0; i < fails; i += 1) failing.mockRejectedValueOnce(new Error('network blip'));
+					for (let i = 0; i < fails; i += 1) {
+						await expect(fulfillCheckout('cs_1')).rejects.toThrow('could not save payment method');
+						expect((await orgRow()).stripeDefaultPmId).toBe(c.prior);
+						expect(await getCredits('org-1')).toBe(500);
+					}
+					expect(await fulfillCheckout('cs_1')).toBe(fails ? 'already' : 'granted');
+					expect(await getCredits('org-1')).toBe(500);
+					const org = await orgRow();
+					if (!saves) {
+						expect(org.stripeDefaultPmId).toBe(c.prior);
+						expect(mocks.customersUpdate).not.toHaveBeenCalled();
+						return;
+					}
+					expect(org).toMatchObject({ stripeDefaultPmId: 'pm_new', stripeCustomerId: 'cus_1' });
+					expect(mocks.customersUpdate).toHaveBeenLastCalledWith('cus_1', { invoice_settings: { default_payment_method: 'pm_new' } });
+					if (c.expanded) expect(mocks.paymentMethodsAttach).toHaveBeenLastCalledWith('pm_new', { customer: 'cus_1' });
+					else expect(mocks.paymentMethodsAttach).not.toHaveBeenCalled();
+					const cardChanged = c.enabled === 1 && c.prior === 'pm_old';
+					expect(org.autoTopupEnabled).toBe(cardChanged ? 0 : c.enabled);
+					expect(org.autoTopupState).toBe(cardChanged ? 'disabled' : 'idle');
+				}
+			),
+			{ numRuns: 80 }
+		);
+	});
+
+	test('a recurring test product grants one credit, cancels its subscription once, keeps its card and is never tracked', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.constantFrom(...RUNNING, 'canceled'), fc.constantFrom(null, 'string', 'object'), async (status, card) => {
+				await fresh();
+				await seedOrg();
+				world.subs.set('sub_t', { id: 'sub_t', status, default_payment_method: card === 'object' ? { id: 'pm_t' } : card && 'pm_t' });
+				putSession('cs_t', { mode: 'subscription', subscription: 'sub_t', payment_intent: null, metadata: { org_id: 'org-1', product: 'test' } });
+				expect(await fulfillCheckout('cs_t')).toBe('granted');
+				expect(await fulfillCheckout('cs_t')).toBe('already');
+				expect(await getCredits('org-1')).toBe(1);
+				expect(mocks.subscriptionsCancel).toHaveBeenCalledTimes(status === 'canceled' ? 0 : 1);
+				const org = await orgRow();
+				expect(org.stripeSubscriptionId).toBeNull();
+				expect(org.stripeDefaultPmId).toBe(card ? 'pm_t' : null);
+				expect(logged().includes('saved no default payment method')).toBe(!card);
+			}),
+			{ numRuns: 30 }
+		);
+	});
+
+	test('an ungrantable payment is reported refunded only when Stripe holds or returned the money; otherwise the delivery retries under one key', async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				fc.record({
+					status: fc.constantFrom('succeeded', 'pending', 'requires_action', 'failed', 'canceled', null),
+					refundId: fc.constantFrom('re_1', 're_1', 're_1', '', '  ', 123, undefined),
+					outage: fc.boolean(),
+					intent: fc.oneof({ weight: 5, arbitrary: fc.constant(true) }, { weight: 1, arbitrary: fc.constant(false) }),
+					alreadyRefunded: fc.boolean(),
+					why: fc.constantFrom('sold out', 'duplicate lifetime', 'unmetered')
+				}),
+				async (c) => {
+					await fresh();
+					await seedOrg({ plan: c.why === 'sold out' ? 'free' : 'lifetime' });
+					if (c.why === 'sold out') await sellOut();
+					if (c.why === 'duplicate lifetime') await seedLifetime();
+					const intent = c.intent ? { id: 'pi_1', latest_charge: c.alreadyRefunded ? { id: 'ch_1', refunded: true } : 'ch_1' } : null;
+					putSession('cs_1', { payment_intent: intent, metadata: c.why === 'unmetered' ? { org_id: 'org-1', bundle: 'credits_500' } : { org_id: 'org-1', product: 'lifetime' } });
+					if (c.outage) mocks.refundsCreate.mockRejectedValueOnce(new Error('rate limited'));
+					else mocks.refundsCreate.mockResolvedValueOnce({ id: c.refundId, status: c.status });
+					const skip = c.intent && c.alreadyRefunded;
+					const accepted = !c.outage && c.refundId === 're_1' && ['succeeded', 'pending', 'requires_action'].includes(c.status as string);
+					if (!c.intent) {
+						await expect(fulfillCheckout('cs_1')).rejects.toThrow('no payment intent');
+						expect(mocks.refundsCreate).not.toHaveBeenCalled();
+						expect(logged()).toContain('MANUAL REFUND REQUIRED');
+					} else if (skip) {
+						expect(await fulfillCheckout('cs_1')).toBe('refunded');
+						expect(mocks.refundsCreate).not.toHaveBeenCalled();
+					} else if (accepted) {
+						expect(await fulfillCheckout('cs_1')).toBe('refunded');
+					} else {
+						await expect(fulfillCheckout('cs_1')).rejects.toThrow(c.outage ? 'rate limited' : 'MANUAL REFUND REQUIRED');
+						expect(logged()).toContain('MANUAL REFUND REQUIRED');
+						expect(await fulfillCheckout('cs_1')).toBe('refunded');
+						const [first, second] = mocks.refundsCreate.mock.calls;
+						expect(second).toEqual(first);
+						expect(first[1]).toEqual({ idempotencyKey: 'refund:ungrantable:cs_1' });
+					}
+					expect(await ledger()).toEqual([]);
+					expect(await entitlements()).toHaveLength(c.why === 'duplicate lifetime' ? 1 : 0);
+				}
+			),
+			{ numRuns: 120 }
+		);
+	});
+});
+
+describe('lifetime checkout', () => {
+	const END = 1_802_678_400;
+	const hosted = fc.option(
+		fc.record({
+			status: fc.constantFrom(...STATUSES, 'missing'),
+			cached: fc.constantFrom(null, ...STATUSES),
+			flag: fc.boolean(),
+			cancelAt: fc.constantFrom(null, END - 60, END, END + 60),
+			periodOnItems: fc.boolean()
+		}),
+		{ nil: null }
+	);
+
+	test('it grants only when nothing else is billing, no lifetime exists and a slot is free; otherwise the money goes back', async () => {
+		await fc.assert(
+			fc.asyncProperty(hosted, fc.constantFrom('free', 'owned', 'sold out', 'refund queued'), fc.integer({ min: 1, max: 3 }), async (sub, slots, deliveries) => {
+				await fresh();
+				await seedOrg(sub ? { stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: sub.cached } : {});
+				if (sub && sub.status !== 'missing') {
+					const period = sub.periodOnItems ? { items: { data: [{ current_period_end: END }] } } : { current_period_end: END };
+					world.subs.set('sub_1', { id: 'sub_1', status: sub.status, cancel_at_period_end: sub.flag, cancel_at: sub.cancelAt, ...period });
+				}
+				if (slots === 'owned') await seedLifetime();
+				if (slots === 'sold out') await sellOut();
+				if (slots === 'refund queued') await testDb().db.insert(stripePendingReversals).values({ chargeId: 'ch_1', reason: 'refund' });
+				lifetimeSession('cs_1');
+				const winding = sub !== null && (sub.cancelAt === null ? sub.flag : sub.flag || sub.cancelAt <= END);
+				const billing = sub !== null && BILLING.includes(sub.status) && !winding;
+				const expected = billing || slots === 'owned' || slots === 'sold out' ? 'refunded' : slots === 'refund queued' ? 'rejected' : 'granted';
+				expect(await fulfillCheckout('cs_1')).toBe(expected);
+				if (slots === 'owned') expect(claimLifetimeSlot).not.toHaveBeenCalled();
+				for (let i = 1; i < deliveries; i += 1) expect(await fulfillCheckout('cs_1')).toBe(expected === 'refunded' ? 'refunded' : 'already');
+				expect([...world.refunds.keys()]).toEqual(expected === 'refunded' ? ['refund:ungrantable:cs_1'] : []);
+				expect((await entitlements()).filter((row) => row.status === 'active' && row.checkoutSessionId === 'cs_1')).toHaveLength(expected === 'granted' ? 1 : 0);
+				// A slot lost to a queued refund falls back to the plan the stored subscription still pays for.
+				const fallback = expected === 'rejected' && sub && BILLING.includes(sub.cached as string) ? 'hosted' : 'free';
+				expect((await orgRow()).plan).toBe(expected === 'granted' ? 'lifetime' : fallback);
+				if (expected === 'rejected') expect(logged()).toContain('PAID but claimed no slot');
+			}),
+			{ numRuns: 150 }
+		);
+	});
+
+	test('a malformed live subscription fails the delivery instead of deciding', async () => {
+		const malformed = fc.constantFrom<Obj>(
+			{ status: '' },
+			{ status: 7 },
+			{ status: 'active', cancel_at_period_end: 'yes' },
+			{ status: 'active', cancel_at_period_end: false, cancel_at: 'soon' },
+			{ status: 'active', cancel_at_period_end: false, cancel_at: -1 },
+			{ status: 'active', cancel_at_period_end: false, cancel_at: 0 },
+			{ status: 'active', cancel_at_period_end: false, cancel_at: 1.5 },
+			{ status: 'active', cancel_at_period_end: false, cancel_at: END },
+			{ status: 'active', cancel_at_period_end: false, cancel_at: END, current_period_end: -5 },
+			{ status: 'active', cancel_at_period_end: false, cancel_at: END, items: { data: [] } },
+			{ status: 'active', cancel_at_period_end: false, cancel_at: END, items: { data: 'x' } }
+		);
+		await fc.assert(
+			fc.asyncProperty(malformed, async (live) => {
+				await fresh();
+				await seedOrg({ stripeSubscriptionId: 'sub_1' });
+				world.subs.set('sub_1', { id: 'sub_1', ...live });
+				lifetimeSession('cs_1');
+				await expect(fulfillCheckout('cs_1')).rejects.toThrow(/sub_1|cs_1/);
+				expect(await entitlements()).toEqual([]);
+				expect(world.refunds.size).toBe(0);
+			}),
+			{ numRuns: 30 }
+		);
+	});
+
+	test('a concurrent winner is never refunded: its own delivery reads success, any other checkout is returned', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.constantFrom('session read', 'org read', 'claim', 'claim without winner'), fc.boolean(), async (at, sameSession) => {
+				await fresh();
+				await seedOrg();
+				lifetimeSession('cs_1');
+				const winner = sameSession ? 'cs_1' : 'cs_other';
+				let reads = 0;
+				let restore = () => {};
+				if (at === 'session read') {
+					restore = intercept(
+						(sql) => sql.includes('from "stripe_lifetime_entitlements"') && sql.includes('"checkout_session_id" = ?'),
+						async () => {
+							await seedLifetime(winner);
+							return NO_ROWS;
+						}
+					);
+				} else if (at === 'org read') {
+					const client = testDb().client;
+					const original = client.execute;
+					client.execute = (async (statement: never) => {
+						if (reads < 2 && /^select[\s\S]*from "stripe_lifetime_entitlements"/i.test(statementSql(statement))) {
+							reads += 1;
+							if (reads === 2) await seedLifetime(winner);
+							return NO_ROWS;
+						}
+						return original.call(client, statement);
+					}) as never;
+					restore = () => {
+						client.execute = original;
+					};
+				} else {
+					vi.mocked(claimLifetimeSlot).mockImplementationOnce(async () => {
+						if (at === 'claim') await seedLifetime(winner);
+						throw new Error('UNIQUE constraint failed: stripe_lifetime_entitlements_active_org_idx');
+					});
+				}
+				try {
+					if (at === 'claim without winner') {
+						await expect(fulfillCheckout('cs_1')).rejects.toThrow('UNIQUE constraint');
+						expect(world.refunds.size).toBe(0);
+						return;
+					}
+					const verdict = await fulfillCheckout('cs_1');
+					if (sameSession) expect(['granted', 'already']).toContain(verdict);
+					else expect(verdict).toBe('refunded');
+					expect(world.refunds.size).toBe(sameSession ? 0 : 1);
+					expect(await entitlements()).toHaveLength(1);
+				} finally {
+					restore();
+				}
+			}),
+			{ numRuns: 40 }
+		);
+	});
+});
+
+describe('one hosted subscription per org', () => {
+	test('a paid hosted checkout either becomes the tracked subscription or is canceled and returned', async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				fc.record({
+					stored: fc.constantFrom(null, 'sub_new', 'sub_old'),
+					oldStatus: fc.constantFrom(...STATUSES, 'missing', 'quixotic'),
+					lifetime: fc.boolean(),
+					customer: fc.constantFrom(null, 'cus_1', 'cus_other'),
+					race: fc.boolean(),
+					card: fc.constantFrom(null, 'string', 'object'),
+					cardSyncFails: fc.boolean()
+				}),
+				async (c) => {
+					await fresh();
+					await seedOrg({ stripeSubscriptionId: c.stored, stripeCustomerId: c.customer });
+					if (c.lifetime) await seedLifetime();
+					if (c.oldStatus !== 'missing') world.subs.set('sub_old', { id: 'sub_old', status: c.oldStatus });
+					world.subs.set('sub_new', { id: 'sub_new', status: 'active', latest_invoice: 'in_new', default_payment_method: c.card === 'object' ? { id: 'pm_s' } : c.card && 'pm_s' });
+					world.invoices.set('in_new', { id: 'in_new', subscription: 'sub_new', payment: { payment_intent: 'pi_new' } });
+					hostedSession('cs_h');
+					if (c.cardSyncFails) {
+						const retrieve = mocks.subscriptionsRetrieve.getMockImplementation()!;
+						mocks.subscriptionsRetrieve.mockImplementation(async (id: string, options?: Obj) => {
+							if (options?.expand) throw new Error('card lookup down');
+							return retrieve(id);
+						});
+					}
+					const restore = c.race
+						? intercept(
+								(sql) => sql.startsWith('update "organizations"') && sql.includes('"stripe_subscription_id" ='),
+								async (run) => {
+									await testDb().client.execute("UPDATE organizations SET stripe_subscription_id = 'sub_winner'");
+									return run();
+								}
+							)
+						: () => {};
+					const duplicate = !c.lifetime && c.stored === 'sub_old';
+					try {
+						if (duplicate && c.oldStatus === 'quixotic') {
+							await expect(fulfillCheckout('cs_h')).rejects.toThrow('unknown status');
+							expect(world.refunds.size).toBe(0);
+							return;
+						}
+						const verdict = await fulfillCheckout('cs_h');
+						const oldLive = duplicate && RUNNING.includes(c.oldStatus);
+						const expected = c.lifetime || oldLive ? 'refunded' : c.customer === 'cus_other' ? 'rejected' : c.stored === 'sub_new' ? 'already' : c.race ? 'refunded' : 'granted';
+						expect(verdict).toBe(expected);
+						const org = await orgRow();
+						expect(await periods()).toEqual([]);
+						if (expected === 'refunded') {
+							expect(world.subs.get('sub_new')?.status).toBe('canceled');
+							expect([...world.refunds.keys()]).toEqual(['refund:ungrantable:subscription:sub_new:payment:pi_new']);
+							expect([...world.refunds.values()]).toMatchObject([{ metadata: { org_id: 'org-1', checkout_session_id: 'cs_h' } }]);
+							expect(org.stripeSubscriptionId).toBe(c.race && !c.lifetime && !oldLive ? 'sub_winner' : c.stored);
+							return;
+						}
+						expect(world.refunds.size).toBe(0);
+						expect(world.subs.get('sub_new')?.status).toBe('active');
+						if (expected === 'granted') {
+							expect(org).toMatchObject({ stripeSubscriptionId: 'sub_new', stripeCustomerId: 'cus_1', stripeDefaultPmId: c.card && !c.cardSyncFails ? 'pm_s' : null });
+							expect(mocks.subscriptionsRetrieve).toHaveBeenCalledWith('sub_new', { expand: ['default_payment_method'] });
+							expect(logged().includes('subscription card sync')).toBe(c.cardSyncFails);
+							if (c.card && !c.cardSyncFails) expect(informed()).toContain('pm_s');
+						} else {
+							expect(org.stripeSubscriptionId).toBe(c.stored);
+						}
+					} finally {
+						restore();
+					}
+				}
+			),
+			{ numRuns: 250 }
+		);
+	});
+
+	test('a second live subscription seen by webhook is canceled and every unused payment returned, whatever is retried or already dead', async () => {
+		const invoice = fc.record({ honored: fc.boolean(), refs: fc.constantFrom('intent', 'intent', 'charge', 'none') });
+		await fc.assert(
+			fc.asyncProperty(
+				fc.record({
+					type: fc.constantFrom('invoice.paid', 'invoice.payment_failed', 'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted'),
+					tracked: fc.constantFrom('active', 'active', 'trialing', 'past_due', 'paused', 'incomplete', 'unpaid', 'canceled', 'incomplete_expired', 'missing', 'quixotic'),
+					dup: fc.constantFrom('active', 'active', 'paused', 'canceled', 'incomplete_expired', 'missing', 'quixotic'),
+					payload: fc.constantFrom('active', 'past_due', 'canceled'),
+					invoices: fc.array(invoice, { minLength: 1, maxLength: 3 })
+				}),
+				async (c) => {
+					await fresh();
+					await seedOrg({ stripeSubscriptionId: 'sub_main', stripeCustomerId: 'cus_1', stripeSubscriptionStatus: 'active' });
+					if (c.tracked !== 'missing') world.subs.set('sub_main', { id: 'sub_main', status: c.tracked });
+					const last = `in_${c.invoices.length - 1}`;
+					if (c.dup !== 'missing') world.subs.set('sub_dup', { id: 'sub_dup', status: c.dup, latest_invoice: last });
+					for (const [i, item] of c.invoices.entries()) {
+						const payment = item.refs === 'intent' ? { payment_intent: `pi_${i}` } : item.refs === 'charge' ? { charge: `ch_${i}` } : null;
+						world.invoices.set(`in_${i}`, { id: `in_${i}`, subscription: 'sub_dup', payment });
+						if (item.honored) await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub_dup', invoiceId: `in_${i}`, periodKey: `p${i}`, periodStart: iso(1_700_000_000 + i), periodEnd: iso(1_702_000_000), includedCredits: 100 });
+					}
+					const before = await periods();
+					const isSub = c.type.startsWith('customer.');
+					const object = isSub
+						? { id: 'sub_dup', customer: 'cus_1', status: c.payload, current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false }
+						: { id: last, customer: 'cus_1', parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_dup' } }, lines: { data: [{ subscription: 'sub_dup', period: { start: 1_800_000_000, end: 1_802_678_400 } }] } };
+					const run = () => handleStripeEvent(stripeEvent(c.type, object, { id: 'evt_dup', created: 500 }));
+					const superseded = RUNNING.includes(c.tracked);
+					if (c.tracked === 'quixotic') {
+						await expect(run()).rejects.toThrow('unknown status');
+						expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
+						return;
+					}
+					if (!superseded) return; // the tracked subscription is dead: covered by the resubscribe property
+					if (isSub && c.payload === 'canceled') {
+						expect(await run()).toBe(true);
+						expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
+						expect(world.refunds.size).toBe(0);
+						return;
+					}
+					const gone = c.dup === 'missing';
+					const known = isSub || c.type === 'invoice.payment_failed' ? (gone ? null : last) : last;
+					const ids = new Set<string>(known ? [known] : []);
+					if (!gone) for (const i of c.invoices.keys()) ids.add(`in_${i}`);
+					const open = [...ids].map((id) => Number(id.slice(3))).filter((i) => !c.invoices[i].honored);
+					const refunds = open.filter((i) => c.invoices[i].refs === 'intent').map((i) => `refund:ungrantable:subscription:sub_dup:payment:pi_${i}`);
+					const chargeOnly = open.some((i) => c.invoices[i].refs === 'charge');
+					const honored = [...ids].some((id) => c.invoices[Number(id.slice(3))].honored);
+					const manual = chargeOnly || (c.type === 'invoice.paid' && !refunds.length && !honored);
+					if (c.dup === 'quixotic') {
+						await expect(run()).rejects.toThrow('unknown status');
+						expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
+						expect(world.refunds.size).toBe(0);
+						return;
+					}
+					if (manual) {
+						await expect(run()).rejects.toThrow('MANUAL REFUND REQUIRED');
+						expect(logged()).toContain('MANUAL REFUND REQUIRED');
+						expect((await receipt('evt_dup'))?.processedAt).toBeNull();
+					} else {
+						expect(await run()).toBe(true);
+						expect(await run()).toBe(true);
+					}
+					expect([...world.refunds.keys()].sort()).toEqual(refunds.sort());
+					for (const params of world.refunds.values()) expect(params).toMatchObject({ metadata: { reason: 'ungrantable', org_id: 'org-1' } });
+					expect(mocks.subscriptionsCancel).toHaveBeenCalledTimes(c.dup === 'active' || c.dup === 'paused' ? 1 : 0);
+					expect(world.subs.get('sub_dup')?.status).toBe(gone ? undefined : c.dup === 'incomplete_expired' ? c.dup : 'canceled');
+					expect(await orgRow()).toMatchObject({ stripeSubscriptionId: 'sub_main', stripeSubscriptionStatus: 'active', plan: 'free' });
+					expect(await periods()).toEqual(before);
+				}
+			),
+			{ numRuns: 300 }
+		);
+	});
+
+	test('once the tracked subscription is dead the next one takes its place without any cancel', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.constantFrom('canceled', 'incomplete_expired', 'missing'), fc.constantFrom('invoice.paid', 'customer.subscription.created'), async (tracked, type) => {
+				await fresh();
+				await seedOrg({ stripeSubscriptionId: 'sub_old', stripeCustomerId: 'cus_1' });
+				if (tracked !== 'missing') world.subs.set('sub_old', { id: 'sub_old', status: tracked });
+				const period = { start: 1_800_000_000, end: 1_802_678_400 };
+				const object =
+					type === 'invoice.paid'
+						? { id: 'in_1', customer: 'cus_1', subscription: 'sub_new', payment_intent: 'pi_1', parent: { type: 'subscription_details', subscription_details: { metadata: { included_credits: '10' } } }, lines: { data: [{ subscription: 'sub_new', period }] } }
+						: { id: 'sub_new', customer: 'cus_1', status: 'active', current_period_start: period.start, current_period_end: period.end, cancel_at_period_end: false };
+				expect(await handleStripeEvent(stripeEvent(type, object))).toBe(true);
+				expect(await orgRow()).toMatchObject({ stripeSubscriptionId: 'sub_new', stripeSubscriptionStatus: 'active', plan: 'hosted' });
+				expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
+			}),
+			{ numRuns: 12 }
+		);
+	});
+});
+
+describe('subscription invoices', () => {
+	const invoiceShape = fc.record({
+		subscriptionOn: fc.constantFrom('field', 'parent'),
+		parent: fc.constantFrom('subscription', 'subscription', 'absent', 'unrelated'),
+		lineOn: fc.constantFrom('field', 'parent'),
+		noise: fc.shuffledSubarray(['proration', 'parent proration', 'other subscription', 'malformed']),
+		allowance: fc.constantFrom('subscription', 'price', 'expanded price'),
+		credits: fc.integer({ min: 1, max: 100_000 }),
+		refsOn: fc.constantFrom('payments', 'legacy', 'api'),
+		refs: fc.constantFrom('intent', 'charge', 'both'),
+		start: fc.integer({ min: 1_700_000_000, max: 1_900_000_000 }),
+		length: fc.integer({ min: 1, max: 3_000_000 })
+	});
+
+	function buildInvoice(c: typeof invoiceShape extends fc.Arbitrary<infer T> ? T : never): Obj {
+		const period = { start: c.start, end: c.start + c.length };
+		const other = { start: 1_600_000_000, end: 1_600_000_100 };
+		const pricing = { type: 'price_details', price_details: { price: c.allowance === 'expanded price' ? { id: 'price_1' } : 'price_1' } };
+		const own = (sub: string, proration: boolean) => (c.lineOn === 'field' ? { subscription: sub, proration } : { parent: { type: 'subscription_item_details', subscription_item_details: { subscription: sub, proration } } });
+		const noise: Record<string, unknown> = {
+			proration: { subscription: 'sub_1', proration: true, period: other, pricing },
+			'parent proration': { parent: { type: 'subscription_item_details', subscription_item_details: { subscription: 'sub_1', proration: true } }, period: other, pricing },
+			'other subscription': { subscription: 'sub_other', period: other, pricing },
+			malformed: null
+		};
+		const payment = { ...(c.refs !== 'charge' ? { payment_intent: 'pi_1' } : {}), ...(c.refs !== 'intent' ? { charge: 'ch_1' } : {}) };
+		world.invoices.set('in_1', { id: 'in_1', subscription: 'sub_1', payment: c.refsOn === 'api' ? payment : null });
+		world.prices.set('price_1', { id: 'price_1', metadata: { included_credits: String(c.credits) } });
+		return {
+			id: 'in_1',
+			customer: 'cus_1',
+			...(c.subscriptionOn === 'field' ? { subscription: 'sub_1' } : {}),
+			parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_1', metadata: c.allowance === 'subscription' ? { included_credits: String(c.credits) } : { product: 'hosted' } } },
+			// Only an invoice that names its subscription itself can do without the parent.
+			...(c.subscriptionOn === 'field' && c.parent !== 'subscription' ? { parent: c.parent === 'absent' ? null : { type: 'quote_details' } } : {}),
+			...(c.refsOn === 'payments' ? { payments: { data: [null, { payment: { type: 'payment_record' } }, { payment }] }, payment_intent: 'pi_legacy' } : {}),
+			...(c.refsOn === 'legacy' ? payment : {}),
+			lines: { data: [...c.noise.map((kind) => noise[kind]), { ...own('sub_1', false), period, pricing }] }
+		};
+	}
+
+	test('a paid invoice grants exactly the declared allowance for its own billing line, once, with its payment reference', async () => {
+		await fc.assert(
+			fc.asyncProperty(invoiceShape, async (c) => {
+				await fresh();
+				await seedOrg({ stripeSubscriptionId: 'sub_1', stripeCustomerId: 'cus_1' });
+				const parentless = c.subscriptionOn === 'field' && c.parent !== 'subscription';
+				const allowance = parentless && c.allowance === 'subscription' ? 'price' : c.allowance;
+				const invoice = buildInvoice({ ...c, allowance });
+				// The tracked subscription's invoice needs no subscription lookup.
+				mocks.subscriptionsRetrieve.mockRejectedValue(new Error('Stripe is down'));
+				expect(await handleStripeEvent(stripeEvent('invoice.paid', invoice))).toBe(true);
+				expect(await handleStripeEvent(stripeEvent('invoice.paid', invoice))).toBe(true);
+				expect(await periods()).toMatchObject([
+					{
+						invoiceId: 'in_1',
+						subscriptionId: 'sub_1',
+						includedCredits: c.credits,
+						paymentIntentId: c.refs !== 'charge' ? 'pi_1' : null,
+						chargeId: c.refs !== 'intent' ? 'ch_1' : null,
+						periodStart: iso(c.start),
+						periodEnd: iso(c.start + c.length),
+						status: 'paid'
+					}
+				]);
+				expect((await orgRow()).plan).toBe('hosted');
+				expect(mocks.pricesRetrieve.mock.calls.length > 0).toBe(allowance !== 'subscription');
+			}),
+			{ numRuns: 100 }
+		);
+	});
+
+	test('anything unreadable in a paid invoice fails the delivery and grants nothing', async () => {
+		const badNumber = fc.constantFrom(0, -1, 1.5, '1800000000', null);
+		const defect = fc.oneof(
+			fc.constant({ name: 'no subscription', error: 'missing invoice or subscription' }),
+			fc.constant({ name: 'no lines', error: 'no line items' }),
+			fc.constant({ name: 'lines malformed', error: 'malformed object' }),
+			fc.constant({ name: 'no matching line', error: 'no matching non-proration subscription line' }),
+			fc.record({ name: fc.constant('start'), value: badNumber, error: fc.constant('period.start') }),
+			fc.record({ name: fc.constant('end'), value: badNumber, error: fc.constant('period.end') }),
+			fc.record({ name: fc.constant('payments'), value: fc.constantFrom<unknown>('text', { data: 'x' }, [1]), error: fc.constant('malformed') }),
+			fc.constant({ name: 'no reference', error: 'no usable payment reference' }),
+			fc.constant({ name: 'no price', error: 'no price id' }),
+			fc.constant({ name: 'no price metadata', error: 'price_1' }),
+			fc.record({ name: fc.constant('price metadata'), value: fc.constantFrom('9OO', '0', '-1', '1.5', ''), error: fc.constant('price_1') }),
+			fc.record({ name: fc.constant('subscription metadata'), value: fc.constantFrom('9OO', '0', '-1', '1.5'), error: fc.constant('sub_1') }),
+			fc.constant({ name: 'price outage', error: 'No such price' })
+		);
+		await fc.assert(
+			fc.asyncProperty(invoiceShape, defect, async (c, broken) => {
+				await fresh();
+				await seedOrg({ stripeSubscriptionId: 'sub_1', stripeCustomerId: 'cus_1' });
+				const needsPrice = ['no price', 'no price metadata', 'price metadata', 'price outage'].includes(broken.name);
+				const invoice = buildInvoice({ ...c, parent: 'subscription', allowance: needsPrice ? 'price' : c.allowance, refsOn: broken.name === 'no reference' ? 'api' : c.refsOn });
+				const lines = invoice.lines as { data: (Obj | null)[] };
+				const line = lines.data.at(-1)!;
+				const value = 'value' in broken ? broken.value : undefined;
+				if (broken.name === 'no subscription') {
+					delete invoice.subscription;
+					delete invoice.parent;
+				}
+				if (broken.name === 'no lines') lines.data = [];
+				if (broken.name === 'lines malformed') invoice.lines = 'x';
+				if (broken.name === 'no matching line') lines.data = lines.data.slice(0, -1).concat({ subscription: 'sub_other', period: line.period as Obj });
+				if (broken.name === 'start') line.period = { ...(line.period as Obj), start: value };
+				if (broken.name === 'end') line.period = { ...(line.period as Obj), end: value };
+				if (broken.name === 'payments') invoice.payments = value;
+				if (broken.name === 'no reference') world.invoices.set('in_1', { id: 'in_1', payment: null });
+				if (broken.name === 'no price') delete line.pricing;
+				if (broken.name === 'no price metadata') world.prices.set('price_1', { id: 'price_1', metadata: {} });
+				if (broken.name === 'price metadata') world.prices.set('price_1', { id: 'price_1', metadata: { included_credits: value } });
+				if (broken.name === 'subscription metadata') (invoice.parent as { subscription_details: Obj }).subscription_details.metadata = { included_credits: value };
+				if (broken.name === 'price outage') world.prices.clear();
+				const event = stripeEvent('invoice.paid', invoice, { id: 'evt_bad' });
+				await expect(handleStripeEvent(event)).rejects.toThrow(broken.error);
+				expect(await periods()).toEqual([]);
+				expect((await receipt('evt_bad'))?.processedAt).toBeNull();
+			}),
+			{ numRuns: 120 }
+		);
+	});
+
+	test('invoices and subscription events for no known org are acknowledged and change nothing', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.constantFrom('invoice.paid', 'invoice.payment_failed', 'customer.subscription.updated', 'customer.updated'), async (type) => {
+				await fresh();
+				await seedOrg({ stripeSubscriptionId: 'sub_1', stripeCustomerId: 'cus_1' });
+				const before = await orgRow();
+				const object = { id: 'x_1', customer: 'cus_2', subscription: 'sub_2', status: 'active', invoice_settings: { default_payment_method: 'pm_9' } };
+				expect(await handleStripeEvent(stripeEvent(type, type === 'customer.updated' ? { ...object, id: 'cus_2' } : object))).toBe(true);
+				expect(await orgRow()).toEqual(before);
+				expect(await periods()).toEqual([]);
+			}),
+			{ numRuns: 8 }
+		);
+	});
+
+	test('a failed invoice marks the tracked subscription past due on its stored period, or the invoice period before one is stored', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.boolean(), fc.boolean(), fc.boolean(), fc.integer({ min: 1_700_000_000, max: 1_900_000_000 }), async (stored, canceling, bySubscription, start) => {
+				await fresh();
+				const storedPeriod = stored ? { stripeSubscriptionPeriodStart: iso(start - 1000), stripeSubscriptionPeriodEnd: iso(start - 1) } : {};
+				await seedOrg({ stripeSubscriptionId: 'sub_1', stripeCustomerId: 'cus_1', stripeSubscriptionCancelAtPeriodEnd: canceling ? 1 : 0, ...storedPeriod });
+				const invoice = { id: 'in_1', customer: 'cus_1', ...(bySubscription ? { subscription: 'sub_1' } : {}), lines: { data: [{ subscription: 'sub_1', period: { start, end: start + 500 } }] } };
+				// Neither the tracked subscription nor a customer-only invoice needs a subscription lookup.
+				mocks.subscriptionsRetrieve.mockRejectedValue(new Error('Stripe is down'));
+				if (!bySubscription && !stored) {
+					await expect(handleStripeEvent(stripeEvent('invoice.payment_failed', invoice))).rejects.toThrow('no subscription period');
+					return;
+				}
+				expect(await handleStripeEvent(stripeEvent('invoice.payment_failed', invoice))).toBe(true);
+				expect(await orgRow()).toMatchObject({
+					stripeSubscriptionStatus: 'past_due',
+					stripeSubscriptionPeriodStart: stored ? iso(start - 1000) : iso(start),
+					stripeSubscriptionPeriodEnd: stored ? iso(start - 1) : iso(start + 500),
+					stripeSubscriptionCancelAtPeriodEnd: canceling ? 1 : 0
+				});
+			}),
+			{ numRuns: 40 }
+		);
+		await expect(handleStripeEvent(stripeEvent('invoice.payment_failed', { id: 'in_2' }))).rejects.toThrow('missing subscription and customer');
+	});
+
+	test('the operator test product never touches the org through its subscription or invoices', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.constantFrom('customer.subscription.created', 'customer.subscription.updated', 'invoice.paid', 'invoice.payment_failed'), fc.constantFrom(null, 'sub_main'), async (type, tracked) => {
+				await fresh();
+				await seedOrg({ stripeSubscriptionId: tracked, stripeCustomerId: 'cus_1' });
+				world.subs.set('sub_main', { id: 'sub_main', status: 'active' });
+				world.subs.set('sub_t', { id: 'sub_t', status: 'active', metadata: { product: 'test' } });
+				const before = await orgRow();
+				const object = type.startsWith('customer.')
+					? { id: 'sub_t', customer: 'cus_1', status: 'active', metadata: { product: 'test' } }
+					: { id: 'in_t', customer: 'cus_1', subscription: 'sub_t', payment_intent: 'pi_t' };
+				expect(await handleStripeEvent(stripeEvent(type, object))).toBe(true);
+				expect(await orgRow()).toEqual(before);
+				expect(await periods()).toEqual([]);
+				expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
+			}),
+			{ numRuns: 16 }
+		);
+	});
+});
+
+describe('subscription snapshots', () => {
+	const END = 1_802_678_400;
+	const snapshot = fc.record({
+		status: fc.constantFrom(...STATUSES),
+		created: fc.integer({ min: 1, max: 3 }),
+		letter: fc.constantFrom('a', 'b', 'c'),
+		flag: fc.boolean(),
+		cancelAt: fc.constantFrom(null, END, END + 60),
+		card: fc.constantFrom(null, 'pm_a', 'pm_b'),
+		expanded: fc.boolean(),
+		onItems: fc.boolean(),
+		start: fc.integer({ min: 1_700_000_000, max: 1_800_000_000 })
+	});
+	const live = fc.record({ status: fc.constantFrom(...RUNNING, 'canceled'), flag: fc.boolean() });
+
+	test('the newest event wins the org row and card; a lifetime org never keeps a renewing subscription', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.array(snapshot, { minLength: 1, maxLength: 5 }), fc.boolean(), fc.constantFrom(0, 1), live, async (events, lifetime, enabled, liveState) => {
+				await fresh();
+				await seedOrg({ stripeSubscriptionId: 'sub_1', stripeCustomerId: 'cus_1', autoTopupEnabled: enabled, autoTopupState: 'idle', plan: lifetime ? 'lifetime' : 'free' });
+				if (lifetime) await seedLifetime();
+				world.subs.set('sub_1', { id: 'sub_1', status: liveState.status, cancel_at_period_end: liveState.flag, cancel_at: null, current_period_end: END });
+				let applied: (typeof events)[number] | null = null;
+				let appliedId = '';
+				let card: string | null = null;
+				let autoOn = enabled;
+				let liveScheduled = liveState.flag;
+				let updates = 0;
+				for (const [i, e] of events.entries()) {
+					const id = `evt_${e.letter}${i}`;
+					const period = { current_period_start: e.start, current_period_end: END };
+					const object = {
+						id: 'sub_1',
+						customer: 'cus_1',
+						status: e.status,
+						cancel_at_period_end: e.flag,
+						cancel_at: e.cancelAt,
+						default_payment_method: e.card && e.expanded ? { id: e.card } : e.card,
+						...(e.onItems ? { items: { data: [period] } } : period)
+					};
+					expect(await handleStripeEvent(stripeEvent('customer.subscription.updated', object, { id, created: e.created }))).toBe(true);
+					const canceling = e.flag || (e.cancelAt !== null && e.cancelAt <= END);
+					if (!applied || e.created > applied.created || (e.created === applied.created && id > appliedId)) {
+						applied = e;
+						appliedId = id;
+						if (e.card && e.card !== card) {
+							card = e.card;
+							autoOn = 0;
+						}
+						if (lifetime && !canceling && BILLING.includes(e.status)) {
+							updates += 1;
+							liveScheduled = true;
+						}
+					} else if (e.created === applied.created && lifetime && BILLING.includes(liveState.status) && !liveScheduled) {
+						updates += 1;
+						liveScheduled = true;
+					}
+				}
+				const last = applied!;
+				expect(await orgRow()).toMatchObject({
+					stripeSubscriptionStatus: last.status,
+					stripeSubscriptionPeriodStart: iso(last.start),
+					stripeSubscriptionPeriodEnd: iso(END),
+					stripeSubscriptionCancelAtPeriodEnd: last.flag || (last.cancelAt !== null && last.cancelAt <= END) ? 1 : 0,
+					plan: lifetime ? 'lifetime' : BILLING.includes(last.status) ? 'hosted' : 'free',
+					stripeDefaultPmId: card,
+					autoTopupEnabled: autoOn,
+					autoTopupState: enabled && !autoOn ? 'disabled' : 'idle'
+				});
+				expect(mocks.subscriptionsUpdate).toHaveBeenCalledTimes(updates);
+				for (const call of mocks.subscriptionsUpdate.mock.calls) expect(call).toEqual(['sub_1', { cancel_at_period_end: true }]);
+			}),
+			{ numRuns: 250 }
+		);
+	});
+
+	test('a malformed subscription event changes nothing and stays unprocessed', async () => {
+		const good = { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_start: 1_800_000_000, current_period_end: END, cancel_at_period_end: false };
+		const broken = fc.constantFrom<[Obj, string]>(
+			[{ default_payment_method: { id: 123 } }, 'malformed default_payment_method'],
+			[{ default_payment_method: '' }, 'malformed default_payment_method'],
+			[{ default_payment_method: {} }, 'malformed default_payment_method'],
+			[{ cancel_at: 'soon' }, 'cancel_at'],
+			[{ cancel_at_period_end: 1 }, 'cancel_at_period_end'],
+			[{ status: undefined }, 'missing subscription id or status'],
+			[{ current_period_start: undefined, items: { data: [] } }, 'no subscription items'],
+			[{ current_period_start: undefined }, 'malformed object'],
+			[{ current_period_start: -1 }, 'current_period_start'],
+			[{ current_period_end: 1.5 }, 'current_period_end']
+		);
+		await fc.assert(
+			fc.asyncProperty(broken, async ([patch, message]) => {
+				await fresh();
+				await seedOrg({ stripeSubscriptionId: 'sub_1', stripeCustomerId: 'cus_1' });
+				const before = await orgRow();
+				await expect(handleStripeEvent(stripeEvent('customer.subscription.updated', { ...good, ...patch }, { id: 'evt_bad' }))).rejects.toThrow(message);
+				expect(await orgRow()).toEqual(before);
+				expect((await receipt('evt_bad'))?.processedAt).toBeNull();
+			}),
+			{ numRuns: 40 }
+		);
+	});
+});
+
+describe('customer portal card changes', () => {
+	const card = fc.constantFrom('pm_a', 'pm_b', 'pm_1');
+	const value = fc.oneof(
+		card.map((id) => ({ sent: id as unknown, card: id as string | null })),
+		card.map((id) => ({ sent: { id } as unknown, card: id as string | null })),
+		fc.constant({ sent: null as unknown, card: null as string | null }),
+		fc.constant(undefined)
+	);
+
+	test('updates apply in envelope order, ties read the live customer, and a new card always needs fresh consent', async () => {
+		const update = fc.record({ created: fc.integer({ min: 1, max: 4 }), value });
+		await fc.assert(
+			fc.asyncProperty(fc.array(update, { minLength: 1, maxLength: 5 }), fc.option(card, { nil: null }), fc.constantFrom(0, 1, null), fc.constantFrom('idle', 'in_flight'), async (updates, liveCard, enabled, state) => {
+				await fresh();
+				await seedOrg({ stripeCustomerId: 'cus_1', stripeDefaultPmId: 'pm_1', autoTopupEnabled: enabled, autoTopupState: state });
+				world.customers.set('cus_1', { id: 'cus_1', invoice_settings: liveCard === null ? {} : { default_payment_method: updates.length % 2 ? liveCard : { id: liveCard } } });
+				let current: string | null = 'pm_1';
+				let cursor: number | null = null;
+				let cursorId = '';
+				let autoOn = enabled;
+				let autoState: string = state;
+				for (const [i, u] of updates.entries()) {
+					const id = `evt_cu_${i}`;
+					const settings = u.value ? { default_payment_method: u.value.sent } : {};
+					errorLog.mockClear();
+					infoLog.mockClear();
+					expect(await handleStripeEvent(stripeEvent('customer.updated', { id: 'cus_1', invoice_settings: settings }, { id, created: u.created }))).toBe(true);
+					if (u.value && cursor !== null && u.created < cursor) expect(logged()).toContain(id);
+					if (!u.value || (cursor !== null && u.created < cursor)) continue;
+					const incoming = cursor === u.created ? liveCard : u.value.card;
+					let turnedOff = false;
+					const cards = [current, incoming].filter((pm): pm is string => pm !== null);
+					const changed = incoming !== current;
+					if (changed) {
+						current = incoming;
+						if (autoOn === 1) {
+							autoOn = 0;
+							autoState = 'disabled';
+							turnedOff = true;
+						}
+					}
+					const [told, silent] = turnedOff ? [logged(), informed()] : [informed(), logged()];
+					if (changed) for (const name of ['org-1', ...cards]) expect(told).toContain(name);
+					else expect(told).toBe('');
+					expect(silent).toBe('');
+					cursor = u.created;
+					cursorId = id;
+				}
+				expect(await orgRow()).toMatchObject({
+					stripeDefaultPmId: current,
+					stripeCustomerLastEventCreated: cursor,
+					stripeCustomerLastEventId: cursor === null ? null : cursorId,
+					autoTopupEnabled: autoOn,
+					autoTopupState: autoState
+				});
+			}),
+			{ numRuns: 150 }
+		);
+	});
+
+	test('concurrent deliveries never move the card or cursor backwards', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 4 }), fc.constantFrom('pm_a', 'pm_b', 'pm_c', 'pm_1'), async (first, second, liveCard) => {
+				await fresh();
+				await seedOrg({ stripeCustomerId: 'cus_1', stripeDefaultPmId: 'pm_1' });
+				world.customers.set('cus_1', { id: 'cus_1', invoice_settings: { default_payment_method: liveCard } });
+				const deliver = (created: number, pm: string) => handleStripeEvent(stripeEvent('customer.updated', { id: 'cus_1', invoice_settings: { default_payment_method: pm } }, { created }));
+				expect(await Promise.all([deliver(first, 'pm_a'), deliver(second, 'pm_b')])).toEqual([true, true]);
+				const org = await orgRow();
+				expect(org.stripeCustomerLastEventCreated).toBe(Math.max(first, second));
+				expect(org.stripeDefaultPmId).toBe(first === second ? liveCard : first > second ? 'pm_a' : 'pm_b');
+			}),
+			{ numRuns: 60 }
+		);
+	});
+
+	test('values that cannot be trusted are refused and nothing is stored', async () => {
+		const tomorrow = () => Math.floor(Date.now() / 1000) + 86_400;
+		const broken = fc.oneof(
+			fc.constantFrom<unknown>({ id: 123 }, '', {}, 7).map((sent) => ({ sent, created: 200, live: undefined as unknown, message: 'malformed' })),
+			fc.constantFrom<unknown>(undefined, 200.5, -5, 0, Number.MAX_SAFE_INTEGER + 1, '200', tomorrow() + 100).map((created) => ({ sent: 'pm_2' as unknown, created, live: undefined as unknown, message: 'created' })),
+			fc.constantFrom<unknown>({ deleted: true }, { invoice_settings: { default_payment_method: '' } }, { invoice_settings: { default_payment_method: { id: 9 } } }).map((live) => ({ sent: 'pm_2' as unknown, created: 100 as unknown, live, message: 'customer.updated' }))
+		);
+		await fc.assert(
+			fc.asyncProperty(broken, async (c) => {
+				await fresh();
+				// A live lookup only happens on a tie with the stored cursor.
+				await seedOrg({ stripeCustomerId: 'cus_1', stripeDefaultPmId: 'pm_1', stripeCustomerLastEventCreated: c.live ? 100 : null });
+				if (c.live) world.customers.set('cus_1', { id: 'cus_1', ...(c.live as Obj) });
+				const before = await orgRow();
+				const event = stripeEvent('customer.updated', { id: 'cus_1', invoice_settings: { default_payment_method: c.sent } }, { id: 'evt_bad', created: c.created });
+				await expect(handleStripeEvent(event)).rejects.toThrow(c.message);
+				expect(await orgRow()).toEqual(before);
+				expect((await receipt('evt_bad'))?.processedAt).toBeNull();
+			}),
+			{ numRuns: 50 }
+		);
+		await seedOrg({ stripeCustomerId: 'cus_1' }).onConflictDoNothing();
+		expect(await handleStripeEvent(stripeEvent('customer.updated', { id: 'cus_1', invoice_settings: { default_payment_method: 'pm_2' } }, { created: tomorrow() - 10 }))).toBe(true);
+	});
+
+	test('an enable that lands during a card change is still turned off', async () => {
+		await seedOrg({ stripeCustomerId: 'cus_1', stripeDefaultPmId: 'pm_1', autoTopupEnabled: 0, autoTopupState: 'idle' });
+		const restore = intercept(
+			(sql) => sql.startsWith('update "organizations"'),
+			async (run) => {
+				await testDb().client.execute("UPDATE organizations SET auto_topup_enabled = 1, auto_topup_state = 'idle'");
+				return run();
 			}
-			return originalExecute(stmt as never);
-		}) as never;
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_1', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_1', latest_charge: 'ch_1' } }));
+		);
 		try {
-			expect(['granted', 'already']).toContain(await fulfillCheckout('cs_1'));
-			expect(mocks.refundsCreate).not.toHaveBeenCalled();
+			expect(await handleStripeEvent(stripeEvent('customer.updated', { id: 'cus_1', invoice_settings: { default_payment_method: 'pm_2' } }, { created: 100 }))).toBe(true);
 		} finally {
-			client.execute = originalExecute;
+			restore();
 		}
+		expect(await orgRow()).toMatchObject({ stripeDefaultPmId: 'pm_2', autoTopupEnabled: 0, autoTopupState: 'disabled' });
 	});
 
-	test('a credit checkout fulfilled after the org went lifetime refunds instead of granting', async () => {
-		// assertCreditsPurchasable guards checkout CREATION; the grant itself
-		// must stay gated atomically or an in-flight checkout grants credits a
-		// lifetime org can never use (review: TOCTOU).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime', creditsRemaining: 100 });
-		mocks.sessionsRetrieve.mockResolvedValue(session());
-		expect(await fulfillCheckout('cs_123')).toBe('refunded');
-		expect(mocks.refundsCreate).toHaveBeenCalledWith({ payment_intent: 'pi_1', metadata: { reason: 'ungrantable', org_id: 'org-1', checkout_session_id: 'cs_123' } }, { idempotencyKey: 'refund:ungrantable:cs_123' });
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.creditsRemaining).toBe(100);
+	test('a detach clears only the org card it names, even with no customer, and never a card saved mid-flight', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.constantFrom(null, 'pm_1'), fc.constantFrom('pm_1', 'pm_other'), fc.constantFrom(null, 'cus_1', 'cus_other'), fc.boolean(), async (stored, detached, customer, replaced) => {
+				await fresh();
+				await seedOrg({ stripeCustomerId: 'cus_1', stripeDefaultPmId: stored, autoTopupEnabled: 1, autoTopupState: 'idle' });
+				const restore = replaced
+					? intercept(
+							(sql) => sql.startsWith('update "organizations"'),
+							async (run) => {
+								await testDb().client.execute("UPDATE organizations SET stripe_default_pm_id = 'pm_2'");
+								return run();
+							}
+						)
+					: () => {};
+				try {
+					expect(await handleStripeEvent(stripeEvent('payment_method.detached', { id: detached, customer }))).toBe(true);
+				} finally {
+					restore();
+				}
+				const named = stored === detached;
+				expect(await orgRow()).toMatchObject({
+					stripeDefaultPmId: named ? (replaced ? 'pm_2' : null) : stored,
+					autoTopupEnabled: named && !replaced ? 0 : 1,
+					autoTopupState: named && !replaced ? 'disabled' : 'idle'
+				});
+				expect(logged().includes('DISABLED')).toBe(named && !replaced);
+				// A detach that changes nothing is still reported, by the card it named.
+				expect(informed().includes(detached)).toBe(!named || replaced);
+			}),
+			{ numRuns: 40 }
+		);
 	});
 });
 
+describe('refunds', () => {
+	const NOW = Date.UTC(2026, 8, 30, 13, 10);
 
-describe('subscription lifecycle webhooks', () => {
-
-	const paidInvoice = (pricing: unknown) => ({ subscription: 'sub_1', customer: 'cus_1', payment_intent: 'pi_1', lines: { data: [{ subscription: 'sub_1', ...(pricing === undefined ? {} : { pricing }), period: { start: 1_800_000_000, end: 1_802_678_400 } }] } });
-	const periodFor = (invoiceId: string) => testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, invoiceId)).all();
-
-	test.each([
-		['a Price declaring 900', linePricing('price_hosted'), '900', 900],
-		['an expanded Price object declaring 900', linePricing({ id: 'price_hosted' }), '900', 900],
-		['a Price declaring 100', linePricing('price_hosted_legacy'), '100', 100]
-	])('invoice.paid grants the allowance declared by %s', async (_name, pricing, declared, included) => {
-		const priceId = (pricing as { price_details: { price: string | { id: string } } }).price_details.price;
-		mocks.pricesRetrieve.mockResolvedValue({ id: typeof priceId === 'string' ? priceId : priceId.id, metadata: { included_credits: declared } });
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		expect(await handleStripeEvent(event('invoice.paid', 'in_priced', paidInvoice(pricing)) as never)).toBe(true);
-		expect(mocks.pricesRetrieve).toHaveBeenCalledWith(typeof priceId === 'string' ? priceId : priceId.id);
-		expect(await periodFor('in_priced')).toMatchObject([{ includedCredits: included }]);
-	});
-
-	test.each([
-		['a Price with no allowance metadata', linePricing('price_bare'), { id: 'price_bare', metadata: {} }, /price_bare.*included_credits/s],
-		['a Price with an invalid allowance', linePricing('price_typo'), { id: 'price_typo', metadata: { included_credits: '9OO' } }, /price_typo.*included_credits/s],
-		['a line without pricing', undefined, { id: 'unused', metadata: { included_credits: '900' } }, /price/i],
-		['pricing without a price id', { type: 'price_details', price_details: { product: 'prod_hosted' } }, { id: 'unused', metadata: { included_credits: '900' } }, /price/i]
-	])('invoice.paid rejects %s and grants nothing', async (_name, pricing, price, message) => {
-		mocks.pricesRetrieve.mockResolvedValue(price);
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		await expect(handleStripeEvent(event('invoice.paid', 'in_unpriced', paidInvoice(pricing)) as never)).rejects.toThrow(message);
-		expect(await periodFor('in_unpriced')).toHaveLength(0);
-	});
-
-	const adHocInvoice = (metadata: Record<string, string>) => ({ ...paidInvoice(linePricing('price_inline')), subscription: undefined, parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_1', metadata } } });
-
-	test('invoice.paid grants the allowance the subscription itself declares, without reading its Price', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		expect(await handleStripeEvent(event('invoice.paid', 'in_adhoc', adHocInvoice({ product: 'hosted', included_credits: '750' })) as never)).toBe(true);
-		expect(await periodFor('in_adhoc')).toMatchObject([{ includedCredits: 750 }]);
-		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
-	});
-
-	test('invoice.paid rejects an invalid subscription allowance instead of using the Price', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		await expect(handleStripeEvent(event('invoice.paid', 'in_adhoc_bad', adHocInvoice({ included_credits: '9OO' })) as never)).rejects.toThrow(/sub_1.*included_credits/s);
-		expect(await periodFor('in_adhoc_bad')).toHaveLength(0);
-	});
-
-	test('invoice.paid reads the Price for a subscription whose metadata declares no allowance', async () => {
-		mocks.pricesRetrieve.mockResolvedValue({ id: 'price_inline', metadata: { included_credits: '100' } });
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		expect(await handleStripeEvent(event('invoice.paid', 'in_catalog', adHocInvoice({ product: 'hosted' })) as never)).toBe(true);
-		expect(await periodFor('in_catalog')).toMatchObject([{ includedCredits: 100 }]);
-	});
-
-	test('invoice.paid fails loudly and grants nothing when Stripe cannot return the Price', async () => {
-		mocks.pricesRetrieve.mockRejectedValue(new Error('stripe unavailable'));
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		await expect(handleStripeEvent(event('invoice.paid', 'in_noprice', paidInvoice(HOSTED_LINE_PRICING)) as never)).rejects.toThrow(/stripe unavailable/);
-		expect(await periodFor('in_noprice')).toHaveLength(0);
-	});
-
-	test('invoice.paid accepts the current parent subscription payload', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		const invoice = { parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_1' } }, customer: 'cus_1', payment_intent: 'pi_1', lines: { data: [{ subscription: 'sub_1', pricing: HOSTED_LINE_PRICING, period: { start: 1_800_000_000, end: 1_802_678_400 } }] } };
-		expect(await handleStripeEvent(event('invoice.paid', 'in_current', invoice) as never)).toBe(true);
-		expect(await testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, 'in_current'))).toHaveLength(1);
-	});
-
-	test('invoice.paid selects the matching non-proration subscription line and current payment reference', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		const invoice = {
-			subscription: 'sub_1',
-			customer: 'cus_1',
-			payments: { data: [{ payment: { type: 'payment_intent', payment_intent: 'pi_current' } }] },
-			lines: {
-				data: [
-					{ subscription: 'sub_1', pricing: HOSTED_LINE_PRICING, proration: true, period: { start: 1_700_000_000, end: 1_700_086_400 } },
-					{ subscription: 'sub_1', pricing: HOSTED_LINE_PRICING, proration: false, period: { start: 1_800_000_000, end: 1_802_678_400 } }
-				]
-			}
-		};
-		expect(await handleStripeEvent(event('invoice.paid', 'in_current_payment', invoice) as never)).toBe(true);
-		const period = await testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, 'in_current_payment')).get();
-		expect(period).toMatchObject({ paymentIntentId: 'pi_current', periodStart: new Date(1_800_000_000 * 1000).toISOString(), periodEnd: new Date(1_802_678_400 * 1000).toISOString() });
-	});
-
-	test('invoice.paid rejects when no line belongs to the invoice subscription', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		const invoice = {
-			subscription: 'sub_1',
-			customer: 'cus_1',
-			lines: { data: [{ subscription: 'sub_other', pricing: HOSTED_LINE_PRICING, period: { start: 1_800_000_000, end: 1_802_678_400 } }] }
-		};
-		await expect(handleStripeEvent(event('invoice.paid', 'in_missing_line', invoice) as never)).rejects.toThrow('no matching non-proration subscription line');
-	});
-
-	test('invoice.paid rejects a malformed current payments payload instead of using a legacy fallback', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		const invoice = {
-			subscription: 'sub_1',
-			customer: 'cus_1',
-			payments: 'not-a-payments-list',
-			payment_intent: 'pi_legacy',
-			lines: { data: [{ subscription: 'sub_1', pricing: HOSTED_LINE_PRICING, period: { start: 1_800_000_000, end: 1_802_678_400 } }] }
-		};
-		await expect(handleStripeEvent(event('invoice.paid', 'in_malformed_payments', invoice) as never)).rejects.toThrow('malformed object');
-	});
-
-	test('invoice.payment_failed falls back to the invoice period before a period is stored', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		const invoice = {
-			subscription: 'sub_1',
-			customer: 'cus_1',
-			lines: { data: [{ subscription: 'sub_1', pricing: HOSTED_LINE_PRICING, proration: false, period: { start: 1_800_000_000, end: 1_802_678_400 } }] }
-		};
-		expect(await handleStripeEvent(event('invoice.payment_failed', 'in_payment_failed', invoice) as never)).toBe(true);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org).toMatchObject({ stripeSubscriptionStatus: 'past_due', stripeSubscriptionPeriodStart: new Date(1_800_000_000 * 1000).toISOString(), stripeSubscriptionPeriodEnd: new Date(1_802_678_400 * 1000).toISOString() });
-	});
-
-	test('ignores an invoice for a superseded subscription — and tears the duplicate down', async () => {
-		// The tracked subscription is LIVE at Stripe, so the invoice's
-		// subscription is an untracked duplicate: its paid period never grants
-		// and the duplicate is canceled + refunded at Stripe (one live
-		// subscription per org — codex/grilling session 2026-09-19).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_current', stripeSubscriptionStatus: 'active' });
-		mocks.subscriptionsRetrieve.mockImplementation((id: string) => Promise.resolve(id === 'sub_current' ? { id, status: 'active' } : { id, status: 'active' }));
-		mocks.subscriptionsCancel.mockResolvedValue({ id: 'sub_old', status: 'canceled', latest_invoice: 'in_stale' });
-		mocks.invoicePaymentsList.mockResolvedValue({ data: [{ payment: { type: 'payment_intent', payment_intent: 'pi_dup' } }] });
-		const invoice = { id: 'in_stale', subscription: 'sub_old', customer: 'cus_1', payment_intent: 'pi_dup', lines: { data: [{ subscription: 'sub_old', pricing: HOSTED_LINE_PRICING, period: { start: 1_800_000_000, end: 1_802_678_400 } }] } };
-		expect(await handleStripeEvent(event('invoice.paid', 'evt_stale_invoice', invoice) as never)).toBe(true);
-		expect(await testDb().db.select().from(stripeSubscriptionPeriods)).toHaveLength(0);
-		expect(mocks.subscriptionsCancel).toHaveBeenCalledWith('sub_old');
-		expect(mocks.refundsCreate).toHaveBeenCalledWith({ payment_intent: 'pi_dup', metadata: expect.objectContaining({ reason: 'ungrantable', org_id: 'org-1' }) }, { idempotencyKey: 'refund:ungrantable:subscription:sub_old:payment:pi_dup' });
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionId).toBe('sub_current');
-	});
-
-	test('an invoice for a resubscribe grants when the tracked subscription is dead at Stripe', async () => {
-		// Stored pointer can name a subscription Stripe has already canceled
-		// (stored status is only a cache — webhooks can lag or fail). The new
-		// subscription's invoice.paid arriving before checkout.session.completed
-		// must still grant its period, not be skipped as "superseded".
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_old', stripeSubscriptionStatus: null });
-		mocks.subscriptionsRetrieve.mockImplementation((id: string) => Promise.resolve({ id, status: 'canceled' }));
-		const invoice = { id: 'in_resub', subscription: 'sub_new', customer: 'cus_1', payment_intent: 'pi_new', lines: { data: [{ subscription: 'sub_new', pricing: HOSTED_LINE_PRICING, period: { start: 1_800_000_000, end: 1_802_678_400 } }] } };
-		expect(await handleStripeEvent(event('invoice.paid', 'evt_resub_invoice', invoice) as never)).toBe(true);
-		expect(await testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, 'in_resub'))).toHaveLength(1);
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-	});
-
-	test('invoice.paid reads payment references from the invoicePayments API when the payload omits them', async () => {
-		// api 2026-07-29.dahlia payloads can ship an invoice with NO payments,
-		// payment_intent or charge fields at all (observed on a live sandbox
-		// delivery) — the reference must be fetched or the period never grants.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		mocks.invoicePaymentsList.mockResolvedValue({ data: [{ payment: { type: 'payment_intent', payment_intent: 'pi_fetched' } }] });
-		const invoice = {
-			parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_1' } },
-			customer: 'cus_1',
-			lines: { data: [{ parent: { type: 'subscription_item_details', subscription_item_details: { subscription: 'sub_1', proration: false } }, pricing: HOSTED_LINE_PRICING, period: { start: 1_800_000_000, end: 1_802_678_400 } }] }
-		};
-		expect(await handleStripeEvent(event('invoice.paid', 'in_api_refs', invoice) as never)).toBe(true);
-		expect(mocks.invoicePaymentsList).toHaveBeenCalledWith({ invoice: 'in_api_refs', status: 'paid' });
-		const period = await testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, 'in_api_refs')).get();
-		expect(period).toMatchObject({ paymentIntentId: 'pi_fetched' });
-	});
-
-	test('invoice.paid still throws when no usable payment reference exists anywhere', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		mocks.invoicePaymentsList.mockResolvedValue({ data: [{ payment: { type: 'payment_record', payment_record: 'pr_1' } }] });
-		const invoice = {
-			parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_1' } },
-			customer: 'cus_1',
-			lines: { data: [{ subscription: 'sub_1', pricing: HOSTED_LINE_PRICING, period: { start: 1_800_000_000, end: 1_802_678_400 } }] }
-		};
-		await expect(handleStripeEvent(event('invoice.paid', 'in_no_refs', invoice) as never)).rejects.toThrow('no usable payment reference');
-		expect(await testDb().db.select().from(stripeSubscriptionPeriods)).toHaveLength(0);
-	});
-
-	test('a subscription event for a different subscription while one is live tears the duplicate down', async () => {
-		// Stripe does not order deliveries: customer.subscription.created for a
-		// duplicate can arrive BEFORE checkout.session.completed. The tracked
-		// subscription must win either way — the duplicate is canceled +
-		// refunded and its snapshot never displaces the org's pointer.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_tracked', stripeSubscriptionStatus: 'active' });
-		mocks.subscriptionsRetrieve.mockImplementation((id: string) => Promise.resolve({ id, status: 'active' }));
-		mocks.subscriptionsCancel.mockResolvedValue({ id: 'sub_dup', status: 'canceled', latest_invoice: 'in_dup' });
-		mocks.invoicePaymentsList.mockResolvedValue({ data: [{ payment: { type: 'payment_intent', payment_intent: 'pi_dup' } }] });
-		const subscription = { id: 'sub_dup', customer: 'cus_1', status: 'active', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false };
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			expect(await handleStripeEvent(event('customer.subscription.created', 'evt_dup_sub', subscription) as never)).toBe(true);
-		} finally {
-			errorSpy.mockRestore();
-		}
-		expect(mocks.subscriptionsCancel).toHaveBeenCalledWith('sub_dup');
-		expect(mocks.refundsCreate).toHaveBeenCalledWith(expect.objectContaining({ payment_intent: 'pi_dup' }), { idempotencyKey: 'refund:ungrantable:subscription:sub_dup:payment:pi_dup' });
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionId).toBe('sub_tracked');
-		expect(org?.stripeSubscriptionStatus).toBe('active');
-	});
-
-	test('a subscription event re-points the org once the tracked subscription is dead', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_old', stripeSubscriptionStatus: 'canceled' });
-		mocks.subscriptionsRetrieve.mockImplementation((id: string) => Promise.resolve({ id, status: 'canceled' }));
-		const subscription = { id: 'sub_new', customer: 'cus_1', status: 'active', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false };
-		expect(await handleStripeEvent(event('customer.subscription.created', 'evt_resub', subscription) as never)).toBe(true);
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionId).toBe('sub_new');
-		expect(org?.stripeSubscriptionStatus).toBe('active');
-	});
-
-	test('subscription events read billing periods from subscription items', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		const subscription = { id: 'sub_1', customer: 'cus_1', status: 'active', cancel_at_period_end: false, items: { data: [{ current_period_start: 1_800_000_000, current_period_end: 1_802_678_400 }] } };
-		expect(await handleStripeEvent(event('customer.subscription.updated', 'sub_current', subscription) as never)).toBe(true);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionPeriodStart).toBe(new Date(1_800_000_000 * 1000).toISOString());
-	});
-	test('invoice.paid creates one period allowance and replay does not create another', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		const invoice = { subscription: 'sub_1', customer: 'cus_1', payment_intent: 'pi_1', lines: { data: [{ subscription: 'sub_1', pricing: HOSTED_LINE_PRICING, period: { start: 1_800_000_000, end: 1_802_678_400 } }] } };
-		const paid = event('invoice.paid', 'in_1', invoice);
-		expect(await handleStripeEvent(paid as never)).toBe(true);
-		expect(await handleStripeEvent(paid as never)).toBe(true);
-		expect(await testDb().db.select().from(stripeSubscriptionPeriods)).toHaveLength(1);
-	});
-
-	test('subscription updates are versioned so an older cancellation cannot downgrade active state', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		const newer = { ...event('customer.subscription.updated', 'evt_new', { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false }), created: 200 };
-		const older = { ...event('customer.subscription.deleted', 'evt_old', { id: 'sub_1', customer: 'cus_1', status: 'canceled', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false }), created: 100 };
-		expect(await handleStripeEvent(newer as never)).toBe(true);
-		expect(await handleStripeEvent(older as never)).toBe(true);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.plan).toBe('hosted');
-		expect(org?.stripeSubscriptionStatus).toBe('active');
-	});
-
-	test('subscription events sync the subscription default card as the saved top-up card', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1', autoTopupEnabled: 1, autoTopupState: 'idle' });
-		// Subscription Checkout stores the paid card on subscription.default_payment_method,
-		// not customer.invoice_settings — this event is the only delivery of it.
-		const subscription = { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false, default_payment_method: 'pm_sub_1' };
-		expect(await handleStripeEvent(event('customer.subscription.updated', 'evt_pm_sync', subscription, 300) as never)).toBe(true);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeDefaultPmId).toBe('pm_sub_1');
-		// The consent evidence covered the previous card, so a card change under
-		// enabled auto top-up pauses it pending fresh consent (savePaymentMethod rule).
-		expect(org?.autoTopupEnabled).toBe(0);
-		expect(org?.autoTopupState).toBe('disabled');
-	});
-
-	test('subscription card sync leaves auto top-up alone when the card is unchanged', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1', stripeDefaultPmId: 'pm_sub_1', autoTopupEnabled: 1, autoTopupState: 'idle' });
-		const subscription = { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false, default_payment_method: { id: 'pm_sub_1' } };
-		expect(await handleStripeEvent(event('customer.subscription.updated', 'evt_pm_same', subscription, 300) as never)).toBe(true);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeDefaultPmId).toBe('pm_sub_1');
-		expect(org?.autoTopupEnabled).toBe(1);
-		expect(org?.autoTopupState).toBe('idle');
-	});
-
-	test('a subscription without a default card does not clear the saved pointer', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1', stripeDefaultPmId: 'pm_keep' });
-		// null means the subscription falls back to the customer-level default — the
-		// card still exists; only payment_method.detached/customer.updated may clear it.
-		const subscription = { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false, default_payment_method: null };
-		expect(await handleStripeEvent(event('customer.subscription.updated', 'evt_pm_null', subscription, 300) as never)).toBe(true);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeDefaultPmId).toBe('pm_keep');
-	});
-
-	test('a stale subscription event cannot regress the saved card', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		const base = { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false };
-		expect(await handleStripeEvent(event('customer.subscription.updated', 'evt_pm_new', { ...base, default_payment_method: 'pm_new' }, 300) as never)).toBe(true);
-		expect(await handleStripeEvent(event('customer.subscription.updated', 'evt_pm_old', { ...base, default_payment_method: 'pm_old' }, 100) as never)).toBe(true);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeDefaultPmId).toBe('pm_new');
-	});
-
-	test('a malformed subscription default_payment_method fails loudly', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		const subscription = { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false, default_payment_method: { id: 123 } };
-		await expect(handleStripeEvent(event('customer.subscription.updated', 'evt_pm_bad', subscription, 300) as never)).rejects.toThrow('malformed default_payment_method');
-	});
-
-	test('a portal cancellation scheduled via cancel_at is recorded as pending', async () => {
-		// The Stripe customer portal schedules end-of-period cancellation via
-		// the cancel_at TIMESTAMP while cancel_at_period_end stays false —
-		// reading only the flag records a canceled sub as "not canceling" and
-		// the pending cancel stays invisible to the org (production repro).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active' });
-		const subscription = { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false, cancel_at: 1_802_678_400, canceled_at: 1_800_100_000 };
-		expect(await handleStripeEvent(event('customer.subscription.updated', 'evt_cancel_at', subscription, 300) as never)).toBe(true);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionCancelAtPeriodEnd).toBe(1);
-		expect(org?.plan).toBe('hosted');
-	});
-
-	test('a malformed cancel_at timestamp fails loudly', async () => {
-		// I2: a present-but-garbage cancel_at is a failed API call — throwing
-		// keeps the delivery un-ACKed instead of persisting "not canceling".
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		const subscription = { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false, cancel_at: 'soon' };
-		await expect(handleStripeEvent(event('customer.subscription.updated', 'evt_bad_cancel_at', subscription, 300) as never)).rejects.toThrow('cancel_at');
-	});
-
-	test('resuming a scheduled cancellation clears the pending flag', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active', stripeSubscriptionCancelAtPeriodEnd: 1 });
-		const subscription = { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false, cancel_at: null, canceled_at: null };
-		expect(await handleStripeEvent(event('customer.subscription.updated', 'evt_resumed', subscription, 300) as never)).toBe(true);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionCancelAtPeriodEnd).toBe(0);
-		expect(mocks.subscriptionsUpdate).not.toHaveBeenCalled();
-	});
-
-	test('a subscription resumed on a lifetime org is re-canceled at period end', async () => {
-		// Lifetime can be bought while a hosted sub is merely scheduled to
-		// end; a portal resume after that purchase would keep billing $5/mo
-		// for an entitlement the lifetime plan already covers — the handler
-		// re-schedules its cancellation (period end, per the Terms' cancel
-		// rule) and screams, instead of silently double-charging forever.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active' });
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1', activeEntitlementId: 1 }).where(eq(stripeLifetimeSlots.slot, 1));
-		await testDb().db.insert(stripeLifetimeEntitlements).values({ id: 1, orgId: 'org-1', slot: 1, checkoutSessionId: 'cs_lt' });
-		const subscription = { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false, cancel_at: null, canceled_at: null };
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			expect(await handleStripeEvent(event('customer.subscription.updated', 'evt_resume_lt', subscription, 300) as never)).toBe(true);
-		} finally {
-			errorSpy.mockRestore();
-		}
-		expect(mocks.subscriptionsUpdate).toHaveBeenCalledWith('sub_1', { cancel_at_period_end: true });
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.plan).toBe('lifetime');
-	});
-
-	test('a subscription still scheduled to end on a lifetime org is left alone', async () => {
-		// The normal upgrade path: sub is ending at period end while lifetime
-		// is active — nothing to re-cancel, no Stripe write at all.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active' });
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1', activeEntitlementId: 1 }).where(eq(stripeLifetimeSlots.slot, 1));
-		await testDb().db.insert(stripeLifetimeEntitlements).values({ id: 1, orgId: 'org-1', slot: 1, checkoutSessionId: 'cs_lt' });
-		const subscription = { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false, cancel_at: 1_802_678_400 };
-		expect(await handleStripeEvent(event('customer.subscription.updated', 'evt_lt_ending', subscription, 300) as never)).toBe(true);
-		expect(mocks.subscriptionsUpdate).not.toHaveBeenCalled();
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-	});
-
-	test('hosted fulfillment stores the subscription card without waiting for subscription events', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ mode: 'subscription', subscription: 'sub_1', metadata: { org_id: 'org-1', product: 'hosted' }, payment_intent: null }));
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_1', default_payment_method: 'pm_sub_1' });
-		expect(await fulfillCheckout('cs_123')).toBe('granted');
-		expect(mocks.subscriptionsRetrieve).toHaveBeenCalledWith('sub_1', { expand: ['default_payment_method'] });
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionId).toBe('sub_1');
-		expect(org?.stripeDefaultPmId).toBe('pm_sub_1');
-	});
-
-	test('a second hosted checkout while the stored subscription is LIVE cancels and refunds the duplicate', async () => {
-		// The outage scenario: the stored status cache can be null or stale, so
-		// the verdict comes from a LIVE retrieve of the stored subscription.
-		// The new subscription is canceled (stops all future billing) and its
-		// first paid invoice is refunded — the org keeps its original pointer.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_old', stripeSubscriptionStatus: null });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_dup', mode: 'subscription', subscription: 'sub_new', metadata: { org_id: 'org-1', product: 'hosted' }, payment_intent: null }));
-		mocks.subscriptionsRetrieve.mockImplementation((id: string) => Promise.resolve(id === 'sub_old' ? { id, status: 'active' } : { id, status: 'active' }));
-		mocks.subscriptionsCancel.mockResolvedValue({ id: 'sub_new', status: 'canceled', latest_invoice: 'in_dup' });
-		mocks.invoicePaymentsList.mockResolvedValue({ data: [{ payment: { type: 'payment_intent', payment_intent: 'pi_dup' } }] });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			expect(await fulfillCheckout('cs_dup')).toBe('refunded');
-		} finally {
-			errorSpy.mockRestore();
-		}
-		expect(mocks.subscriptionsCancel).toHaveBeenCalledWith('sub_new');
-		expect(mocks.invoicePaymentsList).toHaveBeenCalledWith({ invoice: 'in_dup', status: 'paid' });
-		expect(mocks.refundsCreate).toHaveBeenCalledWith({ payment_intent: 'pi_dup', metadata: { reason: 'ungrantable', org_id: 'org-1', checkout_session_id: 'cs_dup' } }, { idempotencyKey: 'refund:ungrantable:subscription:sub_new:payment:pi_dup' });
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionId).toBe('sub_old');
-	});
-
-	test('a hosted checkout replaces a stored subscription that is DEAD at Stripe', async () => {
-		// Resubscribe after a real cancel: the live check sees the old sub is
-		// gone, so the new checkout proceeds and re-points the org.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_old', stripeSubscriptionStatus: 'canceled' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_resub', mode: 'subscription', subscription: 'sub_new', metadata: { org_id: 'org-1', product: 'hosted' }, payment_intent: null }));
-		mocks.subscriptionsRetrieve.mockImplementation((id: string, opts?: unknown) =>
-			Promise.resolve(id === 'sub_old' ? { id, status: 'canceled' } : { id, default_payment_method: 'pm_new' })
+	test('a refund revokes what it paid for only when full, and any refund of a purchase stops automatic charging unless consent is newer', async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				fc.record({
+					bought: fc.constantFrom('bundle', 'subscription', 'lifetime', 'topup', 'unrelated'),
+					refunded: fc.oneof(fc.constant(500), fc.constantFrom(0, 1, 499)),
+					timed: fc.boolean(),
+					consent: fc.constantFrom(null, 'older', 'newer'),
+					refs: fc.constantFrom('intent', 'charge', 'both'),
+					sub: fc.oneof({ weight: 3, arbitrary: fc.constantFrom(...STATUSES) }, { weight: 1, arbitrary: fc.constantFrom('missing', 'quixotic') })
+				}),
+				async (c) => {
+					await fresh();
+					// Stripe's refund events always carry their time, which is what newer consent is compared with.
+					const occurredAt = c.timed || c.consent === 'newer' ? new Date(NOW).toISOString() : undefined;
+					const consentedAt = c.consent === null ? null : c.consent === 'older' ? '2020-01-01T00:00:00.000Z' : new Date(NOW + 100).toISOString();
+					await seedOrg({ stripeCustomerId: 'cus_1', autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupConsentedAt: consentedAt });
+					const refs = { paymentIntentId: c.refs !== 'charge' ? 'pi_1' : undefined, chargeId: c.refs !== 'intent' ? 'ch_1' : undefined };
+					const payment = c.bought === 'topup' ? { id: 'pi_1', metadata: { type: 'auto_topup', org_id: 'org-1' } } : 'pi_1';
+					world.charges.set('ch_1', { id: 'ch_1', customer: 'cus_1', payment_intent: payment, amount: 500, amount_refunded: c.refunded });
+					if (c.bought === 'bundle') await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', ...refs });
+					if (c.bought === 'topup') await testDb().db.insert(creditTransactions).values({ orgId: 'org-1', delta: 500, reason: 'auto_topup', refType: 'payment_intent', refId: 'pi_1', paymentIntentId: 'pi_1', createdAt: new Date(NOW + 3_600_000).toISOString() });
+					if (c.bought === 'topup') await testDb().db.update(organizations).set({ creditsRemaining: 500 });
+					if (c.bought === 'lifetime') {
+						await testDb().db.insert(stripeLifetimeEntitlements).values({ id: 1, orgId: 'org-1', slot: 1, checkoutSessionId: 'cs_lt', ...refs });
+						await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1', activeEntitlementId: 1 }).where(eq(stripeLifetimeSlots.slot, 1));
+						await testDb().db.update(organizations).set({ plan: 'lifetime' });
+					}
+					if (c.bought === 'subscription') {
+						await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub_1', invoiceId: 'in_1', periodKey: 'p', periodStart: iso(1_700_000_000), periodEnd: iso(1_702_000_000), includedCredits: 100, ...refs });
+					}
+					if (c.sub !== 'missing') world.subs.set('sub_1', { id: 'sub_1', status: c.sub });
+					const run = () => reverseCharge('ch_1', 'refund', undefined, occurredAt);
+					const full = c.refunded === 500;
+					const ours = c.bought !== 'unrelated';
+					const paused = ours && c.refunded > 0 && c.consent !== 'newer';
+					if (full && c.bought === 'subscription' && c.sub === 'quixotic') {
+						await expect(run()).rejects.toThrow('unknown status');
+						return;
+					}
+					const reversed = full && ours;
+					expect(await run()).toBe(reversed);
+					const org = await orgRow();
+					expect(org.autoTopupEnabled).toBe(paused ? 0 : 1);
+					expect(org.autoTopupPauseReason).toBe(paused ? 'refund' : null);
+					expect(await testDb().db.select().from(stripeAutoTopupRecoveries)).toEqual([]);
+					if (c.bought === 'bundle' || c.bought === 'topup') expect(await getCredits('org-1')).toBe(full ? 0 : 500);
+					if (c.bought === 'lifetime') {
+						expect((await entitlements())[0].status).toBe(full ? 'released' : 'active');
+						expect(org.plan).toBe(full ? 'free' : 'lifetime');
+					}
+					if (c.bought === 'subscription') expect((await periods())[0].status).toBe(full ? 'refunded' : 'paid');
+					expect(mocks.subscriptionsCancel).toHaveBeenCalledTimes(full && c.bought === 'subscription' && RUNNING.includes(c.sub) ? 1 : 0);
+					const queued = await testDb().db.select().from(stripePendingReversals);
+					expect(queued).toMatchObject(full && !ours ? [{ chargeId: 'ch_1', reason: 'refund' }] : []);
+					if (c.refunded > 0 && !full) expect(logged()).toContain('not a full refund');
+					// A replay after the owner consents again takes nothing twice and leaves the consent alone.
+					await testDb().db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupPauseReason: null, autoTopupConsentedAt: new Date(Date.now() + 3_600_000).toISOString() });
+					const rows = await ledger();
+					await run();
+					expect((await orgRow()).autoTopupEnabled).toBe(1);
+					expect(await ledger()).toEqual(rows);
+					expect(mocks.subscriptionsCancel).toHaveBeenCalledTimes(full && c.bought === 'subscription' && RUNNING.includes(c.sub) ? 1 : 0);
+				}
+			),
+			{ numRuns: 300 }
 		);
-		expect(await fulfillCheckout('cs_resub')).toBe('granted');
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionId).toBe('sub_new');
-		expect(org?.stripeDefaultPmId).toBe('pm_new');
 	});
 
-	test('a hosted subscriber can still buy a credit bundle', async () => {
-		// Subscription + top-ups coexist: an active hosted plan must never
-		// block or refund a credits purchase.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active', plan: 'hosted' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_credits', metadata: { org_id: 'org-1', bundle: 'credits_500' } }));
-		expect(await fulfillCheckout('cs_credits')).toBe('granted');
-		expect(await getCredits('org-1')).toBe(500);
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-	});
-	test('a won dispute restores a subscription period allowance', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' });
-		await handleStripeEvent(event('invoice.paid', 'in_1', { id: 'in_1', subscription: 'sub_1', payment_intent: 'pi_1', charge: 'ch_1', period_start: 1798848000, period_end: 1801526400, lines: { data: [{ subscription: 'sub_1', pricing: HOSTED_LINE_PRICING, period: { start: 1798848000, end: 1801526400 } }] } }) as never);
-		mocks.disputesRetrieve.mockResolvedValueOnce({ id: 'disp_sub', charge: 'ch_1', status: 'lost' }).mockResolvedValueOnce({ id: 'disp_sub', charge: 'ch_1', status: 'won' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1', amount: 500, amount_refunded: 0 });
-		await reverseDispute('disp_sub');
-		expect(await restoreWonDispute('disp_sub')).toBe(true);
-		expect((await testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, 'in_1')).get())?.status).toBe('paid');
-	});
-
-	test('a won dispute restores the lifetime entitlement that the dispute revoked', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_lifetime', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_1', latest_charge: 'ch_1' } }));
-		expect(await fulfillCheckout('cs_lifetime')).toBe('granted');
-		mocks.disputesRetrieve.mockResolvedValueOnce({ id: 'disp_1', charge: 'ch_1', status: 'lost' }).mockResolvedValueOnce({ id: 'disp_1', charge: 'ch_1', status: 'won' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1', amount: 4900, amount_refunded: 0 });
-		expect(await reverseDispute('disp_1')).toBe(true);
-		expect(await restoreWonDispute('disp_1')).toBe(true);
-		expect((await testDb().db.select().from(stripeLifetimeEntitlements).where(eq(stripeLifetimeEntitlements.checkoutSessionId, 'cs_lifetime')).get())?.status).toBe('active');
-	});
-
-	test('retries a dispute after a crash keeps a prior ledger reversal restorable', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: -500, reason: 'dispute', refType: 'dispute', refId: 'ch_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		await testDb().db.insert(stripeDisputeReversals).values({ disputeId: 'disp_retry', chargeId: 'ch_1', paymentIntentId: 'pi_1', status: 'pending', source: 'unknown' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1' });
-		mocks.disputesRetrieve.mockResolvedValue({ id: 'disp_retry', charge: 'ch_1', status: 'won' });
-		expect(await reverseCharge('ch_1', 'dispute', 'disp_retry')).toBe(false);
-		expect((await testDb().db.select().from(stripeDisputeReversals).where(eq(stripeDisputeReversals.disputeId, 'disp_retry')).get())?.status).toBe('reversed');
-		expect(await restoreWonDispute('disp_retry')).toBe(true);
-		expect(await getCredits('org-1')).toBe(500);
-	});
-
-	test('two disputes on one charge cannot each restore the same credit reversal', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await applyLedgerDelta(testDb().db as never, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		let won = false;
-		mocks.disputesRetrieve.mockImplementation(async (id: string) => ({ id, charge: 'ch_1', status: won ? 'won' : 'lost' }));
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1', amount: 5000, amount_refunded: 0 });
-		await reverseDispute('disp_1');
-		await reverseDispute('disp_2');
-		won = true;
-		await restoreWonDispute('disp_1');
-		await restoreWonDispute('disp_2');
-		expect(await getCredits('org-1')).toBe(500);
-		expect(await testDb().db.select().from(stripeDisputeReversals)).toHaveLength(2);
-	});
-
-	test('a won dispute on an unmetered org closes the reversal without re-granting credits', async () => {
-		// The org upgraded to lifetime while the dispute was open: the credit
-		// restore is moot on an unmetered plan, and the unmetered-grant guard
-		// would otherwise wedge the dispute webhook on a permanent throw.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime', creditsRemaining: 0 });
-		await testDb().db.insert(creditTransactions).values({ orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		await testDb().db.insert(creditTransactions).values({ orgId: 'org-1', delta: -500, reason: 'dispute', refType: 'dispute', refId: 'ch_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		await testDb().db.insert(stripeDisputeReversals).values({ disputeId: 'disp_w', chargeId: 'ch_1', paymentIntentId: 'pi_1', status: 'reversed', source: 'credits' });
-		mocks.disputesRetrieve.mockResolvedValue({ id: 'disp_w', charge: 'ch_1', status: 'won' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1', amount: 500, amount_refunded: 0 });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			expect(await restoreWonDispute('disp_w')).toBe(true);
-		} finally {
-			errorSpy.mockRestore();
-		}
-		expect((await testDb().db.select().from(stripeDisputeReversals).where(eq(stripeDisputeReversals.disputeId, 'disp_w')).get())?.status).toBe('restored');
-		expect(await testDb().db.select().from(creditTransactions).where(eq(creditTransactions.reason, 'adjust'))).toHaveLength(0);
-	});
-
-	test('concurrent delivery claims one inbox lease and rejects the competing worker', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		let releaseSession!: (value: Record<string, unknown>) => void;
-		mocks.sessionsRetrieve.mockImplementation(() => new Promise((resolve) => { releaseSession = resolve; }));
-		const evt = event('checkout.session.completed', 'evt_concurrent', { id: 'cs_concurrent', object: 'checkout.session' });
-		const first = handleStripeEvent(evt as never);
-		await vi.waitFor(async () => expect(await testDb().db.select().from(stripeEvents).where(eq(stripeEvents.eventId, 'evt_concurrent')).get()).toMatchObject({ processedAt: null, processingStartedAt: expect.any(String) }));
-		await expect(handleStripeEvent(evt as never)).rejects.toThrow('already being processed');
-		releaseSession(session({ id: 'cs_concurrent', metadata: { org_id: 'org-1', bundle: 'credits_500' } }));
-		expect(await first).toBe(true);
-	});
-
-	test('a lifetime dispute releases the entitlement and frees its slot', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_lifetime', metadata: { org_id: 'org-1', product: 'lifetime' }, payment_intent: { id: 'pi_1', latest_charge: 'ch_1' } }));
-		expect(await fulfillCheckout('cs_lifetime')).toBe('granted');
-		mocks.disputesRetrieve.mockResolvedValue({ id: 'disp_1', charge: 'ch_1' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1', amount: 4900, amount_refunded: 0 });
-		expect(await handleStripeEvent(event('charge.dispute.created', 'disp_1', { id: 'ch_1', object: 'dispute' }) as never)).toBe(true);
-		expect(await testDb().db.select().from(stripeLifetimeEntitlements)).toMatchObject([{ status: 'disputed' }]);
-		expect((await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get())?.plan).toBe('free');
-	});
-
-});
-
-describe('fulfillCheckout', () => {
-	test('grants the bundle credits and saves the card as default', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(session());
-
-		const applied = await fulfillCheckout('cs_123');
-
-		expect(applied).toBe('granted');
-		expect(await getCredits('org-1')).toBe(500);
-		// Checkout returns the payment_method as an ID string (not expanded):
-		// no attach call, the default_payment_method is set directly.
-		expect(mocks.paymentMethodsAttach).not.toHaveBeenCalled();
-		expect(mocks.customersUpdate).toHaveBeenCalledWith('cus_1', { invoice_settings: { default_payment_method: 'pm_1' } });
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeCustomerId).toBe('cus_1');
-		expect(org?.stripeDefaultPmId).toBe('pm_1');
-	});
-
-	test('refuses a LATE grant when the charge was since fully refunded or disputed', async () => {
-		// The success page can call fulfillCheckout for an old paid session at
-		// ANY time — long after the 14-day pending-reversal sweep dropped a
-		// queued reversal. Granting then would hand credits back for money that
-		// already left; the charge's CURRENT state must be revalidated before
-		// any late grant (codex review).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-
-		// Fully refunded charge: never grant — but the verdict is 'refunded',
-		// not generic 'rejected', so the success page keeps showing the
-		// deliberate refunded state on every later load (codex, round 3).
-		mocks.sessionsRetrieve.mockResolvedValue(
-			session({
-				payment_intent: { id: 'pi_1', latest_charge: { id: 'ch_1', disputed: false, amount: 50000, amount_refunded: 50000 }, payment_method: 'pm_1' }
-			})
+	test('a refund recorded before refunds were observed keeps later consent on replay', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.integer({ min: 1, max: 1_000_000 }), async (gap) => {
+				await fresh();
+				await seedOrg({ autoTopupEnabled: 1, autoTopupState: 'idle' });
+				await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', chargeId: 'ch_1' });
+				await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: -500, reason: 'refund', refType: 'refund', refId: 'ch_1', chargeId: 'ch_1' });
+				await testDb().db.update(creditTransactions).set({ createdAt: new Date(NOW).toISOString() }).where(eq(creditTransactions.reason, 'refund'));
+				await testDb().db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupPauseReason: null, autoTopupConsentedAt: new Date(NOW + gap).toISOString() });
+				world.charges.set('ch_1', { id: 'ch_1', amount: 500, amount_refunded: 500 });
+				await reverseCharge('ch_1', 'refund');
+				expect((await orgRow()).autoTopupEnabled).toBe(1);
+				expect(await getCredits('org-1')).toBe(0);
+			}),
+			{ numRuns: 20 }
 		);
-		expect(await fulfillCheckout('cs_1')).toBe('refunded');
-		expect(await getCredits('org-1')).toBe(0);
+	});
 
-		// Disputed charge: reject, never grant.
-		mocks.sessionsRetrieve.mockResolvedValue(
-			session({
-				payment_intent: { id: 'pi_1', latest_charge: { id: 'ch_1', disputed: true, amount: 50000, amount_refunded: 0 }, payment_method: 'pm_1' }
-			})
+	test('impossible refund amounts and event times are refused before anything changes', async () => {
+		const amounts = fc.constantFrom<unknown[]>([500, NaN], [500, Infinity], [500, -1], [500, 501], [500, 0.5], [500, undefined], [0, 0], [-500, 0], [1.5, 1], [undefined, 0], ['500', 500]);
+		const times = fc.constantFrom<unknown>(undefined, '1800000000', -1, 0, 0.5, Math.floor(Date.now() / 1000) + 172_800);
+		await fc.assert(
+			fc.asyncProperty(amounts, times, async ([amount, amount_refunded], created) => {
+				await fresh();
+				await seedOrg({ autoTopupEnabled: 1 });
+				await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', chargeId: 'ch_1' });
+				world.charges.set('ch_1', { id: 'ch_1', amount, amount_refunded });
+				await expect(reverseCharge('ch_1', 'refund')).rejects.toThrow(/refund has an invalid amount/);
+				mocks.chargesRetrieve.mockClear();
+				await expect(handleStripeEvent(stripeEvent('charge.refunded', { id: 'ch_1' }, { created }))).rejects.toThrow('created timestamp');
+				expect(mocks.chargesRetrieve).not.toHaveBeenCalled();
+				expect((await orgRow()).autoTopupEnabled).toBe(1);
+				expect(await getCredits('org-1')).toBe(500);
+			}),
+			{ numRuns: 30 }
 		);
-		expect(await fulfillCheckout('cs_1')).toBe('rejected');
-		expect(await getCredits('org-1')).toBe(0);
+	});
 
-		// A healthy charge still grants (the common case is unchanged).
-		mocks.sessionsRetrieve.mockResolvedValue(
-			session({
-				payment_intent: { id: 'pi_1', latest_charge: { id: 'ch_1', disputed: false, amount: 50000, amount_refunded: 0 }, payment_method: 'pm_1' }
-			})
+	test('a refund that beats fulfillment is traced to its org through a trusted purchase link only', async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				fc.record({
+					link: fc.constantFrom('attempt', 'metadata', 'metadata', 'bare session', 'topup', 'invoice', 'tracked subscription', 'none'),
+					customerMatches: fc.oneof({ weight: 3, arbitrary: fc.constant(true) }, { weight: 1, arbitrary: fc.constant(false) }),
+					orgMatches: fc.oneof({ weight: 3, arbitrary: fc.constant(true) }, { weight: 1, arbitrary: fc.constant(false) }),
+					product: fc.constantFrom('lifetime', 'hosted', 'test', 'bundle', 'foreign'),
+					full: fc.boolean(),
+					erased: fc.boolean()
+				}),
+				async (c) => {
+					await fresh();
+					await seedOrg({ stripeCustomerId: 'cus_1', stripeSubscriptionId: c.link === 'tracked subscription' ? 'sub_1' : null, autoTopupEnabled: 1, autoTopupState: 'idle' });
+					const customer = c.customerMatches ? 'cus_1' : 'cus_other';
+					const org = c.orgMatches ? 'org-1' : 'org-other';
+					const metadata = c.product === 'bundle' ? { org_id: org, bundle: 'credits_500' } : { org_id: org, product: c.product };
+					world.charges.set('ch_1', {
+						id: 'ch_1',
+						customer,
+						payment_intent: c.link === 'topup' ? { id: 'pi_1', metadata: { type: 'auto_topup', org_id: org } } : 'pi_1',
+						amount: 500,
+						amount_refunded: c.full ? 500 : 100
+					});
+					if (c.erased) world.customers.set(customer, { id: customer, deleted: true });
+					if (c.link === 'attempt') {
+						await testDb().db.insert(stripeCheckoutAttempts).values({ orgId: 'org-1', attemptId: 'a', product: 'lifetime', idempotencyKey: 'k', stripeSessionId: 'cs_1' });
+						putSession('cs_1', { payment_intent: 'pi_1', metadata: {} });
+					}
+					if (c.link === 'metadata') putSession('cs_1', { payment_intent: 'pi_1', metadata, customer });
+					if (c.link === 'bare session') putSession('cs_1', { payment_intent: 'pi_1', metadata: null, customer });
+					if (c.link === 'invoice' || c.link === 'tracked subscription') {
+						world.invoices.set('in_1', { id: 'in_1', payment: { payment_intent: 'pi_1' }, parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_1' } } });
+						world.subs.set('sub_1', { id: 'sub_1', status: 'active', customer, metadata });
+					}
+					const linked = {
+						attempt: true,
+						metadata: c.customerMatches && c.orgMatches && c.product !== 'foreign',
+						topup: c.customerMatches && c.orgMatches,
+						invoice: c.customerMatches && c.orgMatches && (c.product === 'hosted' || c.product === 'test'),
+						'tracked subscription': true,
+						'bare session': false,
+						none: false
+					}[c.link];
+					expect(await reverseCharge('ch_1', 'refund')).toBe(false);
+					const gone = !linked && c.erased;
+					const row = await orgRow();
+					expect(row.autoTopupEnabled).toBe(linked ? 0 : 1);
+					expect(row.autoTopupPauseReason).toBe(linked ? 'refund' : null);
+					if (gone) {
+						expect(await testDb().db.select().from(stripeRefundObservations)).toEqual([]);
+						expect(await testDb().db.select().from(stripePendingReversals)).toEqual([]);
+					} else {
+						expect(await testDb().db.select().from(stripeRefundObservations)).toMatchObject([{ chargeId: 'ch_1' }]);
+						expect(await testDb().db.select().from(stripePendingReversals)).toHaveLength(c.full ? 1 : 0);
+					}
+					expect(mocks.subscriptionsCancel).toHaveBeenCalledTimes(!gone && c.full && (c.link === 'invoice' || c.link === 'tracked subscription') ? 1 : 0);
+				}
+			),
+			{ numRuns: 200 }
 		);
-		expect(await fulfillCheckout('cs_1')).toBe('granted');
-		expect(await getCredits('org-1')).toBe(500);
 	});
 
-	test('is idempotent: a duplicate delivery never double-grants', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(session());
-
-		expect(await fulfillCheckout('cs_123')).toBe('granted');
-		expect(await fulfillCheckout('cs_123')).toBe('already');
-		expect(await getCredits('org-1')).toBe(500);
-	});
-
-	test('a NEW saved payment method disables auto top-up — the old consent does not cover the new card', async () => {
-		// In a team org with auto top-up already enabled, another owner can buy
-		// a manual bundle with a DIFFERENT card. The new cardholder consented
-		// only to the one manual Checkout payment — the next low-balance sweep
-		// must not charge their card off-session on the strength of the
-		// previous owner's consent (codex review).
-		await testDb().db.insert(organizations).values({
-			id: 'org-1',
-			name: 'Org',
-			autoTopupEnabled: 1,
-			autoTopupState: 'idle',
-			autoTopupThreshold: 100,
-			stripeCustomerId: 'cus_1',
-			stripeDefaultPmId: 'pm_old'
-		});
-		mocks.sessionsRetrieve.mockResolvedValue(
-			session({ customer: 'cus_1', payment_intent: { id: 'pi_1', latest_charge: { id: 'ch_1', disputed: false, amount: 50000, amount_refunded: 0 }, payment_method: { id: 'pm_new' } } })
+	test('only refunding a payment other than the top-up in flight leaves that attempt to be reconciled', async () => {
+		const at = fc.integer({ min: 1_700_000_000_000, max: 1_900_000_000_000 });
+		await fc.assert(
+			fc.asyncProperty(at, fc.integer({ min: 120_000, max: 1_000_000_000 }), fc.boolean(), async (attempt, earlier, same) => {
+				await fresh();
+				const attemptAt = new Date(attempt).toISOString();
+				await seedOrg({ stripeCustomerId: 'cus_1', autoTopupEnabled: 1, autoTopupState: 'in_flight', autoTopupAttemptAt: attemptAt, autoTopupLastAttemptAt: attemptAt, autoTopupSubmittedAt: attemptAt });
+				const metadata = { type: 'auto_topup', org_id: 'org-1', auto_topup_attempt_at: same ? attemptAt : new Date(attempt - earlier).toISOString() };
+				world.charges.set('ch_1', { id: 'ch_1', customer: 'cus_1', payment_intent: { id: 'pi_1', metadata }, amount: 500, amount_refunded: 500 });
+				await reverseCharge('ch_1', 'refund', undefined, new Date(attempt).toISOString());
+				expect((await orgRow()).autoTopupPauseReason).toBe('refund');
+				expect(await testDb().db.select().from(stripeAutoTopupRecoveries)).toMatchObject(same ? [] : [{ orgId: 'org-1', attemptAt }]);
+			}),
+			{ numRuns: 20 }
 		);
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-		expect(await fulfillCheckout('cs_1')).toBe('granted');
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeDefaultPmId).toBe('pm_new');
-		expect(org?.autoTopupEnabled).toBe(0); // disabled — fresh consent required
-		expect(org?.autoTopupState).toBe('disabled');
-		errorSpy.mockRestore();
 	});
 
-	test('re-using the SAME saved card keeps auto top-up enabled', async () => {
-		// The consent evidence covers the stored card; a purchase with that
-		// same card changes nothing and must not disable anything.
-		await testDb().db.insert(organizations).values({
-			id: 'org-1',
-			name: 'Org',
-			autoTopupEnabled: 1,
-			autoTopupState: 'idle',
-			autoTopupThreshold: 100,
-			stripeCustomerId: 'cus_1',
-			stripeDefaultPmId: 'pm_1'
-		});
-		mocks.sessionsRetrieve.mockResolvedValue(session({ customer: 'cus_1' }));
-
-		expect(await fulfillCheckout('cs_1')).toBe('granted');
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.autoTopupEnabled).toBe(1);
-		expect(org?.autoTopupState).toBe('idle');
+	test('ambiguous ownership of a refunded payment fails the delivery for retry', async () => {
+		const response = fc.constantFrom<Obj>({ data: null }, { data: [{ id: 'cs_1' }, { id: 'cs_2' }], has_more: false }, { data: [], has_more: true });
+		await fc.assert(
+			fc.asyncProperty(response, async (list) => {
+				await fresh();
+				world.charges.set('ch_1', { id: 'ch_1', payment_intent: 'pi_1', amount: 500, amount_refunded: 100 });
+				mocks.sessionsList.mockResolvedValue(list);
+				await expect(reverseCharge('ch_1', 'refund')).rejects.toThrow('invalid or ambiguous checkout ownership');
+				world.customers.set('cus_1', { id: 'cus_other' });
+				world.charges.set('ch_2', { id: 'ch_2', customer: 'cus_1', amount: 500, amount_refunded: 100 });
+				await expect(reverseCharge('ch_2', 'refund')).rejects.toThrow('invalid customer');
+			}),
+			{ numRuns: 6 }
+		);
 	});
 
-	test('never credits an unpaid session', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ payment_status: 'unpaid' }));
-
-		expect(await fulfillCheckout('cs_123')).toBe('rejected');
-		expect(await getCredits('org-1')).toBe(0);
-	});
-
-	test('fails loudly when metadata is missing — never credits the wrong org', async () => {
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		mocks.sessionsRetrieve.mockResolvedValue(session({ metadata: {} }));
-
-		expect(await fulfillCheckout('cs_123')).toBe('rejected');
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('no org_id/bundle metadata'));
-		errorSpy.mockRestore();
-	});
-
-	test('an unknown bundle id is a loud rejection — never a fake grant, never a retry storm', async () => {
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		mocks.sessionsRetrieve.mockResolvedValue(session({ metadata: { org_id: 'org-1', bundle: 'credits_999999' } }));
-		expect(await fulfillCheckout('cs_123')).toBe('rejected');
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('unknown bundle'));
-		errorSpy.mockRestore();
-	});
-
-	test('a transient card-save failure PROPAGATES so the webhook retry saves the card', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(session());
-		// First delivery: the grant lands, but the card save fails transiently.
-		// The failure must THROW (the webhook route answers 500) so Stripe
-		// redelivers — otherwise the org permanently has no top-up card
-		// (codex 6141). The grant stays applied (idempotent).
-		mocks.customersUpdate.mockRejectedValueOnce(new Error('network blip'));
-		await expect(fulfillCheckout('cs_123')).rejects.toThrow('could not save payment method');
-		expect(await getCredits('org-1')).toBe(500);
-		let org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeDefaultPmId).toBeNull();
-		// The retry delivery: the grant is already applied ('already') but the
-		// card save MUST run — otherwise the org permanently has no top-up card.
-		expect(await fulfillCheckout('cs_123')).toBe('already');
-		org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeCustomerId).toBe('cus_1');
-		expect(org?.stripeDefaultPmId).toBe('pm_1');
-	});
-
-	test('a paid test checkout grants one credit through the shared purchase path', async () => {
-		// The STRIPE_TEST_PRODUCT smoke test must exercise the REAL grant
-		// path: a 'purchase' ledger row the refund/dispute machinery can
-		// reverse, and the paid card saved for auto top-up.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_test', metadata: { org_id: 'org-1', product: 'test' } }));
-
-		expect(await fulfillCheckout('cs_test')).toBe('granted');
-		expect(await getCredits('org-1')).toBe(1);
-		const rows = await testDb().db.select().from(creditTransactions).where(eq(creditTransactions.orgId, 'org-1'));
-		expect(rows).toMatchObject([{ delta: 1, reason: 'purchase', refType: 'checkout_session', refId: 'cs_test', paymentIntentId: 'pi_1', chargeId: 'ch_1' }]);
-		expect(mocks.customersUpdate).toHaveBeenCalledWith('cus_1', { invoice_settings: { default_payment_method: 'pm_1' } });
-	});
-
-	test('a test checkout is idempotent — a duplicate delivery never double-grants', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_test', metadata: { org_id: 'org-1', product: 'test' } }));
-
-		expect(await fulfillCheckout('cs_test')).toBe('granted');
-		expect(await fulfillCheckout('cs_test')).toBe('already');
-		expect(await getCredits('org-1')).toBe(1);
-	});
-
-	test('a test checkout on a recurring price grants once, cancels the smoke-test subscription, and saves its card', async () => {
-		// STRIPE_TEST_PRODUCT may resolve to a recurring Price — the checkout
-		// then runs in subscription mode and mints a real subscription.
-		// Fulfillment must grant the test credit, cancel that subscription
-		// (a smoke test must not bill the operator monthly), and still sync
-		// the saved card — the subscription session carries no payment
-		// intent, so the card comes from the subscription's default PM.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_test_sub', mode: 'subscription', subscription: 'sub_test', payment_intent: null, metadata: { org_id: 'org-1', product: 'test' } }));
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_test', status: 'active', default_payment_method: 'pm_test' });
-		mocks.subscriptionsCancel.mockResolvedValue({ id: 'sub_test', status: 'canceled' });
-
-		expect(await fulfillCheckout('cs_test_sub')).toBe('granted');
-		expect(await getCredits('org-1')).toBe(1);
-		expect(mocks.subscriptionsCancel).toHaveBeenCalledWith('sub_test');
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeDefaultPmId).toBe('pm_test');
-		// The minted subscription must never be tracked as the org's plan.
-		expect(org?.stripeSubscriptionId).toBeNull();
-	});
-
-	test('an already-canceled test subscription still grants — the cancel step is skipped, not fatal', async () => {
-		// A redelivery after the cancel succeeded must not die on
-		// subscriptions.cancel: status 'canceled' skips the call entirely.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_test_sub2', mode: 'subscription', subscription: 'sub_test', payment_intent: null, metadata: { org_id: 'org-1', product: 'test' } }));
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_test', status: 'canceled', default_payment_method: null });
-
-		expect(await fulfillCheckout('cs_test_sub2')).toBe('granted');
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-		expect(await getCredits('org-1')).toBe(1);
-	});
-
-	test('customer.subscription events for the test product never touch the org', async () => {
-		// A recurring STRIPE_TEST_PRODUCT mints a real subscription tagged
-		// product:'test'. The subscription pipeline must ignore it entirely —
-		// tracking it would turn the smoke test into a fake hosted plan
-		// (monthly allowance, entitlement gates, duplicate teardown).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1' });
-		const sub = { id: 'sub_test', customer: 'cus_1', status: 'active', metadata: { product: 'test' }, cancel_at_period_end: false };
-
-		expect(await handleStripeEvent(event('customer.subscription.created', 'evt_test_sub', sub) as never)).toBe(true);
-
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionId).toBeNull();
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-	});
-
-	test('invoice.paid for a test-product subscription grants no period credits', async () => {
-		// The recurring test price's invoices must never enter the
-		// hosted-period pipeline: with no tracked subscription an unguarded
-		// handler would treat the invoice as a resubscribe and grant the
-		// monthly allowance on top of the test credit.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1' });
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_test', status: 'active', metadata: { product: 'test' } });
-		const invoice = { id: 'in_test', subscription: 'sub_test', customer: 'cus_1', payment_intent: 'pi_test', lines: { data: [{ subscription: 'sub_test', pricing: HOSTED_LINE_PRICING, period: { start: 1_800_000_000, end: 1_802_678_400 } }] } };
-
-		expect(await handleStripeEvent(event('invoice.paid', 'evt_test_invoice', invoice) as never)).toBe(true);
-
-		expect(await testDb().db.select().from(stripeSubscriptionPeriods)).toHaveLength(0);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionId).toBeNull();
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-	});
-
-	test('invoice.payment_failed for a test-product subscription is ignored, not recorded as past_due', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1' });
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_test', status: 'active', metadata: { product: 'test' } });
-		const invoice = { id: 'in_test_fail', subscription: 'sub_test', customer: 'cus_1', lines: { data: [{ subscription: 'sub_test', pricing: HOSTED_LINE_PRICING, period: { start: 1_800_000_000, end: 1_802_678_400 } }] } };
-
-		expect(await handleStripeEvent(event('invoice.payment_failed', 'evt_test_fail', invoice) as never)).toBe(true);
-
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionStatus).toBeNull();
-	});
-
-	test('a paid test checkout on an unmetered org is refunded, never granted', async () => {
-		// A lifetime org cannot receive credit grants — the paid test
-		// checkout exercises the ungrantable→refund path instead of
-		// pretending to grant (the deliberate outcome the operator is
-		// verifying).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime' });
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_test_unmetered', metadata: { org_id: 'org-1', product: 'test' }, payment_intent: { id: 'pi_1', latest_charge: 'ch_1' } }));
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try {
-			expect(await fulfillCheckout('cs_test_unmetered')).toBe('refunded');
-		} finally {
-			errorSpy.mockRestore();
-		}
-		expect(mocks.refundsCreate).toHaveBeenCalledWith({ payment_intent: 'pi_1', metadata: { reason: 'ungrantable', org_id: 'org-1', checkout_session_id: 'cs_test_unmetered' } }, { idempotencyKey: 'refund:ungrantable:cs_test_unmetered' });
-		expect(await getCredits('org-1')).toBe(0);
+	test('reversals that beat their grant are applied when it lands, whatever the order, and never leave credit behind', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.shuffledSubarray(['refund', 'dispute'], { minLength: 1 }), fc.boolean(), fc.boolean(), async (early, won, byEvent) => {
+				await fresh();
+				await seedOrg({ autoTopupEnabled: 1, autoTopupState: 'idle' });
+				world.charges.set('ch_1', { id: 'ch_1', payment_intent: 'pi_1', amount: 500, amount_refunded: early.includes('refund') ? 500 : 0 });
+				world.disputes.set('du_1', { id: 'du_1', charge: 'ch_1', status: 'needs_response' });
+				for (const reason of early) {
+					const event = reason === 'refund' ? stripeEvent('charge.refunded', { id: 'ch_1' }) : stripeEvent('charge.dispute.created', { id: 'du_1' });
+					expect(await handleStripeEvent(event)).toBe(true);
+				}
+				expect(logged()).toContain('matched no credit grant');
+				expect(await ledger()).toEqual([]);
+				const disputeWon = won && early.includes('dispute');
+				if (disputeWon) {
+					world.disputes.set('du_1', { id: 'du_1', charge: 'ch_1', status: 'won' });
+					// Nothing was taken yet, so winning gives nothing back.
+					if (byEvent) expect(await handleStripeEvent(stripeEvent('charge.dispute.closed', { id: 'du_1' }))).toBe(true);
+					else expect(await restoreWonDispute('du_1')).toBe(false);
+				}
+				putSession('cs_1');
+				expect(await handleStripeEvent(stripeEvent('checkout.session.completed', { id: 'cs_1' }))).toBe(true);
+				const taken = early.includes('refund') || (early.includes('dispute') && !disputeWon);
+				expect(await getCredits('org-1')).toBe(taken ? 0 : 500);
+				expect((await orgRow()).autoTopupEnabled).toBe(taken ? 0 : 1);
+				expect(await testDb().db.select().from(stripePendingReversals)).toEqual([]);
+			}),
+			{ numRuns: 24 }
+		);
 	});
 });
 
-describe('fulfillAutoTopup', () => {
-	test('grants credits for a succeeded auto-topup PI and releases the claim', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupState: 'in_flight' });
-		mocks.paymentIntentsRetrieve.mockResolvedValue({
-			id: 'pi_9',
-			status: 'succeeded',
-			latest_charge: 'ch_9',
-			metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' }
-		});
+describe('disputes', () => {
+	const step = fc.constantFrom('open du_1', 'open du_2', 'win du_1', 'win du_2', 'lose du_1', 'refund', 'crash after ledger');
 
-		expect(await fulfillAutoTopup('pi_9')).toBe(true);
-		expect(await getCredits('org-1')).toBe(100);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.autoTopupState).toBe('idle');
-		expect(org?.autoTopupFailures).toBe(0);
+	test('a dispute holds the purchase, a win returns it at most once, and refunded money is never returned', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.constantFrom('bundle', 'subscription', 'lifetime'), fc.array(step, { minLength: 1, maxLength: 8 }), async (bought, steps) => {
+				await fresh();
+				await seedOrg({ autoTopupEnabled: 1, autoTopupState: 'idle' });
+				const refs = { paymentIntentId: 'pi_1', chargeId: 'ch_1' };
+				if (bought === 'bundle') await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', ...refs });
+				if (bought === 'subscription') await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub_1', invoiceId: 'in_1', periodKey: 'p', periodStart: iso(1_700_000_000), periodEnd: iso(1_702_000_000), includedCredits: 100, ...refs });
+				if (bought === 'lifetime') {
+					await testDb().db.insert(stripeLifetimeEntitlements).values({ id: 1, orgId: 'org-1', slot: 1, checkoutSessionId: 'cs_lt', ...refs });
+					await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1', activeEntitlementId: 1 }).where(eq(stripeLifetimeSlots.slot, 1));
+					await testDb().db.update(organizations).set({ plan: 'lifetime' });
+				}
+				world.subs.set('sub_1', { id: 'sub_1', status: 'canceled' });
+				world.charges.set('ch_1', { id: 'ch_1', payment_intent: 'pi_1', amount: 500, amount_refunded: 0 });
+				const opened = new Set<string>();
+				const won = new Set<string>();
+				let refunded = false;
+				for (const current of steps) {
+					const [verb, dispute] = current.split(' ');
+					if (verb === 'open') {
+						world.disputes.set(dispute, { id: dispute, charge: 'ch_1', status: won.has(dispute) ? 'won' : 'needs_response' });
+						await handleStripeEvent(stripeEvent('charge.dispute.created', { id: dispute }));
+						if (!won.has(dispute)) opened.add(dispute);
+					} else if (verb === 'win' || verb === 'lose') {
+						if (!opened.has(dispute) || (verb === 'lose' && won.has(dispute))) continue;
+						world.disputes.set(dispute, { id: dispute, charge: 'ch_1', status: verb === 'win' ? 'won' : 'lost' });
+						await handleStripeEvent(stripeEvent('charge.dispute.closed', { id: dispute }));
+						if (verb === 'win') won.add(dispute);
+					} else if (verb === 'refund') {
+						world.charges.set('ch_1', { id: 'ch_1', payment_intent: 'pi_1', amount: 500, amount_refunded: 500 });
+						await reverseCharge('ch_1', 'refund');
+						refunded = true;
+					} else {
+						// The ledger write landed but the reversal row was not updated: redelivery must finish it.
+						await testDb().db.update(stripeDisputeReversals).set({ status: 'reversed' }).where(eq(stripeDisputeReversals.status, 'restored'));
+						for (const id of won) await restoreWonDispute(id);
+					}
+				}
+				const allWon = [...opened].every((id) => won.has(id));
+				const intact = !refunded && (opened.size === 0 || allWon);
+				const held = refunded || (opened.size > 0 && won.size === 0);
+				const credits = bought === 'bundle' ? await getCredits('org-1') : 0;
+				const state = bought === 'bundle' ? (credits === 500 ? 'intact' : 'held') : bought === 'subscription' ? ((await periods())[0].status === 'paid' ? 'intact' : 'held') : (await entitlements())[0].status === 'active' ? 'intact' : 'held';
+				if (bought === 'bundle') expect([0, 500]).toContain(credits);
+				if (intact) expect(state).toBe('intact');
+				if (held) expect(state).toBe('held');
+				if (bought === 'lifetime') expect((await orgRow()).plan).toBe(state === 'intact' ? 'lifetime' : 'free');
+				if (bought === 'bundle' && opened.size > 0) expect((await orgRow()).autoTopupEnabled).toBe(0);
+				if (bought === 'bundle' && opened.size > 0 && !refunded) expect((await orgRow()).autoTopupState).toBe('disabled');
+				expect((await ledger()).filter((row) => row.reason === 'adjust').length).toBeLessThanOrEqual(1);
+			}),
+			{ numRuns: 200 }
+		);
 	});
 
-	test('ignores PIs that are not ours (no auto_topup metadata)', async () => {
-		mocks.paymentIntentsRetrieve.mockResolvedValue({ id: 'pi_9', status: 'succeeded', metadata: {} });
-		expect(await fulfillAutoTopup('pi_9')).toBe(false);
+	test('a dispute reversal is recorded through a crash, a second dispute, a win and a refund', async () => {
+		const reversal = async (disputeId: string) => (await testDb().db.select().from(stripeDisputeReversals).where(eq(stripeDisputeReversals.disputeId, disputeId)).get())!;
+		await fc.assert(
+			fc.asyncProperty(fc.integer({ min: 1, max: 100_000 }), fc.boolean(), fc.boolean(), async (credits, crashed, refunded) => {
+				await fresh();
+				await seedOrg();
+				await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: credits, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', chargeId: 'ch_1' });
+				world.charges.set('ch_1', { id: 'ch_1', amount: 500, amount_refunded: 0 });
+				for (const id of ['du_1', 'du_2']) world.disputes.set(id, { id, charge: 'ch_1', status: 'needs_response' });
+				expect(await reverseDispute('du_1')).toBe(true);
+				expect(await reversal('du_1')).toMatchObject({ status: 'reversed', source: 'credits' });
+				if (crashed) {
+					// The ledger write landed but the reversal row never moved on: redelivery finishes it.
+					await testDb().db.update(stripeDisputeReversals).set({ status: 'pending' });
+					expect(await reverseDispute('du_1')).toBe(false);
+					expect((await reversal('du_1')).status).toBe('reversed');
+				}
+				expect(await reverseDispute('du_2')).toBe(false);
+				expect((await reversal('du_2')).status).toBe('ignored');
+				expect((await ledger()).filter((row) => row.reason === 'dispute')).toMatchObject([{ delta: -credits, refType: 'dispute', refId: 'ch_1' }]);
+				if (refunded) {
+					world.charges.set('ch_1', { id: 'ch_1', amount: 500, amount_refunded: 500 });
+					await reverseCharge('ch_1', 'refund');
+				}
+				world.disputes.set('du_1', { id: 'du_1', charge: 'ch_1', status: 'won' });
+				expect(await restoreWonDispute('du_1')).toBe(!refunded);
+				expect((await reversal('du_1')).status).toBe(refunded ? 'ignored' : 'restored');
+				expect(await restoreWonDispute('du_1')).toBe(false);
+				expect(await getCredits('org-1')).toBe(refunded ? 0 : credits);
+			}),
+			{ numRuns: 24 }
+		);
 	});
 
-	test('is idempotent: the same PI never grants twice', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.paymentIntentsRetrieve.mockResolvedValue({
-			id: 'pi_9',
-			status: 'succeeded',
-			latest_charge: 'ch_9',
-			metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' }
-		});
-
-		expect(await fulfillAutoTopup('pi_9')).toBe(true);
-		expect(await fulfillAutoTopup('pi_9')).toBe(false);
-		expect(await getCredits('org-1')).toBe(100);
-	});
-});
-
-describe('reverseCharge / reverseDispute', () => {
-	test.each(['credits_500', 'lifetime'])('an early partial %s refund pauses through its checkout link before fulfillment', async (product) => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', autoTopupEnabled: 1, autoTopupState: 'idle' });
-		await testDb().db.insert(stripeCheckoutAttempts).values({ orgId: 'org-1', attemptId: 'attempt-1', product, idempotencyKey: 'key-1', stripeSessionId: 'cs_early' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_early', payment_intent: 'pi_early', amount: 500, amount_refunded: 100 });
-		mocks.sessionsList.mockResolvedValue({ data: [session({ id: 'cs_early', metadata: { org_id: 'org-1', product }, payment_intent: 'pi_early' })], has_more: false });
-		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try { expect(await reverseCharge('ch_early', 'refund', undefined, '2026-09-30T13:10:00.000Z')).toBe(false); } finally { log.mockRestore(); }
-		expect(mocks.sessionsList).toHaveBeenCalledWith({ payment_intent: 'pi_early', limit: 2 });
-		expect(await testDb().db.select().from(organizations).get()).toMatchObject({ autoTopupEnabled: 0, autoTopupPauseReason: 'refund' });
-	});
-
-	test.each(['cus_1', 'cus_other'])('a refund with an unsaved checkout response uses matching product and customer metadata: %s', async (customer) => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', autoTopupEnabled: 1, autoTopupState: 'idle' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_early', payment_intent: 'pi_early', amount: 500, amount_refunded: 100 });
-		mocks.sessionsList.mockResolvedValue({ data: [session({ metadata: { org_id: 'org-1', bundle: 'credits_500' }, customer, payment_intent: 'pi_early' })], has_more: false });
-		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try { await reverseCharge('ch_early', 'refund'); } finally { log.mockRestore(); }
-		expect((await testDb().db.select().from(organizations).get())?.autoTopupEnabled).toBe(customer === 'cus_1' ? 0 : 1);
-	});
-
-	test.each([{ data: null }, { data: [session(), session()] }, { data: [], has_more: true }])('invalid or ambiguous early refund ownership fails for webhook retry: %j', async (response) => {
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_early', payment_intent: 'pi_early', amount: 500, amount_refunded: 100 });
-		mocks.sessionsList.mockResolvedValue(response);
-		await expect(reverseCharge('ch_early', 'refund')).rejects.toThrow('invalid or ambiguous checkout ownership');
-	});
-
-	test('an early refunded automatic top-up pauses using its payment metadata and matching customer', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', autoTopupEnabled: 1, autoTopupState: 'idle' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_early', customer: 'cus_1', payment_intent: { id: 'pi_early', metadata: { type: 'auto_topup', org_id: 'org-1' } }, amount: 500, amount_refunded: 100 });
-		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try { await reverseCharge('ch_early', 'refund'); } finally { log.mockRestore(); }
-		expect(await testDb().db.select().from(organizations).get()).toMatchObject({ autoTopupEnabled: 0, autoTopupPauseReason: 'refund' });
-		expect(mocks.sessionsList).not.toHaveBeenCalled();
-	});
-
-	test.each([true, false])('an early partial subscription refund pauses through invoice ownership (subscription cached: %s)', async (cached) => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: cached ? 'sub_early' : null, autoTopupEnabled: 1, autoTopupState: 'idle' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_early', payment_intent: 'pi_early', amount: 500, amount_refunded: 100 });
-		mocks.invoicePaymentsList.mockResolvedValue({ data: [{ invoice: 'in_early' }] });
-		mocks.invoicesRetrieve.mockResolvedValue({ id: 'in_early', parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_early' } } });
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_early', customer: 'cus_1', metadata: { org_id: 'org-1', product: 'hosted' } });
-		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try { await reverseCharge('ch_early', 'refund'); } finally { log.mockRestore(); }
-		expect(await testDb().db.select().from(organizations).get()).toMatchObject({ autoTopupEnabled: 0, autoTopupPauseReason: 'refund' });
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-	});
-
-	test('a partial refund before its checkout grant still pauses automatic charging', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1, autoTopupState: 'idle' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_early', amount: 500, amount_refunded: 100 });
-		await reverseCharge('ch_early', 'refund', undefined, '2026-09-30T12:00:00.000Z');
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_early', chargeId: 'ch_early' });
-		expect(await getCredits('org-1')).toBe(500);
-		expect((await db.select().from(organizations).get())?.autoTopupEnabled).toBe(0);
-	});
-
-	test.each([NaN, Infinity, -1, 501, 0.5])('invalid Stripe refund amount %s cannot revoke consent or credits', async (amount_refunded) => {
-		await db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1, autoTopupState: 'idle' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_invalid', chargeId: 'ch_invalid' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_invalid', amount: 500, amount_refunded });
-		await expect(reverseCharge('ch_invalid', 'refund')).rejects.toThrow(/refund.*amount/i);
-		expect((await db.select().from(organizations).get())?.autoTopupEnabled).toBe(1);
-		expect(await getCredits('org-1')).toBe(500);
-	});
-
-	test('a partial refund without an event timestamp cannot revoke newer consent on replay', async () => {
-		await db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1, autoTopupState: 'idle' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_unknown', chargeId: 'ch_unknown' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_unknown', amount: 500, amount_refunded: 100 });
-		await reverseCharge('ch_unknown', 'refund');
-		await db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupPauseReason: null, autoTopupConsentedAt: new Date(Date.now() + 2000).toISOString() }).where(eq(organizations.id, 'org-1'));
-		await reverseCharge('ch_unknown', 'refund');
-		expect((await db.select().from(organizations).get())?.autoTopupEnabled).toBe(1);
-	});
-
-	test('a full subscription refund replay without its timestamp respects resumed consent', async () => {
-		await db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1, autoTopupState: 'idle' });
-		await db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub_1', invoiceId: 'in_1', periodKey: 'period_1', periodStart: '2026-09-01T00:00:00.000Z', periodEnd: '2026-10-01T00:00:00.000Z', chargeId: 'ch_sub', includedCredits: 100 });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_sub', amount: 500, amount_refunded: 500 });
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_1', status: 'canceled' });
-		await reverseCharge('ch_sub', 'refund');
-		await db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupPauseReason: null, autoTopupConsentedAt: new Date(Date.now() + 2000).toISOString() }).where(eq(organizations.id, 'org-1'));
-		await reverseCharge('ch_sub', 'refund');
-		expect((await db.select().from(organizations).get())?.autoTopupEnabled).toBe(1);
-	});
-
-	test('a full refund retry reverses credits without overriding later owner consent', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupConsentedAt: '2026-09-30T13:11:00.000Z' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 100, reason: 'purchase', refType: 'checkout_session', refId: 'cs_retry', chargeId: 'ch_retry' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_retry', amount: 500, amount_refunded: 500 });
-		expect(await reverseCharge('ch_retry', 'refund', undefined, '2026-09-30T13:10:00.000Z')).toBe(true);
+	test('winning after the org went unmetered closes the dispute without granting credits', async () => {
+		await seedOrg();
+		await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', chargeId: 'ch_1' });
+		world.charges.set('ch_1', { id: 'ch_1', amount: 500, amount_refunded: 0 });
+		world.disputes.set('du_1', { id: 'du_1', charge: 'ch_1', status: 'needs_response' });
+		await handleStripeEvent(stripeEvent('charge.dispute.created', { id: 'du_1' }));
+		await testDb().db.update(organizations).set({ plan: 'lifetime' });
+		world.disputes.set('du_1', { id: 'du_1', charge: 'ch_1', status: 'won' });
+		expect(await restoreWonDispute('du_1')).toBe(true);
+		expect(await restoreWonDispute('du_1')).toBe(false);
 		expect(await getCredits('org-1')).toBe(0);
-		expect(await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get()).toMatchObject({ autoTopupEnabled: 1, autoTopupState: 'idle' });
+		expect(await testDb().db.select().from(stripeDisputeReversals)).toMatchObject([{ status: 'restored', restoredAt: expect.any(String) }]);
 	});
 
-	test('an unrelated charge on the same Stripe customer does not pause auto top-up', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', autoTopupEnabled: 1, autoTopupState: 'idle' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_unrelated', customer: 'cus_1', amount: 500, amount_refunded: 100 });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try { await reverseCharge('ch_unrelated', 'refund'); } finally { errorSpy.mockRestore(); }
-		expect(await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get()).toMatchObject({ autoTopupEnabled: 1, autoTopupState: 'idle' });
-	});
-
-	test('a refunded subscription payment pauses top-up using its locally stored payment link', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1, autoTopupState: 'idle' });
-		await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub_1', invoiceId: 'in_1', periodKey: 'period_1', periodStart: '2026-09-01T00:00:00.000Z', periodEnd: '2026-10-01T00:00:00.000Z', chargeId: 'ch_sub', paymentIntentId: 'pi_sub', includedCredits: 100 });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_sub', payment_intent: 'pi_sub', amount: 500, amount_refunded: 500 });
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_1', status: 'canceled' });
-		expect(await reverseCharge('ch_sub', 'refund')).toBe(true);
-		expect((await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get())?.autoTopupEnabled).toBe(0);
-	});
-
-	test('a partial refund before consent in the same second preserves automatic charging', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupConsentedAt: '2026-09-30T13:10:00.100Z' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 100, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', chargeId: 'ch_1' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', amount: 500, amount_refunded: 100 });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try {
-			await reverseCharge('ch_1', 'refund', undefined, '2026-09-30T13:10:00.000Z');
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('not a full refund'));
-		} finally { errorSpy.mockRestore(); }
-		expect((await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get())?.autoTopupEnabled).toBe(1);
-	});
-
-	test('two refunds turn auto top-up off before the emptied balance can be replenished', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1, autoTopupState: 'idle' });
-		for (const [id, credits] of [['1', 500], ['2', 100]] as const) {
-			await applyLedgerDelta(db, { orgId: 'org-1', delta: credits, reason: 'purchase', refType: 'checkout_session', refId: `cs_${id}`, chargeId: `ch_${id}` });
-		}
-		mocks.chargesRetrieve.mockImplementation(async (id: string) => ({ id, amount: 500, amount_refunded: 500 }));
-		await reverseCharge('ch_1', 'refund');
-		await reverseCharge('ch_2', 'refund');
-		expect(await getCredits('org-1')).toBe(0);
-		expect(await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get()).toMatchObject({ autoTopupEnabled: 0, autoTopupState: 'disabled' });
-	});
-
-	test('partial refunds pause automatic purchases while preserving the current credit accounting', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1, autoTopupState: 'idle' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', chargeId: 'ch_1' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', amount: 500, amount_refunded: 100 });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try {
-			expect(await reverseCharge('ch_1', 'refund')).toBe(false);
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('not a full refund'));
-		} finally { errorSpy.mockRestore(); }
-		expect(await getCredits('org-1')).toBe(500);
-		expect((await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get())?.autoTopupEnabled).toBe(0);
-	});
-
-	test('a refund reverses the grant it maps to, once', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1', amount: 50000, amount_refunded: 50000 });
-
-		expect(await reverseCharge('ch_1', 'refund')).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
-		expect(await reverseCharge('ch_1', 'refund')).toBe(false); // idempotent
-		expect(await getCredits('org-1')).toBe(0);
-	});
-
-	test('a PARTIAL refund reverses nothing — v1 reverses only full refunds', async () => {
-		// Stripe's charge.refunded fires for partial refunds too; the amounts
-		// prove this one is partial, so the full grant must stay put.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1', amount: 50000, amount_refunded: 10000 });
-
-		expect(await reverseCharge('ch_1', 'refund')).toBe(false);
-		expect(await getCredits('org-1')).toBe(500);
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('not a full refund'));
-		errorSpy.mockRestore();
-	});
-
-	test('a refund whose amounts are missing reverses nothing and logs loudly', async () => {
-		// Malformed/partial-shaped charge data must never take credits away.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1' });
-
-		await expect(reverseCharge('ch_1', 'refund')).rejects.toThrow('invalid amount');
-		expect(await getCredits('org-1')).toBe(500);
-		errorSpy.mockRestore();
-	});
-
-	test('a dispute reverses the grant it maps to, once', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 2000, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		mocks.disputesRetrieve.mockResolvedValue({ id: 'du_1', charge: 'ch_1' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1' });
-
-		expect(await reverseDispute('du_1')).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
+	test('a dispute with no charge is reported and ignored', async () => {
+		world.disputes.set('du_1', { id: 'du_1', charge: null, status: 'needs_response' });
+		expect(await handleStripeEvent(stripeEvent('charge.dispute.created', { id: 'du_1' }))).toBe(true);
+		expect(logged()).toContain('has no charge');
 		expect(await reverseDispute('du_1')).toBe(false);
-	});
-
-	test('a refund after a WON dispute is restored reverses the re-grant once (distinct anchors)', async () => {
-		// The full lifecycle: grant → dispute.created reversal → dispute closed
-		// won → restore → legitimate full refund. The refund reversal must
-		// apply even though the dispute reversal row sits on the same charge —
-		// distinct anchors per reason (refType 'refund' vs 'dispute') make both
-		// apply exactly once, so the customer never keeps credits after the
-		// money is refunded, and never loses credits twice.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 2000, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		mocks.disputesRetrieve.mockResolvedValueOnce({ id: 'du_1', charge: 'ch_1', status: 'lost' }).mockResolvedValueOnce({ id: 'du_1', charge: 'ch_1', status: 'won' });
-		// The charge reads refunded only AFTER the refund lands — a static
-		// fully-refunded mock would make the pre-refund restore see money that
-		// has not left yet (codex P1: a won dispute on a refunded charge is
-		// not restorable).
-		let refunded = false;
-		mocks.chargesRetrieve.mockImplementation(async () => ({ id: 'ch_1', payment_intent: 'pi_1', amount: 200000, amount_refunded: refunded ? 200000 : 0 }));
-
-		expect(await reverseDispute('du_1')).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
-		expect(await restoreWonDispute('du_1')).toBe(true);
-		expect(await getCredits('org-1')).toBe(2000);
-		refunded = true;
-		expect(await reverseCharge('ch_1', 'refund')).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
-		// A duplicate refund delivery never reverses twice.
-		expect(await reverseCharge('ch_1', 'refund')).toBe(false);
-		expect(await getCredits('org-1')).toBe(0);
-	});
-
-	test('a dispute disables automatic top-up for the org', async () => {
-		// Docs §7: on charge.dispute.created, mark the customer's auto top-up
-		// disabled pending review — the sweep must never re-charge someone who
-		// just disputed a charge.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1, autoTopupState: 'idle' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 2000, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		mocks.disputesRetrieve.mockResolvedValue({ id: 'du_1', charge: 'ch_1' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1' });
-
-		expect(await reverseDispute('du_1')).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.autoTopupEnabled).toBe(0);
-		expect(org?.autoTopupState).toBe('disabled');
-	});
-
-	test('a won dispute re-grants the reversed credits, once', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 2000, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		mocks.disputesRetrieve.mockResolvedValueOnce({ id: 'du_1', charge: 'ch_1', status: 'lost' }).mockResolvedValueOnce({ id: 'du_1', charge: 'ch_1', status: 'won' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1' });
-		await reverseDispute('du_1');
-
-		expect(await restoreWonDispute('du_1')).toBe(true);
-		expect(await getCredits('org-1')).toBe(2000);
-		expect(await restoreWonDispute('du_1')).toBe(false);
-		expect(await getCredits('org-1')).toBe(2000);
-	});
-
-	test('a won dispute WITHOUT a prior reversal never doubles the grant', async () => {
-		// The dispute.created delivery was lost; only closed(won) arrived.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 2000, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		mocks.disputesRetrieve.mockResolvedValue({ id: 'du_1', charge: 'ch_1', status: 'won' });
-
-		expect(await restoreWonDispute('du_1')).toBe(false);
-		expect(await getCredits('org-1')).toBe(2000);
-	});
-
-	test('a full refund of a partially-spent grant ZEROES the balance — never a negative debt', async () => {
-		// "Refunded" means the credits are gone, not a negative balance carried
-		// against the next purchase: the reversal floors at zero. Disputes stay
-		// unbounded on purpose — a won dispute restores the FULL grant, so the
-		// true negative must be kept or the restore would over-credit.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		// 300 of the 500 were spent before the refund landed.
-		await testDb().db.update(organizations).set({ creditsRemaining: 200 }).where(eq(organizations.id, 'org-1'));
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1', amount: 50000, amount_refunded: 50000 });
-
-		expect(await reverseCharge('ch_1', 'refund')).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
-	});
-
-	test('a full refund of a subscription charge cancels the subscription at Stripe', async () => {
-		// Marking the period 'refunded' kills THIS period's included comments,
-		// but an uncanceled subscription stays active and the next invoice.paid
-		// grants a fresh paid period — service resumes on a refunded account.
-		// The subscription must be canceled so it cannot renew.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'hosted', creditsRemaining: 1000, stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active' });
-		await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub_1', invoiceId: 'in_1', paymentIntentId: 'pi_sub', chargeId: 'ch_sub', periodKey: 'p1', periodStart: new Date(Date.now() - 60_000).toISOString(), periodEnd: new Date(Date.now() + 60_000).toISOString(), includedCredits: 100, consumedCredits: 0, status: 'paid' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_sub', payment_intent: 'pi_sub', amount: 500, amount_refunded: 500 });
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_1', status: 'active' });
-		mocks.subscriptionsCancel.mockResolvedValue({ id: 'sub_1', status: 'canceled' });
-
-		expect(await reverseCharge('ch_sub', 'refund')).toBe(true);
-		expect(mocks.subscriptionsCancel).toHaveBeenCalledWith('sub_1');
-		// Only the refunded purchase dies: the period's 100 included comments
-		// are gone, the 1000 SEPARATELY purchased credits are untouched.
-		expect(await getCredits('org-1')).toBe(1000);
-
-		// The canceled subscription's deleted event then drops the org to free.
-		const deleted = event('customer.subscription.deleted', 'evt_sub_del', { id: 'sub_1', customer: 'cus_1', status: 'canceled', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false }, 400);
-		expect(await handleStripeEvent(deleted as never)).toBe(true);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.plan).toBe('free');
-	});
-
-	test('a subscription refund matches a period that stored only the payment intent', async () => {
-		// invoicePaymentReferences accepts either payment ref alone — a period
-		// row can carry only payment_intent_id. The refund's charge arrives with
-		// BOTH refs; a strict both-columns match misses the row, so the period's
-		// included comments survive the refund AND the subscription-cancel
-		// lookup has to fall back to the invoice index (codeant P1).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'hosted', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active' });
-		await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub_1', invoiceId: 'in_pi_only', paymentIntentId: 'pi_sub', chargeId: null, periodKey: 'p1', periodStart: '2026-01-01T00:00:00.000Z', periodEnd: '2026-02-01T00:00:00.000Z', includedCredits: 100, consumedCredits: 0, status: 'paid' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_sub', payment_intent: 'pi_sub', amount: 500, amount_refunded: 500 });
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_1', status: 'active' });
-		mocks.subscriptionsCancel.mockResolvedValue({ id: 'sub_1', status: 'canceled' });
-
-		expect(await reverseCharge('ch_sub', 'refund')).toBe(true);
-		const period = await testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, 'in_pi_only')).get();
-		expect(period?.status).toBe('refunded');
-		expect(mocks.subscriptionsCancel).toHaveBeenCalledWith('sub_1');
-	});
-
-	test('a refund before invoice.paid still finds the subscription through the charge invoice', async () => {
-		// No period row exists yet (refund beat the grant), but the charge's
-		// invoice still names the subscription — cancel it anyway, and queue the
-		// credit obligation for the grant when it lands.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_early', payment_intent: 'pi_early', amount: 500, amount_refunded: 500 });
-		// Dahlia Charges carry no invoice back-link — the InvoicePayment index
-		// resolves PI → invoice → subscription.
-		mocks.invoicePaymentsList.mockResolvedValue({ data: [{ invoice: 'in_early', payment: { type: 'payment_intent', payment_intent: 'pi_early' } }] });
-		mocks.invoicesRetrieve.mockResolvedValue({ id: 'in_early', parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_1' } } });
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_1', status: 'active' });
-		mocks.subscriptionsCancel.mockResolvedValue({ id: 'sub_1', status: 'canceled' });
-
-		expect(await reverseCharge('ch_early', 'refund')).toBe(false); // no grant/period yet — queued
-		expect(mocks.subscriptionsCancel).toHaveBeenCalledWith('sub_1');
-		const pending = await testDb().db.select().from(stripePendingReversals).where(eq(stripePendingReversals.chargeId, 'ch_early')).get();
-		expect(pending?.reason).toBe('refund');
-	});
-
-	test('a terminal event for a superseded subscription is ignored — never torn down again', async () => {
-		// A delayed customer.subscription.deleted for the OLD subscription can
-		// arrive after the org resubscribed: the incoming sub is already dead
-		// at Stripe, so the duplicate-teardown path would double-cancel (a
-		// Stripe error → endless webhook retry) and could even refund an
-		// invoice that was never a duplicate charge (codex P2 / cubic P1).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeSubscriptionId: 'sub_new', stripeSubscriptionStatus: 'active', stripeCustomerId: 'cus_1' });
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_new', status: 'active' });
-		const deleted = event('customer.subscription.deleted', 'evt_old_del', { id: 'sub_old', customer: 'cus_1', status: 'canceled', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false }, 400);
-		expect(await handleStripeEvent(deleted as never)).toBe(true);
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-		expect(mocks.refundsCreate).not.toHaveBeenCalled();
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionId).toBe('sub_new');
-	});
-
-	test('a duplicate teardown skips the cancel when the subscription is already terminal — but still refunds', async () => {
-		// The retry path: the first teardown canceled the duplicate and then
-		// its refund leg failed — on redelivery the cancel is now impossible
-		// (Stripe rejects canceling a canceled subscription), and calling it
-		// would fail the delivery before the refund ever retries
-		// (coderabbit / cubic P1). Live check first: terminal → skip cancel,
-		// still run the refund leg.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeSubscriptionId: 'sub_main', stripeSubscriptionStatus: 'active', stripeCustomerId: 'cus_1' });
-		mocks.subscriptionsRetrieve.mockImplementation(async (id: string) =>
-			id === 'sub_main' ? { id, status: 'active' } : { id, status: 'canceled', latest_invoice: 'in_dup' });
-		mocks.invoicePaymentsList.mockResolvedValue({ data: [{ invoice: 'in_dup', payment: { payment_intent: 'pi_dup', charge: 'ch_dup' } }] });
-		const paid = event('invoice.paid', 'evt_dup_paid', { id: 'in_dup', customer: 'cus_1', parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_dup' } } }, 500);
-		expect(await handleStripeEvent(paid as never)).toBe(true);
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-		expect(mocks.refundsCreate).toHaveBeenCalledWith({ payment_intent: 'pi_dup', metadata: { reason: 'ungrantable', org_id: 'org-1' } }, { idempotencyKey: 'refund:ungrantable:subscription:sub_dup:payment:pi_dup' });
-	});
-
-	test('a duplicate subscription Stripe no longer knows is skipped as terminal — the refund leg still runs', async () => {
-		// fetchLiveSubscription returns null only on resource_missing: the sub
-		// is GONE, so canceling would 400 and fail the delivery before the
-		// refund leg retries (coderabbit). Missing = terminal — skip the cancel,
-		// continue to the invoice's paid payment.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeSubscriptionId: 'sub_main', stripeSubscriptionStatus: 'active', stripeCustomerId: 'cus_1' });
-		mocks.subscriptionsRetrieve.mockImplementation(async (id: string) => {
-			if (id === 'sub_main') return { id, status: 'active' };
-			throw Object.assign(new Error('No such subscription'), { type: 'StripeInvalidRequestError', code: 'resource_missing' });
-		});
-		mocks.invoicePaymentsList.mockResolvedValue({ data: [{ invoice: 'in_dup', payment: { payment_intent: 'pi_dup', charge: 'ch_dup' } }] });
-		const paid = event('invoice.paid', 'evt_dup_gone', { id: 'in_dup', customer: 'cus_1', parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_gone' } } }, 500);
-		expect(await handleStripeEvent(paid as never)).toBe(true);
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-		expect(mocks.refundsCreate).toHaveBeenCalledWith({ payment_intent: 'pi_dup', metadata: { reason: 'ungrantable', org_id: 'org-1' } }, { idempotencyKey: 'refund:ungrantable:subscription:sub_gone:payment:pi_dup' });
-	});
-
-	test('a delayed invoice.paid for a superseded sub whose period was honored is NOT refunded', async () => {
-		// The customer resubscribed: sub_new is tracked and live, sub_old is
-		// canceled at Stripe. Its legitimate first-period invoice.paid now
-		// arrives late — that payment was already honored (its period row
-		// exists), so refunding it would claw back money for delivered service
-		// (codex P1). Only a payment that never produced a period is provably
-		// a duplicate charge.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeSubscriptionId: 'sub_new', stripeSubscriptionStatus: 'active', stripeCustomerId: 'cus_1' });
-		await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub_old', invoiceId: 'in_old', paymentIntentId: 'pi_old', chargeId: 'ch_old', periodKey: 'p0', periodStart: '2026-01-01T00:00:00.000Z', periodEnd: '2026-02-01T00:00:00.000Z', includedCredits: 100, consumedCredits: 30, status: 'paid' });
-		mocks.subscriptionsRetrieve.mockImplementation(async (id: string) => id === 'sub_new' ? { id, status: 'active' } : { id, status: 'canceled' });
-		const paid = event('invoice.paid', 'evt_old_paid', { id: 'in_old', customer: 'cus_1', parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_old' } } }, 500);
-		expect(await handleStripeEvent(paid as never)).toBe(true);
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-		expect(mocks.refundsCreate).not.toHaveBeenCalled();
-		const period = await testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, 'in_old')).get();
-		expect(period?.status).toBe('paid');
-	});
-
-	test('a long-lived duplicate subscription gets EVERY paid invoice refunded, not just the latest', async () => {
-		// A webhook outage can let a duplicate survive a second billing cycle —
-		// refunding only latest_invoice leaves the earlier charge with the
-		// merchant (codex P1). The teardown enumerates the sub's paid invoices
-		// and refunds each under a PER-PAYMENT idempotency key.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeSubscriptionId: 'sub_main', stripeSubscriptionStatus: 'active', stripeCustomerId: 'cus_1' });
-		mocks.subscriptionsRetrieve.mockImplementation(async (id: string) => id === 'sub_main' ? { id, status: 'active' } : { id, status: 'active' });
-		mocks.subscriptionsCancel.mockResolvedValue({ id: 'sub_dup', status: 'canceled', latest_invoice: 'in_d2' });
-		mocks.invoicesList.mockResolvedValue({ data: [{ id: 'in_d1' }, { id: 'in_d2' }] });
-		mocks.invoicePaymentsList.mockImplementation(async ({ invoice }: { invoice: string }) => ({ data: [{ invoice, payment: { payment_intent: invoice === 'in_d1' ? 'pi_d1' : 'pi_d2' } }] }));
-		const paid = event('invoice.paid', 'evt_dup_m2', { id: 'in_d2', customer: 'cus_1', parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_dup' } } }, 500);
-		expect(await handleStripeEvent(paid as never)).toBe(true);
-		expect(mocks.subscriptionsCancel).toHaveBeenCalledWith('sub_dup');
-		expect(mocks.invoicesList).toHaveBeenCalledWith(expect.objectContaining({ subscription: 'sub_dup' }));
-		expect(mocks.refundsCreate).toHaveBeenCalledWith(expect.objectContaining({ payment_intent: 'pi_d1' }), { idempotencyKey: 'refund:ungrantable:subscription:sub_dup:payment:pi_d1' });
-		expect(mocks.refundsCreate).toHaveBeenCalledWith(expect.objectContaining({ payment_intent: 'pi_d2' }), { idempotencyKey: 'refund:ungrantable:subscription:sub_dup:payment:pi_d2' });
-	});
-
-	test('a teardown facing an unrecognizable live status throws instead of skipping the cancel', async () => {
-		// An unknown status is NOT "terminal": skipping the cancel on it would
-		// leave a possibly-billing duplicate alive while the refund leg runs
-		// (codex P2). I2 — the unclassifiable response fails the delivery.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeSubscriptionId: 'sub_main', stripeSubscriptionStatus: 'active', stripeCustomerId: 'cus_1' });
-		mocks.subscriptionsRetrieve.mockImplementation(async (id: string) => id === 'sub_main' ? { id, status: 'active' } : { id, status: 'quixotic' });
-		const subscription = { id: 'sub_dup', customer: 'cus_1', status: 'active', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false };
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			await expect(handleStripeEvent(event('customer.subscription.created', 'evt_dup_unknown', subscription, 500) as never)).rejects.toThrow('unknown status');
-		} finally {
-			errorSpy.mockRestore();
-		}
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-		expect(mocks.refundsCreate).not.toHaveBeenCalled();
-	});
-
-	test('a custom cancel_at BEYOND the current period end does not count as winding down', async () => {
-		// cancel_at is a timestamp, not a promise the current period is the
-		// last: a value past period end renews at least once more, so the
-		// lifetime checkout must still refund rather than overlap hosted
-		// billing (codex P1).
-		expect(await seedSubscribedOrgAndFulfillLifetime({
-			cachedStatus: 'active', sessionId: 'cs_lt_far',
-			live: { id: 'sub_1', status: 'active', cancel_at_period_end: false, cancel_at: 1_805_357_600, current_period_end: 1_802_678_400 }
-		})).toBe('refunded');
-		expect(mocks.refundsCreate).toHaveBeenCalledWith(expect.objectContaining({ payment_intent: 'pi_1' }), { idempotencyKey: 'refund:ungrantable:cs_lt_far' });
-		expect(await testDb().db.select().from(stripeLifetimeEntitlements)).toHaveLength(0);
-	});
-
-	test('a same-second subscription tie broken by event-id order still enforces the lifetime cancel', async () => {
-		// The snapshot dedupe breaks a same-second tie on OPAQUE event ids —
-		// a portal resume whose id sorts lower is rejected as "stale" even
-		// though Stripe's live state is the resubscribed, billing sub. The
-		// enforcement decision reconciles from the LIVE subscription instead
-		// of trusting the dropped payload (codex P1).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active', stripeSubscriptionCancelAtPeriodEnd: 1, stripeSubscriptionLastEventCreated: 500, stripeSubscriptionLastEventId: 'evt_b' });
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1', activeEntitlementId: 1 }).where(eq(stripeLifetimeSlots.slot, 1));
-		await testDb().db.insert(stripeLifetimeEntitlements).values({ id: 1, orgId: 'org-1', slot: 1, checkoutSessionId: 'cs_lt' });
-		// evt_a sorts before the stored evt_b in the same second → the resume
-		// payload is dropped as stale, but the LIVE sub is billing again.
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_1', status: 'active', cancel_at_period_end: false, cancel_at: null, current_period_end: 1_802_678_400 });
-		const subscription = { id: 'sub_1', customer: 'cus_1', status: 'active', current_period_start: 1_800_000_000, current_period_end: 1_802_678_400, cancel_at_period_end: false };
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			expect(await handleStripeEvent(event('customer.subscription.updated', 'evt_a', subscription, 500) as never)).toBe(true);
-		} finally {
-			errorSpy.mockRestore();
-		}
-		expect(mocks.subscriptionsUpdate).toHaveBeenCalledWith('sub_1', { cancel_at_period_end: true });
-	});
-
-	test('a won dispute restores nothing when the charge was fully refunded', async () => {
-		// Dispute reversal applied (−500), then the charge was fully refunded
-		// (the refund reversal floored the balance at 0). A later dispute WIN
-		// must not re-add the grant — the money is gone either way, so the
-		// restore would mint spendable credits on a refunded payment (codex P1).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', creditsRemaining: 0 });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: -500, reason: 'dispute', refType: 'dispute', refId: 'disp_1', chargeId: 'ch_1' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: -500, reason: 'refund', refType: 'refund', refId: 'ch_1', chargeId: 'ch_1' });
-		await testDb().db.insert(stripeDisputeReversals).values({ disputeId: 'disp_1', chargeId: 'ch_1', paymentIntentId: 'pi_1', status: 'reversed', source: 'credits' });
-		mocks.disputesRetrieve.mockResolvedValue({ id: 'disp_1', charge: 'ch_1', status: 'won' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1', amount: 5000, amount_refunded: 5000 });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			expect(await restoreWonDispute('disp_1')).toBe(false);
-		} finally {
-			errorSpy.mockRestore();
-		}
-		expect(await getCredits('org-1')).toBe(0);
-		const reversal = await testDb().db.select().from(stripeDisputeReversals).where(eq(stripeDisputeReversals.disputeId, 'disp_1')).get();
-		expect(reversal?.status).toBe('ignored');
-		expect(await testDb().db.select().from(creditTransactions).where(eq(creditTransactions.reason, 'adjust'))).toHaveLength(0);
-	});
-
-	test('an already-canceled subscription is not re-canceled on refund replay', async () => {
-		// Idempotent: redelivery after the first cancel must not call cancel
-		// again (a cancel on a canceled subscription errors at Stripe).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'hosted', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'canceled' });
-		await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub_1', invoiceId: 'in_1', paymentIntentId: 'pi_sub', chargeId: 'ch_sub', periodKey: 'p1', periodStart: '2026-01-01T00:00:00.000Z', periodEnd: '2026-02-01T00:00:00.000Z', includedCredits: 100, consumedCredits: 0, status: 'paid' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_sub', payment_intent: 'pi_sub', amount: 500, amount_refunded: 500 });
-		mocks.subscriptionsRetrieve.mockResolvedValue({ id: 'sub_1', status: 'canceled' });
-
-		expect(await reverseCharge('ch_sub', 'refund')).toBe(true);
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-	});
-
-	test('a bundle refund never cancels the org\'s unrelated subscription', async () => {
-		// Purchased credits and the subscription are independent purchases —
-		// refunding a bundle reverses its credits but must leave a live
-		// subscription the charge never paid for alone.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'hosted', stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1', amount: 50000, amount_refunded: 50000 });
-
-		expect(await reverseCharge('ch_1', 'refund')).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionStatus).toBe('active');
-	});
-
-	test('a refund matching no grant queues a pending reversal for when the grant lands', async () => {
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_none', payment_intent: 'pi_none', amount: 50000, amount_refunded: 50000 });
-		expect(await reverseCharge('ch_none', 'refund')).toBe(false);
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('matched no credit grant'));
-		// The obligation is durable: when the checkout grant arrives later, the
-		// money that left must still take its credits.
-		const pending = await testDb().db.select().from(stripePendingReversals).where(eq(stripePendingReversals.chargeId, 'ch_none')).get();
-		expect(pending?.reason).toBe('refund');
-		errorSpy.mockRestore();
+		expect(mocks.chargesRetrieve).not.toHaveBeenCalled();
+		await expect(reverseCharge('ch_x', 'dispute')).rejects.toThrow();
+		world.charges.set('ch_x', { id: 'ch_x' });
+		await expect(reverseCharge('ch_x', 'dispute')).rejects.toThrow('missing dispute id');
 	});
 });
 
-describe('handleStripeEvent', () => {
-	test('dispatches checkout.session.completed and dedupes the delivery AT THE DISPATCHER', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(session());
-
-		const evt = event('checkout.session.completed', 'evt_1', session());
-		expect(await handleStripeEvent(evt as never)).toBe(true);
-		expect(await getCredits('org-1')).toBe(500);
-		// Same event id delivered again: the receipt gate short-circuits BEFORE
-		// the handler — no session retrieval, no double grant, and the receipt
-		// is persisted (coderabbit: the dispatcher must actually dedupe).
-		expect(await handleStripeEvent(evt as never)).toBe(true);
-		expect(await getCredits('org-1')).toBe(500);
-		expect(mocks.sessionsRetrieve).toHaveBeenCalledTimes(1);
-		const receipt = await testDb().db.select().from(stripeEvents).where(eq(stripeEvents.eventId, 'evt_1')).get();
-		expect(receipt?.eventId).toBe('evt_1');
+describe('delayed payments, automatic top-up and refund outcomes', () => {
+	test('expiry closes only an unfinished attempt; a failed delayed payment takes back exactly its grant and nothing else', async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				fc.constantFrom('checkout.session.expired', 'checkout.session.async_payment_failed'),
+				fc.constantFrom('pending', 'open', 'fulfilled', 'expired', 'manual_refund_required'),
+				fc.nat(800),
+				fc.nat(800),
+				fc.boolean(),
+				fc.constantFrom('org', 'org', 'empty', 'none'),
+				async (type, status, other, spent, granted, metadata) => {
+					await fresh();
+					await seedOrg({ autoTopupEnabled: 1, autoTopupState: 'in_flight' });
+					await testDb().db.insert(stripeCheckoutAttempts).values({ orgId: 'org-1', attemptId: 'a', product: 'credits_500', idempotencyKey: 'k', stripeSessionId: 'cs_1', status });
+					if (other) await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: other, reason: 'adjust', refType: 'comment', refId: 'other' });
+					if (granted) await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
+					const used = Math.min(spent, other + (granted ? 500 : 0));
+					if (used) await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: -used, reason: 'consume', refType: 'comment', refId: 'spent' });
+					const hasOrg = metadata === 'org';
+					putSession('cs_1', { metadata: hasOrg ? { org_id: 'org-1' } : metadata === 'empty' ? {} : null });
+					const failed = type === 'checkout.session.async_payment_failed';
+					expect(await handleStripeEvent(stripeEvent(type, { id: 'cs_1' }))).toBe(true);
+					expect(await handleStripeEvent(stripeEvent(type, { id: 'cs_1' }))).toBe(true);
+					const before = other + (granted ? 500 : 0) - used;
+					expect(await getCredits('org-1')).toBe(failed && granted && hasOrg ? Math.max(0, before - 500) : before);
+					expect((await ledger()).filter((row) => row.reason === 'adjust' && row.refType === 'charge')).toHaveLength(failed && granted && hasOrg ? 1 : 0);
+					expect((await testDb().db.select().from(stripeCheckoutAttempts).get())?.status).toBe(status === 'pending' || status === 'open' ? 'expired' : status);
+					expect(await orgRow()).toMatchObject({ autoTopupEnabled: 1, autoTopupState: 'in_flight' });
+				}
+			),
+			{ numRuns: 100 }
+		);
 	});
 
-	test('a NEW event id for the SAME object re-runs the handler IDEMPOTENTLY (no double grant)', async () => {
-		// Stripe can re-emit the same logical event with a new event id. The
-		// receipt gate dedupes by EVENT ID only, so the second Event-object
-		// reaches the handler — which is safe because the ledger's
-		// UNIQUE(org, ref_type, ref_id) anchor makes fulfillment idempotent
-		// (codex review: the old (type, object) gate suppressed LATER events
-		// for the same object, which broke the partial→full refund path).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(session());
-
-		await handleStripeEvent(event('checkout.session.completed', 'evt_1', session()) as never);
-		await handleStripeEvent(event('checkout.session.completed', 'evt_2', session()) as never);
-		expect(await getCredits('org-1')).toBe(500); // never double-granted
-		expect(mocks.sessionsRetrieve).toHaveBeenCalledTimes(2); // both delivered
+	test('a completed checkout marks its attempt fulfilled only when it granted', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.constantFrom('paid', 'unpaid'), fc.constantFrom('checkout.session.completed', 'checkout.session.async_payment_succeeded'), async (paymentStatus, type) => {
+				await fresh();
+				await seedOrg();
+				await testDb().db.insert(stripeCheckoutAttempts).values({ orgId: 'org-1', attemptId: 'a', product: 'credits_500', idempotencyKey: 'k', stripeSessionId: 'cs_1', status: 'open' });
+				putSession('cs_1', { payment_status: paymentStatus });
+				expect(await handleStripeEvent(stripeEvent(type, { id: 'cs_1' }))).toBe(true);
+				expect((await testDb().db.select().from(stripeCheckoutAttempts).get())?.status).toBe(paymentStatus === 'paid' ? 'fulfilled' : 'open');
+				expect(await getCredits('org-1')).toBe(paymentStatus === 'paid' ? 500 : 0);
+			}),
+			{ numRuns: 10 }
+		);
 	});
 
-	test('a PARTIAL refund followed by a FULL refund for the same charge reverses the credits', async () => {
-		// Stripe emits charge.refunded for partial refunds too, and each is a
-		// DISTINCT event id. The old (event_type, object_id) dedupe suppressed
-		// the later full-refund event, leaving the grant unreversed forever.
-		// Dedupe by event id only, and reverseCharge itself compares amounts:
-		// partial keeps the credits, the later full refund takes them (codex).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		mocks.chargesRetrieve.mockImplementation((id: string) => Promise.resolve({ id, payment_intent: 'pi_1', amount: 50000, amount_refunded: 20000 }));
-
-		// First event: a PARTIAL refund — v1 keeps the credits.
-		expect(await handleStripeEvent(event('charge.refunded', 'evt_partial', { id: 'ch_1' }) as never)).toBe(true);
-		expect(await getCredits('org-1')).toBe(500);
-
-		// Second event: the refund now covers the FULL amount — credits go.
-		mocks.chargesRetrieve.mockImplementation((id: string) => Promise.resolve({ id, payment_intent: 'pi_1', amount: 50000, amount_refunded: 50000 }));
-		expect(await handleStripeEvent(event('charge.refunded', 'evt_full', { id: 'ch_1' }) as never)).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
+	test('only a succeeded automatic top-up of ours grants, once, by either entry point', async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				fc.constantFrom('succeeded', 'succeeded', 'processing', 'canceled', 'requires_payment_method'),
+				fc.constantFrom('auto_topup', 'auto_topup', 'manual', undefined),
+				fc.boolean(),
+				fc.boolean(),
+				async (status, type, hasOrg, byEvent) => {
+					await fresh();
+					await seedOrg({ autoTopupState: 'in_flight' });
+					world.intents.set('pi_9', { id: 'pi_9', status, latest_charge: 'ch_9', metadata: { ...(type ? { type } : {}), ...(hasOrg ? { org_id: 'org-1' } : {}), bundle: 'credits_500' } });
+					const ours = status === 'succeeded' && type === 'auto_topup' && hasOrg;
+					if (byEvent) expect(await handleStripeEvent(stripeEvent('payment_intent.succeeded', { id: 'pi_9' }))).toBe(true);
+					else expect(await fulfillAutoTopup('pi_9')).toBe(ours);
+					expect(await fulfillAutoTopup('pi_9')).toBe(false);
+					expect(await getCredits('org-1')).toBe(ours ? 500 : 0);
+					if (ours) expect(await orgRow()).toMatchObject({ autoTopupState: 'idle' });
+				}
+			),
+			{ numRuns: 60 }
+		);
 	});
 
-	test('a dispute AND a later full refund both queue before the grant — both drain', async () => {
-		// Both obligations can precede the delayed grant. The old charge-only
-		// UNIQUE on stripe_pending_reversals dropped whichever arrived second;
-		// with UNIQUE(charge_id, reason) both survive, and the drain applies
-		// each on its own ledger anchor (codex review).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1, autoTopupState: 'idle' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1', amount: 50000, amount_refunded: 50000 });
-		mocks.disputesRetrieve.mockResolvedValue({ id: 'du_1', charge: 'ch_1' });
-
-		expect(await handleStripeEvent(event('charge.dispute.created', 'evt_dispute', { id: 'du_1' }) as never)).toBe(true);
-		expect(await handleStripeEvent(event('charge.refunded', 'evt_refund', { id: 'ch_1' }) as never)).toBe(true);
-
-		const pending = await testDb().db.select().from(stripePendingReversals).where(eq(stripePendingReversals.chargeId, 'ch_1')).all();
-		expect(pending.map((row) => row.reason).sort()).toEqual(['dispute', 'refund']);
-
-		// The grant lands: both obligations drain — 500 in, the dispute takes
-		// it to 0, then the refund reversal floors at 0 (refunded credits zero
-		// out; only dispute reversals keep a true negative for won-restore math).
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_1', payment_intent: { id: 'pi_1', latest_charge: 'ch_1', payment_method: 'pm_1' } }));
-		expect(await handleStripeEvent(event('checkout.session.completed', 'evt_grant', session({ id: 'cs_1', payment_intent: { id: 'pi_1', latest_charge: 'ch_1', payment_method: 'pm_1' } })) as never)).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
-		expect(await testDb().db.select().from(stripePendingReversals).where(eq(stripePendingReversals.chargeId, 'ch_1')).all()).toEqual([]);
+	test('a failed automatic top-up reaches the failure record', async () => {
+		await seedOrg({ autoTopupState: 'in_flight', autoTopupEnabled: 1 });
+		world.intents.set('pi_9', { id: 'pi_9', status: 'requires_payment_method', metadata: { type: 'auto_topup', org_id: 'org-1' }, last_payment_error: { code: 'card_declined' } });
+		expect(await handleStripeEvent(stripeEvent('payment_intent.payment_failed', { id: 'pi_9' }))).toBe(true);
+		expect((await orgRow()).autoTopupFailures).toBeGreaterThan(0);
 	});
 
-	test('a refund arriving BEFORE the grant is applied when the grant lands', async () => {
-		// Stripe does not guarantee webhook delivery order: charge.refunded can
-		// arrive before the checkout.session.completed that granted the money.
-		// The refund must not be acked-and-forgotten — it is queued and the
-		// later grant is drained so the customer never keeps credits after the
-		// money left (codex 6153).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1', amount: 50000, amount_refunded: 50000 });
-		expect(await handleStripeEvent(event('charge.refunded', 'evt_refund', { id: 'ch_1' }) as never)).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
-		const pending = await testDb().db.select().from(stripePendingReversals).where(eq(stripePendingReversals.chargeId, 'ch_1')).get();
-		expect(pending?.reason).toBe('refund');
-
-		// The grant arrives on the next delivery: 500 in, 500 out — net zero.
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_1', payment_intent: { id: 'pi_1', latest_charge: 'ch_1', payment_method: 'pm_1' } }));
-		expect(await handleStripeEvent(event('checkout.session.completed', 'evt_grant', session({ id: 'cs_1', payment_intent: { id: 'pi_1', latest_charge: 'ch_1', payment_method: 'pm_1' } })) as never)).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
-		// The obligation is satisfied and gone.
-		const drained = await testDb().db.select().from(stripePendingReversals).where(eq(stripePendingReversals.chargeId, 'ch_1')).get();
-		expect(drained).toBeUndefined();
+	test('only a dead refund of ours is escalated: it stays unprocessed and marks its checkout for a manual refund', async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				fc.constantFrom('charge.refund.updated', 'refund.updated', 'refund.failed'),
+				fc.constantFrom('ungrantable', 'requested_by_customer', undefined),
+				fc.constantFrom('succeeded', 'pending', 'requires_action', 'failed', 'canceled'),
+				fc.boolean(),
+				fc.constantFrom('pi_1', { id: 'pi_1' }, null),
+				fc.boolean(),
+				async (type, reason, status, withSession, intent, bare) => {
+					await fresh();
+					await seedOrg();
+					await testDb().db.insert(stripeCheckoutAttempts).values({ orgId: 'org-1', attemptId: 'a', product: 'lifetime', idempotencyKey: 'k', stripeSessionId: 'cs_1', status: 'fulfilled' });
+					const metadata = { ...(reason ? { reason } : {}), ...(withSession ? { checkout_session_id: 'cs_1' } : {}) };
+					// A refund made by hand can carry no metadata at all.
+					const event = stripeEvent(type, { id: 're_1', status, metadata: bare ? null : metadata, payment_intent: intent }, { id: 'evt_re' });
+					const dead = !bare && reason === 'ungrantable' && (status === 'failed' || status === 'canceled');
+					if (dead) {
+						await expect(handleStripeEvent(event)).rejects.toThrow('MANUAL REFUND REQUIRED');
+						expect(logged()).toContain(intent ? 'pi_1' : 'unknown');
+					} else expect(await handleStripeEvent(event)).toBe(true);
+					expect(Boolean((await receipt('evt_re'))?.processedAt)).toBe(!dead);
+					expect((await testDb().db.select().from(stripeCheckoutAttempts).get())?.status).toBe(dead && withSession ? 'manual_refund_required' : 'fulfilled');
+				}
+			),
+			{ numRuns: 90 }
+		);
 	});
-
-	test('a dispute arriving BEFORE the grant disables auto top-up when the grant lands', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1, autoTopupState: 'idle' });
-		mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_1', payment_intent: 'pi_1' });
-		mocks.disputesRetrieve.mockResolvedValue({ id: 'du_1', charge: 'ch_1' });
-		expect(await handleStripeEvent(event('charge.dispute.created', 'evt_dispute', { id: 'du_1' }) as never)).toBe(true);
-
-		mocks.sessionsRetrieve.mockResolvedValue(session({ id: 'cs_1', payment_intent: { id: 'pi_1', latest_charge: 'ch_1', payment_method: 'pm_1' } }));
-		expect(await handleStripeEvent(event('checkout.session.completed', 'evt_grant', session({ id: 'cs_1', payment_intent: { id: 'pi_1', latest_charge: 'ch_1', payment_method: 'pm_1' } })) as never)).toBe(true);
-		// 2000 granted, 2000 reversed; a disputed customer is never re-charged.
-		expect(await getCredits('org-1')).toBe(0);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.autoTopupEnabled).toBe(0);
-		expect(org?.autoTopupState).toBe('disabled');
-	});
-
-	test('a card-persistence failure propagates: the event is NOT recorded and the retry completes', async () => {
-		// The webhook route 500s on a thrown handler, so Stripe redelivers; the
-		// receipt is only written on success. The retry must save the card
-		// without double-granting (codex 6141 + coderabbit receipt gate).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.sessionsRetrieve.mockResolvedValue(session());
-		mocks.customersUpdate.mockRejectedValueOnce(new Error('network blip'));
-
-		const evt = event('checkout.session.completed', 'evt_1', session());
-		await expect(handleStripeEvent(evt as never)).rejects.toThrow('could not save payment method');
-		expect(await getCredits('org-1')).toBe(500);
-		let receipt = await testDb().db.select().from(stripeEvents).where(eq(stripeEvents.eventId, 'evt_1')).get();
-		expect(receipt).toMatchObject({ eventId: 'evt_1', processedAt: null, processingStartedAt: null, processingAttempts: 1 });
-
-		expect(await handleStripeEvent(evt as never)).toBe(true);
-		expect(await getCredits('org-1')).toBe(500);
-		receipt = await testDb().db.select().from(stripeEvents).where(eq(stripeEvents.eventId, 'evt_1')).get();
-		expect(receipt?.eventId).toBe('evt_1');
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeDefaultPmId).toBe('pm_1');
-	});
-
-	test('unknown event types are logged and ignored', async () => {
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		expect(await handleStripeEvent(event('invoice.created', 'evt_3', { id: 'in_1' }) as never)).toBe(false);
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('unhandled event type'));
-		errorSpy.mockRestore();
-	});
-
-	test('dispatches charge.refunded and dispute.created', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		mocks.chargesRetrieve.mockImplementation((id: string) => Promise.resolve({ id, payment_intent: id === 'ch_1' ? 'pi_1' : 'pi_2', amount: 50000, amount_refunded: 50000 }));
-		mocks.disputesRetrieve.mockResolvedValue({ id: 'du_1', charge: 'ch_2' });
-
-		expect(await handleStripeEvent(event('charge.refunded', 'evt_4', { id: 'ch_1' }) as never)).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_2', paymentIntentId: 'pi_2', chargeId: 'ch_2' });
-		expect(await handleStripeEvent(event('charge.dispute.created', 'evt_5', { id: 'du_1' }) as never)).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
-	});
-
-	test('a terminal failure on a tagged ungrantable refund marks the attempt and stays unprocessed', async () => {
-		// A pending/requires_action refund we created is accepted as in-flight —
-		// but Stripe later reports its TERMINAL status via charge.refund.updated.
-		// A failed/canceled outcome means the customer is still charged for an
-		// ungrantable purchase: the checkout attempt is the durable operator
-		// record (session-linked refunds), and the throw keeps the event in
-		// Stripe's failed-delivery queue so redeliveries keep screaming
-		// MANUAL REFUND REQUIRED until a human refunds (codex P1).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await testDb().db.insert(stripeCheckoutAttempts).values({ attemptId: 'att_1', orgId: 'org-1', product: 'credits_500', idempotencyKey: 'checkout:att_1:k', stripeSessionId: 'cs_1' });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			const evt = event('charge.refund.updated', 'evt_ru_fail', { id: 're_1', object: 'refund', status: 'failed', payment_intent: 'pi_1', metadata: { reason: 'ungrantable', checkout_session_id: 'cs_1', org_id: 'org-1' } });
-			await expect(handleStripeEvent(evt as never)).rejects.toThrow(/MANUAL REFUND REQUIRED/);
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('MANUAL REFUND REQUIRED'));
-			const attempt = await testDb().db.select().from(stripeCheckoutAttempts).where(eq(stripeCheckoutAttempts.stripeSessionId, 'cs_1')).get();
-			expect(attempt?.status).toBe('manual_refund_required');
-		} finally {
-			errorSpy.mockRestore();
-		}
-	});
-
-	test('a refund.updated without the ungrantable tag is acknowledged quietly', async () => {
-		// Ordinary refunds (customer-initiated, dashboard refunds) are not ours
-		// to escalate — the event is handled (no retry storm) without the
-		// manual-refund scream.
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			const evt = event('charge.refund.updated', 'evt_ru_ok', { id: 're_2', object: 'refund', status: 'succeeded', payment_intent: 'pi_2' });
-			expect(await handleStripeEvent(evt as never)).toBe(true);
-			expect(errorSpy).not.toHaveBeenCalledWith(expect.stringContaining('MANUAL REFUND REQUIRED'));
-		} finally {
-			errorSpy.mockRestore();
-		}
-	});
-});
-
-describe('portal card sync (changes made in the Stripe customer portal)', () => {
-	async function orgState() {
-		return testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-	}
-
-	/** Seeds org-1 with a saved top-up card; pass null to leave a column NULL. */
-	async function seedOrg(overrides: Record<string, unknown> = {}) {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_1', stripeDefaultPmId: 'pm_1', autoTopupEnabled: 1, autoTopupState: 'idle', ...overrides });
-	}
-
-	function customerUpdated(id: string, defaultPm: unknown, created?: number) {
-		return event('customer.updated', id, { id: 'cus_1', object: 'customer', invoice_settings: { default_payment_method: defaultPm } }, created);
-	}
-
-	function detached(id: string, paymentMethodId: string, customer: string | null = 'cus_1') {
-		return event('payment_method.detached', id, { id: paymentMethodId, object: 'payment_method', customer });
-	}
-
-	/** Silences console.error for the body and hands the spy over for assertions. */
-	async function withErrorSpy(body: (errorSpy: MockInstance) => Promise<void>) {
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try {
-			await body(errorSpy);
-		} finally {
-			errorSpy.mockRestore();
-		}
-	}
-
-	/**
-	 * Runs `sql` inside the handler's read-write window: right after it builds
-	 * its first organizations UPDATE, before the builder is awaited
-	 * (client.execute starts immediately; the drizzle builder is lazy).
-	 */
-	function injectOnFirstOrgUpdate(sql: string) {
-		const realUpdate = testDb().db.update.bind(testDb().db);
-		let fired = false;
-		const spy = vi.spyOn(testDb().db, 'update').mockImplementation(((table: unknown) => {
-			if (!fired && table === organizations) {
-				fired = true;
-				void testDb().client.execute(sql);
-			}
-			return realUpdate(table as never);
-		}) as never);
-		return { fired: () => fired, restore: () => spy.mockRestore() };
-	}
-
-	async function expectUnprocessed(eventId: string) {
-		const receipt = await testDb().db.select().from(stripeEvents).where(eq(stripeEvents.eventId, eventId)).get();
-		expect(receipt?.processedAt ?? null).toBeNull();
-	}
-
-	test('payment_method.detached for the top-up card clears it and disables auto top-up loudly', async () => {
-		// The consent evidence covered the OLD card — a removed default can never
-		// keep charging (same rule as savePaymentMethod's card-change branch).
-		await seedOrg();
-		await withErrorSpy(async (errorSpy) => {
-			expect(await handleStripeEvent(detached('evt_pmd_1', 'pm_1') as never)).toBe(true);
-			expect(await orgState()).toMatchObject({ stripeDefaultPmId: null, autoTopupEnabled: 0, autoTopupState: 'disabled' });
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('pm_1'));
-		});
-	});
-
-	test('payment_method.detached for another card leaves the top-up card alone', async () => {
-		await seedOrg();
-		expect(await handleStripeEvent(detached('evt_pmd_2', 'pm_other') as never)).toBe(true);
-		expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_1', autoTopupEnabled: 1, autoTopupState: 'idle' });
-	});
-
-	test('payment_method.detached for an untracked customer is noted and acknowledged, never retried', async () => {
-		// e.g. account deletion deleted the customer at Stripe — redelivery can
-		// never fix this, so it must not throw (Stripe would retry for days).
-		const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
-		try {
-			expect(await handleStripeEvent(detached('evt_pmd_3', 'pm_x', 'cus_unknown') as never)).toBe(true);
-			expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('pm_x'));
-		} finally {
-			infoSpy.mockRestore();
-		}
-	});
-
-	test('customer.updated resyncs a changed default card and disables auto top-up (fresh consent)', async () => {
-		await seedOrg();
-		await withErrorSpy(async (errorSpy) => {
-			expect(await handleStripeEvent(customerUpdated('evt_cu_1', 'pm_2', 100) as never)).toBe(true);
-			expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_2', autoTopupEnabled: 0, autoTopupState: 'disabled', stripeCustomerLastEventCreated: 100, stripeCustomerLastEventId: 'evt_cu_1' });
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('pm_2'));
-		});
-	});
-
-	test('customer.updated with the same default card changes nothing', async () => {
-		await seedOrg();
-		expect(await handleStripeEvent(customerUpdated('evt_cu_2', 'pm_1', 100) as never)).toBe(true);
-		expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_1', autoTopupEnabled: 1, autoTopupState: 'idle' });
-	});
-
-	test('customer.updated without a default card (e.g. the deletion e-mail scrub) changes nothing', async () => {
-		// invoice_settings without the default_payment_method KEY is an unrelated
-		// update (name change, e-mail scrub) — not a card change.
-		await seedOrg();
-		expect(await handleStripeEvent(event('customer.updated', 'evt_cu_3', { id: 'cus_1', object: 'customer', email: '', invoice_settings: {} }) as never)).toBe(true);
-		expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_1', autoTopupEnabled: 1, autoTopupState: 'idle' });
-	});
-
-	test('customer.updated with an EXPLICITLY cleared default clears the org card and disables auto top-up', async () => {
-		// default_payment_method: null (key present) is a real removal — the
-		// default was cleared at Stripe — distinct from invoice_settings: {}
-		// (key absent), which is an unrelated update like a name change. Mirror
-		// the cleared state instead of leaving the pointer stale (cubic P1).
-		await seedOrg();
-		await withErrorSpy(async (errorSpy) => {
-			expect(await handleStripeEvent(customerUpdated('evt_cu_clear', null, 100) as never)).toBe(true);
-			expect(await orgState()).toMatchObject({ stripeDefaultPmId: null, autoTopupEnabled: 0, autoTopupState: 'disabled' });
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('cleared'));
-		});
-	});
-
-	test('customer.updated with an expanded default whose id is not a string throws — never stored, never processed', async () => {
-		// I1/I2: a malformed signed payload ({ default_payment_method: { id: 123 } })
-		// must not pass a non-string into the text column, nor be silently
-		// acknowledged and marked processed (codex P2) — throw so Stripe
-		// redelivers instead of freezing garbage into the org row.
-		await seedOrg({ autoTopupEnabled: null, autoTopupState: null });
-		await expect(handleStripeEvent(customerUpdated('evt_cu_bad', { id: 123 }, 100) as never)).rejects.toThrow('malformed');
-		expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_1' });
-		await expectUnprocessed('evt_cu_bad');
-	});
-
-	test('customer.updated with an empty-string default id throws', async () => {
-		// '' is not a valid null-default (that is null) nor a usable card id —
-		// acknowledge nothing, store nothing (codex P2).
-		await seedOrg({ autoTopupEnabled: null, autoTopupState: null });
-		await expect(handleStripeEvent(customerUpdated('evt_cu_empty', '', 100) as never)).rejects.toThrow('malformed');
-		expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_1' });
-	});
-
-	test('a customer.updated with an invalid created timestamp throws — never stored as the cursor', async () => {
-		// I2: out-of-range external data is a failed API call. A garbage-but-
-		// numeric `created` (fractional, non-safe-integer, non-positive, or
-		// implausibly future) persisted as the ordering cursor would mark every
-		// later legitimate card update stale FOREVER (codex P2) — throw so the
-		// event is never marked processed and Stripe redelivers.
-		await seedOrg({ autoTopupEnabled: null, autoTopupState: null });
-		const farFuture = Math.floor(Date.now() / 1000) + 7 * 86_400;
-		for (const [i, bad] of [200.5, Number.MAX_SAFE_INTEGER + 1, -5, 0, farFuture].entries()) {
-			await expect(handleStripeEvent(customerUpdated(`evt_cu_badts_${i}`, 'pm_2', bad) as never)).rejects.toThrow(/created/);
-		}
-		expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_1', stripeCustomerLastEventCreated: null });
-		await expectUnprocessed('evt_cu_badts_0');
-	});
-
-	test('a stale (out-of-order) customer.updated cannot resurrect an old card', async () => {
-		// Stripe does not guarantee webhook ordering: an older immutable
-		// snapshot arriving after a newer one must not restore the previous
-		// card (coderabbit MAJOR / cubic P1) — same ordering guard as
-		// applySubscriptionSnapshot.
-		await seedOrg({ autoTopupEnabled: 0, autoTopupState: 'disabled' });
-		await withErrorSpy(async (errorSpy) => {
-			expect(await handleStripeEvent(customerUpdated('evt_cu_new', 'pm_2', 200) as never)).toBe(true);
-			expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_2' });
-			// The older snapshot arrives LATE — it must be skipped, loudly.
-			expect(await handleStripeEvent(customerUpdated('evt_cu_old', 'pm_1', 100) as never)).toBe(true);
-			expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_2', stripeCustomerLastEventCreated: 200, stripeCustomerLastEventId: 'evt_cu_new' });
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('stale'));
-		});
-	});
-
-	test('same-second customer.updated events reconcile from the LIVE customer, never event-id order', async () => {
-		// `created` has second precision and Stripe event ids carry no documented
-		// causal order (codex P1): on a tie neither payload can be trusted as the
-		// later state, so the handler fetches the live customer — the truth after
-		// every change made up to the fetch. Here the SECOND event arrives with a
-		// SMALLER id and a payload that disagrees with the live default; the live
-		// value (pm_3) must win.
-		await seedOrg({ autoTopupEnabled: 0, autoTopupState: 'disabled' });
-		mocks.customersRetrieve.mockResolvedValue({ id: 'cus_1', invoice_settings: { default_payment_method: 'pm_3' } });
-		await withErrorSpy(async () => {
-			expect(await handleStripeEvent(customerUpdated('evt_cu_b', 'pm_2', 200) as never)).toBe(true);
-			expect(await handleStripeEvent(customerUpdated('evt_cu_a', 'pm_2', 200) as never)).toBe(true);
-			expect(mocks.customersRetrieve).toHaveBeenCalledWith('cus_1', { expand: ['invoice_settings.default_payment_method'] });
-			expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_3', stripeCustomerLastEventCreated: 200, stripeCustomerLastEventId: 'evt_cu_a' });
-		});
-	});
-
-	test('a failed same-second reconcile throws so Stripe redelivers — nothing stored, nothing processed', async () => {
-		// The reconcile fetch IS the decision on a tie; if it fails the event must
-		// not be acknowledged into a frozen stale state (I11: fail loud, retry).
-		await seedOrg({ stripeDefaultPmId: 'pm_2', stripeCustomerLastEventCreated: 200, stripeCustomerLastEventId: 'evt_cu_b', autoTopupEnabled: null, autoTopupState: null });
-		mocks.customersRetrieve.mockRejectedValue(new Error('stripe unavailable'));
-		await withErrorSpy(async () => {
-			await expect(handleStripeEvent(customerUpdated('evt_cu_a', 'pm_9', 200) as never)).rejects.toThrow('stripe unavailable');
-			expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_2', stripeCustomerLastEventId: 'evt_cu_b' });
-			await expectUnprocessed('evt_cu_a');
-		});
-	});
-
-	test('a newer customer.updated with the SAME card still advances the ordering cursor', async () => {
-		// If a no-change event did not advance the cursor, a stale snapshot
-		// arriving after it could still resurrect the old card.
-		await seedOrg({ autoTopupEnabled: 0, autoTopupState: 'disabled' });
-		await withErrorSpy(async () => {
-			expect(await handleStripeEvent(customerUpdated('evt_cu_new', 'pm_2', 200) as never)).toBe(true);
-			expect(await handleStripeEvent(customerUpdated('evt_cu_same', 'pm_2', 300) as never)).toBe(true);
-			expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_2', stripeCustomerLastEventCreated: 300, stripeCustomerLastEventId: 'evt_cu_same' });
-			expect(await handleStripeEvent(customerUpdated('evt_cu_stale', 'pm_1', 250) as never)).toBe(true);
-			expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_2' });
-		});
-	});
-
-	test('overlapping customer.updated deliveries cannot regress the cursor or the card', async () => {
-		// Distinct event ids get independent inbox leases, so nothing
-		// serializes two deliveries. Both read the cursor before either writes
-		// (symmetric await paths interleave FIFO); without a compare-and-set
-		// predicate the OLDER write lands last and regresses both the cursor
-		// and the card (codex/cubic P1).
-		await seedOrg({ autoTopupEnabled: 0, autoTopupState: 'disabled' });
-		const newer = customerUpdated('evt_cu_win', 'pm_2', 200);
-		const older = customerUpdated('evt_cu_lose', 'pm_1', 100);
-		await withErrorSpy(async () => {
-			const [winResult, loseResult] = await Promise.all([handleStripeEvent(newer as never), handleStripeEvent(older as never)]);
-			expect(winResult).toBe(true); // the loser is acknowledged too — redelivery cannot fix a lost race
-			expect(loseResult).toBe(true);
-			expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_2', stripeCustomerLastEventCreated: 200, stripeCustomerLastEventId: 'evt_cu_win' });
-		});
-	});
-
-	test('a card change disables auto top-up even when an enable lands mid-flight', async () => {
-		// The read-time `autoTopupEnabled === 1` check cannot see an owner click
-		// that enables top-up INSIDE the read-write window — the write would
-		// install the new card while leaving the just-enabled automation active,
-		// charging a card the consent never covered (codex P1). The disable must
-		// be decided atomically by the UPDATE itself, at row-lock time.
-		await seedOrg({ autoTopupEnabled: 0, autoTopupState: 'idle' });
-		const injection = injectOnFirstOrgUpdate("UPDATE organizations SET auto_topup_enabled = 1, auto_topup_state = 'idle' WHERE id = 'org-1'");
-		try {
-			await withErrorSpy(async () => {
-				expect(await handleStripeEvent(customerUpdated('evt_cu_enable_race', 'pm_2', 100) as never)).toBe(true);
-				expect(injection.fired()).toBe(true);
-				expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_2', autoTopupEnabled: 0, autoTopupState: 'disabled' });
-			});
-		} finally {
-			injection.restore();
-		}
-	});
-
-	test('a card change with auto top-up OFF leaves the automation state untouched', async () => {
-		// enabled=0/state='idle' (top-up simply off, never paused by failures) —
-		// the atomic disable must not stamp 'disabled' (the failure-paused banner
-		// state) onto an org that was not running the automation (codex P1).
-		await seedOrg({ autoTopupEnabled: 0, autoTopupState: 'idle' });
-		await withErrorSpy(async () => {
-			expect(await handleStripeEvent(customerUpdated('evt_cu_off', 'pm_2', 100) as never)).toBe(true);
-			expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_2', autoTopupEnabled: 0, autoTopupState: 'idle' });
-		});
-	});
-
-	test('payment_method.detached arriving with customer: null still clears the org top-up card', async () => {
-		// Stripe fires the event AFTER detachment, so the PaymentMethod's
-		// customer is already null — keying the org lookup on it would leave
-		// the top-up pointer stale forever (codex P1). The PM id is the key.
-		await seedOrg();
-		await withErrorSpy(async (errorSpy) => {
-			expect(await handleStripeEvent(detached('evt_pmd_null', 'pm_1', null) as never)).toBe(true);
-			expect(await orgState()).toMatchObject({ stripeDefaultPmId: null, autoTopupEnabled: 0, autoTopupState: 'disabled' });
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('pm_1'));
-		});
-	});
-
-	test('a detached event whose pointer moved mid-flight cannot clear the NEW card', async () => {
-		// The race, injected deterministically: the handler has read the org
-		// (pointer pm_1) when a concurrent customer.updated stores pm_2 INSIDE
-		// the read-write window. An update keyed only on the org id would clear
-		// the valid new card (codex P1); the compare-and-set restricts the
-		// clear to a pointer that still equals the detached payment-method id.
-		await seedOrg();
-		const injection = injectOnFirstOrgUpdate("UPDATE organizations SET stripe_default_pm_id = 'pm_2' WHERE id = 'org-1'");
-		try {
-			await withErrorSpy(async () => {
-				expect(await handleStripeEvent(detached('evt_pmd_race', 'pm_1', null) as never)).toBe(true);
-				expect(injection.fired()).toBe(true);
-				expect(await orgState()).toMatchObject({ stripeDefaultPmId: 'pm_2', autoTopupEnabled: 1, autoTopupState: 'idle' });
-			});
-		} finally {
-			injection.restore();
-		}
-	});
-});
-
-
-test('a refund recorded before observation tracking preserves later consent on replay', async () => {
-	await db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1, autoTopupState: 'idle' });
-	await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_legacy_refund', chargeId: 'ch_legacy_refund' });
-	await applyLedgerDelta(db, { orgId: 'org-1', delta: -500, reason: 'refund', refType: 'refund', refId: 'ch_legacy_refund', chargeId: 'ch_legacy_refund' });
-	await db.update(creditTransactions).set({ createdAt: '2026-09-30T13:10:00.000Z' }).where(eq(creditTransactions.refType, 'refund'));
-	await db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupPauseReason: null, autoTopupConsentedAt: '2026-09-30T13:11:00.000Z' });
-	mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_legacy_refund', amount: 500, amount_refunded: 500 });
-	await reverseCharge('ch_legacy_refund', 'refund');
-	expect((await db.select().from(organizations).get())?.autoTopupEnabled).toBe(1);
-	expect(await getCredits('org-1')).toBe(0);
-});
-
-test.each([undefined, '1800000000', -1, 0, 0.5, Date.now() / 1000 + 172800])('refund event rejects invalid creation time (case %#) before side effects', async (created) => {
-	await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1 });
-	mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_invalid_time', amount: 500, amount_refunded: 500 });
-	await expect(handleStripeEvent({ ...event('charge.refunded', 'evt_invalid_time', { id: 'ch_invalid_time' }), created } as never)).rejects.toThrow(/created timestamp/);
-	expect(mocks.chargesRetrieve).not.toHaveBeenCalled();
-	expect((await testDb().db.select().from(organizations).get())?.autoTopupEnabled).toBe(1);
-});
-
-test('async checkout failure corrects credits without pausing unrelated automatic top-up', async () => {
-	await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1, autoTopupState: 'in_flight', autoTopupAttemptAt: '2026-09-30T10:00:00.000Z', autoTopupSubmittedAt: '2026-09-30T10:00:00.000Z' });
-	await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_123', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-	mocks.sessionsRetrieve.mockResolvedValue(session());
-	expect(await handleStripeEvent(event('checkout.session.async_payment_failed', 'evt_async_fail', { id: 'cs_123' }) as never)).toBe(true);
-	expect(await getCredits('org-1')).toBe(0);
-	expect(await testDb().db.select().from(organizations).get()).toMatchObject({ autoTopupEnabled: 1, autoTopupState: 'in_flight', autoTopupPauseReason: null, autoTopupSubmittedAt: '2026-09-30T10:00:00.000Z' });
-});
-
-test.each([false, true])('partial refund does not recover its own intent (in flight: %s)', async (inFlight) => {
-	const attemptAt = '2026-09-30T10:00:00.000Z';
-	await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', creditsRemaining: 100, autoTopupEnabled: 1, autoTopupState: inFlight ? 'in_flight' : 'idle', autoTopupLastAttemptAt: attemptAt, autoTopupAttemptAt: inFlight ? attemptAt : null, autoTopupSubmittedAt: inFlight ? attemptAt : null });
-	await testDb().db.insert(creditTransactions).values({ orgId: 'org-1', delta: 100, reason: 'auto_topup', refType: 'payment_intent', refId: 'pi_partial_own', paymentIntentId: 'pi_partial_own', createdAt: '2026-09-30T11:00:00.000Z' });
-	mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_partial_own', amount: 500, amount_refunded: 100, payment_intent: { id: 'pi_partial_own', metadata: { type: 'auto_topup', org_id: 'org-1', auto_topup_attempt_at: attemptAt } } });
-	expect(await reverseCharge('ch_partial_own', 'refund', undefined, '2026-09-30T10:30:00.000Z')).toBe(false);
-	expect(await testDb().db.select().from(stripeAutoTopupRecoveries)).toEqual([]);
-	expect(await getCredits('org-1')).toBe(100);
-	expect((await testDb().db.select().from(organizations).get())?.autoTopupEnabled).toBe(0);
-});
-
-test('async failure removes a spent grant without creating a negative balance or pausing top-up', async () => {
-	await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', autoTopupEnabled: 1 });
-	await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_123', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-	await applyLedgerDelta(db, { orgId: 'org-1', delta: -100, reason: 'consume', refType: 'comment', refId: 'spent' });
-	mocks.sessionsRetrieve.mockResolvedValue(session());
-	expect(await handleStripeEvent(event('checkout.session.async_payment_failed', 'evt_spent_failure', { id: 'cs_123' }) as never)).toBe(true);
-	expect(await getCredits('org-1')).toBe(0);
-	expect((await testDb().db.select().from(organizations).get())?.autoTopupEnabled).toBe(1);
-	expect(await handleStripeEvent(event('checkout.session.async_payment_failed', 'evt_spent_failure_replay', { id: 'cs_123' }) as never)).toBe(true);
-	expect(await getCredits('org-1')).toBe(0);
-});
-
-
-test('a late refund after Stripe customer deletion leaves no financial observation', async () => {
-	mocks.chargesRetrieve.mockResolvedValue({ id: 'ch_erased', amount: 100, amount_refunded: 100, customer: 'cus_erased', payment_intent: { id: 'pi_erased', customer: 'cus_erased', metadata: { type: 'auto_topup', org_id: 'org-erased' } } });
-	mocks.customersRetrieve.mockResolvedValue({ id: 'cus_erased', deleted: true });
-	await reverseCharge('ch_erased', 'refund');
-	expect(await db.select().from(stripeRefundObservations)).toEqual([]);
-	expect(await db.select().from(stripePendingReversals)).toEqual([]);
 });

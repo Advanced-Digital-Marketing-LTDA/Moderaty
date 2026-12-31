@@ -1,594 +1,543 @@
 import { eq } from 'drizzle-orm';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { env } from '$env/dynamic/private';
-
-import { setupTestDb, testDb } from '$lib/server/testdb';
-import { organizations, stripeCheckoutAttempts, stripeLifetimeSlots } from '$lib/server/db/schema';
-import { checkoutRejectionMessage, createCreditCheckout, createPlanCheckout, createTestCheckout, getOrCreateStripeCustomer } from './checkout';
-import type { SessionUser } from '$lib/server/session';
+import fc from 'fast-check';
+import { beforeEach, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-	customersCreate: vi.fn(),
-	sessionsCreate: vi.fn(),
-	pricesRetrieve: vi.fn(),
-	pricesList: vi.fn(),
-	productsRetrieve: vi.fn(),
-	sessionsRetrieve: vi.fn()
+	env: {} as Record<string, string | undefined>,
+	stripe: {
+		customers: { create: vi.fn() },
+		checkout: { sessions: { create: vi.fn(), retrieve: vi.fn() } },
+		prices: { retrieve: vi.fn(), list: vi.fn() },
+		products: { retrieve: vi.fn() }
+	}
 }));
 
-vi.mock('$lib/server/stripe/client', () => ({
-	getStripe: () => ({
-		customers: { create: mocks.customersCreate },
-		checkout: { sessions: { create: mocks.sessionsCreate, retrieve: mocks.sessionsRetrieve } },
-		prices: { retrieve: mocks.pricesRetrieve, list: mocks.pricesList },
-		products: { retrieve: mocks.productsRetrieve }
-	})
-}));
-vi.mock('$env/dynamic/private', () => ({
-	env: { APP_URL: 'https://app.example', STRIPE_TEST_PRODUCT: 'price_test', TEST_CHECKOUT_OPERATOR_EMAIL: 'Operator@example.com' }
-}));
+vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
+vi.mock('$lib/server/stripe/client', () => ({ getStripe: () => mocks.stripe }));
 
-setupTestDb(['organizations', 'stripe_lifetime_slots', 'stripe_checkout_attempts']);
+import { organizations, stripeCheckoutAttempts, stripeLifetimeEntitlements, stripeLifetimeSlots } from '$lib/server/db/schema';
+import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import '$lib/server/testarbitraries';
+import { CREDIT_BUNDLES } from '$lib/server/stripe/bundles';
+import type { SessionUser } from '$lib/server/session';
+import { checkoutRejectionMessage, createCreditCheckout, createPlanCheckout, createTestCheckout, getOrCreateStripeCustomer, isTestCheckoutOperator, markCheckoutAttemptFulfilled } from './checkout';
+import { HOSTED_INCLUDED_CREDITS, INCLUDED_CREDITS_METADATA_KEY, isActiveSubscriptionStatus, PLAN_PRICES } from './plans';
 
-function owner(overrides: Partial<SessionUser> = {}): SessionUser {
-	return {
-		id: 'user-1',
-		email: 'owner@example.com',
-		displayName: 'Owner',
-		plan: 'free',
-		orgId: 'org-1',
-		orgName: 'Org',
-		orgRole: 'owner',
-		...overrides
-	};
-}
+const TABLES = ['organizations', 'stripe_lifetime_slots', 'stripe_lifetime_entitlements', 'stripe_checkout_attempts'];
+setupTestDb(TABLES);
 
-/** The deployment operator — the only account the test checkout serves. */
-function operator(overrides: Partial<SessionUser> = {}): SessionUser {
-	return owner({ email: 'operator@example.com', ...overrides });
-}
+const OPERATOR = 'operator@example.com';
+const PURCHASABLE = CREDIT_BUNDLES.filter((bundle) => !bundle.hiddenFromPurchase);
+const HIDDEN = CREDIT_BUNDLES.filter((bundle) => bundle.hiddenFromPurchase);
 
-beforeEach(() => {
+type ProviderSession = { id: string; url: string; status: 'open' | 'complete' | 'expired'; key: string };
+let sessions: ProviderSession[] = [];
+let customers = 0;
+let stripeDown = false;
+
+/** A Stripe account that, like the real one, answers a repeated idempotency key with the same session. */
+function resetStripe(): void {
 	vi.clearAllMocks();
-	mocks.customersCreate.mockResolvedValue({ id: 'cus_1' });
-	mocks.sessionsCreate.mockResolvedValue({ id: 'cs_1', url: 'https://checkout.stripe.com/c/pay/cs_1' });
-	mocks.pricesRetrieve.mockImplementation(async (id: string) => ({ id, active: true, currency: 'usd', type: 'one_time', unit_amount: 100 }));
-	// The env mock object is shared: tests that change STRIPE_TEST_PRODUCT
-	// rely on this reset so one override never leaks into the next test.
-	env.STRIPE_TEST_PRODUCT = 'price_test';
-	env.TEST_CHECKOUT_OPERATOR_EMAIL = 'Operator@example.com';
+	sessions = [];
+	customers = 0;
+	stripeDown = false;
+	mocks.stripe.customers.create.mockImplementation(async () => ({ id: `cus_${++customers}` }));
+	mocks.stripe.checkout.sessions.create.mockImplementation(async (_params: unknown, { idempotencyKey }: { idempotencyKey: string }) => {
+		if (stripeDown) throw new Error('stripe is down');
+		let session = sessions.find((candidate) => candidate.key === idempotencyKey);
+		if (!session) {
+			const id = `cs_${sessions.length + 1}`;
+			session = { id, url: `https://checkout.stripe.com/c/pay/${id}`, status: 'open', key: idempotencyKey };
+			sessions.push(session);
+		}
+		return { id: session.id, url: session.url };
+	});
+	mocks.stripe.checkout.sessions.retrieve.mockImplementation(async (id: string) => sessions.find((session) => session.id === id));
+	mocks.stripe.prices.retrieve.mockImplementation(async (id: string) => ({ id, type: 'one_time' }));
+}
+
+async function reset(): Promise<void> {
+	await wipeTables(TABLES);
+	resetStripe();
+	Object.assign(mocks.env, { APP_URL: 'https://app.example', STRIPE_TEST_PRODUCT: 'price_test', TEST_CHECKOUT_OPERATOR_EMAIL: OPERATOR });
+}
+
+beforeEach(reset);
+
+const owner = (overrides: Partial<SessionUser> = {}): SessionUser => ({ id: 'user-1', email: OPERATOR, displayName: 'Owner', plan: 'free', orgId: 'org-1', orgName: 'Org', orgRole: 'owner', ...overrides });
+const seedOrg = (values: Partial<typeof organizations.$inferInsert> = {}) => testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', ...values });
+const attemptRows = () => testDb().db.select().from(stripeCheckoutAttempts).orderBy(stripeCheckoutAttempts.attemptId);
+const storedCustomer = async (id: string) => (await testDb().db.select().from(organizations).where(eq(organizations.id, id)).get())?.stripeCustomerId;
+const sessionParams = () => mocks.stripe.checkout.sessions.create.mock.calls.at(-1)![0];
+const failureOf = (promise: Promise<unknown>) => promise.then(() => { throw new Error('expected a rejection'); }, (error: Error) => error);
+const nothingSent = () => {
+	expect(mocks.stripe.customers.create).not.toHaveBeenCalled();
+	expect(mocks.stripe.checkout.sessions.create).not.toHaveBeenCalled();
+};
+
+const attemptIdArb = fc.stringMatching(/^[A-Za-z0-9_-]{8,128}$/);
+const productArb = fc.constantFrom('hosted', 'lifetime', ...PURCHASABLE.map((bundle) => bundle.id));
+const startCheckout = (orgId: string, product: string, attemptId?: string) =>
+	product === 'hosted' || product === 'lifetime'
+		? createPlanCheckout(orgId, owner({ orgId }), product, attemptId)
+		: createCreditCheckout(orgId, owner({ orgId }), product, attemptId);
+
+test('every concurrent checkout of an org gets the one customer stored for it, and the next one creates none', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 5 }).chain((count) => fc.record({ count: fc.constant(count), order: fc.shuffledSubarray([...Array(count).keys()], { minLength: count }) })), fc.emailAddress(), fc.string({ minLength: 1 }), async ({ count, order }, email, orgName) => {
+			await reset();
+			await seedOrg();
+			await testDb().db.insert(organizations).values({ id: 'org-2', name: 'Other' });
+			const waiting: ((customer: { id: string }) => void)[] = [];
+			mocks.stripe.customers.create.mockImplementation(() => new Promise((resolve) => waiting.push(resolve)));
+			const user = owner({ email, orgName });
+			const calls = Array.from({ length: count }, () => getOrCreateStripeCustomer('org-1', user));
+			await vi.waitFor(() => expect(waiting).toHaveLength(count));
+			for (const index of order) waiting[index]({ id: `cus_${index}` });
+			const ids = await Promise.all(calls);
+
+			const stored = await storedCustomer('org-1');
+			expect(stored).toMatch(/^cus_\d$/);
+			expect(ids).toEqual(Array(count).fill(stored));
+			expect(await getOrCreateStripeCustomer('org-1', user)).toBe(stored);
+			expect(mocks.stripe.customers.create).toHaveBeenCalledTimes(count);
+			for (const [params] of mocks.stripe.customers.create.mock.calls) {
+				expect(params).toEqual({ name: orgName, email, metadata: { org_id: 'org-1' } });
+			}
+			// Stripe collapses requests that share a key: one per org, never shared between orgs.
+			const keys = new Set(mocks.stripe.customers.create.mock.calls.map((call) => call[1].idempotencyKey));
+			expect(keys.size).toBe(1);
+			expect(await storedCustomer('org-2')).toBeNull();
+			mocks.stripe.customers.create.mockResolvedValue({ id: 'cus_other' });
+			await getOrCreateStripeCustomer('org-2', owner({ orgId: 'org-2' }));
+			expect(keys.has(mocks.stripe.customers.create.mock.calls.at(-1)![1].idempotencyKey)).toBe(false);
+		})
+	);
 });
 
-describe('getOrCreateStripeCustomer', () => {
-	test('creates and stores the customer on first use', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-
-		const customerId = await getOrCreateStripeCustomer('org-1', owner());
-
-		expect(customerId).toBe('cus_1');
-		expect(mocks.customersCreate).toHaveBeenCalledWith(
-			expect.objectContaining({ name: 'Org', email: 'owner@example.com', metadata: { org_id: 'org-1' } }),
-			expect.objectContaining({ idempotencyKey: 'customer:org-1' })
-		);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeCustomerId).toBe('cus_1');
+test('no customer is handed out for an org that is missing or vanishes while Stripe answers', async () => {
+	await expect(getOrCreateStripeCustomer('org-1', owner())).rejects.toThrow('org not found');
+	expect(mocks.stripe.customers.create).not.toHaveBeenCalled();
+	await seedOrg();
+	mocks.stripe.customers.create.mockImplementation(async () => {
+		await testDb().db.delete(organizations);
+		return { id: 'cus_1' };
 	});
-
-	test('returns the stored customer without creating another', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeCustomerId: 'cus_existing' });
-
-		const customerId = await getOrCreateStripeCustomer('org-1', owner());
-
-		expect(customerId).toBe('cus_existing');
-		expect(mocks.customersCreate).not.toHaveBeenCalled();
-	});
-
-	test('concurrent provisioning stores ONE customer and both callers get the stored id', async () => {
-		// Two Checkout requests can race on a missing customer id. Each create
-		// would mint a DIFFERENT customer; the losing claim must re-read the
-		// stored id instead of returning its own orphan — or sessions and
-		// saved payment methods attach to a customer the org does not own
-		// (coderabbit).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		// Deferred per call, so BOTH requests reach customers.create (the race
-		// window) before either result lands.
-		const resolvers: ((value: unknown) => void)[] = [];
-		mocks.customersCreate.mockImplementation(() => new Promise((resolve) => { resolvers.push(resolve); }));
-		const first = getOrCreateStripeCustomer('org-1', owner());
-		const second = getOrCreateStripeCustomer('org-1', owner());
-		await vi.waitFor(() => expect(resolvers).toHaveLength(2));
-		// What really happens without a shared idempotency key: two DISTINCT
-		// customers minted concurrently.
-		resolvers[0]({ id: 'cus_1' });
-		resolvers[1]({ id: 'cus_2' });
-		const [idA, idB] = await Promise.all([first, second]);
-
-		// The invariant: every caller returns the ONE stored customer — a
-		// losing claim must re-read the org row, never hand out its orphan
-		// (or sessions and saved payment methods attach to a customer the org
-		// does not own).
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(['cus_1', 'cus_2']).toContain(org?.stripeCustomerId);
-		expect(idA).toBe(org?.stripeCustomerId);
-		expect(idB).toBe(org?.stripeCustomerId);
-		expect(mocks.customersCreate).toHaveBeenCalledTimes(2);
-	});
+	await expect(getOrCreateStripeCustomer('org-1', owner())).rejects.toThrow('org not found');
 });
 
-
-describe('createPlanCheckout', () => {
-	test('creates the hosted monthly subscription at its published price', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		const url = await createPlanCheckout('org-1', owner(), 'hosted', 'attempt-hosted');
-		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
-		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
-		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
-			mode: 'subscription',
-			line_items: [{ price_data: { currency: 'usd', unit_amount: 900, product_data: { name: 'Moderaty hosted plan' }, recurring: { interval: 'month' } }, quantity: 1 }],
-			metadata: { org_id: 'org-1', product: 'hosted' },
-			subscription_data: { metadata: { org_id: 'org-1', product: 'hosted', included_credits: '900' } },
-			billing_address_collection: 'required',
-			tax_id_collection: { enabled: true },
-			customer_update: { name: 'auto', address: 'auto' }
-		}), { idempotencyKey: expect.stringMatching(/^checkout:attempt-hosted:/) });
-	});
-
-	test('reuses an open attempt instead of creating a second Checkout Session', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		const first = await createPlanCheckout('org-1', owner(), 'hosted', 'attempt-retry');
-		mocks.sessionsRetrieve.mockResolvedValue({ id: 'cs_1', status: 'open', url: first });
-		const second = await createPlanCheckout('org-1', owner(), 'hosted', 'attempt-retry');
-		expect(second).toBe(first);
-		expect(mocks.sessionsCreate).toHaveBeenCalledTimes(1);
-		expect(mocks.sessionsRetrieve).toHaveBeenCalledWith('cs_1');
-	});
-
-	test('uses a fresh Stripe idempotency key after an expired attempt', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await createPlanCheckout('org-1', owner(), 'hosted', 'attempt-expired');
-		const firstKey = mocks.sessionsCreate.mock.calls[0][1].idempotencyKey as string;
-		mocks.sessionsRetrieve.mockResolvedValue({ id: 'cs_1', status: 'expired', url: null });
-		mocks.sessionsCreate.mockResolvedValueOnce({ id: 'cs_2', url: 'https://checkout.stripe.com/c/pay/cs_2' });
-		await createPlanCheckout('org-1', owner(), 'hosted', 'attempt-expired');
-		const secondKey = mocks.sessionsCreate.mock.calls[1][1].idempotencyKey as string;
-		expect(secondKey).not.toBe(firstKey);
-		expect(mocks.sessionsCreate).toHaveBeenCalledTimes(2);
-	});
-
-	test('rejects a lifetime checkout while a hosted subscription is active', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active' });
-		await expect(createPlanCheckout('org-1', owner(), 'lifetime')).rejects.toThrow('already has an active hosted subscription');
-		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
-	});
-
-	test('allows a lifetime checkout while the hosted subscription is scheduled to end', async () => {
-		// The upgrade path: the subscription can only wind down (it cannot
-		// renew), so paying for lifetime now is safe — fulfillment re-verifies
-		// the schedule against the LIVE subscription in case of a resume.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active', stripeSubscriptionCancelAtPeriodEnd: 1 });
-		const url = await createPlanCheckout('org-1', owner(), 'lifetime', 'attempt-lt-pending');
-		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
-		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
-			mode: 'payment',
-			line_items: [{ price_data: { currency: 'usd', unit_amount: 4900, product_data: { name: 'Moderaty lifetime plan' } }, quantity: 1 }],
-			metadata: { org_id: 'org-1', product: 'lifetime' }
-		}), expect.anything());
-	});
-
-	test('still rejects a second hosted checkout while cancellation is pending', async () => {
-		// A cancel-pending subscription is still the org's one subscription —
-		// staying on hosted means resuming it in the portal, not minting a
-		// duplicate that the webhook would have to tear down and refund.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active', stripeSubscriptionCancelAtPeriodEnd: 1 });
-		await expect(createPlanCheckout('org-1', owner(), 'hosted')).rejects.toThrow('already has a hosted subscription');
-		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
-	});
-	test('rejects a hosted checkout while the organization has lifetime access', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime' });
-		await expect(createPlanCheckout('org-1', owner(), 'hosted')).rejects.toThrow('already has the lifetime plan');
-		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
-	});
-
-
-	test('rejects lifetime checkout when every lifetime slot is occupied', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-1' });
-		await expect(createPlanCheckout('org-1', owner(), 'lifetime')).rejects.toThrow('lifetime plan is sold out');
-		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
-		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
-	});
-
-	test('creates the lifetime payment at its published price', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await createPlanCheckout('org-1', owner(), 'lifetime', 'attempt-lifetime');
-		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
-		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
-			mode: 'payment',
-			line_items: [{ price_data: { currency: 'usd', unit_amount: 4900, product_data: { name: 'Moderaty lifetime plan' } }, quantity: 1 }],
-			metadata: { org_id: 'org-1', product: 'lifetime' },
-			billing_address_collection: 'required',
-			tax_id_collection: { enabled: true },
-			customer_update: { name: 'auto', address: 'auto' }
-		}), { idempotencyKey: expect.stringMatching(/^checkout:attempt-lifetime:/) });
-		expect(mocks.sessionsCreate.mock.calls[0][0].payment_intent_data).toBeUndefined();
-	});
+test('only an owner can reach Stripe', async () => {
+	await seedOrg();
+	for (const orgRole of ['admin', 'member'] as const) {
+		const user = owner({ orgRole });
+		for (const call of [
+			() => getOrCreateStripeCustomer('org-1', user),
+			() => createPlanCheckout('org-1', user, 'hosted'),
+			() => createPlanCheckout('org-1', user, 'lifetime'),
+			() => createCreditCheckout('org-1', user, PURCHASABLE[0].id),
+			() => createTestCheckout('org-1', user)
+		]) {
+			await expect(call()).rejects.toMatchObject({ status: 403 });
+		}
+	}
+	nothingSent();
+	expect(await attemptRows()).toEqual([]);
 });
 
-describe('createCreditCheckout', () => {
-	test.each(['paid', 'unpaid'])('a complete %s session does not mark an unfulfilled retry as fulfilled', async (paymentStatus) => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', creditsRemaining: 0 });
-		await createCreditCheckout('org-1', owner(), 'credits_500', 'attempt-complete');
-		const before = await testDb().db.select().from(stripeCheckoutAttempts).where(eq(stripeCheckoutAttempts.attemptId, 'attempt-complete')).get();
-		mocks.sessionsRetrieve.mockResolvedValue({ id: 'cs_1', status: 'complete', payment_status: paymentStatus });
+const planStateArb = fc.record({
+	plan: fc.constantFrom('free', 'hosted', 'lifetime'),
+	subscribed: fc.boolean(),
+	status: fc.constantFrom('active', 'trialing', 'past_due', 'canceled', 'unpaid', 'incomplete', null),
+	cancelPending: fc.boolean(),
+	entitlement: fc.constantFrom(null, 'active', 'released'),
+	soldOut: fc.boolean()
+});
 
-		await expect(createCreditCheckout('org-1', owner(), 'credits_500', 'attempt-complete')).rejects.toThrow('checkout attempt has already completed');
+test('a plan is sold exactly when the org does not already hold it and a slot is left, at the published price', async () => {
+	await fc.assert(
+		fc.asyncProperty(planStateArb, fc.constantFrom('hosted' as const, 'lifetime' as const), async (state, plan) => {
+			await reset();
+			await seedOrg({ plan: state.plan, stripeSubscriptionId: state.subscribed ? 'sub_1' : null, stripeSubscriptionStatus: state.status, stripeSubscriptionCancelAtPeriodEnd: state.cancelPending ? 1 : 0 });
+			if (state.entitlement) await testDb().db.insert(stripeLifetimeEntitlements).values({ orgId: 'org-1', slot: 1, checkoutSessionId: 'cs_old', status: state.entitlement });
+			if (state.soldOut) {
+				await testDb().db.insert(organizations).values({ id: 'org-2', name: 'Other' });
+				await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-2' });
+			}
+			const subscribed = state.subscribed && isActiveSubscriptionStatus(state.status);
+			const owns = state.plan === 'lifetime' || state.entitlement === 'active';
+			const refusal =
+				plan === 'hosted'
+					? subscribed ? 'already has a hosted subscription' : owns ? 'already has the lifetime plan' : null
+					: subscribed && !state.cancelPending ? 'already has an active hosted subscription' : owns ? 'already has the lifetime plan' : state.soldOut ? 'sold out' : null;
 
-		// Provider completion is not a local credit grant. Only fulfillment
-		// may release the attempt's account-deletion protection.
-		expect(await testDb().db.select().from(stripeCheckoutAttempts).where(eq(stripeCheckoutAttempts.attemptId, 'attempt-complete')).get()).toEqual(before);
-		expect(before?.status).toBe('open');
-		expect((await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get())?.creditsRemaining).toBe(0);
-		expect(mocks.sessionsCreate).toHaveBeenCalledTimes(1);
-	});
-
-	test('creates the session for the org with bundle metadata and new-URL-built redirects', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-
-		const url = await createCreditCheckout('org-1', owner(), 'credits_500');
-
-		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
-		expect(mocks.sessionsCreate).toHaveBeenCalledWith(
-			expect.objectContaining({
-				mode: 'payment',
-				customer: 'cus_1',
-				metadata: { org_id: 'org-1', bundle: 'credits_500', credits: '500' },
+			if (refusal) {
+				const error = await failureOf(createPlanCheckout('org-1', owner(), plan));
+				expect(error.message).toContain(refusal);
+				expect(checkoutRejectionMessage(error)).toEqual(expect.any(String));
+				nothingSent();
+				return;
+			}
+			expect(await createPlanCheckout('org-1', owner(), plan)).toBe(sessions[0].url);
+			const metadata = { org_id: 'org-1', product: plan };
+			expect(sessionParams()).toMatchObject({
+				mode: plan === 'hosted' ? 'subscription' : 'payment',
+				customer: await storedCustomer('org-1'),
+				client_reference_id: 'org-1',
+				metadata,
+				line_items: [{ quantity: 1, price_data: { currency: 'usd', unit_amount: PLAN_PRICES[plan].cents, product_data: { name: PLAN_PRICES[plan].name } } }],
 				billing_address_collection: 'required',
 				tax_id_collection: { enabled: true },
-				customer_update: { name: 'auto', address: 'auto' },
-				success_url: 'https://app.example/usage/success?session_id={CHECKOUT_SESSION_ID}',
-				cancel_url: 'https://app.example/usage'
-			}),
-			expect.objectContaining({ idempotencyKey: expect.stringMatching(/^checkout:/) })
-		);
-	});
-
-	test('builds the redirect URLs with new URL(path, APP_URL) — never string interpolation', async () => {
-		// Coding guideline: src/**/*.ts builds URLs with new URL(path, base).
-		// Spy on the URL constructor so the CONSTRUCTION METHOD is pinned, not
-		// just the resulting value (coderabbit).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		const OriginalUrl = URL;
-		const constructed: [string, string | undefined][] = [];
-		vi.stubGlobal('URL', class extends OriginalUrl {
-			constructor(input: string, base?: string) {
-				super(input, base);
-				constructed.push([input, base]);
-			}
-		});
-		try {
-			await createCreditCheckout('org-1', owner(), 'credits_500');
-		} finally {
-			vi.unstubAllGlobals();
-		}
-		// The base is the validated APP_URL as a URL object — href-normalized.
-		expect(constructed.some(([input, base]) => input === '/usage/success?session_id={CHECKOUT_SESSION_ID}' && String(base) === 'https://app.example/')).toBe(true);
-		expect(constructed.some(([input, base]) => input === '/usage' && String(base) === 'https://app.example/')).toBe(true);
-	});
-
-	test.each([['credits_500', 2040, 'Moderaty: 500 comments'], ['credits_2000', 6465, 'Moderaty: 2,000 comments']])('charges the published one-time price for %s', async (bundle, cents, name) => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-
-		const url = await createCreditCheckout('org-1', owner(), bundle);
-
-		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
-		expect(mocks.sessionsCreate).toHaveBeenCalledWith(
-			expect.objectContaining({ mode: 'payment', line_items: [{ price_data: { currency: 'usd', unit_amount: cents, product_data: { name } }, quantity: 1 }] }),
-			expect.anything()
-		);
-	});
-
-	test('a hidden bundle is never sold through manual checkout', async () => {
-		// codeant: credits_100 stays in the catalog for auto top-up and
-		// idempotent webhook grants, but its buy button never renders — a
-		// crafted POST naming it must not reach Stripe.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-
-		await expect(createCreditCheckout('org-1', owner(), 'credits_100')).rejects.toThrow('not available for purchase');
-		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
-	});
-
-	test('a still-open hidden-bundle attempt resumes — the guard only covers new attempts', async () => {
-		// cubic: a credits_100 checkout started before the bundle was hidden
-		// must resolve idempotently; rejecting it strands the buyer
-		// mid-checkout.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		await testDb().db.insert(stripeCheckoutAttempts).values({
-			attemptId: 'attempt-legacy',
-			orgId: 'org-1',
-			product: 'credits_100',
-			idempotencyKey: 'checkout:attempt-legacy:key',
-			stripeSessionId: 'cs_legacy',
-			status: 'open'
-		});
-		mocks.sessionsRetrieve.mockResolvedValue({ id: 'cs_legacy', status: 'open', url: 'https://checkout.stripe.com/c/pay/cs_legacy' });
-
-		const url = await createCreditCheckout('org-1', owner(), 'credits_100', 'attempt-legacy');
-
-		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_legacy');
-		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
-	});
-});
-
-describe('createTestCheckout', () => {
-	test('uses a configured Price id directly and tags the session as the test product', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-
-		const url = await createTestCheckout('org-1', operator(), 'attempt-test');
-
-		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
-		expect(mocks.pricesRetrieve).toHaveBeenCalledWith('price_test');
-		expect(mocks.sessionsCreate).toHaveBeenCalledWith(expect.objectContaining({
-			mode: 'payment',
-			line_items: [{ price: 'price_test', quantity: 1 }],
-			customer: 'cus_1',
-			client_reference_id: 'org-1',
-			metadata: { org_id: 'org-1', product: 'test' },
-			payment_intent_data: { setup_future_usage: 'off_session' },
-			success_url: 'https://app.example/usage/success?session_id={CHECKOUT_SESSION_ID}',
-			cancel_url: 'https://app.example/usage'
-		}), { idempotencyKey: expect.stringMatching(/^checkout:attempt-test:/) });
-		// The operator smoke test is not a sale — fiscal collection stays off.
-		expect(mocks.sessionsCreate.mock.calls[0][0].billing_address_collection).toBeUndefined();
-		expect(mocks.sessionsCreate.mock.calls[0][0].tax_id_collection).toBeUndefined();
-	});
-
-	test('resolves a Product id through its default price', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		env.STRIPE_TEST_PRODUCT = 'prod_test';
-		mocks.productsRetrieve.mockResolvedValue({ id: 'prod_test', default_price: 'price_from_product' });
-
-		await createTestCheckout('org-1', operator());
-
-		expect(mocks.productsRetrieve).toHaveBeenCalledWith('prod_test');
-		expect(mocks.sessionsCreate.mock.calls[0][0].line_items).toEqual([{ price: 'price_from_product', quantity: 1 }]);
-	});
-
-	test('falls back to the product’s single active price when it has no default', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		env.STRIPE_TEST_PRODUCT = 'prod_test';
-		mocks.productsRetrieve.mockResolvedValue({ id: 'prod_test', default_price: null });
-		mocks.pricesList.mockResolvedValue({ data: [{ id: 'price_only' }] });
-
-		await createTestCheckout('org-1', operator());
-
-		expect(mocks.pricesList).toHaveBeenCalledWith({ product: 'prod_test', active: true, limit: 2 });
-		expect(mocks.sessionsCreate.mock.calls[0][0].line_items).toEqual([{ price: 'price_only', quantity: 1 }]);
-	});
-
-	test('fails loudly when a product has no default price and the active prices are ambiguous', async () => {
-		// Two active prices and no default means there is no safe choice —
-		// picking one silently could charge the wrong amount (I2).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		env.STRIPE_TEST_PRODUCT = 'prod_test';
-		mocks.productsRetrieve.mockResolvedValue({ id: 'prod_test', default_price: null });
-		mocks.pricesList.mockResolvedValue({ data: [{ id: 'price_a' }, { id: 'price_b' }] });
-
-		await expect(createTestCheckout('org-1', operator())).rejects.toThrow('no default price');
-		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
-	});
-
-	test('fails loudly when STRIPE_TEST_PRODUCT is not configured', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		(env as Record<string, string | undefined>).STRIPE_TEST_PRODUCT = undefined;
-
-		await expect(createTestCheckout('org-1', operator())).rejects.toThrow('STRIPE_TEST_PRODUCT is not configured');
-		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
-	});
-
-	test('fails loudly on a value that is neither a Product nor a Price id', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		env.STRIPE_TEST_PRODUCT = 'not_a_stripe_id';
-
-		await expect(createTestCheckout('org-1', operator())).rejects.toThrow('must be a Stripe Product (prod_...) or Price (price_...) id');
-		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
-	});
-
-	test('an inactive resolved price still reaches Checkout — product validity is Stripe’s call', async () => {
-		// The test product is operator-configured; the app resolves the id and
-		// nothing more. An inactive Price is passed through so Stripe can
-		// reject it at session creation with the authoritative error.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		env.STRIPE_TEST_PRODUCT = 'price_inactive';
-		mocks.pricesRetrieve.mockResolvedValueOnce({ id: 'price_inactive', active: false, currency: 'usd', type: 'one_time', unit_amount: 100 });
-
-		const url = await createTestCheckout('org-1', operator());
-
-		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
-		expect(mocks.sessionsCreate).toHaveBeenCalledWith(
-			expect.objectContaining({ mode: 'payment', line_items: [{ price: 'price_inactive', quantity: 1 }] }),
-			expect.anything()
-		);
-	});
-
-	test('a recurring resolved price creates a subscription-mode session tagged for the test pipeline', async () => {
-		// STRIPE_TEST_PRODUCT may point at a recurring Price: Checkout then
-		// requires subscription mode (payment mode rejects recurring prices
-		// at Stripe), and the subscription must carry the test-product
-		// metadata so the webhook never mistakes it for the hosted plan.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		env.STRIPE_TEST_PRODUCT = 'price_recurring';
-		mocks.pricesRetrieve.mockResolvedValueOnce({ id: 'price_recurring', active: true, currency: 'usd', type: 'recurring', unit_amount: 100, recurring: { interval: 'month', interval_count: 1 } });
-
-		const url = await createTestCheckout('org-1', operator());
-
-		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
-		expect(mocks.sessionsCreate).toHaveBeenCalledWith(
-			expect.objectContaining({
-				mode: 'subscription',
-				line_items: [{ price: 'price_recurring', quantity: 1 }],
-				metadata: { org_id: 'org-1', product: 'test' },
-				subscription_data: { metadata: { org_id: 'org-1', product: 'test' } }
-			}),
-			expect.anything()
-		);
-		expect(mocks.sessionsCreate.mock.calls[0][0].payment_intent_data).toBeUndefined();
-	});
-
-	test('requires an owner — a member can never open the test checkout', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-
-		await expect(createTestCheckout('org-1', owner({ orgRole: 'member' }))).rejects.toMatchObject({ status: 403 });
-		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
-	});
-
-	test('an owner who is not the operator gets 403 — the test checkout is gated to the operator account', async () => {
-		// Every other org owner is a regular user: the card never renders for
-		// them, and a crafted POST must fail server-side — hiding alone would
-		// leave the endpoint open to any owner.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-
-		await expect(createTestCheckout('org-1', owner())).rejects.toMatchObject({ status: 403 });
-		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
-		expect(mocks.productsRetrieve).not.toHaveBeenCalled();
-		expect(mocks.pricesRetrieve).not.toHaveBeenCalled();
-		expect(await testDb().db.select().from(stripeCheckoutAttempts)).toHaveLength(0);
-	});
-
-	test('the operator gate matches the email case-insensitively', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-
-		const url = await createTestCheckout('org-1', owner({ email: 'OPERATOR@EXAMPLE.COM' }));
-
-		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
-	});
-
-	test.each([
-		['unset', undefined],
-		['empty', '']
-	])('nobody can run the test checkout while the operator email is %s', async (_label, configured) => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		(env as Record<string, string | undefined>).TEST_CHECKOUT_OPERATOR_EMAIL = configured;
-
-		await expect(createTestCheckout('org-1', operator())).rejects.toMatchObject({ status: 403 });
-		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
-	});
-
-	test.each([
-		['configured Price id', 'price_gone'],
-		['configured Product id', 'prod_gone']
-	])('a %s that does not exist in this Stripe mode is a misconfiguration, not a transient failure', async (_label, configured) => {
-		// products.retrieve/prices.retrieve throw StripeInvalidRequestError
-		// (code resource_missing) for an id absent in the active mode — a
-		// permanent operator error that must reach the sanitized 400 path
-		// instead of the retryable generic failure (codex).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		env.STRIPE_TEST_PRODUCT = configured;
-		const missing = Object.assign(new Error('No such object'), { type: 'StripeInvalidRequestError', code: 'resource_missing' });
-		if (configured.startsWith('prod_')) mocks.productsRetrieve.mockRejectedValue(missing);
-		else mocks.pricesRetrieve.mockRejectedValue(missing);
-
-		const error = await createTestCheckout('org-1', operator(), 'attempt-gone').catch((cause: unknown) => cause);
-
-		expect((error as Error).message).toMatch(/^STRIPE_TEST_PRODUCT/);
-		expect(checkoutRejectionMessage(error)).toContain('misconfigured');
-		expect(mocks.sessionsCreate).not.toHaveBeenCalled();
-		expect(await testDb().db.select().from(stripeCheckoutAttempts)).toHaveLength(0);
-	});
-
-	test('a non-resource_missing Stripe lookup failure keeps its raw verdict', async () => {
-		// Only resource_missing maps to the misconfiguration branch — a
-		// rate-limit or auth failure during resolution stays a loud provider
-		// error, not a sanitized "misconfigured" lie.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		mocks.pricesRetrieve.mockRejectedValue(Object.assign(new Error('rate limited'), { type: 'StripeRateLimitError' }));
-
-		const error = await createTestCheckout('org-1', operator()).catch((cause: unknown) => cause);
-
-		expect((error as Error).message).toBe('rate limited');
-		expect(checkoutRejectionMessage(error)).toBeNull();
-	});
-
-	test.each([
-		['a zero-priced resolved Price', 'price_free', { id: 'price_free', active: true, currency: 'usd', type: 'one_time', unit_amount: 0 }],
-		['a resolved Price with no fixed amount', 'price_custom', { id: 'price_custom', active: true, currency: 'usd', type: 'one_time', unit_amount: null }]
-	])('%s still reaches Checkout — the operator owns the test amount', async (_label, configured, price) => {
-		// A $0 or custom-amount Price completes Checkout without a payment,
-		// which fulfillment reports honestly — but that is the operator's
-		// product to configure, not the app's to forbid.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		env.STRIPE_TEST_PRODUCT = configured;
-		mocks.pricesRetrieve.mockResolvedValueOnce(price);
-
-		const url = await createTestCheckout('org-1', operator());
-
-		expect(url).toBe('https://checkout.stripe.com/c/pay/cs_1');
-		expect(mocks.sessionsCreate).toHaveBeenCalledWith(
-			expect.objectContaining({ mode: 'payment', line_items: [{ price: configured, quantity: 1 }] }),
-			expect.anything()
-		);
-	});
-
-	test('a failing STRIPE_TEST_PRODUCT resolution plants no checkout attempt row', async () => {
-		// The price resolves BEFORE the attempt row is inserted — a bad
-		// operator config must not leave a durable pending attempt that no
-		// session will ever claim (cubic/codeant).
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		env.STRIPE_TEST_PRODUCT = 'not_a_stripe_id';
-
-		await expect(createTestCheckout('org-1', operator(), 'attempt-bad')).rejects.toThrow('must be a Stripe Product');
-		expect(await testDb().db.select().from(stripeCheckoutAttempts)).toHaveLength(0);
-	});
-});
-
-describe('checkout configuration validation', () => {
-	test.each(['not a url', 'ftp://app.example/path', 'javascript:alert(1)'])(
-		'a malformed APP_URL (%s) is rejected before any durable state — in every checkout creator',
-		async (bad) => {
-			// A presence-only check let a malformed APP_URL reach the attempt
-			// callback: the attempt row (and possibly the Stripe customer) was
-			// already durable when new URL() finally threw (coderabbit/cubic).
-			await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-			const previous = env.APP_URL;
-			env.APP_URL = bad;
-			try {
-				await expect(createCreditCheckout('org-1', owner(), 'credits_500')).rejects.toThrow('valid absolute http(s) URL');
-				await expect(createPlanCheckout('org-1', owner(), 'hosted')).rejects.toThrow('valid absolute http(s) URL');
-				await expect(createTestCheckout('org-1', operator())).rejects.toThrow('valid absolute http(s) URL');
-			} finally {
-				env.APP_URL = previous;
-			}
-			expect(await testDb().db.select().from(stripeCheckoutAttempts)).toHaveLength(0);
-			expect(mocks.customersCreate).not.toHaveBeenCalled();
-			expect(mocks.sessionsCreate).not.toHaveBeenCalled();
-		}
+				customer_update: { name: 'auto', address: 'auto' }
+			});
+			expect(sessionParams().line_items[0].price_data.recurring).toEqual(plan === 'hosted' ? { interval: 'month' } : undefined);
+			// A renewal grants what the subscription itself declares.
+			expect(sessionParams().subscription_data).toEqual(plan === 'hosted' ? { metadata: { ...metadata, [INCLUDED_CREDITS_METADATA_KEY]: String(HOSTED_INCLUDED_CREDITS) } } : undefined);
+			expect(sessionParams().payment_intent_data).toBeUndefined();
+		})
 	);
-
-	test('a missing APP_URL still fails loudly', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org' });
-		const previous = env.APP_URL;
-		(env as Record<string, string | undefined>).APP_URL = undefined;
-		try {
-			await expect(createTestCheckout('org-1', operator())).rejects.toThrow('APP_URL is not configured');
-		} finally {
-			env.APP_URL = previous;
-		}
-		expect(await testDb().db.select().from(stripeCheckoutAttempts)).toHaveLength(0);
-	});
 });
 
-describe('checkoutRejectionMessage', () => {
-	test('STRIPE_TEST_PRODUCT resolution failures are non-retryable operator rejections', () => {
-		// A misconfigured test product fails forever — the owner gets a real
-		// verdict instead of "please try again", but env internals stay out of
-		// the client payload (codeant).
-		const message = checkoutRejectionMessage(new Error('STRIPE_TEST_PRODUCT resolves to an inactive Stripe Price'));
-		expect(message).toContain('misconfigured');
-		expect(message).not.toContain('STRIPE_TEST_PRODUCT');
-	});
+test('each reason a purchase is refused gets its own explanation', async () => {
+	const subscribed = { plan: 'hosted', stripeSubscriptionId: 'sub_1', stripeSubscriptionStatus: 'active' };
+	const refusals = [
+		{ org: {}, product: HIDDEN[0].id },
+		{ org: { plan: 'lifetime' }, product: PURCHASABLE[0].id },
+		{ org: subscribed, product: 'hosted' },
+		{ org: subscribed, product: 'lifetime' },
+		{ org: { plan: 'lifetime' }, product: 'lifetime' },
+		{ org: {}, product: 'lifetime', soldOut: true }
+	];
+	const explain = async ({ org, product, soldOut }: (typeof refusals)[number]) => {
+		await reset();
+		await seedOrg(org);
+		if (soldOut) {
+			await testDb().db.insert(organizations).values({ id: 'org-2', name: 'Other' });
+			await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-2' });
+		}
+		const shown = checkoutRejectionMessage(await failureOf(startCheckout('org-1', product, undefined)));
+		expect(shown).toEqual(expect.any(String));
+		return shown;
+	};
+	await fc.assert(
+		fc.asyncProperty(fc.uniqueArray(fc.nat(refusals.length - 1), { minLength: 2, maxLength: 2 }), async ([one, other]) => {
+			expect(await explain(refusals[one])).not.toBe(await explain(refusals[other]));
+		}),
+		{ numRuns: 60 }
+	);
+});
 
-	test('a missing STRIPE_TEST_PRODUCT stays a server defect, not a rejection', () => {
-		// The button never renders without the var — a POST that reaches this
-		// is crafted, and the missing-var defect stays a generic 500.
-		expect(checkoutRejectionMessage(new Error('STRIPE_TEST_PRODUCT is not configured'))).toBeNull();
-	});
+test('a bundle is sold at its own price and size; a hidden one only resumes, and an unmetered org buys none', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(...CREDIT_BUNDLES), fc.boolean(), fc.constantFrom('free', 'hosted', 'lifetime'), attemptIdArb, async (bundle, started, plan, attemptId) => {
+			await reset();
+			await seedOrg({ plan });
+			if (started) {
+				sessions.push({ id: 'cs_old', url: 'https://checkout.stripe.com/c/pay/cs_old', status: 'open', key: 'old-key' });
+				await testDb().db.insert(stripeCheckoutAttempts).values({ attemptId, orgId: 'org-1', product: bundle.id, idempotencyKey: 'old-key', stripeSessionId: 'cs_old', status: 'open' });
+			}
+			const before = await attemptRows();
+			const refusal = !started && bundle.hiddenFromPurchase ? 'not available for purchase' : plan === 'lifetime' ? 'unlimited' : null;
+
+			if (refusal) {
+				const error = await failureOf(createCreditCheckout('org-1', owner(), bundle.id, attemptId));
+				expect(error.message).toContain(refusal);
+				expect(checkoutRejectionMessage(error)).toEqual(expect.any(String));
+				nothingSent();
+				expect(await attemptRows()).toEqual(before);
+				return;
+			}
+			const url = await createCreditCheckout('org-1', owner(), bundle.id, attemptId);
+			if (started) {
+				expect(url).toBe(sessions[0].url);
+				expect(mocks.stripe.checkout.sessions.create).not.toHaveBeenCalled();
+				return;
+			}
+			expect(url).toBe(sessions[0].url);
+			expect(sessionParams()).toMatchObject({
+				mode: 'payment',
+				customer: await storedCustomer('org-1'),
+				client_reference_id: 'org-1',
+				metadata: { org_id: 'org-1', bundle: bundle.id, credits: String(bundle.credits) },
+				line_items: [{ quantity: 1, price_data: { currency: 'usd', unit_amount: bundle.priceCents, product_data: { name: `Moderaty: ${bundle.label}` } } }],
+				// The card is saved so auto top-up can charge it later.
+				payment_intent_data: { setup_future_usage: 'off_session' },
+				billing_address_collection: 'required',
+				tax_id_collection: { enabled: true },
+				customer_update: { name: 'auto', address: 'auto' }
+			});
+		})
+	);
+	expect(HIDDEN.length).toBeGreaterThan(0);
+	await seedOrg().onConflictDoNothing();
+	await expect(createCreditCheckout('org-1', owner(), 'credits_unknown')).rejects.toThrow('unknown credit bundle');
+});
+
+const stepArb = fc.record({
+	kind: fc.constantFrom('start' as const, 'start' as const, 'start' as const, 'stripe-down' as const, 'complete' as const, 'expire' as const, 'fulfill' as const),
+	attempt: fc.nat(1),
+	// A second org or product on the same id must be refused.
+	org: fc.constantFrom('org-1', 'org-1', 'org-1', 'org-2'),
+	otherProduct: fc.option(productArb, { nil: undefined, freq: 4 })
+});
+
+test('an attempt id is one purchase: retries reuse the open session or the key, expiry renews it, completion ends it', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.uniqueArray(attemptIdArb, { minLength: 2, maxLength: 2 }), fc.tuple(productArb, productArb), fc.array(stepArb, { minLength: 1, maxLength: 12 }), async (ids, products, steps) => {
+			await reset();
+			await seedOrg();
+			await testDb().db.insert(organizations).values({ id: 'org-2', name: 'Other' });
+			type Attempt = { org: string; product: string; session: ProviderSession | null; unsentKey: string | null; fulfilled: boolean };
+			const model = new Map<string, Attempt>();
+			const seenKeys = new Set<string>();
+
+			for (const step of steps) {
+				const id = ids[step.attempt];
+				const attempt = model.get(id);
+				if (step.kind === 'complete' || step.kind === 'expire') {
+					if (attempt?.session) attempt.session.status = step.kind === 'complete' ? 'complete' : 'expired';
+				} else if (step.kind === 'fulfill') {
+					await markCheckoutAttemptFulfilled(attempt?.session?.id ?? 'cs_unknown');
+					if (attempt?.session) attempt.fulfilled = true;
+				} else {
+					const org = step.org;
+					const product = step.otherProduct ?? attempt?.product ?? products[step.attempt];
+					const create = mocks.stripe.checkout.sessions.create;
+					const sent = create.mock.calls.length;
+					stripeDown = step.kind === 'stripe-down';
+					const outcome = await startCheckout(org, product, id).then((url) => ({ url }), (error: Error) => ({ error: error.message }));
+					const answered = create.mock.calls.length > sent;
+					stripeDown = false;
+
+					if (attempt && (attempt.org !== org || attempt.product !== product)) {
+						expect(outcome).toEqual({ error: expect.stringContaining('does not belong') });
+						expect(answered).toBe(false);
+					} else if (attempt && (attempt.fulfilled || attempt.session?.status === 'complete')) {
+						expect(outcome).toEqual({ error: expect.stringContaining('already completed') });
+						expect(answered).toBe(false);
+					} else if (attempt?.session?.status === 'open') {
+						expect(outcome).toEqual({ url: attempt.session.url });
+						expect(answered).toBe(false);
+					} else {
+						const current: Attempt = attempt ?? { org, product, session: null, unsentKey: null, fulfilled: false };
+						model.set(id, current);
+						expect(answered).toBe(true);
+						const key: string = create.mock.calls.at(-1)![1].idempotencyKey;
+						// A request Stripe may already have seen is repeated under its key; anything else is new.
+						if (current.unsentKey) expect(key).toBe(current.unsentKey);
+						else expect(seenKeys.has(key)).toBe(false);
+						seenKeys.add(key);
+						current.session = null;
+						if (step.kind === 'stripe-down') {
+							expect(outcome).toEqual({ error: 'stripe is down' });
+							current.unsentKey = key;
+						} else {
+							current.unsentKey = null;
+							current.session = sessions.at(-1)!;
+							expect(outcome).toEqual({ url: current.session.url });
+						}
+					}
+				}
+				expect((await attemptRows()).map((row) => [row.attemptId, row.orgId, row.product, row.stripeSessionId, row.status])).toEqual(
+					[...model.entries()]
+						.sort(([a], [b]) => (a < b ? -1 : 1))
+						.map(([attemptId, a]) => [attemptId, a.org, a.product, a.session?.id ?? null, a.fulfilled ? 'fulfilled' : a.session ? 'open' : 'expired'])
+				);
+			}
+		})
+	);
+});
+
+test('a checkout without an attempt id is a purchase of its own, and a malformed id stores nothing', async () => {
+	const malformed = fc.oneof(
+		fc.stringMatching(/^[A-Za-z0-9_-]{1,7}$/),
+		fc.stringMatching(/^[A-Za-z0-9_-]{129,140}$/),
+		fc.tuple(attemptIdArb, fc.constantFrom(' ', '.', ':', '/', 'é', '\n')).map(([id, bad]) => `${id.slice(0, 20)}${bad}`)
+	);
+	await fc.assert(
+		fc.asyncProperty(productArb, fc.constantFrom(undefined, ''), malformed, async (product, blank, bad) => {
+			await reset();
+			await seedOrg();
+			await expect(startCheckout('org-1', product, bad)).rejects.toThrow('checkout attempt id is invalid');
+			nothingSent();
+			expect(await attemptRows()).toEqual([]);
+			expect(await startCheckout('org-1', product, blank)).not.toBe(await startCheckout('org-1', product, blank));
+			expect(await attemptRows()).toHaveLength(2);
+		})
+	);
+});
+
+test('a Stripe answer that names no usable session fails and changes nothing', async () => {
+	const unusable = fc.oneof(fc.constant(undefined), fc.constant(''), fc.constant(null), fc.integer());
+	await fc.assert(
+		fc.asyncProperty(productArb, fc.constantFrom('id', 'url'), unusable, fc.constantFrom('wrong id', 'no url', 'unknown status'), async (product, field, value, broken) => {
+			await reset();
+			await seedOrg();
+			mocks.stripe.checkout.sessions.create.mockResolvedValueOnce({ id: 'cs_bad', url: 'https://checkout.stripe.com/c/pay/cs_bad', [field]: value });
+			await expect(startCheckout('org-1', product, 'attempt-bad')).rejects.toThrow(/Checkout/);
+			expect((await attemptRows())[0]).toMatchObject({ status: 'expired', stripeSessionId: null });
+
+			await startCheckout('org-1', product, 'attempt-open');
+			const before = await attemptRows();
+			const session = sessions.at(-1)!;
+			mocks.stripe.checkout.sessions.retrieve.mockResolvedValue(
+				broken === 'wrong id' ? { ...session, id: 'cs_someone_else' } : broken === 'no url' ? { ...session, url: null } : { ...session, status: 'paused' }
+			);
+			const sent = mocks.stripe.checkout.sessions.create.mock.calls.length;
+			await expect(startCheckout('org-1', product, 'attempt-open')).rejects.toThrow(/Checkout Session/);
+			expect(mocks.stripe.checkout.sessions.create).toHaveBeenCalledTimes(sent);
+			expect(await attemptRows()).toEqual(before);
+		})
+	);
+});
+
+const creators = [
+	() => createPlanCheckout('org-1', owner(), 'hosted'),
+	() => createCreditCheckout('org-1', owner(), PURCHASABLE[0].id),
+	() => createTestCheckout('org-1', owner())
+];
+
+test('Stripe redirects back to the pages at the root of APP_URL, and any other APP_URL stores nothing', async () => {
+	const invalid = fc.oneof(
+		fc.constantFrom(undefined, ''),
+		fc.domain(),
+		fc.domain().map((host) => `//${host}/usage`),
+		fc.tuple(fc.constantFrom('ftp:', 'file:', 'ws:', 'javascript:', 'mailto:'), fc.domain()).map(([scheme, host]) => `${scheme}//${host}`)
+	);
+	await fc.assert(
+		fc.asyncProperty(fc.webUrl({ validSchemes: ['http', 'https'], withQueryParameters: true, withFragments: true }), invalid, fc.nat(2), async (appUrl, bad, which) => {
+			await reset();
+			await seedOrg();
+			mocks.env.APP_URL = bad;
+			await expect(creators[which]()).rejects.toThrow('APP_URL');
+			nothingSent();
+			expect(await attemptRows()).toEqual([]);
+
+			mocks.env.APP_URL = appUrl;
+			await creators[which]();
+			const { origin } = new URL(appUrl);
+			expect(sessionParams()).toMatchObject({ success_url: `${origin}/usage/success?session_id={CHECKOUT_SESSION_ID}`, cancel_url: `${origin}/usage` });
+		})
+	);
+});
+
+const emailArb = fc.emailAddress();
+const recased = (email: string) => fc.array(fc.boolean(), { minLength: email.length, maxLength: email.length }).map((upper) => [...email].map((char, i) => (upper[i] ? char.toUpperCase() : char.toLowerCase())).join(''));
+
+test('the test checkout serves only the configured operator, whatever the letter case', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			emailArb.chain((email) => fc.record({ email: recased(email), configured: fc.oneof(recased(email), emailArb, fc.constantFrom(undefined, '')) })),
+			async ({ email, configured }) => {
+				await reset();
+				await seedOrg();
+				mocks.env.TEST_CHECKOUT_OPERATOR_EMAIL = configured;
+				const user = owner({ email });
+				const allowed = !!configured && configured.toLowerCase() === email.toLowerCase();
+				expect(isTestCheckoutOperator(user)).toBe(allowed);
+				if (allowed) {
+					expect(await createTestCheckout('org-1', user)).toBe(sessions[0].url);
+					return;
+				}
+				await expect(createTestCheckout('org-1', user)).rejects.toMatchObject({ status: 403 });
+				nothingSent();
+				expect(mocks.stripe.prices.retrieve).not.toHaveBeenCalled();
+				expect(await attemptRows()).toEqual([]);
+			}
+		)
+	);
+});
+
+const tail = fc.stringMatching(/^[A-Za-z0-9]{1,12}$/);
+const testProductArb = fc.record({
+	configured: fc.constantFrom('price', 'default price', 'listed price', 'gone', 'not an id', 'unset', 'stripe error'),
+	tail,
+	recurring: fc.boolean(),
+	expanded: fc.boolean(),
+	// Active prices of a product without a default, and archived ones Stripe must not return.
+	active: fc.nat(3),
+	archived: fc.nat(2),
+	viaProduct: fc.boolean(),
+	plan: fc.constantFrom('free', 'hosted', 'lifetime')
+});
+
+test('STRIPE_TEST_PRODUCT resolves to one price that decides the mode; a bad setting fails before anything is stored', async () => {
+	await fc.assert(
+		fc.asyncProperty(testProductArb, async (setup) => {
+			await reset();
+			await seedOrg({ plan: setup.plan });
+			const priceId = `price_${setup.tail}`;
+			const productId = `prod_${setup.tail}`;
+			const { configured } = setup;
+			mocks.env.STRIPE_TEST_PRODUCT = {
+				price: priceId, 'default price': productId, 'listed price': productId,
+				gone: setup.viaProduct ? productId : priceId, 'not an id': `sku_${setup.tail}`,
+				unset: undefined, 'stripe error': setup.viaProduct ? productId : priceId
+			}[configured];
+			const prices = [
+				...Array.from({ length: setup.archived }, (_, i) => ({ id: `price_old${i}`, active: false })),
+				...Array.from({ length: setup.active }, (_, i) => ({ id: `${priceId}_${i}`, active: true }))
+			];
+			const lookupFails = (error: object) => {
+				mocks.stripe.prices.retrieve.mockRejectedValue(error);
+				mocks.stripe.products.retrieve.mockRejectedValue(error);
+			};
+			mocks.stripe.prices.retrieve.mockImplementation(async (id: string) => ({ id, type: setup.recurring ? 'recurring' : 'one_time' }));
+			mocks.stripe.products.retrieve.mockImplementation(async (id: string) => {
+				expect(id).toBe(productId);
+				return { id, default_price: configured === 'default price' ? (setup.expanded ? { id: priceId } : priceId) : null };
+			});
+			mocks.stripe.prices.list.mockImplementation(async (query: { product: string; active?: boolean; limit: number }) => ({
+				data: query.product === productId ? prices.filter((price) => query.active === undefined || price.active === query.active).slice(0, query.limit) : []
+			}));
+			if (configured === 'gone') lookupFails(Object.assign(new Error('No such object'), { code: 'resource_missing' }));
+			if (configured === 'stripe error') lookupFails(Object.assign(new Error('rate limited'), { code: 'rate_limit' }));
+
+			const resolved = configured === 'price' || configured === 'default price' ? priceId : configured === 'listed price' && setup.active === 1 ? `${priceId}_0` : null;
+			if (!resolved) {
+				const error = await failureOf(createTestCheckout('org-1', owner()));
+				if (configured === 'stripe error') {
+					expect(error.message).toBe('rate limited');
+					expect(checkoutRejectionMessage(error)).toBeNull();
+				} else {
+					expect(error.message).toMatch(/^STRIPE_TEST_PRODUCT/);
+					const shown = checkoutRejectionMessage(error);
+					if (configured === 'unset') expect(shown).toBeNull();
+					else expect(shown).not.toContain('STRIPE_TEST_PRODUCT');
+					if (configured !== 'unset') expect(shown).toContain('misconfigured');
+				}
+				nothingSent();
+				expect(await attemptRows()).toEqual([]);
+				return;
+			}
+			expect(await createTestCheckout('org-1', owner())).toBe(sessions[0].url);
+			const metadata = { org_id: 'org-1', product: 'test' };
+			const params = sessionParams();
+			expect(params).toMatchObject({
+				mode: setup.recurring ? 'subscription' : 'payment',
+				customer: await storedCustomer('org-1'),
+				client_reference_id: 'org-1',
+				metadata,
+				line_items: [{ price: resolved, quantity: 1 }]
+			});
+			// A subscription is tagged so it is never taken for the hosted plan; a payment saves the card.
+			expect(params.subscription_data).toEqual(setup.recurring ? { metadata } : undefined);
+			expect(params.payment_intent_data).toEqual(setup.recurring ? undefined : { setup_future_usage: 'off_session' });
+			// A smoke test is not a sale: no fiscal data is collected.
+			expect(params).not.toHaveProperty('billing_address_collection');
+			expect(params).not.toHaveProperty('tax_id_collection');
+			// The session is opened under the attempt's own key, so a retry after a lost answer gets the same one.
+			expect((await attemptRows())[0]).toMatchObject({ product: 'test', status: 'open', stripeSessionId: sessions[0].id, idempotencyKey: sessions[0].key });
+		})
+	);
+});
+
+test('the buyer is told only about known refusals, never the detail behind them', () => {
+	fc.assert(
+		fc.property(fc.string().filter((message) => !message.startsWith('STRIPE_TEST_PRODUCT')), fc.string({ minLength: 1 }), fc.anything(), (message, detail, thrown) => {
+			expect(checkoutRejectionMessage(new Error(message))).toBeNull();
+			if (!(thrown instanceof Error)) expect(checkoutRejectionMessage(thrown)).toBeNull();
+			const shown = checkoutRejectionMessage(new Error(`STRIPE_TEST_PRODUCT ${detail}`));
+			if (detail !== 'is not configured') expect(shown).toBe(checkoutRejectionMessage(new Error('STRIPE_TEST_PRODUCT other')));
+		})
+	);
 });

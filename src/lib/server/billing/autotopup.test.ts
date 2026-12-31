@@ -1,2055 +1,1226 @@
 import { format } from 'node:util';
-import { env } from '$env/dynamic/private';
-import { DrizzleQueryError, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { LibsqlError } from '@libsql/client';
-import { beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
-
-import { setupTestDb, statementSql, testDb } from '$lib/server/testdb';
-import { withTestTrigger } from '$lib/server/cronTestSupport';
-import { CronDiagnostics, describeCronFailure } from '../../../../scripts/lib/cron-diagnostics.mjs';
-import { creditTransactions, organizations, stripeSubscriptionPeriods, stripeAutoTopupRecoveries, stripeRefundObservations } from '$lib/server/db/schema';
-import { applyLedgerDelta, getCredits, pauseAutoTopupForRefund } from '$lib/server/billing/ledger';
-import { grantAutoTopupCredits, handleAutoTopupFailure, maybeTriggerAutoTopUp, readAutoTopupState, reconcileAutoTopup, recordAutoTopupFailure, stripeErrorCode, sweepAutoTopUp } from './autotopup';
-import { recoverPausedTopup, sweepPausedTopups } from './autoTopupRecovery';
+import fc from 'fast-check';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-	paymentIntentsCreate: vi.fn(),
-	paymentIntentsRetrieve: vi.fn(),
-	paymentIntentsList: vi.fn(),
-	refundsCreate: vi.fn(), paymentIntentsCancel: vi.fn(), refundsRetrieve: vi.fn(), chargesList: vi.fn(), refundsList: vi.fn()
+	env: { STRIPE_SECRET_KEY: 'sk_test' } as Record<string, string | undefined>,
+	stripe: {
+		paymentIntents: { create: vi.fn(), retrieve: vi.fn(), list: vi.fn(), cancel: vi.fn() },
+		refunds: { create: vi.fn(), retrieve: vi.fn(), list: vi.fn() },
+		charges: { list: vi.fn() }
+	}
 }));
 
-vi.mock('$lib/server/stripe/client', () => ({
-	getStripe: () => ({
-		paymentIntents: { create: mocks.paymentIntentsCreate, retrieve: mocks.paymentIntentsRetrieve, list: mocks.paymentIntentsList, cancel: mocks.paymentIntentsCancel },
-		refunds: { create: mocks.refundsCreate, retrieve: mocks.refundsRetrieve, list: mocks.refundsList },
-		charges: { list: mocks.chargesList }
-	})
-}));
-vi.mock('$env/dynamic/private', () => ({
-	env: { STRIPE_SECRET_KEY: 'sk_test' }
-}));
+vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
+vi.mock('$lib/server/stripe/client', () => ({ getStripe: () => mocks.stripe }));
 
-setupTestDb(['organizations', 'credit_transactions', 'stripe_events', 'stripe_subscription_periods', 'stripe_auto_topup_recoveries', 'stripe_refund_observations']);
+import { creditTransactions, organizations, stripeAutoTopupRecoveries, stripeRefundObservations, stripeSubscriptionPeriods } from '$lib/server/db/schema';
+import { DAY_MS, setupTestDb, statementSql, testDb, wipeTables } from '$lib/server/testdb';
+import '$lib/server/testarbitraries';
+import { CronDiagnostics, describeCronFailure } from '../../../../scripts/lib/cron-diagnostics.mjs';
+import { bundleById } from '$lib/server/stripe/bundles';
+import { getCredits, pauseAutoTopupForRefund } from './ledger';
+import { grantAutoTopupCredits, handleAutoTopupFailure, maybeTriggerAutoTopUp, reconcileAutoTopup, recordAutoTopupFailure, stripeErrorCode, sweepAutoTopUp } from './autotopup';
+import { recoverPausedTopup, sweepPausedTopups } from './autoTopupRecovery';
 
-async function seedOrg(overrides: Record<string, unknown> = {}): Promise<void> {
-	await testDb().db.insert(organizations).values({
-		id: 'org-1',
-		name: 'Org',
-		creditsRemaining: 50,
-		autoTopupEnabled: 1,
-		autoTopupBundle: 'credits_500', autoTopupThreshold: 100,
-		autoTopupState: 'idle',
-		autoTopupFailures: 0,
-		stripeCustomerId: 'cus_1',
-		stripeDefaultPmId: 'pm_1',
-		...overrides
+const TABLES = ['organizations', 'credit_transactions', 'stripe_events', 'stripe_subscription_periods', 'stripe_auto_topup_recoveries', 'stripe_refund_observations', 'stripe_dispute_reversals'];
+setupTestDb(TABLES);
+
+const HOUR = 3_600_000;
+const COOLDOWN = 24 * HOUR;
+const SECRETS = /test-secret|org-1|cus_org|pm_org|select |update "/;
+const iso = (ms: number) => new Date(ms).toISOString();
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+type Intent = { id: string; key: string; customer: string; amount: number; status: string; created: number; metadata: Record<string, string>; refunded: number };
+let intents: Intent[] = [];
+let createFailure: unknown;
+let pageSize = 100;
+
+function addIntent(values: Partial<Intent>): Intent {
+	const intent = { id: `pi_${intents.length + 1}`, key: '', customer: 'cus_org-1', amount: 2040, status: 'succeeded', created: nowSeconds(), metadata: {}, refunded: 0, ...values };
+	intents.push(intent);
+	return intent;
+}
+const chargeOf = (intent: Intent) => ({ id: `ch_${intent.id}`, payment_intent: intent.id, amount: intent.amount, amount_refunded: intent.refunded, created: intent.created });
+const intentById = (id: string) => intents.find((intent) => intent.id === id)!;
+
+/** A Stripe account with real idempotency, paging, cancellation and refunds. */
+function resetStripe(): void {
+	intents = [];
+	createFailure = undefined;
+	pageSize = 100;
+	for (const group of Object.values(mocks.stripe)) for (const fn of Object.values(group)) fn.mockReset();
+	const { paymentIntents, refunds, charges } = mocks.stripe;
+	paymentIntents.create.mockImplementation(async (params: { customer: string; amount: number; metadata: Record<string, string> }, { idempotencyKey }: { idempotencyKey: string }) => {
+		if (createFailure) throw createFailure;
+		return intents.find((intent) => intent.key === idempotencyKey) ?? addIntent({ key: idempotencyKey, customer: params.customer, amount: params.amount, metadata: params.metadata });
+	});
+	paymentIntents.retrieve.mockImplementation(async (id: string) => intentById(id));
+	paymentIntents.list.mockImplementation(async ({ customer, created, starting_after }: { customer: string; created: { gte: number }; starting_after?: string }) => {
+		const rows = intents.filter((intent) => intent.customer === customer && intent.created >= created.gte);
+		const start = starting_after ? rows.findIndex((intent) => intent.id === starting_after) + 1 : 0;
+		return { data: rows.slice(start, start + pageSize), has_more: start + pageSize < rows.length };
+	});
+	paymentIntents.cancel.mockImplementation(async (id: string) => Object.assign(intentById(id), { status: 'canceled' }));
+	charges.list.mockImplementation(async ({ payment_intent }: { payment_intent: string }) => ({ data: [chargeOf(intentById(payment_intent))] }));
+	refunds.create.mockImplementation(async ({ payment_intent }: { payment_intent: string }) => {
+		const intent = intentById(payment_intent);
+		intent.refunded = intent.amount;
+		return { id: `re_${payment_intent}`, status: 'succeeded' };
+	});
+	refunds.list.mockImplementation(async ({ charge }: { charge: string }) => {
+		const intent = intentById(charge.slice(3));
+		return { data: [{ id: `re_${intent.id}`, amount: intent.refunded, status: 'succeeded' }], has_more: false };
 	});
 }
+const refundedIds = () => mocks.stripe.refunds.create.mock.calls.map(([params]) => params.payment_intent).sort();
 
-/** Applies `changes` after the eligibility read and before the claim, while the rate-limit count runs. */
-function changeOrgBeforeClaim(changes: Partial<typeof organizations.$inferInsert>): void {
-	const client = testDb().client;
-	const originalExecute = client.execute.bind(client);
-	const restore = () => { client.execute = originalExecute; };
-	onTestFinished(() => {
-		expect(client.execute).toBe(originalExecute);
-	});
-	client.execute = (async (stmt: unknown) => {
-		if (/count\(.*credit_transactions/i.test(statementSql(stmt as never))) {
-			restore();
-			await testDb().db.update(organizations).set(changes).where(eq(organizations.id, 'org-1'));
-		}
-		return originalExecute(stmt as never);
-	}) as never;
+let errors: ReturnType<typeof vi.spyOn>;
+const logged = () => format(...errors.mock.calls.flat());
+
+async function reset(): Promise<void> {
+	vi.useRealTimers();
+	await wipeTables(TABLES);
+	resetStripe();
+	errors.mockClear();
+	mocks.env.STRIPE_SECRET_KEY = 'sk_test';
 }
-
-async function seedPeriod({
-	includedCredits = 100,
-	consumedCredits = 0,
-	status = 'paid',
-	periodStart = new Date(Date.now() - 60_000).toISOString(),
-	periodEnd = new Date(Date.now() + 60_000).toISOString()
-}: { includedCredits?: number; consumedCredits?: number; status?: string; periodStart?: string; periodEnd?: string } = {}) {
-	await testDb().db.insert(stripeSubscriptionPeriods).values({
-		orgId: 'org-1',
-		subscriptionId: 'sub_1',
-		invoiceId: 'in_1',
-		periodKey: 'period_1',
-		periodStart,
-		periodEnd,
-		includedCredits,
-		consumedCredits,
-		status
-	});
-}
-
-async function orgRow() {
-	const row = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-	if (!row) throw new Error('org-1 was not seeded');
-	return row;
-}
-
-/** Seeds org-1 idle with a stale (released) attempt marker; returns the marker ISO. */
-async function seedStaleAttemptOrg(): Promise<string> {
-	const stale = new Date(Date.now() - 4 * 24 * 60 * 60_000).toISOString();
-	await seedOrg({ creditsRemaining: 0, autoTopupState: 'idle', autoTopupAttemptAt: stale, autoTopupSubmittedAt: stale, autoTopupLastAttemptAt: stale });
-	return stale;
-}
-
-function mockPaymentIntents(pis: Record<string, unknown>[]): void {
-	mocks.paymentIntentsList.mockResolvedValue({ data: pis, has_more: false });
-}
-
-const cyclicRecoveryError = new Error('test-secret');
-cyclicRecoveryError.cause = cyclicRecoveryError;
-const pausedFailureFixtures = [
-	{ cause: new DrizzleQueryError('select private_fixture', ['test-secret'], new LibsqlError('test-secret', 'SERVER_ERROR', undefined, undefined,
-		new TypeError('fetch failed', { cause: Object.assign(new Error('private-host test-secret'), { code: 'EAI_AGAIN', syscall: 'getaddrinfo' }) }))),
-		expected: { category: 'dns', code: 'EAI_AGAIN', syscall: 'getaddrinfo', provider: 'turso', service: 'database' } },
-	{ cause: { code: 'SQLITE_BUSY', message: 'test-secret' }, expected: { category: 'database_busy', code: 'SQLITE_BUSY', provider: 'turso', service: 'database' } },
-	{ cause: { type: 'StripeAPIError', statusCode: 500, headers: { authorization: 'test-secret' } }, expected: { category: 'http', httpStatus: 500, provider: 'stripe', service: 'payments' } },
-	{ cause: undefined, expected: { category: 'unknown', service: 'billing' } },
-	{ cause: 'test-secret', expected: { category: 'unknown', service: 'billing' } },
-	{ cause: cyclicRecoveryError, expected: { category: 'unknown', service: 'billing' } }
-];
-
-test.each(pausedFailureFixtures)('paused row diagnostics safely preserve $expected.category without replay or charges (case %#)', async ({ cause, expected }) => {
-	await seedOrg({ autoTopupEnabled: 0 });
-	await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt: 'completed:pi_private', paymentIntentId: 'pi_private' });
-	mocks.paymentIntentsRetrieve.mockRejectedValueOnce(cause);
-	const log = vi.spyOn(console, 'error').mockImplementation(vi.fn());
-	onTestFinished(log.mockRestore);
-	const diagnostics = new CronDiagnostics();
-	expect(await sweepAutoTopUp(1, Date.now() + 20_000, diagnostics)).toBe(0);
-	expect(diagnostics.failures).toHaveLength(1);
-	expect(diagnostics.failures[0]).toMatchObject({ ...expected, operation: 'auto_topup.paused_recovery', cronRunId: diagnostics.cronRunId });
-	expect(mocks.paymentIntentsRetrieve).toHaveBeenCalledTimes(1);
-	expect([mocks.paymentIntentsCreate.mock.calls, mocks.paymentIntentsList.mock.calls, mocks.paymentIntentsCancel.mock.calls, mocks.refundsCreate.mock.calls]).toEqual([[], [], [], []]);
-	expect(await orgRow()).toMatchObject({ autoTopupEnabled: 0, creditsRemaining: 50 });
-	expect(await testDb().db.select().from(stripeAutoTopupRecoveries).get()).toMatchObject({ lastError: 'refund_or_cancellation_failed', resolvedAt: null });
-	expect(format(...log.mock.calls.flat())).not.toMatch(/test-secret|private-host|org-1|pi_private|select |authorization/);
-});
 
 beforeEach(() => {
-	vi.resetAllMocks();
-	mocks.paymentIntentsCreate.mockResolvedValue({ id: 'pi_new' });
-	mocks.paymentIntentsList.mockResolvedValue({ data: [], has_more: false });
-	mocks.refundsCreate.mockResolvedValue({ id: 're_1', status: 'succeeded' });
-	mocks.chargesList.mockImplementation(async ({ payment_intent }: { payment_intent: string }) => ({ data: [{ id: 'ch_1', amount: 100, amount_refunded: 0, created: Math.floor(Date.now() / 1000), payment_intent }] }));
+	errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+	vi.spyOn(console, 'info').mockImplementation(() => {});
+	resetStripe();
+	mocks.env.STRIPE_SECRET_KEY = 'sk_test';
+});
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
 });
 
-test.each([false, true])('a delayed refund recovers completed replacement top-ups exactly once (later refund delivered first: %s)', async (laterRefundFirst) => {
-	await seedOrg();
-	const occurredAt = new Date(Date.now() - 60_000).toISOString();
-	for (const id of ['pi_completed_1', 'pi_completed_2']) {
-		await grantAutoTopupCredits('org-1', { id, status: 'succeeded', latest_charge: `ch_${id}`, metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } });
-	}
-	await testDb().db.update(creditTransactions).set({ createdAt: new Date().toISOString() });
-	await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: 100, reason: 'auto_topup', refType: 'payment_intent', refId: 'pi_older', paymentIntentId: 'pi_older' });
-	await testDb().db.update(creditTransactions).set({ createdAt: new Date(Date.parse(occurredAt) - 60_000).toISOString() }).where(eq(creditTransactions.refId, 'pi_older'));
-	if (laterRefundFirst) await pauseAutoTopupForRefund(testDb().db, 'org-1', new Date(Date.now() + 60_000).toISOString());
-	await pauseAutoTopupForRefund(testDb().db, 'org-1', occurredAt);
-	await pauseAutoTopupForRefund(testDb().db, 'org-1', occurredAt);
-	expect(await testDb().db.select().from(stripeAutoTopupRecoveries)).toEqual(expect.arrayContaining([
-		expect.objectContaining({ paymentIntentId: 'pi_completed_1', resolvedAt: null }),
-		expect.objectContaining({ paymentIntentId: 'pi_completed_2', resolvedAt: null })
-	]));
-	expect(await testDb().db.select().from(stripeAutoTopupRecoveries)).toHaveLength(2);
-	mocks.paymentIntentsRetrieve.mockImplementation(async (id: string) => ({ id, status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1' } }));
-	mocks.chargesList.mockImplementation(async ({ payment_intent }: { payment_intent: string }) => ({ data: [{ id: `ch_${payment_intent}`, amount: 100, amount_refunded: 0, created: Math.floor(Date.now() / 1000), payment_intent }] }));
-	expect(await sweepPausedTopups(10)).toBe(2);
-	expect(mocks.refundsCreate.mock.calls.map(([args]) => args.payment_intent).sort()).toEqual(['pi_completed_1', 'pi_completed_2']);
-	expect((await testDb().db.select().from(stripeAutoTopupRecoveries)).every(row => row.resolvedAt !== null)).toBe(true);
-});
-
-describe('maybeTriggerAutoTopUp', () => {
-	test('a definitive invalid request releases the logical attempt for owner correction', async () => {
-		await seedOrg();
-		mocks.paymentIntentsCreate.mockRejectedValueOnce({ type: 'StripeInvalidRequestError', statusCode: 400, code: 'resource_missing' });
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		expect(await orgRow()).toMatchObject({ autoTopupState: 'idle', autoTopupAttemptAt: null, autoTopupSubmittedAt: null });
-	});
-
-	test('charges the selected 2,000-credit bundle', async () => {
-		await seedOrg({ autoTopupBundle: 'credits_2000' });
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(true);
-		expect(mocks.paymentIntentsCreate.mock.calls[0][0]).toMatchObject({ amount: 6465, metadata: { bundle: 'credits_2000' } });
-	});
-	test.each([null, 'credits_100', 'unknown'])('pauses loudly for stored bundle %s without calling Stripe', async (bundle) => {
-		await seedOrg({ autoTopupBundle: bundle });
-		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try {
-			expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-			expect(log).toHaveBeenCalledWith(expect.stringContaining('bundle'));
-			expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-			expect((await orgRow()).autoTopupState).toBe('idle');
-		} finally { log.mockRestore(); }
-	});
-	test('a bundle change before the claim prevents charging the old selection', async () => {
-		await seedOrg();
-		changeOrgBeforeClaim({ autoTopupBundle: 'credits_2000' });
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-		expect((await orgRow()).autoTopupState).toBe('idle');
-	});
-
-	test('a definitive card failure ends the logical attempt before a later charge', async () => {
-		await seedOrg({ creditsRemaining: 0 });
-		vi.useFakeTimers({ toFake: ['Date'] });
-		try {
-			mocks.paymentIntentsCreate.mockRejectedValueOnce({ type: 'StripeCardError', code: 'card_declined' }).mockResolvedValueOnce({ id: 'pi_next' });
-			expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-			vi.setSystemTime(new Date(Date.now() + 25 * 3600_000));
-			expect(await maybeTriggerAutoTopUp('org-1')).toBe(true);
-			expect(mocks.paymentIntentsCreate.mock.calls[1][1].idempotencyKey).not.toBe(mocks.paymentIntentsCreate.mock.calls[0][1].idempotencyKey);
-		} finally { vi.useRealTimers(); }
-	});
-	test('a refund between infrastructure retries retains the indeterminate Stripe payment', async () => {
-		await seedOrg({ creditsRemaining: 0 });
-		mocks.paymentIntentsCreate.mockRejectedValueOnce(new Error('response lost after Stripe charged'));
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		const firstMetadata = mocks.paymentIntentsCreate.mock.calls[0][0].metadata;
-		const select = testDb().db.select.bind(testDb().db);
-		let reads = 0;
-		const spy = vi.spyOn(testDb().db, 'select').mockImplementation((fields) => {
-			const query = select(fields);
-			if (fields && 'enabled' in fields) {
-				const from = query.from.bind(query);
-				query.from = (table: never) => {
-					const builder = from(table);
-					const get = builder.get.bind(builder);
-					builder.get = async () => {
-						if (++reads === 2) await pauseAutoTopupForRefund(testDb().db, 'org-1');
-						return get();
-					};
-					return builder;
-				};
-			}
-			return query;
-		});
-		try {
-			expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		} finally { spy.mockRestore(); }
-		const recovery = await testDb().db.select().from(stripeAutoTopupRecoveries).get();
-		expect(recovery?.resolvedAt).toBeNull();
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
-		const pi = { id: 'pi_indeterminate', status: 'succeeded', created: Math.floor(Date.now() / 1000), metadata: firstMetadata };
-		mocks.paymentIntentsList.mockResolvedValueOnce({ data: [pi], has_more: false });
-		await sweepPausedTopups(1);
-		expect(mocks.refundsCreate).toHaveBeenCalledWith(expect.objectContaining({ payment_intent: pi.id }), expect.anything());
-		expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.resolvedAt).toEqual(expect.any(String));
-	});
-
-	test('a refund after a lost create response records recovery even while the claim is idle', async () => {
-		await seedOrg({ creditsRemaining: 0 });
-		mocks.paymentIntentsCreate.mockRejectedValueOnce(new Error('response lost'));
-		await maybeTriggerAutoTopUp('org-1');
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		expect(await testDb().db.select().from(stripeAutoTopupRecoveries).get()).toMatchObject({ resolvedAt: null });
-	});
-	test('infrastructure retries reuse exactly the same Stripe parameters with the same idempotency key', async () => {
-		await seedOrg({ creditsRemaining: 0 });
-		vi.useFakeTimers({ toFake: ['Date'] });
-		try {
-			mocks.paymentIntentsCreate.mockRejectedValueOnce({ type: 'api_error', code: 'api_error' }).mockResolvedValueOnce({ id: 'pi_retry' });
-			expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-			vi.setSystemTime(new Date(Date.now() + 60_000));
-			expect(await maybeTriggerAutoTopUp('org-1')).toBe(true);
-			expect(mocks.paymentIntentsCreate.mock.calls[1]).toEqual(mocks.paymentIntentsCreate.mock.calls[0]);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-
-
-
-
-
-
-	test('a refund during payment creation refunds the charge and never grants replacement credits', async () => {
-		await seedOrg({ creditsRemaining: 0 });
-		const created = Math.floor(Date.now() / 1000);
-		const pi = { id: 'pi_race', status: 'succeeded', created, metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } };
-		mocks.paymentIntentsCreate.mockImplementationOnce(async () => {
-			await pauseAutoTopupForRefund(testDb().db, 'org-1');
-			return pi;
-		});
-		await maybeTriggerAutoTopUp('org-1');
-		expect(await grantAutoTopupCredits('org-1', pi)).toBe(false);
-		expect(await getCredits('org-1')).toBe(0);
-		expect(mocks.refundsCreate).toHaveBeenCalledWith(expect.objectContaining({ payment_intent: 'pi_race' }), expect.objectContaining({ idempotencyKey: 'refund:autotopup-paused:pi_race' }));
-		expect(await orgRow()).toMatchObject({ autoTopupEnabled: 0, autoTopupState: 'disabled', autoTopupPauseReason: 'refund' });
-	});
-
-
-	test('charges the saved card off-session when below threshold, with an idempotency key', async () => {
-		await seedOrg();
-
-		const triggered = await maybeTriggerAutoTopUp('org-1');
-
-		expect(triggered).toBe(true);
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
-		const [params, options] = mocks.paymentIntentsCreate.mock.calls[0];
-		expect(params).toMatchObject({
-			amount: 2040,
-			currency: 'usd',
-			customer: 'cus_1',
-			payment_method: 'pm_1',
-			off_session: true,
-			confirm: true,
-			metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_500' }
-		});
-		expect(options.idempotencyKey).toBe(`autotopup:cus_1:${params.metadata.auto_topup_attempt_at}`);
-		expect(params.metadata.auto_topup_attempt_at).toBe((await orgRow()).autoTopupLastAttemptAt);
-		// The in-flight claim was placed atomically.
-		expect((await orgRow()).autoTopupState).toBe('in_flight');
-	});
-
-	test('a stale released claim mints a new logical attempt — never reusing the dead attempt\'s key', async () => {
-		// The 72h stale sweep releases a wedged in-flight claim to idle but
-		// keeps its attempt markers for reconciliation. If the next claim
-		// COALESCE-reused that stale marker, every release→reclaim cycle past
-		// Stripe's idempotency retention would mint ANOTHER PaymentIntent under
-		// the same auto_topup_attempt_at — ambiguous recovery and repeated
-		// charges (gitar).
-		const stale = new Date(Date.now() - 4 * 24 * 60 * 60_000).toISOString();
-		await seedOrg({ creditsRemaining: 0, autoTopupState: 'in_flight', autoTopupAttemptAt: stale, autoTopupSubmittedAt: stale, autoTopupLastAttemptAt: stale });
-
-		await sweepAutoTopUp(5);
-
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
-		const [params, options] = mocks.paymentIntentsCreate.mock.calls[0];
-		expect(params.metadata.auto_topup_attempt_at).not.toBe(stale);
-		expect(options.idempotencyKey).toBe(`autotopup:cus_1:${params.metadata.auto_topup_attempt_at}`);
-		// A minted attempt starts unsubmitted: keeping the dead attempt's
-		// submittedAt would make a pause before the Stripe call record an
-		// unresolved recovery for a payment that never reached Stripe (gitar/
-		// codex P2).
-		const org = await orgRow();
-		expect(org).toMatchObject({ autoTopupAttemptAt: params.metadata.auto_topup_attempt_at, autoTopupLastAttemptAt: params.metadata.auto_topup_attempt_at });
-		expect(org.autoTopupSubmittedAt).not.toBe(stale);
-		expect(Date.parse(org.autoTopupSubmittedAt ?? '')).toBeGreaterThan(Date.parse(stale));
-	});
-
-	test('a still-resolving Stripe payment defers the next charge instead of minting a sibling', async () => {
-		// A released claim keeps its attempt marker; while Stripe still reports
-		// that PaymentIntent as nonterminal, minting a new attempt would create
-		// a second chargeable PI — a double charge if the first settles
-		// (codex P1). The marker is the trigger: no marker, no Stripe call.
-		const stale = await seedStaleAttemptOrg();
-		mockPaymentIntents([{ id: 'pi_processing', status: 'processing', created: Math.floor(Date.parse(stale) / 1000), metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_500', auto_topup_attempt_at: stale } }]);
-
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-		expect((await orgRow()).autoTopupState).toBe('idle');
-	});
-
-	test('a declined attempt PI (requires_payment_method) does not block the next charge', async () => {
-		// Stripe leaves a declined off-session PI in requires_payment_method and
-		// the code never cancels it — but it cannot settle without a
-		// re-confirmation we never send, so it must not defer the post-cooldown
-		// retry (gitar: a 7-day lockout would replace the 24h cooldown).
-		const declined = new Date(Date.now() - 25 * 60 * 60_000).toISOString();
-		await seedOrg({ creditsRemaining: 0, autoTopupLastAttemptAt: declined });
-		mocks.paymentIntentsList.mockResolvedValue({
-			data: [{ id: 'pi_declined', status: 'requires_payment_method', created: Math.floor(Date.parse(declined) / 1000), metadata: { type: 'auto_topup', org_id: 'org-1', auto_topup_attempt_at: declined } }],
-			has_more: false
-		});
-
-		expect(await sweepAutoTopUp(5)).toBe(1);
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledOnce();
-	});
-
-	test.each(['requires_future_thing', undefined])('an unrecognized PI status (%s) fails loudly instead of guessing settleability', async (status) => {
-		// Stripe can introduce a status this build has never seen (or omit
-		// status in a partial response). An out-of-enum value means the
-		// response no longer means what the code assumes: treating it as safe
-		// could double-charge (codex PR #168), and classifying it as settling
-		// would starve the org silently for the whole reconcile window while
-		// logging "still in flight" (codex PR #169). Wrong-typed external
-		// data = the API call failed (I2).
-		const stale = await seedStaleAttemptOrg();
-		mockPaymentIntents([{ id: 'pi_unknown', status, created: Math.floor(Date.parse(stale) / 1000), metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_500', auto_topup_attempt_at: stale } }]);
-
-		await expect(maybeTriggerAutoTopUp('org-1')).rejects.toThrow('unrecognized PaymentIntent status');
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-		expect((await orgRow()).autoTopupState).toBe('idle');
-	});
-
-	test('an unrecognized PI status fails the sweep loudly without charging', async () => {
-		// The sweep isolates per-org failures: the unknown status surfaces as
-		// a logged reconcile failure (retried next invocation), never as a
-		// silent settle/dead classification.
-		const stale = await seedStaleAttemptOrg();
-		mockPaymentIntents([{ id: 'pi_unknown', status: 'requires_future_thing', created: Math.floor(Date.parse(stale) / 1000), metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_500', auto_topup_attempt_at: stale } }]);
-		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try {
-			expect(await sweepAutoTopUp(5)).toBe(0);
-			expect(log).toHaveBeenCalledTimes(1);
-			expect(log.mock.calls[0][0]).toBe('cron failure:');
-			expect(JSON.parse(String(log.mock.calls[0][1]))).toMatchObject({ operation: 'auto_topup.eligible_reconciliation', category: 'unknown', cronRunId: expect.stringMatching(/^[a-f0-9-]{36}$/) });
-			expect(format(...log.mock.calls.flat())).not.toMatch(/org-1|pi_unknown|requires_future_thing/);
-			expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-		} finally { log.mockRestore(); }
-	});
-
-	test('an unrecognized status on an unrelated PI does not stall reconciliation', async () => {
-		// paymentIntents.list returns every PI for the customer — manual
-		// Checkouts, subscription invoices. Settleability decisions only apply
-		// to our own auto_topup PIs: an out-of-enum status on an unrelated
-		// charge must never abort reconcile for the whole org (gitar/codeant
-		// PR #169).
-		const stale = await seedStaleAttemptOrg();
-		mockPaymentIntents([{ id: 'pi_unrelated', status: 'requires_future_thing', created: Math.floor(Date.parse(stale) / 1000), metadata: { type: 'checkout_credits', org_id: 'org-1' } }]);
-
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(true);
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
-	});
-
-	test('a succeeded grant still commits when an earlier PI has an unrecognized status', async () => {
-		// The enum-violation throw is deferred until every provably-safe grant
-		// in the page commits — one bad item must never stall lost-webhook
-		// recovery of a succeeded charge listed after it (gitar PR #169).
-		const stale = await seedStaleAttemptOrg();
-		mockPaymentIntents([
-			{ id: 'pi_bad', status: 'requires_future_thing', created: Math.floor(Date.parse(stale) / 1000), metadata: { type: 'auto_topup', org_id: 'org-1', auto_topup_attempt_at: stale } },
-			{ id: 'pi_granted', status: 'succeeded', created: Math.floor(Date.parse(stale) / 1000), metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } }
-		]);
-
-		await expect(reconcileAutoTopup('org-1')).rejects.toThrow('unrecognized PaymentIntent status');
-		expect(await getCredits('org-1')).toBe(100); // the credits_100 grant committed before the throw
-	});
-
-	test('never triggers when the balance is at or above the threshold', async () => {
-		await seedOrg({ creditsRemaining: 150 });
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-	});
-
-	test('unused subscription allowance satisfies the auto-top-up threshold and sweep', async () => {
-		await seedOrg({ creditsRemaining: 0 });
-		await seedPeriod({ includedCredits: 100 });
-
-		expect((await readAutoTopupState('org-1')).allowanceRemaining).toBe(100);
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		expect(await sweepAutoTopUp(5)).toBe(0);
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-	});
-
-	test('sweep candidate filtering skips fully allowance-covered orgs within its limit', async () => {
-		await seedOrg({ creditsRemaining: 0 });
-		await seedPeriod({ includedCredits: 100 });
-		await testDb().db.insert(organizations).values({
-			id: 'org-2', name: 'Org 2', creditsRemaining: 0, autoTopupEnabled: 1, autoTopupBundle: 'credits_500', autoTopupThreshold: 100,
-			autoTopupState: 'idle', stripeCustomerId: 'cus_2', stripeDefaultPmId: 'pm_2'
-		});
-
-		expect(await sweepAutoTopUp(1)).toBe(1);
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
-		expect(mocks.paymentIntentsCreate.mock.calls[0][0]).toMatchObject({ customer: 'cus_2' });
-	});
-
-	test('99 unused subscription credits remains below threshold and permits a top-up', async () => {
-		await seedOrg({ creditsRemaining: 0 });
-		await seedPeriod({ includedCredits: 99 });
-
-		expect((await readAutoTopupState('org-1')).allowanceRemaining).toBe(99);
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(true);
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
-	});
-
-	test.each([
-		{ label: 'expired', period: { includedCredits: 100, periodEnd: new Date(Date.now() - 60_000).toISOString() } },
-		{ label: 'refunded', period: { includedCredits: 100, status: 'refunded' } }
-	])('$label subscription period does not contribute to the threshold', async ({ period }) => {
-		await seedOrg({ creditsRemaining: 0 });
-		await seedPeriod(period);
-
-		expect((await readAutoTopupState('org-1')).allowanceRemaining).toBe(0);
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(true);
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
-	});
-
-	test('exactly 100 purchased credits with no allowance meets the threshold', async () => {
-		await seedOrg({ creditsRemaining: 100 });
-
-		expect((await readAutoTopupState('org-1')).allowanceRemaining).toBe(0);
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-	});
-
-	test('never triggers when disabled', async () => {
-		await seedOrg({ autoTopupEnabled: 0 });
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-	});
-
-	test('never triggers while a charge is already in flight', async () => {
-		await seedOrg({ autoTopupState: 'in_flight' });
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-	});
-
-	test('a disabled state logs loudly and does not charge', async () => {
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		await seedOrg({ autoTopupState: 'disabled' });
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('disabled'));
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-		errorSpy.mockRestore();
-	});
-
-	test('never triggers without a saved card', async () => {
-		await seedOrg({ stripeDefaultPmId: null });
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-	});
-
-	test('never triggers for a lifetime org, even enabled and below threshold', async () => {
-		// An enabled flag on an unmetered plan is a data anomaly (the org
-		// upgraded while enabled): skip loudly BEFORE any Stripe call and
-		// never take the claim — unlimited scoring needs no credits.
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		await seedOrg({ plan: 'lifetime' });
-		try {
-			expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-			expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('unmetered'));
-			expect((await orgRow()).autoTopupState).toBe('idle');
-		} finally {
-			errorSpy.mockRestore();
-		}
-	});
-
-	test('the atomic claim re-checks the plan: upgrading to lifetime mid-flight never charges', async () => {
-		// The org upgrades between the eligibility read and the claim — the
-		// claim's plan predicate must reject it, or a lifetime org is charged
-		// for credits it can never need.
-		await seedOrg();
-		changeOrgBeforeClaim({ plan: 'lifetime' });
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-	});
-
-	test('respects the 24h cooldown after the last attempt', async () => {
-		await seedOrg({ autoTopupLastAttemptAt: new Date().toISOString() });
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-	});
-
-	test('respects the daily cap (1/day)', async () => {
-		await seedOrg();
-		await testDb().db.insert(creditTransactions).values({
-			orgId: 'org-1',
-			delta: 100,
-			reason: 'auto_topup',
-			refType: 'payment_intent',
-			refId: 'pi_today',
-			createdAt: new Date().toISOString()
-		});
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-	});
-
-	test('re-checks eligibility in the atomic claim: a manual grant above threshold mid-flight never charges', async () => {
-		// The eligibility read (balance 50 < threshold 100) happens BEFORE the
-		// claim. If a manual Checkout grant lands in between, the claim must
-		// NOT go through — the org no longer needs the top-up (codex review).
-		await seedOrg();
-		changeOrgBeforeClaim({ creditsRemaining: 5000 });
-
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-		expect((await orgRow()).autoTopupState).toBe('idle'); // claim never taken
-	});
-
-	test('re-checks eligibility in the atomic claim: disabling auto top-up mid-flight never charges', async () => {
-		// The owner turns auto top-up off just before the claim —
-		// the claim must not charge a card the owner just disabled (codex
-		// review).
-		await seedOrg();
-		// The UI's disable clears ONLY the flag (state stays 'idle' — the
-		// claim's existing WHERE state='idle' check alone cannot catch it).
-		changeOrgBeforeClaim({ autoTopupEnabled: 0 });
-
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-		// The disable won the race; the claim never overwrote it.
-		expect((await orgRow()).autoTopupEnabled).toBe(0);
-		expect((await orgRow()).autoTopupState).toBe('idle');
-	});
-
-	test('loses the atomic claim race without charging', async () => {
-		// The org starts IDLE and is flipped to in_flight AFTER the initial
-		// state read but BEFORE the conditional claim UPDATE — so the test
-		// actually exercises the UPDATE ... WHERE state='idle' predicate.
-		// Seeding in_flight directly returns at the early state guard and
-		// would pass even if the claim predicate were removed (coderabbit).
-		await seedOrg();
-		changeOrgBeforeClaim({ autoTopupState: 'in_flight' });
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-	});
-
-	test('a StripeCardError (card_declined) counts as a card failure', async () => {
-		// stripe-node exposes ordinary card declines as type
-		// 'StripeCardError' (the API's `card_error` value lives on
-		// error.raw.type). Missing that type sent declines down the
-		// infrastructure path — never counted, retried indefinitely instead
-		// of disabling after two failures (codex 6156).
-		await seedOrg();
-		mocks.paymentIntentsCreate.mockRejectedValue(
-			Object.assign(new Error('Your card was declined.'), { type: 'StripeCardError', code: 'card_declined', decline_code: 'generic_decline' })
-		);
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		const row = await orgRow();
-		expect(row.autoTopupFailures).toBe(1);
-		expect(row.autoTopupState).toBe('idle');
-		errorSpy.mockRestore();
-	});
-
-	test('an infrastructure failure releases the claim WITHOUT the 24h cooldown', async () => {
-		// A transport/API failure is not the customer's card: the claim goes
-		// back to idle AND the attempt timestamp clears, so the next sweep can
-		// retry immediately. Leaving the timestamp set would stall the org a
-		// full day at the cooldown check (codex 6136).
-		await seedOrg();
-		mocks.paymentIntentsCreate.mockRejectedValue(
-			Object.assign(new Error('stripe api timeout'), { type: 'StripeAPIError' })
-		);
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		const row = await orgRow();
-		expect(row.autoTopupState).toBe('idle');
-		expect(row.autoTopupFailures).toBe(0);
-		expect(row.autoTopupLastAttemptAt).toBeNull();
-		errorSpy.mockRestore();
-	});
-
-	test('counts top-ups in SQL — never loads every auto_topup row to filter in JS', async () => {
-		// The cap check must push the createdAt predicate into SQL: a count
-		// over the (org_id, created_at) index, never a full-row fetch plus a
-		// JS filter that grows without bound (coderabbit).
-		await seedOrg();
-		await testDb().db.insert(creditTransactions).values({
-			orgId: 'org-1',
-			delta: 100,
-			reason: 'auto_topup',
-			refType: 'payment_intent',
-			refId: 'pi_old',
-			createdAt: '2000-01-15T12:00:00.000Z'
-		});
-		mocks.paymentIntentsCreate.mockRejectedValue(
-			Object.assign(new Error('declined'), { type: 'StripeCardError', code: 'card_declined' })
-		);
-		const statements: string[] = [];
-		const client = testDb().client;
-		const originalExecute = client.execute.bind(client);
-		client.execute = ((stmt: unknown) => {
-			const sqlText = String((stmt as { sql?: string }).sql ?? stmt);
-			statements.push(sqlText);
-			return originalExecute(stmt as never);
-		}) as never;
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try {
-			await maybeTriggerAutoTopUp('org-1');
-		} finally {
-			client.execute = originalExecute;
-		}
-		errorSpy.mockRestore();
-		// The cap checks must come from count() queries over the ledger, and
-		// NO query may fetch credit_transactions rows without aggregating (the
-		// 'auto_topup' reason is parameterized out of the SQL text).
-		expect(statements.some((s) => /count\(/i.test(s))).toBe(true);
-		expect(statements.some((s) => /from `credit_transactions`/.test(s) && !/count\(/i.test(s))).toBe(false);
-	});
-
-	test('a create-time failure is recorded loudly and never retried immediately', async () => {
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		await seedOrg();
-		// Stripe card failures carry type='card_error' + code on the error
-		// object (never in the message).
-		mocks.paymentIntentsCreate.mockRejectedValue({ type: 'card_error', code: 'card_declined', message: 'Your card was declined' });
-
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		const org = await orgRow();
-		expect(org.autoTopupState).toBe('idle'); // released for a later retry...
-		expect(org.autoTopupFailures).toBe(1); // ...but the cooldown started
-		expect(org.autoTopupLastAttemptAt).not.toBeNull();
-		expect(errorSpy).toHaveBeenCalled();
-		errorSpy.mockRestore();
-	});
-
-	test('a Stripe transport failure releases the claim WITHOUT counting as a decline', async () => {
-		// Timeouts, outages, and rate limits are infrastructure problems, not
-		// the customer's card — two of them must never disable auto top-up.
-		await seedOrg();
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		mocks.paymentIntentsCreate.mockRejectedValue({ type: 'api_error', code: 'api_error' });
-
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		const org = await orgRow();
-		expect(org.autoTopupState).toBe('idle'); // claim released for the next sweep
-		expect(org.autoTopupFailures).toBe(0);
-		errorSpy.mockRestore();
-	});
-
-	test('an infra failure log does not claim release after a concurrent webhook changes the claim', async () => {
-		await seedOrg();
-		const log = vi.spyOn(console, 'error').mockImplementation(vi.fn());
-		onTestFinished(log.mockRestore);
-		const diagnostics = new CronDiagnostics();
-		mocks.paymentIntentsCreate.mockImplementationOnce(async () => {
-			await recordAutoTopupFailure('org-1', 'authentication_required');
-			throw { type: 'StripeAPIError', statusCode: 500, message: 'test-secret org-1 cus_1' };
-		});
-
-		expect(await maybeTriggerAutoTopUp('org-1', diagnostics)).toBe(false);
-		expect(await orgRow()).toMatchObject({ autoTopupState: 'disabled', autoTopupFailures: 1,
-			autoTopupLastAttemptAt: expect.any(String), autoTopupAttemptAt: null, autoTopupSubmittedAt: null, creditsRemaining: 50 });
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
-		expect(mocks.refundsCreate).not.toHaveBeenCalled();
-		expect(log).toHaveBeenCalledWith('auto top-up infra failure — conditional claim release attempted without counting a decline');
-		expect(diagnostics.failures).toHaveLength(1);
-		expect(diagnostics.failures[0]).toMatchObject({ operation: 'auto_topup.charge', provider: 'stripe', httpStatus: 500 });
-		expect(format(...log.mock.calls.flat())).not.toMatch(/claim released|no cooldown|test-secret|org-1|cus_1/);
-	});
-
-	test('a create-time SCA failure (authentication_required code) disables auto top-up', async () => {
-		await seedOrg();
-		// Stripe errors carry the code on the error object, not in the message.
-		mocks.paymentIntentsCreate.mockRejectedValue({ code: 'authentication_required', message: 'Your card requires authentication' });
-
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		expect((await orgRow()).autoTopupState).toBe('disabled');
-	});
-});
-
-describe('sweepPausedTopups', () => {
-	test.each(['succeeded', 'pending'])('an existing full %s refund is reconciled without issuing another refund', async (status) => {
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: new Date().toISOString() });
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		const row = (await testDb().db.select().from(stripeAutoTopupRecoveries).get())!;
-		mocks.chargesList.mockResolvedValueOnce({ data: [{ id: 'ch_1', payment_intent: 'pi_original', amount: 100, amount_refunded: 100 }] });
-		mocks.refundsList.mockResolvedValueOnce({ data: [{ id: 're_original', amount: 100, status }], has_more: false });
-		expect(await recoverPausedTopup(row, { id: 'pi_original', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1' } })).toBe(status === 'succeeded');
-		expect(mocks.refundsCreate).not.toHaveBeenCalled();
-		expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.resolvedAt).toEqual(status === 'succeeded' ? expect.any(String) : null);
-	});
-
-	test.each([
-		{ id: 're_incomplete', amount: 50, status: 'succeeded' },
-		{ id: '', amount: 100, status: 'succeeded' },
-		{ id: 're_failed', amount: 100, status: 'failed' }
-	])('an unconfirmed existing full refund fails loudly without issuing another refund: %s', async (refund) => {
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: new Date().toISOString() });
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		const row = (await testDb().db.select().from(stripeAutoTopupRecoveries).get())!;
-		mocks.chargesList.mockResolvedValueOnce({ data: [{ id: 'ch_1', payment_intent: 'pi_original', amount: 100, amount_refunded: 100 }] });
-		mocks.refundsList.mockResolvedValueOnce({ data: [refund], has_more: false });
-		await expect(recoverPausedTopup(row, { id: 'pi_original', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1' } })).rejects.toThrow();
-		expect(mocks.refundsCreate).not.toHaveBeenCalled();
-		expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.resolvedAt).toBeNull();
-	});
-
-	test('payment lookup persists its next page across bounded sweep invocations', async () => {
-		const attemptAt = new Date(Date.now() - 3600_000).toISOString();
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: attemptAt });
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		const later = Array.from({ length: 100 }, (_, i) => ({ id: `pi_later_${i}`, status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1', auto_topup_attempt_at: new Date().toISOString() } }));
-		mocks.paymentIntentsList.mockResolvedValueOnce({ data: later, has_more: true });
-		expect(await sweepPausedTopups(1)).toBe(1);
-		expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.paymentLookupCursor).toBe('pi_later_99');
-		expect(mocks.refundsCreate).not.toHaveBeenCalled();
-		const original = { id: 'pi_original', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1', auto_topup_attempt_at: attemptAt } };
-		mocks.paymentIntentsList.mockResolvedValueOnce({ data: [original], has_more: false });
-		expect(await sweepPausedTopups(1)).toBe(1);
-		expect(mocks.paymentIntentsList).toHaveBeenLastCalledWith(expect.objectContaining({ starting_after: 'pi_later_99', limit: 100 }));
-		expect(mocks.refundsCreate).toHaveBeenCalledTimes(1);
-		expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.resolvedAt).toEqual(expect.any(String));
-	});
-
-	test('cancellation for a different payment never resolves the recovery', async () => {
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: new Date().toISOString() });
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		const row = (await testDb().db.select().from(stripeAutoTopupRecoveries).get())!;
-		mocks.paymentIntentsCancel.mockResolvedValueOnce({ id: 'pi_other', status: 'canceled' });
-		await expect(recoverPausedTopup(row, { id: 'pi_expected', status: 'requires_action', metadata: { type: 'auto_topup', org_id: 'org-1' } })).rejects.toThrow('cancellation');
-		expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.resolvedAt).toBeNull();
-	});
-
-	test('missing list-item correlation cannot hide a valid payment', async () => {
-		const attemptAt = new Date().toISOString();
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: attemptAt });
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		const pi = { id: 'pi_valid', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1', auto_topup_attempt_at: attemptAt } };
-		mocks.paymentIntentsList.mockResolvedValueOnce({ data: [{ ...pi, id: 'pi_bad', metadata: { type: 'auto_topup', org_id: 'org-1' } }, pi], has_more: false });
-		await sweepPausedTopups(1);
-		expect(mocks.refundsCreate).toHaveBeenCalledWith(expect.objectContaining({ payment_intent: pi.id }), expect.anything());
-	});
-
-	test('ambiguous legacy payments are never canceled or refunded', async () => {
-		const attemptAt = new Date().toISOString();
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: attemptAt });
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		const pi = { id: 'pi_one', created: Math.floor(Date.parse(attemptAt) / 1000), status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1', auto_topup_attempt_day: attemptAt.slice(0, 10) } };
-		mocks.paymentIntentsList.mockResolvedValueOnce({ data: [pi, { ...pi, id: 'pi_two' }], has_more: false });
-		await sweepPausedTopups(1);
-		expect(mocks.refundsCreate).not.toHaveBeenCalled();
-		expect(mocks.paymentIntentsCancel).not.toHaveBeenCalled();
-		expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.resolvedAt).toBeNull();
-	});
-
-	test('recovery advances one persisted page per tick before choosing a payment', async () => {
-		const attemptAt = new Date().toISOString();
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: attemptAt });
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		const pi = { id: 'pi_old', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1', auto_topup_attempt_at: attemptAt } };
-		mocks.paymentIntentsList.mockResolvedValueOnce({ data: [{ id: 'pi_new', status: 'succeeded', metadata: {} }], has_more: true });
-		await sweepPausedTopups(1);
-		expect(mocks.paymentIntentsList).toHaveBeenCalledTimes(1);
-		mocks.paymentIntentsList.mockResolvedValueOnce({ data: [pi], has_more: false });
-		await sweepPausedTopups(1);
-		expect(mocks.paymentIntentsList.mock.calls[1][0]).toMatchObject({ starting_after: 'pi_new' });
-		expect(mocks.refundsCreate).toHaveBeenCalledWith(expect.objectContaining({ payment_intent: pi.id }), expect.anything());
-	});
-
-	test('customer deletion lookup uses its customer index', async () => {
-		const index = await testDb().client.execute("PRAGMA index_info('stripe_auto_topup_recoveries_customer_idx')");
-		expect(index.rows.map((row) => row.name)).toEqual(['customer_id', 'resolved_at']);
-	});
-
-	test('a payment refund can finish after its organization has been erased', async () => {
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: new Date().toISOString() });
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		await testDb().db.delete(organizations).where(eq(organizations.id, 'org-1'));
-		const pi = { id: 'pi_orphan', status: 'succeeded', created: Math.floor(Date.now() / 1000), metadata: { type: 'auto_topup', org_id: 'org-1' } };
-		mocks.paymentIntentsList.mockResolvedValueOnce({ data: [pi], has_more: false });
-		expect(await sweepPausedTopups(1)).toBe(1);
-		expect(mocks.refundsCreate).toHaveBeenCalledWith(expect.objectContaining({ payment_intent: pi.id }), expect.anything());
-		expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.resolvedAt).toEqual(expect.any(String));
-	});
-	test('recovery diagnostics exclude external identifiers and raw provider payloads', async () => {
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: new Date().toISOString() });
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		const row = (await testDb().db.select().from(stripeAutoTopupRecoveries).get())!;
-		const failure = Object.assign(new Error('https://user:test-secret@private-host.invalid/ cus_private'), { type: 'StripeAPIError', statusCode: 500 });
-		mocks.paymentIntentsCancel.mockRejectedValueOnce(failure);
-		const spy = vi.spyOn(console, 'error').mockImplementation(vi.fn());
-		try {
-			await expect(recoverPausedTopup(row, { id: 'pi_%s', status: 'requires_action', metadata: { type: 'auto_topup', org_id: row.orgId } })).rejects.toBe(failure);
-			const output = format(...spy.mock.calls.flat());
-			expect(output).toContain('manual refund required');
-			expect(JSON.parse(String(spy.mock.calls[0][1]))).toMatchObject({ operation: 'auto_topup.paused_recovery', httpStatus: 500, provider: 'stripe', service: 'payments' });
-			expect(output).not.toMatch(/org-1|pi_%s|test-secret|private-host|cus_private/);
-			expect(mocks.paymentIntentsCancel).toHaveBeenCalledTimes(1);
-		} finally { spy.mockRestore(); }
-	});
-
-
-	test('a later same-day payment is not recovered for an earlier exact attempt', async () => {
-		const attemptAt = new Date(Date.now() - 3600_000).toISOString();
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: attemptAt });
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		const later = { id: 'pi_later', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100', auto_topup_attempt_day: attemptAt.slice(0, 10), auto_topup_attempt_at: new Date().toISOString() } };
-		const original = { ...later, id: 'pi_original', metadata: { ...later.metadata, auto_topup_attempt_at: attemptAt } };
-		mocks.paymentIntentsList.mockResolvedValueOnce({ data: [later, original], has_more: false });
-		await sweepPausedTopups(1);
-		expect(mocks.refundsCreate).toHaveBeenCalledTimes(1);
-		expect(mocks.refundsCreate).toHaveBeenCalledWith(expect.objectContaining({ payment_intent: original.id }), expect.anything());
-	});
-
-	test('payment lookup uses a composite organization and payment index', async () => {
-		const index = await testDb().client.execute("PRAGMA index_info('stripe_auto_topup_recoveries_payment_idx')");
-		expect(index.rows.map((r) => r.name)).toEqual(['org_id', 'payment_intent_id']);
-	});
-
-	test('deadline-skipped rows consume no sweep slots, while failed remote attempts consume one', async () => {
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: new Date().toISOString() });
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		const log = vi.spyOn(console, 'error').mockImplementation(vi.fn());
-		onTestFinished(log.mockRestore);
-		expect(await sweepPausedTopups(1, Date.now() - 1)).toBe(0);
-		mocks.paymentIntentsList.mockRejectedValueOnce(new Error('Stripe unavailable'));
-		expect(await sweepPausedTopups(1)).toBe(1);
-		const diagnostic = JSON.parse(String(log.mock.calls.find(([label]) => label === 'cron failure:')?.[1]));
-		expect(diagnostic).toMatchObject({ operation: 'auto_topup.paused_recovery', category: 'unknown', cronRunId: expect.stringMatching(/^[a-f0-9-]{36}$/) });
-		expect(format(...log.mock.calls.flat())).not.toMatch(/org-1|cus_1|Stripe unavailable/);
-		expect(mocks.paymentIntentsList).toHaveBeenCalledTimes(1);
-	});
-
-	test('a concurrent successful cancellation cannot be overwritten by a losing worker', async () => {
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: new Date().toISOString() });
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		const row = (await testDb().db.select().from(stripeAutoTopupRecoveries).get())!;
-		mocks.paymentIntentsCancel.mockImplementationOnce(async () => {
-			await testDb().db.update(stripeAutoTopupRecoveries).set({ resolvedAt: new Date().toISOString(), lastError: null }).where(eq(stripeAutoTopupRecoveries.id, row.id));
-			throw new Error('another worker already canceled');
-		});
-		expect(await recoverPausedTopup(row, { id: 'pi_race', status: 'requires_action', metadata: { type: 'auto_topup', org_id: row.orgId } })).toBe(true);
-		expect(await testDb().db.select().from(stripeAutoTopupRecoveries).get()).toMatchObject({ lastError: null, resolvedAt: expect.any(String) });
-	});
-
-	test('the test schema includes the pending recovery index', async () => {
-		const indexes = await testDb().client.execute("PRAGMA index_list('stripe_auto_topup_recoveries')");
-		expect(indexes.rows.map((r) => r.name)).toContain('stripe_auto_topup_recoveries_pending_idx');
-	});
-});
-
-describe('recordAutoTopupFailure', () => {
-	test('authentication_required disables auto top-up immediately (SCA cannot retry off-session)', async () => {
-		await seedOrg({ autoTopupState: 'in_flight' });
-		await recordAutoTopupFailure('org-1', 'authentication_required');
-		const org = await orgRow();
-		expect(org.autoTopupState).toBe('disabled');
-		expect(org.autoTopupFailures).toBe(1);
-	});
-
-	test('two consecutive declines across separate attempts disable auto top-up', async () => {
-		await seedOrg({ autoTopupState: 'in_flight' });
-		await recordAutoTopupFailure('org-1', 'card_declined');
-		// A later attempt re-claims (in_flight) before failing again.
-		await testDb().db.update(organizations).set({ autoTopupState: 'in_flight' }).where(eq(organizations.id, 'org-1'));
-		await recordAutoTopupFailure('org-1', 'insufficient_funds');
-		expect((await orgRow()).autoTopupState).toBe('disabled');
-	});
-
-	test('a single decline leaves the state idle (cooldown only)', async () => {
-		await seedOrg({ autoTopupState: 'in_flight' });
-		await recordAutoTopupFailure('org-1', 'expired_card');
-		expect((await orgRow()).autoTopupState).toBe('idle');
-	});
-
-	test('a duplicate failure delivery never increments the counter twice', async () => {
-		// One transient webhook error, then Stripe retries the same event: the
-		// first delivery records the failure (in_flight -> idle); the retry must
-		// be a no-op, or two 5xx deliveries would disable auto top-up.
-		await seedOrg({ autoTopupState: 'in_flight' });
-		await recordAutoTopupFailure('org-1', 'card_declined');
-		await recordAutoTopupFailure('org-1', 'card_declined');
-		const org = await orgRow();
-		expect(org.autoTopupFailures).toBe(1);
-		expect(org.autoTopupState).toBe('idle');
-	});
-
-	test('a failure for an OLDER PI arriving during a newer claim is ignored', async () => {
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: new Date().toISOString() });
-		// The failing PI was created 2 days ago — it belongs to a previous
-		// attempt, not the current claim; counting it would poison the counter.
-		const oldPiCreatedMs = Date.now() - 2 * 24 * 60 * 60 * 1000;
-		await recordAutoTopupFailure('org-1', 'card_declined', oldPiCreatedMs);
-		const org = await orgRow();
-		expect(org.autoTopupFailures).toBe(0);
-		expect(org.autoTopupState).toBe('in_flight');
-	});
-});
-
-describe('stripeErrorCode', () => {
-	test('prefers the specific decline_code over the generic code', () => {
-		// A card decline carries code='card_declined' PLUS the specific
-		// decline_code — authentication_required must win, or an SCA-required
-		// charge is misrouted to the ordinary-decline path.
-		expect(stripeErrorCode({ code: 'card_declined', decline_code: 'authentication_required' })).toBe('authentication_required');
-	});
-
-	test('falls back to the code when no decline_code exists', () => {
-		expect(stripeErrorCode({ code: 'card_declined' })).toBe('card_declined');
-	});
-
-	test('falls back to the message for non-object errors', () => {
-		expect(stripeErrorCode(new Error('network down'))).toBe('network down');
-	});
-});
-
-describe('handleAutoTopupFailure (webhook)', () => {
-	test('an authentication_required DECLINE_CODE disables auto top-up even when the generic code is card_declined', async () => {
-		await seedOrg({ autoTopupState: 'in_flight' });
-		mocks.paymentIntentsRetrieve.mockResolvedValue({
-			id: 'pi_9',
-			metadata: { type: 'auto_topup', org_id: 'org-1' },
-			created: Math.floor(Date.now() / 1000),
-			last_payment_error: { code: 'card_declined', decline_code: 'authentication_required' }
-		});
-		await handleAutoTopupFailure('pi_9');
-		expect((await orgRow()).autoTopupState).toBe('disabled');
-		expect((await orgRow()).autoTopupFailures).toBe(1);
-	});
-
-	test('records the failure for our auto-topup PIs', async () => {
-		await seedOrg({ autoTopupState: 'in_flight' });
-		mocks.paymentIntentsRetrieve.mockResolvedValue({
-			id: 'pi_9',
-			metadata: { type: 'auto_topup', org_id: 'org-1' },
-			last_payment_error: { code: 'authentication_required' }
-		});
-		await handleAutoTopupFailure('pi_9');
-		expect((await orgRow()).autoTopupState).toBe('disabled');
-	});
-
-	test('ignores PIs that are not auto-topup charges', async () => {
-		await seedOrg({ autoTopupState: 'in_flight' });
-		mocks.paymentIntentsRetrieve.mockResolvedValue({ id: 'pi_9', metadata: {}, last_payment_error: { code: 'card_declined' } });
-		await handleAutoTopupFailure('pi_9');
-		expect((await orgRow()).autoTopupFailures).toBe(0);
-	});
-
-	test('a duplicate payment_failed delivery is a no-op after the first', async () => {
-		await seedOrg({ autoTopupState: 'in_flight' });
-		mocks.paymentIntentsRetrieve.mockResolvedValue({
-			id: 'pi_9',
-			metadata: { type: 'auto_topup', org_id: 'org-1' },
-			last_payment_error: { code: 'card_declined' }
-		});
-		await handleAutoTopupFailure('pi_9');
-		await handleAutoTopupFailure('pi_9'); // webhook retry
-		expect((await orgRow()).autoTopupFailures).toBe(1);
-	});
-});
-
-describe('sweepAutoTopUp', () => {
-	test('a non-sweep charge failure logs safe details without inventing a cron run', async () => {
-		await seedOrg();
-		mocks.paymentIntentsCreate.mockRejectedValueOnce({ type: 'StripeAPIError', statusCode: 500, message: 'test-secret org-1 cus_1' });
-		const log = vi.spyOn(console, 'error').mockImplementation(vi.fn());
-		onTestFinished(log.mockRestore);
-		expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-		expect(log).toHaveBeenCalledWith('auto top-up operation failed:', expect.stringMatching(/httpStatus=500.*provider=stripe.*operation=auto_topup\.charge/));
-		expect(format(...log.mock.calls.flat())).not.toMatch(/cron failure:|run=|cronRunId|autoTopupSweepError|test-secret|org-1|cus_1/);
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
-		expect(await orgRow()).toMatchObject({ autoTopupState: 'idle', autoTopupFailures: 0, creditsRemaining: 50 });
-	});
-	test('a retired-bundle marker write failure keeps its reconciliation phase and state', async () => {
-		const marker = new Date(Date.now() - 25 * 3600_000).toISOString();
-		await seedOrg({ autoTopupBundle: null, autoTopupLastAttemptAt: marker });
-		const log = vi.spyOn(console, 'error').mockImplementation(vi.fn());
-		onTestFinished(log.mockRestore);
-		const diagnostics = new CronDiagnostics();
-		await withTestTrigger('fail_retired_marker', "BEFORE UPDATE OF auto_topup_last_attempt_at ON organizations WHEN NEW.auto_topup_last_attempt_at IS NULL BEGIN SELECT RAISE(ABORT, 'test-secret'); END", async () => {
-			expect(await sweepAutoTopUp(5, Date.now() + 20_000, diagnostics)).toBe(0);
-		});
-		expect(diagnostics.failures).toHaveLength(1);
-		expect(diagnostics.failures[0]).toMatchObject({ operation: 'auto_topup.eligible_reconciliation', cronRunId: diagnostics.cronRunId });
-		expect(await orgRow()).toMatchObject({ autoTopupLastAttemptAt: marker, autoTopupState: 'idle', creditsRemaining: 50 });
-		expect(mocks.paymentIntentsList).toHaveBeenCalledTimes(1);
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-		expect(format(...log.mock.calls.flat())).not.toMatch(/test-secret|org-1|cus_1|select |update /);
-	});
-	test('a caught card failure retains its failure counter and excludes message-derived codes from logs', async () => {
-		await seedOrg();
-		mocks.paymentIntentsCreate.mockRejectedValueOnce({ type: 'StripeCardError', statusCode: 402, message: 'test-secret org-1 cus_1' });
-		const log = vi.spyOn(console, 'error').mockImplementation(vi.fn());
-		onTestFinished(log.mockRestore);
-		const diagnostics = new CronDiagnostics();
-		expect(await sweepAutoTopUp(5, Date.now() + 20_000, diagnostics)).toBe(0);
-		expect(await orgRow()).toMatchObject({ autoTopupState: 'idle', autoTopupFailures: 1, creditsRemaining: 50 });
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
-		expect(diagnostics.failures).toHaveLength(1);
-		expect(diagnostics.failures[0]).toMatchObject({ operation: 'auto_topup.charge', category: 'http', provider: 'stripe', service: 'payments', httpStatus: 402 });
-		expect(format(...log.mock.calls.flat())).not.toMatch(/test-secret|org-1|cus_1/);
-	});
-	test.each([
-		{ plan: 'lifetime', failureMock: 'paymentIntentsList', operation: 'auto_topup.lifetime_reconciliation', expectedCreateCalls: 0 },
-		{ plan: 'free', failureMock: 'paymentIntentsList', operation: 'auto_topup.eligible_reconciliation', expectedCreateCalls: 0 },
-		{ plan: 'free', failureMock: 'paymentIntentsCreate', operation: 'auto_topup.charge', expectedCreateCalls: 1 }
-	] as const)('caught $failureMock failure retains safe $operation diagnostics without replay', async ({ plan, failureMock, operation, expectedCreateCalls }) => {
-		await seedOrg({ plan });
-		const rejection = Object.assign(new Error('test-secret org-1 cus_1 pm_1 https://private-host.invalid?token=test-secret'), {
-			type: 'StripeAPIError', statusCode: 500, headers: { authorization: 'test-secret' }, raw: { customer: 'cus_1' }
-		});
-		mocks[failureMock].mockRejectedValueOnce(rejection);
-		const log = vi.spyOn(console, 'error').mockImplementation(vi.fn());
-		onTestFinished(log.mockRestore);
-		const diagnostics = new CronDiagnostics();
-		expect(await sweepAutoTopUp(5, Date.now() + 20_000, diagnostics)).toBe(0);
-		expect(diagnostics.failures).toHaveLength(1);
-		expect(diagnostics.failures[0]).toMatchObject({ sweep: 'autoTopupSweepError', operation, category: 'http', provider: 'stripe', service: 'payments', httpStatus: 500, cronRunId: diagnostics.cronRunId });
-		expect(log).toHaveBeenCalledWith('cron failure:', JSON.stringify(diagnostics.failures[0]));
-		expect(format(...log.mock.calls.flat())).not.toMatch(/test-secret|org-1|cus_1|pm_1|private-host|authorization|customer/);
-		expect(mocks[failureMock]).toHaveBeenCalledTimes(1);
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(expectedCreateCalls);
-		expect([mocks.refundsCreate.mock.calls, mocks.paymentIntentsCancel.mock.calls]).toEqual([[], []]);
-		expect(await orgRow()).toMatchObject({ autoTopupState: 'idle', autoTopupFailures: 0, creditsRemaining: 50 });
-		expect(await testDb().db.select().from(creditTransactions)).toHaveLength(0);
-	});
-
-	test('a pre-charge reconciliation recheck failure reports its own phase without taking a claim', async () => {
-		const attemptAt = new Date(Date.now() - 48 * 3600_000).toISOString();
-		await seedOrg({ autoTopupAttemptAt: attemptAt, autoTopupLastAttemptAt: attemptAt });
-		const before = await orgRow();
-		mocks.paymentIntentsList.mockResolvedValueOnce({ data: [], has_more: false })
-			.mockRejectedValueOnce({ type: 'StripeAPIError', statusCode: 500, message: 'test-secret' });
-		const log = vi.spyOn(console, 'error').mockImplementation(vi.fn());
-		onTestFinished(log.mockRestore);
-		const diagnostics = new CronDiagnostics();
-		expect(await sweepAutoTopUp(5, Date.now() + 20_000, diagnostics)).toBe(0);
-		expect(await orgRow()).toEqual(before);
-		expect(mocks.paymentIntentsList).toHaveBeenCalledTimes(2);
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-		expect(diagnostics.failures).toHaveLength(1);
-		expect(diagnostics.failures[0]).toMatchObject({ operation: 'auto_topup.precharge_reconciliation', provider: 'stripe', httpStatus: 500, cronRunId: diagnostics.cronRunId });
-		expect(format(...log.mock.calls.flat())).not.toMatch(/test-secret|org-1|cus_1/);
-	});
-
-	test.each([
-		{ stage: 'initial read', operation: 'auto_topup.charge_preparation', sqlPrefix: 'select "auto_topup_enabled"', occurrence: 2, creates: 0 },
-		{ stage: 'rate-limit count', operation: 'auto_topup.charge_preparation', sqlPrefix: 'select count(*) from "credit_transactions"', occurrence: 1, creates: 0 },
-		{ stage: 'atomic claim', operation: 'auto_topup.charge_preparation', sqlPrefix: 'update "organizations" set "auto_topup_state" = ?, "auto_topup_last_attempt_at" = CASE', occurrence: 1, creates: 0 },
-		{ stage: 'claimed state recheck', operation: 'auto_topup.charge_preparation', sqlPrefix: 'select "auto_topup_enabled"', occurrence: 3, creates: 0 },
-		{ stage: 'submission write', operation: 'auto_topup.charge_preparation', sqlPrefix: 'update "organizations" set "auto_topup_submitted_at"', occurrence: 1, creates: 0 },
-		{ stage: 'post-charge recovery lookup', operation: 'auto_topup.postcharge_check', sqlPrefix: 'select "id", "org_id", "customer_id", "attempt_at"', sqlContains: '"payment_intent_id" = ?', occurrence: 1, creates: 1 }
-	])('a $stage DB failure reports $operation without changing charge or retry behavior', async ({ operation, sqlPrefix, sqlContains, occurrence, creates }) => {
-		await seedOrg();
-		const log = vi.spyOn(console, 'error').mockImplementation(vi.fn());
-		onTestFinished(log.mockRestore);
-		const execute = testDb().client.execute.bind(testDb().client);
-		let matches = 0;
-		const query = vi.spyOn(testDb().client, 'execute').mockImplementation((statement) => {
-			const querySql = statementSql(statement);
-			if (querySql.startsWith(sqlPrefix) && querySql.includes(sqlContains ?? '') && ++matches === occurrence) return Promise.reject(new LibsqlError('test-secret', 'SQLITE_BUSY'));
-			return execute(statement);
-		});
-		onTestFinished(query.mockRestore);
-		const diagnostics = new CronDiagnostics();
-		expect(await sweepAutoTopUp(5, Date.now() + 20_000, diagnostics)).toBe(0);
-		expect(matches).toBeGreaterThanOrEqual(occurrence);
-		expect(diagnostics.failures).toHaveLength(1);
-		expect(diagnostics.failures[0]).toMatchObject({ operation, category: 'database_busy', code: 'SQLITE_BUSY', provider: 'turso', cronRunId: diagnostics.cronRunId });
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(creates);
-		expect([mocks.refundsCreate.mock.calls, mocks.paymentIntentsCancel.mock.calls]).toEqual([[], []]);
-		query.mockRestore();
-		expect(await orgRow()).toMatchObject({ autoTopupState: 'idle', autoTopupFailures: 0, creditsRemaining: 50 });
-		expect(await testDb().db.select().from(creditTransactions)).toHaveLength(0);
-		expect(format(...log.mock.calls.flat())).not.toMatch(/test-secret|org-1|cus_1|select |update /);
-	});
-
-	test('a post-charge cancellation failure reports recovery without replaying the charge', async () => {
-		await seedOrg();
-		mocks.paymentIntentsCreate.mockImplementationOnce(async () => {
-			await pauseAutoTopupForRefund(testDb().db, 'org-1');
-			log.mockClear(); // Isolate the failure diagnostics from the existing refund-pause log.
-			return { id: 'pi_new', status: 'requires_action' };
-		});
-		mocks.paymentIntentsCancel.mockRejectedValueOnce({ type: 'StripeAPIError', statusCode: 500, message: 'test-secret' });
-		const log = vi.spyOn(console, 'error').mockImplementation(vi.fn());
-		onTestFinished(log.mockRestore);
-		const diagnostics = new CronDiagnostics();
-		expect(await sweepAutoTopUp(5, Date.now() + 20_000, diagnostics)).toBe(0);
-		expect(diagnostics.failures).toHaveLength(1);
-		expect(diagnostics.failures[0]).toMatchObject({ operation: 'auto_topup.paused_recovery', provider: 'stripe', httpStatus: 500, cronRunId: diagnostics.cronRunId });
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
-		expect(mocks.paymentIntentsCancel).toHaveBeenCalledTimes(1);
-		expect(mocks.refundsCreate).not.toHaveBeenCalled();
-		expect(await orgRow()).toMatchObject({ autoTopupEnabled: 0, autoTopupFailures: 0, creditsRemaining: 50 });
-		expect(await testDb().db.select().from(stripeAutoTopupRecoveries).get()).toMatchObject({ paymentIntentId: 'pi_new', lastError: 'refund_or_cancellation_failed', resolvedAt: null });
-		expect(format(...log.mock.calls.flat())).not.toMatch(/test-secret|org-1|cus_1|pi_new/);
-	});
-
-	test('a lifetime candidate SELECT failure never starts reconciliation, charges or refunds', async () => {
-		await seedOrg({ plan: 'lifetime' });
-		const before = await orgRow();
-		const root = Object.assign(new Error('getaddrinfo EAI_AGAIN private-host.invalid'), { code: 'EAI_AGAIN', syscall: 'getaddrinfo' });
-		const execute = testDb().client.execute.bind(testDb().client);
-		const query = vi.spyOn(testDb().client, 'execute').mockImplementation((statement) => {
-			if (statementSql(statement).startsWith('select "id", "auto_topup_enabled"')) return Promise.reject(new TypeError('fetch failed', { cause: root }));
-			return execute(statement);
-		});
-		let cause: unknown;
-		try { await sweepAutoTopUp(5); }
-		catch (failure) { cause = failure; }
-		finally { query.mockRestore(); }
-		expect(describeCronFailure(cause, 'auto top-up sweep')).toMatchObject({ operation: 'auto_topup.lifetime_candidates', category: 'dns', code: 'EAI_AGAIN', provider: 'turso', service: 'database' });
-		for (const remote of Object.values(mocks)) expect(remote).not.toHaveBeenCalled();
-		expect(await orgRow()).toEqual(before);
-		expect(await testDb().db.select().from(creditTransactions)).toHaveLength(0);
-	});
-
-	test('a malformed payment item does not prevent cron from canceling the valid paused payment', async () => {
-		await seedOrg({ creditsRemaining: 0 });
-		await maybeTriggerAutoTopUp('org-1');
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		const pi = { id: 'pi_new', status: 'requires_action', created: Math.floor(Date.now() / 1000), metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } };
-		mocks.paymentIntentsList.mockResolvedValueOnce({ data: [null, { ...pi, id: 'pi_bad', metadata: { ...pi.metadata, auto_topup_attempt_day: '2026-99-99' } }, pi], has_more: false });
-		mocks.paymentIntentsCancel.mockResolvedValueOnce({ ...pi, status: 'canceled' });
-		const log = vi.spyOn(console, 'error').mockImplementation(vi.fn());
-		onTestFinished(log.mockRestore);
-		await sweepAutoTopUp(5);
-		expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.resolvedAt).toEqual(expect.any(String));
-		expect(mocks.paymentIntentsCancel).toHaveBeenCalledTimes(1);
-		expect(log).toHaveBeenCalledWith('auto top-up recovery skipped malformed payment items', { skipped: 2 });
-	});
-
-	test('the reported two-refund sequence leaves cron unable to charge again', async () => {
-		await seedOrg({ creditsRemaining: 0 });
-		for (const [id, credits] of [['1', 500], ['2', 100]] as const) {
-			await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: credits, reason: 'purchase', refType: 'checkout_session', refId: `cs_${id}` });
-		}
-		await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: -500, reason: 'refund', refType: 'refund', refId: 'ch_1' });
-		await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: -100, reason: 'refund', refType: 'refund', refId: 'ch_2' });
-		expect(await sweepAutoTopUp(5)).toBe(0);
-		expect(await getCredits('org-1')).toBe(0);
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-	});
-
-	test('a pending compensation is persisted and resolved by retrieving the refund on a later cron tick', async () => {
-		await seedOrg({ creditsRemaining: 0 });
-		await maybeTriggerAutoTopUp('org-1');
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		const pi = { id: 'pi_new', status: 'succeeded', created: Math.floor(Date.now() / 1000), metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } };
-		mocks.refundsCreate.mockResolvedValueOnce({ id: 're_pending', status: 'pending' });
-		expect(await grantAutoTopupCredits('org-1', pi)).toBe(false);
-		expect(await testDb().db.select().from(stripeAutoTopupRecoveries).get()).toMatchObject({ paymentIntentId: 'pi_new', refundId: 're_pending', resolvedAt: null });
-		mocks.paymentIntentsRetrieve.mockResolvedValueOnce(pi);
-		mocks.refundsRetrieve.mockResolvedValueOnce({ id: 're_pending', status: 'succeeded' });
-		await sweepAutoTopUp(5);
-		expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.resolvedAt).toEqual(expect.any(String));
-		expect(mocks.refundsCreate).toHaveBeenCalledTimes(1);
-		expect(await getCredits('org-1')).toBe(0);
-	});
-
-	test('cron cancels a paused payment when its success webhook never arrives', async () => {
-		await seedOrg({ creditsRemaining: 0 });
-		await maybeTriggerAutoTopUp('org-1');
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		const pi = { id: 'pi_new', status: 'requires_action', created: Math.floor(Date.now() / 1000), metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } };
-		mocks.paymentIntentsList.mockResolvedValueOnce({ data: [pi], has_more: false });
-		mocks.paymentIntentsCancel.mockResolvedValueOnce({ ...pi, status: 'canceled' });
-		expect(await sweepAutoTopUp(5)).toBe(0);
-		expect(mocks.paymentIntentsCancel).toHaveBeenCalledWith('pi_new', { cancellation_reason: 'requested_by_customer' });
-		expect((await orgRow()).autoTopupEnabled).toBe(0);
-	});
-
-	test('triggers for every enabled org below its threshold, bounded by the limit', async () => {
-		await seedOrg();
-		await testDb().db.insert(organizations).values({
-			id: 'org-2',
-			name: 'Org 2',
-			creditsRemaining: 10,
-			autoTopupEnabled: 1,
-			autoTopupBundle: 'credits_500', autoTopupThreshold: 100,
-			autoTopupState: 'idle',
-			stripeCustomerId: 'cus_2',
-			stripeDefaultPmId: 'pm_2'
-		});
-		// org-3 is below threshold but NOT enabled — never charged.
-		await testDb().db.insert(organizations).values({
-			id: 'org-3',
-			name: 'Org 3',
-			creditsRemaining: 10,
-			autoTopupEnabled: 0,
-			autoTopupBundle: 'credits_500', autoTopupThreshold: 100,
-			autoTopupState: 'idle',
-			stripeCustomerId: 'cus_3',
-			stripeDefaultPmId: 'pm_3'
-		});
-
-		const triggered = await sweepAutoTopUp(5);
-
-		expect(triggered).toBe(2);
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(2);
-	});
-
-	test('a stale-enabled lifetime org is still reconciled: a missed paid top-up refunds and the flag clears', async () => {
-		// The charge batch correctly excludes lifetime orgs — but a PI that
-		// succeeded before the upgrade (its webhook lost) is still paid money
-		// for unusable credits. Excluding the row from SELECTION entirely
-		// would skip reconcileAutoTopup too, leaving the charge unrefunded
-		// forever: reconciliation runs independently of charge eligibility,
-		// and the stale flag is cleared durably (codex P1, round 3).
-		await seedOrg({ plan: 'lifetime' }); // enabled=1 survived the upgrade, carded, balance below threshold
-		mocks.paymentIntentsList.mockResolvedValue({
-			data: [{
-				id: 'pi_missed',
-				status: 'succeeded',
-				latest_charge: 'ch_missed',
-				created: Math.floor(Date.now() / 1000),
-				metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' }
-			}]
-		});
-
-		expect(await sweepAutoTopUp(5)).toBe(0);
-
-		expect(mocks.refundsCreate).toHaveBeenCalledWith({ payment_intent: 'pi_missed', metadata: { reason: 'ungrantable', org_id: 'org-1' } }, { idempotencyKey: 'refund:ungrantable:pi_missed' });
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-		const org = await orgRow();
-		expect(org.autoTopupEnabled).toBe(0); // anomaly durably cleared
-	});
-
-	test('the stale-lifetime reconcile runs first on the shared budget and a processed row leaves the candidate set', async () => {
-		// Owed refunds outrank new charges: the finite anomaly set drains
-		// before metered work consumes the shared budget (codex P1/P2 —
-		// metered-first with limit=0 capacity meant stale rows could starve
-		// past the 7-day reconcile window unreconciled). A processed row also
-		// clears its last-attempt marker so it can never re-enter the set —
-		// otherwise the same front row re-reconciles every invocation and
-		// later rows wait until they age out (cubic).
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try {
-			await seedOrg({ plan: 'lifetime', autoTopupLastAttemptAt: new Date().toISOString() }); // org-1: stale flag + recent attempt
-			await testDb().db.insert(organizations).values({
-				id: 'org-2',
-				name: 'Org 2',
-				creditsRemaining: 10,
-				autoTopupEnabled: 1,
-				autoTopupBundle: 'credits_500', autoTopupThreshold: 100,
-				autoTopupState: 'idle',
-				stripeCustomerId: 'cus_2',
-				stripeDefaultPmId: 'pm_2'
-			});
-			expect(await sweepAutoTopUp(1)).toBe(0); // the single slot goes to the stale row
-			expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-			const org = await orgRow();
-			expect(org.autoTopupEnabled).toBe(0);
-			expect(org.autoTopupLastAttemptAt).toBeNull(); // advanced — can never be selected again
-			// Next invocation: the stale set is empty, so the metered org
-			// finally gets its slot.
-			expect(await sweepAutoTopUp(1)).toBe(1);
-			expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
-			expect(mocks.paymentIntentsCreate.mock.calls[0][0]).toMatchObject({ customer: 'cus_2' });
-		} finally {
-			errorSpy.mockRestore();
-		}
-	});
-
-	test('a stale lifetime row keeps its markers while a top-up PI is still processing', async () => {
-		// A claimed charge still in-flight at upgrade resolves later at Stripe;
-		// if the webhook is then lost, clearing the last-attempt marker now
-		// would make the row undiscoverable forever — the customer stays
-		// charged with neither credits nor a refund (codex P1). The markers
-		// clear only once every matching PI is terminal.
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			await seedOrg({ plan: 'lifetime', autoTopupLastAttemptAt: new Date().toISOString() });
-			mocks.paymentIntentsList.mockResolvedValue({
-				data: [{
-					id: 'pi_processing',
-					status: 'processing',
-					latest_charge: 'ch_processing',
-					created: Math.floor(Date.now() / 1000),
-					metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' }
-				}]
-			});
-			expect(await sweepAutoTopUp(5)).toBe(0);
-			expect(mocks.refundsCreate).not.toHaveBeenCalled(); // nothing to refund yet
-			let org = await orgRow();
-			expect(org.autoTopupEnabled).toBe(1); // markers retained — still discoverable
-			expect(org.autoTopupLastAttemptAt).not.toBeNull();
-
-			// The PI resolves to succeeded; the webhook is lost; the next sweep
-			// refunds it and only then does the row leave the candidate set.
-			mocks.paymentIntentsList.mockResolvedValue({
-				data: [{
-					id: 'pi_processing',
-					status: 'succeeded',
-					latest_charge: 'ch_processing',
-					created: Math.floor(Date.now() / 1000),
-					metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' }
-				}]
-			});
-			expect(await sweepAutoTopUp(5)).toBe(0);
-			expect(mocks.refundsCreate).toHaveBeenCalledWith({ payment_intent: 'pi_processing', metadata: { reason: 'ungrantable', org_id: 'org-1' } }, { idempotencyKey: 'refund:ungrantable:pi_processing' });
-			org = await orgRow();
-			expect(org.autoTopupEnabled).toBe(0);
-			expect(org.autoTopupLastAttemptAt).toBeNull();
-		} finally {
-			errorSpy.mockRestore();
-		}
-	});
-
-	test('a lifetime org whose flag was cleared at upgrade is still reconciled', async () => {
-		// claimLifetimeSlot clears autoTopupEnabled atomically with the plan
-		// flip — the NORMAL upgrade path produces enabled=0 rows that a
-		// flag-only selection misses; a PI that succeeded pre-upgrade (its
-		// webhook lost) would then never be refunded (codex P1). A recent
-		// last-attempt timestamp is the surviving marker.
-		await seedOrg({ plan: 'lifetime', autoTopupEnabled: 0, autoTopupState: 'idle', autoTopupLastAttemptAt: new Date().toISOString() });
-		mocks.paymentIntentsList.mockResolvedValue({
-			data: [{
-				id: 'pi_missed',
-				status: 'succeeded',
-				latest_charge: 'ch_missed',
-				created: Math.floor(Date.now() / 1000),
-				metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' }
-			}]
-		});
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			expect(await sweepAutoTopUp(5)).toBe(0);
-		} finally {
-			errorSpy.mockRestore();
-		}
-		expect(mocks.refundsCreate).toHaveBeenCalledWith({ payment_intent: 'pi_missed', metadata: { reason: 'ungrantable', org_id: 'org-1' } }, { idempotencyKey: 'refund:ungrantable:pi_missed' });
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-	});
-
-	test('a flag-cleared lifetime org with an ancient last attempt is not reconciled — nothing left to find', async () => {
-		// Older than reconcileAutoTopup's list window means Stripe cannot
-		// return the PI either way — spending a list call on the row is pure
-		// waste inside the shared budget (codex P1 boundary).
-		await seedOrg({ plan: 'lifetime', autoTopupEnabled: 0, autoTopupState: 'idle', autoTopupLastAttemptAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString() });
-		expect(await sweepAutoTopUp(5)).toBe(0);
-		expect(mocks.paymentIntentsList).not.toHaveBeenCalled();
-	});
-
-	test('a failing org does not stop the sweep', async () => {
-		await seedOrg();
-		await testDb().db.insert(organizations).values({
-			id: 'org-2',
-			name: 'Org 2',
-			creditsRemaining: 10,
-			autoTopupEnabled: 1,
-			autoTopupBundle: 'credits_500', autoTopupThreshold: 100,
-			autoTopupState: 'idle',
-			stripeCustomerId: 'cus_2',
-			stripeDefaultPmId: 'pm_2'
-		});
-		mocks.paymentIntentsCreate.mockRejectedValue(new Error('stripe is down'));
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-		const triggered = await sweepAutoTopUp(5);
-
-		expect(triggered).toBe(0);
-		expect(errorSpy).toHaveBeenCalled();
-		errorSpy.mockRestore();
-	});
-
-	test('the sweep unsticks stale in-flight claims older than Stripe\'s retry horizon', async () => {
-		// A webhook delivery lost past 3 days would wedge auto top-up forever.
-		const stale = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString();
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: stale });
-
-		const triggered = await sweepAutoTopUp(5);
-
-		expect(triggered).toBe(1);
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
-	});
-
-	test('a fresh in-flight claim is NOT unstuck by the sweep', async () => {
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: new Date().toISOString() });
-
-		const triggered = await sweepAutoTopUp(5);
-
-		expect(triggered).toBe(0);
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-	});
-
-	test('cardless enabled orgs never starve the sweep — eligible orgs are still reached', async () => {
-		// 6 permanently ineligible orgs (enabled, below threshold, but no saved
-		// card — maybeTriggerAutoTopUp returns false for them) plus ONE eligible
-		// org. Without the card filters, a limit-5 sweep can select only
-		// ineligible rows every invocation and never reach the chargeable one.
-		for (let i = 2; i <= 7; i++) {
-			await testDb().db.insert(organizations).values({
-				id: `org-${i}`,
-				name: `Org ${i}`,
-				creditsRemaining: 10,
-				autoTopupEnabled: 1,
-				autoTopupBundle: 'credits_500', autoTopupThreshold: 100,
-				autoTopupState: 'idle'
-			});
-		}
-		await testDb().db.insert(organizations).values({
-			id: 'org-8',
-			name: 'Org 8',
-			creditsRemaining: 10,
-			autoTopupEnabled: 1,
-			autoTopupBundle: 'credits_500', autoTopupThreshold: 100,
-			autoTopupState: 'idle',
-			stripeCustomerId: 'cus_8',
-			stripeDefaultPmId: 'pm_8'
-		});
-
-		const triggered = await sweepAutoTopUp(5);
-
-		expect(triggered).toBe(1);
-		expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
-	});
-
-	test('an already-expired deadline stops the sweep before charging anyone', async () => {
-		// The cron captures a shared deadline for moderation; a sweep that
-		// ignored it could eat the whole serverless window.
-		await seedOrg();
-		const triggered = await sweepAutoTopUp(5, Date.now() - 1000);
-		expect(triggered).toBe(0);
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-	});
-
-	test('a deadline expiring mid-sweep stops after the current org', async () => {
-		vi.useFakeTimers();
-		try {
-			await seedOrg(); // org-1 — eligible, with card
-			await testDb().db.insert(organizations).values({
-				id: 'org-2',
-				name: 'Org 2',
-				creditsRemaining: 10,
-				autoTopupEnabled: 1,
-				autoTopupBundle: 'credits_500', autoTopupThreshold: 100,
-				autoTopupState: 'idle',
-				stripeCustomerId: 'cus_2',
-				stripeDefaultPmId: 'pm_2'
-			});
-			// The deadline expires while org-1 is being reconciled — the sweep
-			// finishes org-1 and must NOT start org-2.
-			mocks.paymentIntentsList.mockImplementation(async () => {
-				vi.advanceTimersByTime(100_000);
-				return { data: [] };
-			});
-
-			const triggered = await sweepAutoTopUp(5, Date.now() + 60_000);
-
-			expect(triggered).toBe(1);
-			expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(1);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	test('a NULL balance (pre-billing org) is swept like a zero balance', async () => {
-		await seedOrg({ creditsRemaining: null });
-
-		const triggered = await sweepAutoTopUp(5);
-
-		expect(triggered).toBe(1);
-	});
-
-	test('the sweep reconciles a succeeded charge whose webhook was lost before re-triggering', async () => {
-		await seedOrg();
-		// The claim was placed, the charge SUCCEEDED, the webhook was lost.
-		mocks.paymentIntentsCreate.mockResolvedValue({ id: 'pi_recovered', status: 'succeeded' });
-		mocks.paymentIntentsList.mockResolvedValue({
-			data: [{ id: 'pi_recovered', status: 'succeeded', latest_charge: 'ch_recovered', metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } }]
-		});
-
-		const triggered = await sweepAutoTopUp(5);
-
-		// The recovered charge's credits are granted (50 seeded + 100 recovered)
-		// and NO new charge is made (the balance is above the threshold).
-		expect(await getCredits('org-1')).toBe(150);
-		expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-		expect(triggered).toBe(0);
-	});
-});
-
-
-describe('grantAutoTopupCredits', () => {
-	test('missing payment correlation never grants credits while a canceled attempt is unresolved', async () => {
-		await seedOrg({ creditsRemaining: 0 });
-		await maybeTriggerAutoTopUp('org-1');
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		await expect(grantAutoTopupCredits('org-1', { id: 'pi_missing_time', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } })).rejects.toThrow(/cannot be correlated/);
-		expect(await getCredits('org-1')).toBe(0);
-	});
-
-	test('a delayed first success for an older payment preserves a newer in-flight claim', async () => {
-		const now = new Date().toISOString();
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: now });
-		expect(await grantAutoTopupCredits('org-1', { id: 'pi_old', status: 'succeeded', created: Math.floor(Date.now() / 1000) - 172800, metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } })).toBe(true);
-		expect(await getCredits('org-1')).toBe(150);
-		expect(await orgRow()).toMatchObject({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: now });
-	});
-
-	test('failed compensation keeps a durable visible error and never grants credits', async () => {
-		await seedOrg({ creditsRemaining: 0 });
-		await maybeTriggerAutoTopUp('org-1');
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		mocks.refundsCreate.mockRejectedValueOnce(new Error('network unavailable'));
-		const pi = { id: 'pi_new', status: 'succeeded', created: Math.floor(Date.now() / 1000), metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } };
-		await expect(grantAutoTopupCredits('org-1', pi)).rejects.toThrow('network unavailable');
-		expect(await testDb().db.select().from(stripeAutoTopupRecoveries).get()).toMatchObject({ paymentIntentId: 'pi_new', resolvedAt: null, lastError: 'refund_or_cancellation_failed' });
-		expect(await getCredits('org-1')).toBe(0);
-		expect((await orgRow()).autoTopupState).toBe('disabled');
-	});
-
-	test('an older same-day payment cannot release a newer claim with an exact attempt identity', async () => {
-		const now = new Date().toISOString();
-		const old = new Date(Date.now() - 3600_000).toISOString();
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: now });
-		expect(await grantAutoTopupCredits('org-1', { id: 'pi_old_day', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100', auto_topup_attempt_day: now.slice(0, 10), auto_topup_attempt_at: old } })).toBe(true);
-		expect(await orgRow()).toMatchObject({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: now });
-	});
-
-	/** A succeeded auto-topup PI with a creation time near the claim. */
-	function succeededPi(overrides: Partial<Parameters<typeof grantAutoTopupCredits>[1]> = {}): Parameters<typeof grantAutoTopupCredits>[1] {
-		return {
-			id: 'pi_1',
-			status: 'succeeded',
-			latest_charge: 'ch_1',
-			created: Math.floor(Date.now() / 1000),
-			metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' },
-			...overrides
-		};
-	}
-
-	test('a duplicate delivery releases the successful claim even when the grant already exists', async () => {
-		// First delivery: the ledger grant committed, but the org-state update
-		// crashed AFTER the commit. Stripe retries the delivery; applyLedgerDelta
-		// returns false (already granted) and — without the release — the claim
-		// would stay in_flight until the 72h stale-claim sweep, blocking auto
-		// top-up for three days (codex review).
-		await seedOrg({
-			autoTopupState: 'in_flight',
-			autoTopupFailures: 1,
-			creditsRemaining: 150,
-			// The claim was stamped at charge time — correlates with pi.created.
-			autoTopupLastAttemptAt: new Date().toISOString()
-		});
-		// The grant already exists (first delivery committed it).
-		await testDb().db.insert(creditTransactions).values({
-			orgId: 'org-1',
-			delta: 100,
-			reason: 'auto_topup',
-			refType: 'payment_intent',
-			refId: 'pi_1',
-			paymentIntentId: 'pi_1',
-			chargeId: 'ch_1',
-			balanceAfter: 150
-		});
-
-		const applied = await grantAutoTopupCredits('org-1', succeededPi());
-
-		expect(applied).toBe(false); // duplicate — no double grant
-		const org = await orgRow();
-		expect(org.autoTopupState).toBe('idle'); // claim released for the next sweep
-		expect(org.autoTopupFailures).toBe(0);
-		expect(org.creditsRemaining).toBe(150); // credits untouched
-	});
-
-	test('a late duplicate of an OLD PI never clears a NEWER in-flight claim', async () => {
-		// Stripe retries for up to 3 days; a duplicate delivery of a previous
-		// PI can therefore arrive while a NEWER charge's claim is in flight.
-		// The release must be anchored to the claim it belongs to (drift
-		// guard) — clearing the newer claim would let two charges race.
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupFailures: 1 });
-		await testDb().db.insert(creditTransactions).values({
-			orgId: 'org-1',
-			delta: 100,
-			reason: 'auto_topup',
-			refType: 'payment_intent',
-			refId: 'pi_old',
-			paymentIntentId: 'pi_old',
-			chargeId: 'ch_old',
-			balanceAfter: 150
-		});
-		// The OLD PI was created 2 days ago; the current claim is fresh.
-		const oldPi = succeededPi({ id: 'pi_old', latest_charge: 'ch_old', created: Math.floor((Date.now() - 2 * 24 * 60 * 60 * 1000) / 1000) });
-
-		const applied = await grantAutoTopupCredits('org-1', oldPi);
-
-		expect(applied).toBe(false);
-		// The NEWER claim stays in_flight — untouched by the stale duplicate.
-		const org = await orgRow();
-		expect(org.autoTopupState).toBe('in_flight');
-		expect(org.autoTopupFailures).toBe(1);
-	});
-
-	test('a top-up grant landing after the org went lifetime refunds the charge and releases the claim', async () => {
-		// The claim re-checks the plan before charging, but an upgrade can
-		// land between the off-session charge and this grant — the paid PI is
-		// refunded (idempotent) and the claim released instead of throwing
-		// forever against the unmetered-grant guard (review).
-		await seedOrg({
-			plan: 'lifetime',
-			autoTopupState: 'in_flight',
-			autoTopupLastAttemptAt: new Date().toISOString()
-		});
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			expect(await grantAutoTopupCredits('org-1', succeededPi())).toBe(false);
-			expect(mocks.refundsCreate).toHaveBeenCalledWith({ payment_intent: 'pi_1', metadata: { reason: 'ungrantable', org_id: 'org-1' } }, { idempotencyKey: 'refund:ungrantable:pi_1' });
-		} finally {
-			errorSpy.mockRestore();
-		}
-		const org = await orgRow();
-		expect(org.autoTopupState).toBe('idle');
-		expect(org.creditsRemaining).toBe(50); // nothing granted
-	});
-
-	test('a top-up charge granted before the upgrade replays as a no-op — never a refund', async () => {
-		// The grant committed while the org was metered; a duplicate delivery
-		// arriving after the upgrade must dedup on the ledger anchor BEFORE
-		// the unmetered guard runs — refunding it would claw back a completed
-		// charge and leave the granted credits in place (codex P1).
-		await seedOrg({ plan: 'lifetime', autoTopupState: 'in_flight', autoTopupLastAttemptAt: new Date().toISOString() });
-		await testDb().db.insert(creditTransactions).values({
-			orgId: 'org-1',
-			delta: 100,
-			reason: 'auto_topup',
-			refType: 'payment_intent',
-			refId: 'pi_1',
-			paymentIntentId: 'pi_1',
-			chargeId: 'ch_1',
-			balanceAfter: 150
-		});
-		expect(await grantAutoTopupCredits('org-1', succeededPi())).toBe(false);
-		expect(mocks.refundsCreate).not.toHaveBeenCalled();
-	});
-});
-
-
-test('legacy settings do not starve valid choices in the bounded sweep', async () => {
-	await seedOrg({ autoTopupBundle: null });
-	await testDb().db.insert(organizations).values({ id: 'org-2', name: 'Ready', creditsRemaining: 0, autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupThreshold: 100, autoTopupBundle: 'credits_500', stripeCustomerId: 'cus_2', stripeDefaultPmId: 'pm_2' });
-	expect(await sweepAutoTopUp(1)).toBe(1);
-	expect(mocks.paymentIntentsCreate.mock.calls[0][0]).toMatchObject({ customer: 'cus_2', metadata: { bundle: 'credits_500' } });
-});
-
-
-test('a deployment without a Stripe key throws before claiming', async () => {
-	await seedOrg();
-	const saved = env.STRIPE_SECRET_KEY;
-	onTestFinished(() => { env.STRIPE_SECRET_KEY = saved; });
-	delete (env as Record<string, unknown>).STRIPE_SECRET_KEY;
-	await expect(maybeTriggerAutoTopUp('org-1')).rejects.toThrow('STRIPE_SECRET_KEY is not configured');
-	expect((await orgRow()).autoTopupState).toBe('idle');
-	expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-});
-
-
-test('a legacy selection still reconciles paid historical 100-credit intents', async () => {
-	await seedOrg({ autoTopupBundle: null, autoTopupLastAttemptAt: new Date(Date.now() - 25 * 3600_000).toISOString() });
-	mocks.paymentIntentsList.mockResolvedValue({ data: [{ id: 'pi_legacy', status: 'succeeded', created: Math.floor(Date.now() / 1000) - 25 * 3600, latest_charge: 'ch_legacy', metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } }] });
-	expect(await sweepAutoTopUp(1)).toBe(0);
-	expect(await getCredits('org-1')).toBe(150);
-	expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-	expect(await sweepAutoTopUp(1)).toBe(0);
-	expect(await getCredits('org-1')).toBe(150);
-});
-
-
-test('reconciled legacy selections release the sweep budget on the next pass', async () => {
-	await seedOrg({ autoTopupBundle: null, autoTopupLastAttemptAt: new Date(Date.now() - 48 * 3600_000).toISOString() });
-	await testDb().db.insert(organizations).values({ id: 'org-2', name: 'Ready', creditsRemaining: 0, autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupBundle: 'credits_500', autoTopupThreshold: 100, autoTopupLastAttemptAt: new Date(Date.now() - 25 * 3600_000).toISOString(), stripeCustomerId: 'cus_2', stripeDefaultPmId: 'pm_2' });
-	expect(await sweepAutoTopUp(1)).toBe(0);
-	expect(await sweepAutoTopUp(1)).toBe(1);
-	expect(mocks.paymentIntentsCreate.mock.calls[0][0]).toMatchObject({ customer: 'cus_2' });
-});
-
-test('a failure arriving during a replaced claim cannot clear the newer attempt', async () => {
-	const previous = '2026-09-30T10:00:00.000Z';
-	const next = '2026-09-30T11:00:00.000Z';
-	await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: previous, autoTopupAttemptAt: previous });
-	const client = testDb().client;
-	const execute = client.execute.bind(client);
-	client.execute = (async (stmt: unknown) => {
-		const text = String((stmt as { sql?: string }).sql ?? stmt);
-		if (/update "organizations" set/i.test(text) && text.includes('auto_topup_failures')) await execute({ sql: 'UPDATE organizations SET auto_topup_last_attempt_at = ?, auto_topup_attempt_at = ? WHERE id = ?', args: [next, next, 'org-1'] });
-		return execute(stmt as never);
-	}) as never;
-	try { await recordAutoTopupFailure('org-1', 'card_declined', Date.parse(previous)); }
-	finally { client.execute = execute; }
-	expect(await orgRow()).toMatchObject({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: next, autoTopupAttemptAt: next, autoTopupFailures: 0 });
-});
-
-test('disabling automatic top-up after claiming releases the unsubmitted claim', async () => {
-	await seedOrg();
-	const client = testDb().client;
-	const execute = client.execute.bind(client);
-	client.execute = (async (stmt: unknown) => {
-		const text = String((stmt as { sql?: string }).sql ?? stmt);
-		const result = await execute(stmt as never);
-		if (/update "organizations" set/i.test(text) && text.includes('COALESCE') && text.includes('returning')) await execute("UPDATE organizations SET auto_topup_enabled = 0 WHERE id = 'org-1'");
-		return result;
-	}) as never;
-	try { expect(await maybeTriggerAutoTopUp('org-1')).toBe(false); }
-	finally { client.execute = execute; }
-	expect(await orgRow()).toMatchObject({ autoTopupState: 'idle', autoTopupSubmittedAt: null });
-	expect(mocks.paymentIntentsCreate).not.toHaveBeenCalled();
-});
-
-test.each([false, true])('an early partial refund excludes its own top-up while recovering replacements (replacement: %s)', async (replacement) => {
-	const attemptAt = new Date().toISOString();
-	await seedOrg({ autoTopupState: 'in_flight', autoTopupAttemptAt: attemptAt, autoTopupLastAttemptAt: attemptAt, autoTopupSubmittedAt: attemptAt });
-	if (replacement) await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: 100, reason: 'auto_topup', refType: 'payment_intent', refId: 'pi_replacement', paymentIntentId: 'pi_replacement', chargeId: 'ch_replacement' });
-	await testDb().db.insert(stripeRefundObservations).values({ chargeId: 'ch_partial', refundedAmountCents: 100, occurredAt: attemptAt });
-	await grantAutoTopupCredits('org-1', { id: 'pi_partial', status: 'succeeded', latest_charge: 'ch_partial', metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_500', auto_topup_attempt_at: attemptAt } } as never);
-	expect(await getCredits('org-1')).toBe(replacement ? 650 : 550);
-	expect(await orgRow()).toMatchObject({ autoTopupEnabled: 0, autoTopupState: 'disabled' });
-	expect((await testDb().db.select().from(stripeAutoTopupRecoveries)).map(row => row.paymentIntentId)).toEqual(replacement ? ['pi_replacement'] : []);
-});
-
-test('a retrieved pagination candidate must be the exact payment selected earlier', async () => {
-	const attemptAt = new Date().toISOString();
-	await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: attemptAt });
-	await pauseAutoTopupForRefund(testDb().db, 'org-1');
-	const pi = { id: 'pi_expected', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1', auto_topup_attempt_at: attemptAt } };
-	mocks.paymentIntentsList.mockResolvedValueOnce({ data: [pi], has_more: true });
-	await sweepPausedTopups(1);
-	expect(mocks.refundsCreate).not.toHaveBeenCalled();
-	mocks.paymentIntentsList.mockResolvedValueOnce({ data: [], has_more: false });
-	mocks.paymentIntentsRetrieve.mockResolvedValueOnce({ ...pi, id: 'pi_other' });
-	await sweepPausedTopups(1);
-	expect(mocks.refundsCreate).not.toHaveBeenCalled();
-	expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.paymentIntentId).toBeNull();
-});
-
-test('older pagination progress cannot erase ambiguity recorded by a concurrent worker', async () => {
-	await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: new Date().toISOString() });
-	await pauseAutoTopupForRefund(testDb().db, 'org-1');
-	mocks.paymentIntentsList.mockResolvedValueOnce({ data: [{ id: 'pi_new', status: 'succeeded', metadata: {} }], has_more: true });
-	const client = testDb().client;
-	const execute = client.execute.bind(client);
-	client.execute = (async (stmt: unknown) => {
-		const text = String((stmt as { sql?: string }).sql ?? stmt);
-		if (/update "stripe_auto_topup_recoveries" set "payment_lookup_cursor"/i.test(text)) await execute("UPDATE stripe_auto_topup_recoveries SET last_error = 'ambiguous_payment'");
-		return execute(stmt as never);
-	}) as never;
-	try { await sweepPausedTopups(1); } finally { client.execute = execute; }
-	expect(await testDb().db.select().from(stripeAutoTopupRecoveries).get()).toMatchObject({ lastError: 'ambiguous_payment', paymentLookupCursor: null });
-});
-
-test('an invalid-request response naming a possibly created payment retains its recovery identity', async () => {
-	await seedOrg();
-	mocks.paymentIntentsCreate.mockRejectedValueOnce({ type: 'StripeInvalidRequestError', statusCode: 400, code: 'resource_missing', raw: { payment_intent: { id: 'pi_uncertain' } } });
-	await maybeTriggerAutoTopUp('org-1');
-	expect(await orgRow()).toMatchObject({ autoTopupAttemptAt: expect.any(String), autoTopupSubmittedAt: expect.any(String) });
-});
-
-test('every recovery Stripe request uses the remaining deadline without retries', async () => {
+function freezeAt(ms: number): void {
 	vi.useFakeTimers({ toFake: ['Date'] });
-	try {
-		vi.setSystemTime('2026-09-30T13:10:00.000Z');
-		const attemptAt = new Date().toISOString();
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: attemptAt });
-		await pauseAutoTopupForRefund(testDb().db, 'org-1');
-		const pi = { id: 'pi_budget', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1', auto_topup_attempt_at: attemptAt } };
-		mocks.paymentIntentsList.mockImplementationOnce(async () => { vi.setSystemTime(Date.now() + 100); return { data: [pi], has_more: false }; });
-		mocks.chargesList.mockImplementationOnce(async ({ payment_intent }: { payment_intent: string }) => { vi.setSystemTime(Date.now() + 100); return { data: [{ id: 'ch_budget', amount: 100, amount_refunded: 0, created: Math.floor(Date.now() / 1000), payment_intent }] }; });
-		await sweepPausedTopups(1, Date.now() + 1000);
-		expect(mocks.paymentIntentsList).toHaveBeenCalledWith(expect.anything(), { timeout: 1000, maxNetworkRetries: 0 });
-		expect(mocks.chargesList).toHaveBeenCalledWith(expect.anything(), { timeout: 900, maxNetworkRetries: 0 });
-		expect(mocks.refundsCreate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ timeout: 800, maxNetworkRetries: 0 }));
-	} finally { vi.useRealTimers(); }
-});
+	vi.setSystemTime(ms);
+}
 
-test('an expired recovery budget stops before the next remote call', async () => {
-	await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: new Date().toISOString() });
-	await pauseAutoTopupForRefund(testDb().db, 'org-1');
-	const pi = { id: 'pi_expired', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1' } };
-	mocks.paymentIntentsRetrieve.mockResolvedValue(pi);
-	await testDb().db.update(stripeAutoTopupRecoveries).set({ paymentIntentId: pi.id });
-	mocks.chargesList.mockImplementationOnce(async ({ payment_intent }: { payment_intent: string }) => { return { data: [{ id: 'ch_expired', amount: 100, amount_refunded: 0, created: Math.floor(Date.now() / 1000), payment_intent }] }; });
-	await expect(recoverPausedTopup((await testDb().db.select().from(stripeAutoTopupRecoveries).get())!, pi, Date.now() - 1)).rejects.toThrow('deadline');
-	expect(mocks.chargesList).not.toHaveBeenCalled();
-	expect(mocks.refundsCreate).not.toHaveBeenCalled();
-});
-
-test.each([false, true])('a refunded lifetime top-up clears only its own idle logical attempt (newer: %s)', async (newer) => {
-	const original = '2026-09-30T10:00:00.000Z';
-	const current = newer ? '2026-09-30T11:00:00.000Z' : original;
-	await seedOrg({ plan: 'lifetime', autoTopupState: 'idle', autoTopupLastAttemptAt: current, autoTopupAttemptAt: current, autoTopupSubmittedAt: current });
-	await grantAutoTopupCredits('org-1', { id: 'pi_lifetime', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_500', auto_topup_attempt_at: original } });
-	expect(mocks.refundsCreate).toHaveBeenCalledTimes(1);
-	expect(await orgRow()).toMatchObject({ autoTopupAttemptAt: newer ? current : null, autoTopupSubmittedAt: newer ? current : null });
-});
-
-test('a later legacy same-day payment cannot be refunded for an older attempt', async () => {
-	const attemptAt = '2026-09-30T10:00:00.000Z';
-	await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: attemptAt });
-	await pauseAutoTopupForRefund(testDb().db, 'org-1');
-	mocks.paymentIntentsList.mockResolvedValueOnce({ data: [{ id: 'pi_later', created: Date.parse('2026-09-30T12:00:00.000Z') / 1000, status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1', auto_topup_attempt_day: '2026-09-30' } }], has_more: false });
-	await sweepPausedTopups(1);
-	expect(mocks.refundsCreate).not.toHaveBeenCalled();
-	expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.paymentIntentId).toBeNull();
-});
-
-test('completed top-up recovery reverses credits before resolving without a refund webhook', async () => {
-	await seedOrg({ creditsRemaining: 100 });
-	await testDb().db.insert(creditTransactions).values({ orgId: 'org-1', delta: 100, reason: 'auto_topup', refType: 'payment_intent', refId: 'pi_completed', paymentIntentId: 'pi_completed', chargeId: 'ch_1' });
-	await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt: 'completed:pi_completed', paymentIntentId: 'pi_completed' });
-	const row = (await testDb().db.select().from(stripeAutoTopupRecoveries).get())!;
-	const pi = { id: 'pi_completed', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1' } };
-	expect(await recoverPausedTopup(row, pi)).toBe(true);
-	expect(await getCredits('org-1')).toBe(0);
-	expect(await testDb().db.select().from(creditTransactions).where(eq(creditTransactions.reason, 'refund'))).toEqual([expect.objectContaining({ delta: -100, refType: 'refund', refId: 'ch_1' })]);
-	expect(await recoverPausedTopup(row, pi)).toBe(true);
-	expect(await getCredits('org-1')).toBe(0);
-});
-
-test('a failed recovery debit remains retryable and confirmed refunds preserve newer consent', async () => {
-	await seedOrg({ creditsRemaining: 100, autoTopupConsentedAt: '2026-09-30T12:00:00.000Z' });
-	await testDb().db.insert(creditTransactions).values({ orgId: 'org-1', delta: 100, reason: 'auto_topup', refType: 'payment_intent', refId: 'pi_completed', paymentIntentId: 'pi_completed', chargeId: 'ch_1' });
-	await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt: 'completed:pi_completed', paymentIntentId: 'pi_completed' });
-	const row = (await testDb().db.select().from(stripeAutoTopupRecoveries).get())!;
-	const pi = { id: 'pi_completed', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1' } };
-	await testDb().client.execute("CREATE TRIGGER fail_recovery_debit BEFORE UPDATE OF credits_remaining ON organizations BEGIN SELECT RAISE(ABORT, 'debit unavailable'); END");
-	try {
-		await expect(recoverPausedTopup(row, pi)).rejects.toThrow();
-		expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.resolvedAt).toBeNull();
-		expect(await getCredits('org-1')).toBe(100);
-	} finally { await testDb().client.execute('DROP TRIGGER fail_recovery_debit'); }
-	mocks.chargesList.mockResolvedValue({ data: [{ id: 'ch_1', payment_intent: 'pi_completed', amount: 100, amount_refunded: 100 }] });
-	mocks.refundsList.mockResolvedValue({ data: [{ id: 're_confirmed', amount: 100, status: 'succeeded' }], has_more: false });
-	expect(await recoverPausedTopup(row, pi)).toBe(true);
-	expect(await getCredits('org-1')).toBe(0);
-	expect((await testDb().db.select().from(organizations).get())?.autoTopupEnabled).toBe(1);
-	expect(await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: -100, reason: 'refund', refType: 'refund', refId: 'ch_1', chargeId: 'ch_1', paymentIntentId: pi.id })).toBe(false);
-	expect(await getCredits('org-1')).toBe(0);
-});
-
-test('an odd five-item sweep reserves three slots for charging while recovery is pending', async () => {
-	await seedOrg({ autoTopupEnabled: 0 });
-	for (let index = 1; index <= 3; index++) await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt: `completed:pi_pending_${index}`, paymentIntentId: `pi_pending_${index}` });
-	for (let index = 2; index <= 4; index++) await seedOrg({ id: `org-${index}`, stripeCustomerId: `cus_${index}` });
-	mocks.paymentIntentsRetrieve.mockImplementation(async (id: string) => ({ id, status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1' } }));
-	mocks.refundsCreate.mockResolvedValue({ id: 're_pending', status: 'pending' });
-	expect(await sweepAutoTopUp(5)).toBe(3);
-	expect(mocks.paymentIntentsRetrieve).toHaveBeenCalledTimes(2);
-	expect(mocks.paymentIntentsCreate).toHaveBeenCalledTimes(3);
-});
-
-test('manual ambiguity consumes no recovery slot while null and transient errors remain eligible', async () => {
-	await seedOrg({ autoTopupEnabled: 0 });
-	for (const [id, lastError] of [['pi_ambiguous', 'ambiguous_payment'], ['pi_normal', null], ['pi_retry', 'refund_or_cancellation_failed']]) await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt: `completed:${id}`, paymentIntentId: id, lastError });
-	mocks.paymentIntentsRetrieve.mockImplementation(async (id: string) => ({ id, status: 'canceled', metadata: { type: 'auto_topup', org_id: 'org-1' } }));
-	expect(await sweepPausedTopups(3)).toBe(2);
-	expect(mocks.paymentIntentsRetrieve.mock.calls.map(([id]) => id).sort()).toEqual(['pi_normal', 'pi_retry']);
-	expect((await testDb().db.select().from(stripeAutoTopupRecoveries).where(eq(stripeAutoTopupRecoveries.paymentIntentId, 'pi_ambiguous')).get())?.lastCheckedAt).toBeNull();
-});
-
-test('a pre-refund charge with delayed ledger delivery keeps its credits', async () => {
-	await seedOrg();
-	const boundary = new Date(Date.now() - 60_000).toISOString();
-	const pi = { id: 'pi_pre_refund', status: 'succeeded', latest_charge: 'ch_pre_refund', metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } };
-	await grantAutoTopupCredits('org-1', pi);
-	await pauseAutoTopupForRefund(testDb().db, 'org-1', boundary);
-	mocks.paymentIntentsRetrieve.mockResolvedValue(pi);
-	mocks.chargesList.mockResolvedValue({ data: [{ id: 'ch_pre_refund', payment_intent: 'pi_pre_refund', amount: 100, amount_refunded: 0, created: Math.floor(Date.parse(boundary) / 1000) - 60 }] });
-	await sweepPausedTopups(1);
-	expect(mocks.refundsCreate).not.toHaveBeenCalled();
-	expect((await orgRow()).creditsRemaining).toBe(150);
-	expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.resolvedAt).toBeTruthy();
-});
-
-test('a deterministic amount validation failure releases the uncreated attempt', async () => {
-	await seedOrg();
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	const rejection = { type: 'StripeInvalidRequestError', statusCode: 400, code: 'amount_too_small' };
-	mocks.paymentIntentsCreate.mockRejectedValue(rejection);
-	expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
-	expect(await orgRow()).toMatchObject({ autoTopupState: 'idle', autoTopupAttemptAt: null, autoTopupSubmittedAt: null });
-	expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('infra failure'));
-	expect(format(...errorSpy.mock.calls.flat())).not.toContain('amount_too_small');
-	await pauseAutoTopupForRefund(testDb().db, 'org-1');
-	expect(await testDb().db.select().from(stripeAutoTopupRecoveries)).toEqual([]);
-});
-
-test('fulfillment clears a card-disabled matching attempt while preserving disabled consent', async () => {
-	const attempt = new Date().toISOString();
-	await seedOrg({ autoTopupEnabled: 0, autoTopupState: 'disabled', autoTopupLastAttemptAt: attempt, autoTopupAttemptAt: attempt, autoTopupSubmittedAt: attempt });
-	const pi = { id: 'pi_card_changed', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100', auto_topup_attempt_at: attempt } };
-	expect(await grantAutoTopupCredits('org-1', pi)).toBe(true);
-	expect(await orgRow()).toMatchObject({ autoTopupEnabled: 0, autoTopupState: 'disabled', autoTopupAttemptAt: null, autoTopupSubmittedAt: null, creditsRemaining: 150 });
-});
-
-test('a delayed pre-refund success grants credits after its in-flight recovery is protected', async () => {
-	const attempt = new Date(Date.now() - 120_000).toISOString();
-	await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: attempt, autoTopupAttemptAt: attempt, autoTopupSubmittedAt: attempt });
-	await pauseAutoTopupForRefund(testDb().db, 'org-1', new Date(Date.now() - 60_000).toISOString());
-	mocks.chargesList.mockResolvedValue({ data: [{ id: 'ch_pre_refund', payment_intent: 'pi_pre_refund', amount: 100, amount_refunded: 0, created: Math.floor(Date.parse(attempt) / 1000) }] });
-	const pi = { id: 'pi_pre_refund', status: 'succeeded', latest_charge: 'ch_pre_refund', metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100', auto_topup_attempt_at: attempt } };
-	expect(await grantAutoTopupCredits('org-1', pi)).toBe(true);
-	expect(await orgRow()).toMatchObject({ creditsRemaining: 150, autoTopupEnabled: 0, autoTopupState: 'disabled' });
-	expect(mocks.refundsCreate).not.toHaveBeenCalled();
-	expect(await grantAutoTopupCredits('org-1', pi)).toBe(false);
-});
-
-test('an earlier refund reopens a protected completed replacement payment', async () => {
-	await seedOrg();
-	const pi = { id: 'pi_between_refunds', status: 'succeeded', latest_charge: 'ch_between', metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } };
-	await grantAutoTopupCredits('org-1', pi);
-	await pauseAutoTopupForRefund(testDb().db, 'org-1', new Date(Date.now() - 60_000).toISOString());
-	mocks.paymentIntentsRetrieve.mockResolvedValue(pi);
-	mocks.chargesList.mockResolvedValue({ data: [{ id: 'ch_between', payment_intent: 'pi_between_refunds', amount: 100, amount_refunded: 0, created: Math.floor((Date.now() - 90_000) / 1000) }] });
-	await sweepPausedTopups(1);
-	expect(mocks.refundsCreate).not.toHaveBeenCalled();
-	await pauseAutoTopupForRefund(testDb().db, 'org-1', new Date(Date.now() - 120_000).toISOString());
-	await sweepPausedTopups(1);
-	expect(mocks.refundsCreate).toHaveBeenCalledTimes(1);
-	expect((await orgRow()).creditsRemaining).toBe(50);
-});
-
-test('an earlier refund arriving during the provider lookup keeps recovery pending', async () => {
-	await seedOrg();
-	const pi = { id: 'pi_boundary_race', status: 'succeeded', latest_charge: 'ch_boundary_race', metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } };
-	await grantAutoTopupCredits('org-1', pi);
-	await pauseAutoTopupForRefund(testDb().db, 'org-1', new Date(Date.now() - 60_000).toISOString());
-	mocks.paymentIntentsRetrieve.mockResolvedValue(pi);
-	mocks.chargesList.mockImplementationOnce(async () => {
-		await pauseAutoTopupForRefund(testDb().db, 'org-1', new Date(Date.now() - 120_000).toISOString());
-		return { data: [{ id: 'ch_boundary_race', payment_intent: 'pi_boundary_race', amount: 100, amount_refunded: 0, created: Math.floor((Date.now() - 90_000) / 1000) }] };
+async function seedOrg(values: Partial<typeof organizations.$inferInsert> = {}): Promise<void> {
+	const id = values.id ?? 'org-1';
+	await testDb().db.insert(organizations).values({
+		id, name: id, creditsRemaining: 0, autoTopupEnabled: 1, autoTopupBundle: 'credits_500', autoTopupThreshold: 100,
+		autoTopupState: 'idle', autoTopupFailures: 0, stripeCustomerId: `cus_${id}`, stripeDefaultPmId: `pm_${id}`, ...values
 	});
-	await sweepPausedTopups(1);
-	expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.resolvedAt).toBeNull();
-	mocks.chargesList.mockResolvedValue({ data: [{ id: 'ch_boundary_race', payment_intent: 'pi_boundary_race', amount: 100, amount_refunded: 0, created: Math.floor((Date.now() - 90_000) / 1000) }] });
-	await sweepPausedTopups(1);
-	expect(mocks.refundsCreate).toHaveBeenCalledTimes(1);
-	expect((await orgRow()).creditsRemaining).toBe(50);
+}
+const orgRow = async (id = 'org-1') => (await testDb().db.select().from(organizations).where(eq(organizations.id, id)).get())!;
+const recoveries = () => testDb().db.select().from(stripeAutoTopupRecoveries).orderBy(stripeAutoTopupRecoveries.id);
+const grantRow = (paymentIntentId: string, createdAt?: string, orgId = 'org-1') =>
+	testDb().db.insert(creditTransactions).values({ orgId, delta: 100, reason: 'auto_topup', refType: 'payment_intent', refId: paymentIntentId, paymentIntentId, chargeId: `ch_${paymentIntentId}`, createdAt });
+const metadataFor = (attemptAt?: string, extra: Record<string, string> = {}) => ({ type: 'auto_topup', org_id: 'org-1', bundle: 'credits_500', ...(attemptAt ? { auto_topup_attempt_at: attemptAt } : {}), ...extra });
+
+/** Runs `action` just before, or just after, the first statement that matches. */
+function interleave(match: RegExp, action: () => Promise<unknown>, when: 'before' | 'after' = 'before'): () => void {
+	const client = testDb().client;
+	const execute = client.execute.bind(client);
+	let done = false;
+	const spy = vi.spyOn(client, 'execute').mockImplementation((async (statement: Parameters<typeof execute>[0]) => {
+		if (done || !match.test(statementSql(statement))) return execute(statement);
+		done = true;
+		if (when === 'before') await action();
+		const result = await execute(statement);
+		if (when === 'after') await action();
+		return result;
+	}) as never);
+	return () => spy.mockRestore();
+}
+const CAP_COUNT = /count\(.*credit_transactions/i;
+const CLAIM = /^update "organizations".*CASE WHEN.*returning/is;
+
+const usually = <T>(good: fc.Arbitrary<T>, other: fc.Arbitrary<T>) => fc.oneof({ weight: 6, arbitrary: good }, { weight: 1, arbitrary: other });
+
+const eligibilityArb = fc.record({
+	month: fc.nat(40),
+	day: fc.integer({ min: 2, max: 28 }),
+	hour: fc.nat(23),
+	plan: usually(fc.constantFrom('free', 'hosted'), fc.constant('lifetime')),
+	enabled: usually(fc.constant(1), fc.constantFrom(0, null)),
+	purchased: usually(fc.constantFrom(null, 0, 49, 99), fc.constantFrom(100, 101)),
+	threshold: usually(fc.constantFrom(null, 100, 101), fc.constantFrom(0, 1)),
+	periods: fc.array(fc.record({ status: usually(fc.constant('paid'), fc.constantFrom('refunded', 'void')), current: usually(fc.constant(true), fc.constant(false)), included: fc.constantFrom(1, 50, 100), consumed: fc.constantFrom(0, 1) }), { maxLength: 2 }),
+	state: usually(fc.constant('idle'), fc.constantFrom('disabled', 'in_flight')),
+	sinceLast: usually(fc.constantFrom(null, COOLDOWN, 2 * COOLDOWN), fc.constantFrom(0, COOLDOWN - 1)),
+	customer: usually(fc.constant(true), fc.constant(false)),
+	card: usually(fc.constant(true), fc.constant(false)),
+	bundle: usually(fc.constantFrom('credits_500', 'credits_2000'), fc.constantFrom('credits_100', 'unknown', null)),
+	today: usually(fc.constant(0), fc.constant(1)),
+	earlierThisMonth: usually(fc.constantFrom(0, 29), fc.constant(30)),
+	lastMonth: fc.constantFrom(0, 31)
 });
 
-test.each([Number.MAX_SAFE_INTEGER, Math.floor(Date.now() / 1000) + 86_400])('recovery rejects an out-of-range charge timestamp (case %#) before refunding', async (created) => {
+test('an unmetered or card-disabled org is skipped without asking Stripe anything, whatever attempt it left behind', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom({ plan: 'lifetime' }, { autoTopupState: 'disabled' }), fc.integer({ min: 1, max: 100 * HOUR }), async (blocked, age) => {
+			await reset();
+			const attempt = iso(Date.now() - age);
+			await seedOrg({ creditsRemaining: 0, autoTopupLastAttemptAt: attempt, autoTopupAttemptAt: attempt, ...blocked });
+			const before = await orgRow();
+			expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
+			for (const call of [mocks.stripe.paymentIntents.list, mocks.stripe.paymentIntents.retrieve, mocks.stripe.paymentIntents.create]) expect(call).not.toHaveBeenCalled();
+			expect(await orgRow()).toEqual(before);
+		}),
+		{ numRuns: 30 }
+	);
+});
+
+test('the saved card is charged exactly when every guard allows it, once, for the chosen bundle', async () => {
+	await fc.assert(
+		fc.asyncProperty(eligibilityArb, async (setup) => {
+			await reset();
+			const now = Date.UTC(2030, setup.month, setup.day, setup.hour);
+			freezeAt(now);
+			const lastAttempt = setup.sinceLast === null ? null : iso(now - setup.sinceLast);
+			await seedOrg({ plan: setup.plan, autoTopupEnabled: setup.enabled, creditsRemaining: setup.purchased, autoTopupThreshold: setup.threshold, autoTopupState: setup.state, autoTopupBundle: setup.bundle, autoTopupLastAttemptAt: lastAttempt, ...(setup.customer ? {} : { stripeCustomerId: null }), ...(setup.card ? {} : { stripeDefaultPmId: null }) });
+			for (const [n, period] of setup.periods.entries()) {
+				await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub', invoiceId: `in_${n}`, periodKey: `period_${n}`, periodStart: iso(now - 3 * DAY_MS), periodEnd: iso(period.current ? now + DAY_MS : now - DAY_MS), includedCredits: period.included, consumedCredits: period.consumed, status: period.status });
+			}
+			const date = new Date(now);
+			const dayStart = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+			const monthStart = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
+			const grants = [[setup.today, dayStart], [setup.earlierThisMonth, monthStart], [setup.lastMonth, monthStart - 1]];
+			for (const [group, [count, at]] of grants.entries()) {
+				for (let n = 0; n < count; n++) await grantRow(`pi_${group}_${n}`, iso(at));
+			}
+			const before = await orgRow();
+
+			const allowance = setup.periods.filter((period) => period.status === 'paid' && period.current).reduce((sum, period) => sum + period.included - period.consumed, 0);
+			const wanted = setup.plan !== 'lifetime' && setup.enabled === 1 && (setup.purchased ?? 0) + allowance < (setup.threshold ?? 100);
+			const ready = wanted && setup.state === 'idle' && setup.customer && setup.card && (setup.sinceLast === null || setup.sinceLast >= COOLDOWN) && setup.today === 0 && setup.today + setup.earlierThisMonth < 30;
+			const charged = ready && (setup.bundle === 'credits_500' || setup.bundle === 'credits_2000');
+
+			expect(await maybeTriggerAutoTopUp('org-1')).toBe(charged);
+			expect(mocks.stripe.paymentIntents.create).toHaveBeenCalledTimes(charged ? 1 : 0);
+			if (setup.plan === 'lifetime' && setup.enabled === 1) expect(logged()).toContain('unmetered');
+			if (wanted && setup.state === 'disabled') expect(logged()).toContain('disabled');
+			if (ready && !charged) expect(logged()).toContain('bundle');
+			if (!charged) {
+				expect(await orgRow()).toEqual(before);
+				return;
+			}
+			const [params, options] = mocks.stripe.paymentIntents.create.mock.calls[0];
+			expect(params).toEqual({ amount: bundleById(setup.bundle!).priceCents, currency: 'usd', customer: 'cus_org-1', payment_method: 'pm_org-1', off_session: true, confirm: true, metadata: { type: 'auto_topup', org_id: 'org-1', bundle: setup.bundle, auto_topup_attempt_day: iso(now).slice(0, 10), auto_topup_attempt_at: iso(now) } });
+			expect(options).toEqual({ idempotencyKey: `autotopup:cus_org-1:${iso(now)}` });
+			expect(await orgRow()).toMatchObject({ autoTopupState: 'in_flight', autoTopupAttemptAt: iso(now), autoTopupLastAttemptAt: iso(now), autoTopupSubmittedAt: iso(now) });
+		}),
+		{ numRuns: 250 }
+	);
+});
+
+test('a change landing between the eligibility check and the charge stops the charge', async () => {
+	const beforeClaim: Partial<typeof organizations.$inferInsert>[] = [{ creditsRemaining: 5000 }, { autoTopupEnabled: 0 }, { autoTopupBundle: 'credits_2000' }, { plan: 'lifetime' }, { autoTopupState: 'in_flight' }, { stripeDefaultPmId: null }, { stripeCustomerId: null }];
+	const afterClaim: Partial<typeof organizations.$inferInsert>[] = [{ autoTopupEnabled: 0 }, { autoTopupState: 'disabled' }, { autoTopupState: 'idle' }, { autoTopupLastAttemptAt: iso(0) }];
+	for (const [changes, match, when] of [[beforeClaim, CAP_COUNT, 'before'], [afterClaim, CLAIM, 'after']] as const) {
+		for (const change of changes) {
+			await reset();
+			await seedOrg();
+			const restore = interleave(match, () => testDb().db.update(organizations).set(change), when);
+			expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
+			restore();
+			expect(mocks.stripe.paymentIntents.create).not.toHaveBeenCalled();
+			expect(await orgRow()).toMatchObject({ autoTopupState: 'idle', ...change });
+		}
+	}
+	// A subscription allowance that arrives in time counts as balance.
+	await reset();
 	await seedOrg();
-	const pi = { id: 'pi_bad_charge_time', status: 'succeeded', latest_charge: 'ch_bad_charge_time', metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } };
-	await grantAutoTopupCredits('org-1', pi);
-	await pauseAutoTopupForRefund(testDb().db, 'org-1', new Date(Date.now() - 60_000).toISOString());
-	mocks.paymentIntentsRetrieve.mockResolvedValue(pi);
-	mocks.chargesList.mockResolvedValue({ data: [{ id: 'ch_bad_charge_time', payment_intent: 'pi_bad_charge_time', amount: 100, amount_refunded: 0, created }] });
-	await sweepPausedTopups(1);
-	expect(mocks.refundsCreate).not.toHaveBeenCalled();
-	expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.resolvedAt).toBeNull();
-	expect((await orgRow()).creditsRemaining).toBe(150);
+	const restore = interleave(CAP_COUNT, () => testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub', invoiceId: 'in', periodKey: 'p', periodStart: iso(Date.now() - DAY_MS), periodEnd: iso(Date.now() + DAY_MS), includedCredits: 100, consumedCredits: 0, status: 'paid' }));
+	expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
+	restore();
+	expect(mocks.stripe.paymentIntents.create).not.toHaveBeenCalled();
 });
 
-test('an earlier refund replay preserves payments covered by intervening owner consent', async () => {
-	await seedOrg({ autoTopupConsentedAt: new Date(Date.now() - 100_000).toISOString() });
-	const pi = { id: 'pi_reconsented', status: 'succeeded', latest_charge: 'ch_reconsented', metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } };
-	await grantAutoTopupCredits('org-1', pi);
-	await pauseAutoTopupForRefund(testDb().db, 'org-1', new Date(Date.now() - 60_000).toISOString());
-	mocks.paymentIntentsRetrieve.mockResolvedValue(pi);
-	mocks.chargesList.mockResolvedValue({ data: [{ id: 'ch_reconsented', payment_intent: 'pi_reconsented', amount: 100, amount_refunded: 0, created: Math.floor((Date.now() - 90_000) / 1000) }] });
-	await sweepPausedTopups(1);
-	await pauseAutoTopupForRefund(testDb().db, 'org-1', new Date(Date.now() - 120_000).toISOString());
-	await sweepPausedTopups(1);
-	expect(mocks.refundsCreate).not.toHaveBeenCalled();
-	expect((await orgRow()).creditsRemaining).toBe(150);
+test('a deployment without a Stripe key fails before any claim', async () => {
+	await seedOrg();
+	const before = await orgRow();
+	delete mocks.env.STRIPE_SECRET_KEY;
+	await expect(maybeTriggerAutoTopUp('org-1')).rejects.toThrow('STRIPE_SECRET_KEY is not configured');
+	expect(await orgRow()).toEqual(before);
+	expect(mocks.stripe.paymentIntents.create).not.toHaveBeenCalled();
 });
 
-test.each([true, false])('provider creation time arbitrates a grant whose webhook landed after consent (charged post-consent: %s)', async (postConsent) => {
-	await seedOrg({ autoTopupConsentedAt: new Date(Date.now() - 100_000).toISOString() });
-	const pi = { id: 'pi_delayed', status: 'succeeded', latest_charge: 'ch_delayed', metadata: { type: 'auto_topup', org_id: 'org-1', bundle: 'credits_100' } };
-	// The delayed success webhook writes the ledger row NOW — after consent —
-	// while the charge itself was created before or after it.
-	await grantAutoTopupCredits('org-1', pi);
-	// A replayed refund boundary that predates consent must still queue the grant.
-	await pauseAutoTopupForRefund(testDb().db, 'org-1', new Date(Date.now() - 120_000).toISOString());
-	expect((await testDb().db.select().from(stripeAutoTopupRecoveries)).map(row => row.paymentIntentId)).toEqual(['pi_delayed']);
-	mocks.paymentIntentsRetrieve.mockResolvedValue(pi);
-	mocks.chargesList.mockResolvedValue({ data: [{ id: 'ch_delayed', payment_intent: 'pi_delayed', amount: 100, amount_refunded: 0, created: Math.floor((Date.now() - (postConsent ? 90_000 : 110_000)) / 1000) }] });
-	await sweepPausedTopups(1);
-	expect(mocks.refundsCreate).toHaveBeenCalledTimes(postConsent ? 0 : 1);
-	expect((await orgRow()).creditsRemaining).toBe(postConsent ? 150 : 50);
+const FAILURES = {
+	declines: [{ type: 'StripeCardError', code: 'card_declined', decline_code: 'generic_decline' }, { type: 'card_error', code: 'card_declined' }, { type: 'StripeError', code: 'expired_card', raw: { type: 'card_error' } }],
+	'needs auth': [{ code: 'authentication_required' }, { code: 'requires_action' }, { code: 'authentication_not_handled' }, { type: 'StripeCardError', code: 'card_declined', decline_code: 'authentication_required' }, { code: 'payment_intent_authentication_required' }],
+	outage: [new Error('test-secret timeout'), { type: 'StripeAPIError', statusCode: 500 }, { type: 'api_error', code: 'api_error' }, { type: 'StripeInvalidRequestError', statusCode: 400, raw: { payment_intent: { id: 'pi_maybe' } } }, { type: 'StripeInvalidRequestError', statusCode: 404 }],
+	rejected: [{ type: 'StripeInvalidRequestError', statusCode: 400, code: 'amount_too_small' }]
+};
+const stepArb = fc.record({
+	outcome: fc.constantFrom('succeeds' as const, 'declines' as const, 'needs auth' as const, 'outage' as const, 'outage' as const, 'rejected' as const),
+	variant: fc.nat(4),
+	wait: fc.constantFrom(60_000, 25 * HOUR)
 });
 
-test.each([{ payment_intent: 'pi_other' }, { payment_intent: { id: 'pi_other' } }, {}])('a returned charge not belonging to the recovered intent fails loudly: %s', async (extra) => {
-	await seedOrg({ creditsRemaining: 150 });
-	await testDb().db.insert(creditTransactions).values({ orgId: 'org-1', delta: 100, reason: 'auto_topup', refType: 'payment_intent', refId: 'pi_target', paymentIntentId: 'pi_target' });
-	await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt: 'completed:pi_target', paymentIntentId: 'pi_target' });
-	const row = (await testDb().db.select().from(stripeAutoTopupRecoveries).get())!;
-	// A fully refunded FOREIGN charge must never resolve this payment's recovery.
-	mocks.chargesList.mockResolvedValueOnce({ data: [{ id: 'ch_foreign', amount: 100, amount_refunded: 100, created: Math.floor(Date.now() / 1000), ...extra }] });
-	mocks.refundsList.mockResolvedValueOnce({ data: [{ id: 're_foreign', amount: 100, status: 'succeeded' }], has_more: false });
-	const pi = { id: 'pi_target', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1' } };
-	await expect(recoverPausedTopup(row, pi)).rejects.toThrow('invalid charge');
-	expect(mocks.refundsList).not.toHaveBeenCalled();
-	expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.resolvedAt).toBeNull();
-	expect((await orgRow()).creditsRemaining).toBe(150);
+test('only card failures count against the card; an unknown outcome retries the very same attempt', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(stepArb, { minLength: 1, maxLength: 8 }), async (steps) => {
+			await reset();
+			// Far enough ahead that no recorded grant falls inside today's cap.
+			let now = Date.now() + 40 * DAY_MS;
+			freezeAt(now);
+			await seedOrg();
+			let failures = 0;
+			let disabled = false;
+			let cooldownUntil = 0;
+			let pending: { at: number; call: unknown[] } | null = null;
+			const seenKeys = new Set<string>();
+			const create = mocks.stripe.paymentIntents.create;
+
+			for (const { outcome, variant, wait } of steps) {
+				now += wait;
+				vi.setSystemTime(now);
+				createFailure = outcome === 'succeeds' ? undefined : FAILURES[outcome][variant % FAILURES[outcome].length];
+				const due = !disabled && now >= cooldownUntil;
+				const sent = create.mock.calls.length;
+				errors.mockClear();
+				expect(await maybeTriggerAutoTopUp('org-1')).toBe(due && outcome === 'succeeds');
+				expect(logged()).not.toContain('test-secret');
+				expect(create.mock.calls).toHaveLength(sent + (due ? 1 : 0));
+				if (!due) continue;
+				const call = create.mock.calls.at(-1)!;
+				const reused: boolean = pending !== null && now - pending.at <= 72 * HOUR;
+				if (reused) expect(call).toEqual(pending!.call);
+				else expect(seenKeys.has(call[1].idempotencyKey)).toBe(false);
+				seenKeys.add(call[1].idempotencyKey);
+				const attemptAt: number = reused ? pending!.at : now;
+
+				pending = null;
+				cooldownUntil = 0;
+				if (outcome === 'succeeds') {
+					expect(await grantAutoTopupCredits('org-1', intents.at(-1)!)).toBe(true);
+					await testDb().db.update(organizations).set({ creditsRemaining: 0 });
+					failures = 0;
+					cooldownUntil = attemptAt + COOLDOWN;
+				} else if (outcome === 'declines' || outcome === 'needs auth') {
+					failures += 1;
+					disabled = outcome === 'needs auth' || failures >= 2;
+					cooldownUntil = now + COOLDOWN;
+				} else if (outcome === 'outage') {
+					pending = { at: attemptAt, call };
+				}
+				const row = await orgRow();
+				expect(row).toMatchObject({ autoTopupState: disabled ? 'disabled' : 'idle', autoTopupFailures: failures, autoTopupAttemptAt: pending ? iso(pending.at) : null });
+				if (outcome === 'outage' || outcome === 'rejected') {
+					expect(row.autoTopupLastAttemptAt).toBeNull();
+					expect(errors).toHaveBeenCalledWith(expect.stringContaining('auto top-up infra failure'));
+				}
+			}
+			expect(logged()).not.toContain('test-secret');
+		})
+	);
 });
 
-test.each(['pi_target', { id: 'pi_target' }])('a charge naming the recovered intent confirms its existing refund: %s', async (paymentIntent) => {
-	await seedOrg({ creditsRemaining: 150 });
-	await testDb().db.insert(creditTransactions).values({ orgId: 'org-1', delta: 100, reason: 'auto_topup', refType: 'payment_intent', refId: 'pi_target', paymentIntentId: 'pi_target' });
-	await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt: 'completed:pi_target', paymentIntentId: 'pi_target' });
-	const row = (await testDb().db.select().from(stripeAutoTopupRecoveries).get())!;
-	mocks.chargesList.mockResolvedValueOnce({ data: [{ id: 'ch_target', payment_intent: paymentIntent, amount: 100, amount_refunded: 100, created: Math.floor(Date.now() / 1000) }] });
-	mocks.refundsList.mockResolvedValueOnce({ data: [{ id: 're_target', amount: 100, status: 'succeeded' }], has_more: false });
-	const pi = { id: 'pi_target', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1' } };
+test('an outage that lands after the webhook already recorded the failure keeps that record', async () => {
+	await seedOrg();
+	mocks.stripe.paymentIntents.create.mockImplementationOnce(async () => {
+		await recordAutoTopupFailure('org-1', 'authentication_required');
+		throw { type: 'StripeAPIError', statusCode: 500 };
+	});
+	expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
+	expect(await orgRow()).toMatchObject({ autoTopupState: 'disabled', autoTopupFailures: 1, autoTopupLastAttemptAt: expect.any(String) });
+});
+
+const webhookArb = fc.record({
+	state: fc.constantFrom('idle', 'in_flight', 'in_flight', 'disabled'),
+	failures: fc.nat(2),
+	claimed: usually(fc.constant(true), fc.constant(false)),
+	ours: usually(fc.constant('ours'), fc.constantFrom('not a top-up', 'no org')),
+	declineCode: fc.option(fc.constantFrom('authentication_required', 'insufficient_funds')),
+	code: fc.option(fc.constantFrom('card_declined', 'authentication_not_handled', 'requires_action')),
+	// How far the failed payment was created from the current claim, if Stripe says.
+	drift: fc.constantFrom(null, 0, 59_000, -59_000, 61_000, -61_000, -2 * DAY_MS),
+	deliveries: fc.integer({ min: 1, max: 3 })
+});
+
+test('a payment_failed webhook counts once, and only against the claim it belongs to', async () => {
+	await fc.assert(
+		fc.asyncProperty(webhookArb, async (setup) => {
+			await reset();
+			const claimedAt = nowSeconds() * 1000;
+			await seedOrg({ autoTopupState: setup.state, autoTopupFailures: setup.failures, autoTopupLastAttemptAt: setup.claimed ? iso(claimedAt) : null, autoTopupAttemptAt: iso(claimedAt), autoTopupSubmittedAt: iso(claimedAt) });
+			const before = await orgRow();
+			mocks.stripe.paymentIntents.retrieve.mockResolvedValue({
+				id: 'pi_9',
+				metadata: setup.ours === 'not a top-up' ? {} : setup.ours === 'no org' ? { type: 'auto_topup' } : { type: 'auto_topup', org_id: 'org-1' },
+				created: setup.drift === null ? undefined : (claimedAt + setup.drift) / 1000,
+				last_payment_error: { code: setup.code ?? undefined, decline_code: setup.declineCode ?? undefined }
+			});
+			for (let n = 0; n < setup.deliveries; n++) await handleAutoTopupFailure('pi_9');
+
+			const counted = setup.ours === 'ours' && setup.state === 'in_flight' && !(setup.drift !== null && setup.claimed && Math.abs(setup.drift) > 60_000);
+			if (!counted) {
+				expect(await orgRow()).toEqual(before);
+				return;
+			}
+			const code = setup.declineCode ?? setup.code ?? 'payment_failed';
+			const needsAuth = ['authentication_required', 'authentication_not_handled', 'requires_action'].includes(code);
+			expect(await orgRow()).toMatchObject({ autoTopupFailures: setup.failures + 1, autoTopupState: needsAuth || setup.failures + 1 >= 2 ? 'disabled' : 'idle', autoTopupAttemptAt: null, autoTopupSubmittedAt: null });
+		}),
+		{ numRuns: 200 }
+	);
+});
+
+test('a failure cannot clear a claim that replaced the one it read', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 61_000, max: 30 * DAY_MS }), async (gap) => {
+			await reset();
+			const previous = Date.now() - gap;
+			await seedOrg({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: iso(previous) });
+			const next = iso(previous + gap);
+			const restore = interleave(/^update "organizations".*auto_topup_failures/is, () => testDb().db.update(organizations).set({ autoTopupLastAttemptAt: next, autoTopupAttemptAt: next }));
+			await recordAutoTopupFailure('org-1', 'card_declined', previous);
+			restore();
+			expect(await orgRow()).toMatchObject({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: next, autoTopupAttemptAt: next, autoTopupFailures: 0 });
+		}),
+		{ numRuns: 20 }
+	);
+});
+
+test('a Stripe error is named by its decline reason, then its code, then its message', () => {
+	const circular: Record<string, unknown> = {};
+	circular.self = circular;
+	fc.assert(
+		fc.property(fc.string(), fc.string(), fc.oneof(fc.integer(), fc.boolean(), fc.array(fc.integer())), (first, second, plain) => {
+			expect(stripeErrorCode({ decline_code: first, code: second })).toBe(first);
+			expect(stripeErrorCode({ code: second, decline_code: plain })).toBe(second);
+			expect(stripeErrorCode(Object.assign(new Error(first), { code: second }))).toBe(second);
+			expect(stripeErrorCode(new Error(first))).toBe(first);
+			expect(stripeErrorCode(plain)).toBe(JSON.stringify(plain));
+		})
+	);
+	for (const unserializable of [circular, 1n, undefined, () => {}]) expect(stripeErrorCode(unserializable)).toBe('unknown_error');
+});
+
+const grantArb = fc.record({
+	plan: usually(fc.constant('free'), fc.constant('lifetime')),
+	state: fc.constantFrom('idle', 'in_flight', 'disabled'),
+	status: usually(fc.constant('succeeded'), fc.constantFrom('processing', 'requires_action', undefined)),
+	type: usually(fc.constant('auto_topup'), fc.constantFrom('checkout', undefined)),
+	org: usually(fc.constant('org-1'), fc.constantFrom('org-2', undefined)),
+	bundle: usually(fc.constantFrom('credits_500', 'credits_2000', 'credits_100'), fc.constant(undefined)),
+	// How the payment identifies the attempt that the org's claim is for.
+	link: fc.constantFrom('same attempt', 'earlier attempt', 'created nearby', 'created long before', 'nothing'),
+	alreadyGranted: usually(fc.constant(false), fc.constant(true)),
+	deliveries: fc.integer({ min: 1, max: 3 })
+});
+
+test('a payment grants its bundle once and releases only its own claim; an unmetered org is refunded instead', async () => {
+	await fc.assert(
+		fc.asyncProperty(grantArb, async (setup) => {
+			await reset();
+			const claimedAt = iso(nowSeconds() * 1000);
+			await seedOrg({ plan: setup.plan, creditsRemaining: 7, autoTopupState: setup.state, autoTopupFailures: 1, autoTopupLastAttemptAt: claimedAt, autoTopupAttemptAt: claimedAt, autoTopupSubmittedAt: claimedAt });
+			if (setup.alreadyGranted) await grantRow('pi_1');
+			const created = nowSeconds();
+			const metadata = Object.fromEntries(Object.entries({
+				type: setup.type, org_id: setup.org, bundle: setup.bundle,
+				auto_topup_attempt_at: setup.link === 'same attempt' ? claimedAt : setup.link === 'earlier attempt' ? iso(Date.parse(claimedAt) - HOUR) : undefined
+			}).filter(([, value]) => value !== undefined)) as Record<string, string>;
+			const intent = addIntent({ id: 'pi_1', status: setup.status, metadata, created: setup.link === 'created long before' ? created - 172_800 : setup.link === 'nothing' ? (undefined as never) : created });
+			const before = await orgRow();
+
+			const results: boolean[] = [];
+			for (let n = 0; n < setup.deliveries; n++) results.push(await grantAutoTopupCredits('org-1', intent));
+
+			const valid = setup.status === 'succeeded' && setup.type === 'auto_topup' && setup.org === 'org-1' && setup.bundle !== undefined;
+			if (!valid) {
+				expect(results).not.toContain(true);
+				expect(await orgRow()).toEqual(before);
+				return;
+			}
+			const granted = !setup.alreadyGranted && setup.plan !== 'lifetime';
+			const refunded = !setup.alreadyGranted && setup.plan === 'lifetime';
+			expect(results).toEqual([granted, ...Array(setup.deliveries - 1).fill(false)]);
+			expect(await getCredits('org-1')).toBe(7 + (granted ? bundleById(setup.bundle!).credits : 0));
+			expect(refundedIds()).toEqual(refunded ? Array(setup.deliveries).fill('pi_1') : []);
+			for (const [params, options] of mocks.stripe.refunds.create.mock.calls) {
+				expect(params).toEqual({ payment_intent: 'pi_1', metadata: { reason: 'ungrantable', org_id: 'org-1' } });
+				expect(options).toEqual({ idempotencyKey: 'refund:ungrantable:pi_1' });
+			}
+			const own = setup.link === 'same attempt' || setup.link === 'created nearby';
+			// A redelivery of an already-granted payment leaves an idle org alone.
+			const released = granted ? own || setup.state === 'idle' : own && (refunded || setup.state !== 'idle');
+			expect(await orgRow()).toMatchObject(
+				released
+					? { autoTopupState: setup.state === 'disabled' ? 'disabled' : 'idle', autoTopupFailures: 0, autoTopupAttemptAt: null, autoTopupSubmittedAt: null }
+					: { autoTopupState: setup.state, autoTopupFailures: 1, autoTopupAttemptAt: claimedAt, autoTopupSubmittedAt: claimedAt }
+			);
+		}),
+		{ numRuns: 250 }
+	);
+});
+
+const listedArb = fc.record({
+	ours: usually(fc.constant(true), fc.constant(false)),
+	status: fc.constantFrom('succeeded', 'canceled', 'requires_payment_method', 'requires_confirmation', 'requires_action', 'processing', 'requires_capture', 'requires_future_thing', undefined)
+});
+
+test('reconciliation grants every lost success and defers a new charge while an old payment can still settle', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(listedArb, { maxLength: 5 }), async (listed) => {
+			const attemptAt = iso(Date.now() - 25 * HOUR);
+			for (const via of ['reconcile', 'charge'] as const) {
+				await reset();
+				await seedOrg({ autoTopupAttemptAt: attemptAt, autoTopupLastAttemptAt: attemptAt, autoTopupSubmittedAt: attemptAt });
+				for (const item of listed) {
+					addIntent({ status: item.status, metadata: item.ours ? metadataFor(attemptAt, { bundle: 'credits_100' }) : { type: 'checkout_credits', org_id: 'org-1' } });
+				}
+				const ours = listed.filter((item) => item.ours);
+				const unknown = ours.some((item) => item.status === 'requires_future_thing' || item.status === undefined);
+				const recovered = ours.filter((item) => item.status === 'succeeded').length;
+				const open = ours.filter((item) => !['succeeded', 'canceled', 'requires_future_thing', undefined].includes(item.status));
+				const settling = open.some((item) => item.status !== 'requires_payment_method');
+
+				if (via === 'reconcile') {
+					if (unknown) await expect(reconcileAutoTopup('org-1')).rejects.toThrow('unrecognized PaymentIntent status');
+					else expect(await reconcileAutoTopup('org-1')).toEqual({ recovered, inFlight: open.length > 0, settling });
+					expect(mocks.stripe.paymentIntents.list).toHaveBeenCalledWith({ customer: 'cus_org-1', created: { gte: expect.closeTo(nowSeconds() - 7 * 86_400, -2) }, limit: 100 });
+				} else {
+					if (unknown) await expect(maybeTriggerAutoTopUp('org-1')).rejects.toThrow('unrecognized PaymentIntent status');
+					else expect(await maybeTriggerAutoTopUp('org-1')).toBe(!settling && recovered === 0);
+					if (unknown || settling || recovered > 0) expect(mocks.stripe.paymentIntents.create).not.toHaveBeenCalled();
+				}
+				expect(await getCredits('org-1')).toBe(recovered * 100);
+			}
+		})
+	);
+	await reset();
+	await seedOrg({ stripeCustomerId: null });
+	expect(await reconcileAutoTopup('org-1')).toEqual({ recovered: 0, inFlight: false, settling: false });
+	expect(mocks.stripe.paymentIntents.list).not.toHaveBeenCalled();
+});
+
+const KINDS = ['due', 'stale claim', 'not enabled', 'no card', 'no customer', 'card disabled', 'covered', 'fresh claim', 'retired bundle', 'retired after an attempt', 'retired with lost charge', 'lifetime owed', 'lifetime flag only', 'lifetime processing', 'lifetime long ago'] as const;
+type Kind = (typeof KINDS)[number];
+
+async function seedKind(kind: Kind, id: string): Promise<void> {
+	const ago = (ms: number) => iso(Date.now() - ms);
+	const values: Partial<typeof organizations.$inferInsert> = {
+		due: {},
+		'stale claim': { autoTopupState: 'in_flight', autoTopupLastAttemptAt: ago(4 * DAY_MS), autoTopupAttemptAt: ago(4 * DAY_MS) },
+		'not enabled': { autoTopupEnabled: 0 },
+		'no card': { stripeDefaultPmId: null },
+		'no customer': { stripeCustomerId: null },
+		'card disabled': { autoTopupState: 'disabled' },
+		covered: { creditsRemaining: 100 },
+		'fresh claim': { autoTopupState: 'in_flight', autoTopupLastAttemptAt: ago(2 * DAY_MS) },
+		'retired bundle': { autoTopupBundle: null },
+		'retired after an attempt': { autoTopupBundle: null, autoTopupLastAttemptAt: ago(25 * HOUR) },
+		'retired with lost charge': { autoTopupBundle: 'credits_100', autoTopupLastAttemptAt: ago(25 * HOUR) },
+		'lifetime owed': { plan: 'lifetime', autoTopupEnabled: 0, autoTopupLastAttemptAt: ago(HOUR) },
+		'lifetime flag only': { plan: 'lifetime' },
+		'lifetime processing': { plan: 'lifetime', autoTopupLastAttemptAt: ago(HOUR) },
+		'lifetime long ago': { plan: 'lifetime', autoTopupEnabled: 0, autoTopupLastAttemptAt: ago(8 * DAY_MS) }
+	}[kind];
+	await seedOrg({ id, ...values });
+	const lost = kind === 'retired with lost charge' || kind === 'lifetime owed' || kind === 'lifetime processing';
+	if (lost) addIntent({ id: `pi_${id}`, customer: `cus_${id}`, status: kind === 'lifetime processing' ? 'processing' : 'succeeded', created: Math.floor(Date.parse(values.autoTopupLastAttemptAt!) / 1000), metadata: { type: 'auto_topup', org_id: id, bundle: 'credits_100' } });
+}
+
+test('repeated bounded sweeps charge every due org exactly once, settle lifetime leftovers first, and charge nobody else', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.constantFrom(...KINDS), { minLength: 1, maxLength: 7 }), fc.integer({ min: 2, max: 5 }), async (kinds, limit) => {
+			await reset();
+			// One payment that stays unsettled keeps its slot; with two or more slots the rest still advance.
+			const world = kinds.filter((kind, i) => kind !== 'lifetime processing' || kinds.indexOf(kind) === i);
+			const ids = world.map((_, i) => `org-${i + 1}`);
+			for (const [i, kind] of world.entries()) await seedKind(kind, ids[i]);
+			const customers = (...wanted: Kind[]) => ids.filter((_, i) => wanted.includes(world[i])).map((id) => `cus_${id}`).sort();
+			const due = customers('due', 'stale claim');
+			const lifetimeFirst = customers('lifetime owed', 'lifetime flag only', 'lifetime processing').length;
+			const charged = () => mocks.stripe.paymentIntents.create.mock.calls.map(([params]) => params.customer).sort();
+			const listed: string[] = [];
+
+			for (let round = 0; round <= world.length; round++) {
+				const before = charged().length;
+				mocks.stripe.paymentIntents.list.mockClear();
+				const triggered = await sweepAutoTopUp(limit);
+				// A lifetime org is only ever settled, never also considered for a charge.
+				for (const customer of customers('lifetime processing')) expect(mocks.stripe.paymentIntents.list.mock.calls.filter(([query]) => query.customer === customer).length).toBeLessThanOrEqual(1);
+				for (const [query] of mocks.stripe.paymentIntents.list.mock.calls) listed.push(query.customer);
+				expect(triggered).toBe(charged().length - before);
+				expect(triggered).toBeLessThanOrEqual(limit);
+				if (round === 0) expect(triggered).toBeLessThanOrEqual(Math.max(0, limit - lifetimeFirst));
+			}
+
+			expect(charged()).toEqual(due);
+			expect(refundedIds()).toEqual(ids.filter((_, i) => world[i] === 'lifetime owed').map((id) => `pi_${id}`));
+			for (const [i, kind] of world.entries()) {
+				const row = await orgRow(ids[i]);
+				if (kind === 'fresh claim') expect(row.autoTopupState).toBe('in_flight');
+				if (kind === 'retired after an attempt') expect(row.autoTopupLastAttemptAt).toBeNull();
+				if (kind === 'retired with lost charge') expect(row).toMatchObject({ creditsRemaining: 100, autoTopupLastAttemptAt: null });
+				if (kind === 'lifetime owed' || kind === 'lifetime flag only') expect(row).toMatchObject({ autoTopupEnabled: 0, autoTopupState: 'idle', autoTopupLastAttemptAt: null });
+				if (kind === 'lifetime processing') expect(row.autoTopupLastAttemptAt).not.toBeNull();
+				if (kind === 'lifetime long ago') expect(listed).not.toContain(`cus_${ids[i]}`);
+			}
+			const paused = world.filter((kind) => kind.startsWith('retired')).length;
+			if (paused) expect(logged()).toContain(`${paused} organizations paused`);
+			else expect(logged()).not.toContain('organizations paused');
+		}),
+		{ numRuns: 150 }
+	);
+});
+
+test('the sweep stops at its deadline and leaves the remaining orgs for the next run', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 4 }).chain((orgs) => fc.record({ orgs: fc.constant(orgs), last: fc.integer({ min: 0, max: orgs }), lifetime: fc.boolean() })), async ({ orgs, last, lifetime }) => {
+			await reset();
+			const start = Date.now();
+			freezeAt(start);
+			for (let i = 1; i <= orgs; i++) await seedOrg({ id: `org-${i}`, ...(lifetime ? { plan: 'lifetime' } : {}) });
+			// Each org's reconciliation costs one minute of the shared budget.
+			const list = mocks.stripe.paymentIntents.list.getMockImplementation()!;
+			mocks.stripe.paymentIntents.list.mockImplementation(async (query) => {
+				vi.advanceTimersByTime(60_000);
+				vi.setSystemTime(Date.now() + 60_000);
+				return list(query);
+			});
+			const deadline = last === 0 ? start : start + (last - 1) * 120_000 + 1;
+			const triggered = await sweepAutoTopUp(5, deadline);
+			expect(mocks.stripe.paymentIntents.list.mock.calls.length).toBeLessThanOrEqual(last);
+			expect(triggered).toBe(lifetime ? 0 : last);
+		})
+	);
+});
+
+test('a failure for one org never stops the sweep from charging the others', async () => {
+	const outcome = fc.constantFrom('works' as const, 'reconciliation fails' as const, 'card declines' as const, 'charge fails' as const);
+	await fc.assert(
+		fc.asyncProperty(fc.array(outcome, { minLength: 2, maxLength: 4 }), async (orgs) => {
+			await reset();
+			const attemptAt = iso(Date.now() - 25 * HOUR);
+			for (const i of orgs.keys()) await seedOrg({ id: `org-${i}`, autoTopupLastAttemptAt: attemptAt });
+			const kindOf = (customer: string) => orgs[Number(customer.slice('cus_org-'.length))];
+			const { paymentIntents } = mocks.stripe;
+			const list = paymentIntents.list.getMockImplementation()!;
+			paymentIntents.list.mockImplementation(async (query) => {
+				if (kindOf(query.customer) === 'reconciliation fails') throw new Error('test-secret');
+				return list(query);
+			});
+			const create = paymentIntents.create.getMockImplementation()!;
+			paymentIntents.create.mockImplementation(async (params, options) => {
+				if (kindOf(params.customer) === 'card declines') throw Object.assign(new Error('test-secret'), { type: 'StripeCardError', code: 'card_declined' });
+				if (kindOf(params.customer) === 'charge fails') throw Object.assign(new Error('test-secret'), { type: 'StripeAPIError', statusCode: 500 });
+				return create(params, options);
+			});
+			const diagnostics = new CronDiagnostics();
+
+			expect(await sweepAutoTopUp(10, Date.now() + 20_000, diagnostics)).toBe(orgs.filter((kind) => kind === 'works').length);
+			expect(paymentIntents.create.mock.calls.map(([params]) => params.customer).sort()).toEqual([...orgs.keys()].filter((i) => orgs[i] !== 'reconciliation fails').map((i) => `cus_org-${i}`));
+			for (const [i, kind] of orgs.entries()) expect((await orgRow(`org-${i}`)).autoTopupFailures).toBe(kind === 'card declines' ? 1 : 0);
+			expect(diagnostics.failures).toHaveLength(orgs.filter((kind) => kind !== 'works').length);
+			expect(logged()).not.toContain('test-secret');
+		})
+	);
+});
+
+/** One org due after an earlier attempt, one lifetime leftover, one retired bundle and one paused recovery. */
+async function seedBusySweep(): Promise<void> {
+	const attemptAt = iso(Date.now() - 25 * HOUR);
+	await seedOrg({ autoTopupAttemptAt: attemptAt, autoTopupLastAttemptAt: attemptAt });
+	await seedOrg({ id: 'org-2', plan: 'lifetime', autoTopupLastAttemptAt: iso(Date.now() - HOUR) });
+	await seedOrg({ id: 'org-3', autoTopupBundle: null, autoTopupLastAttemptAt: iso(Date.now() - 26 * HOUR) });
+	await seedOrg({ id: 'org-4', autoTopupEnabled: 0 });
+	addIntent({ id: 'pi_paused', customer: 'cus_org-4', status: 'requires_action', metadata: { type: 'auto_topup', org_id: 'org-4' } });
+	await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-4', attemptAt: 'completed:pi_paused', paymentIntentId: 'pi_paused' });
+}
+
+test('a database failure at any step is reported once under its phase, without secrets or a second charge', async () => {
+	const phases: string[] = [];
+	const client = testDb().client;
+	const execute = client.execute.bind(client);
+	for (let failAt = 1; ; failAt++) {
+		await reset();
+		await seedBusySweep();
+		let statements = 0;
+		const spy = vi.spyOn(client, 'execute').mockImplementation((async (statement: Parameters<typeof execute>[0]) => {
+			if (++statements === failAt) throw new LibsqlError('test-secret', 'SQLITE_BUSY');
+			return execute(statement);
+		}) as never);
+		const diagnostics = new CronDiagnostics();
+		const thrown = await sweepAutoTopUp(5, Date.now() + 20_000, diagnostics).then(() => null, (cause: unknown) => cause);
+		spy.mockRestore();
+		if (statements < failAt) break;
+
+		const failures = thrown ? [describeCronFailure(thrown, 'auto top-up sweep')] : diagnostics.failures;
+		expect(failures).toHaveLength(1);
+		expect(failures[0]).toMatchObject({ category: 'database_busy', code: 'SQLITE_BUSY', provider: 'turso' });
+		if (!thrown) expect(failures[0]).toMatchObject({ cronRunId: diagnostics.cronRunId });
+		phases.push(failures[0].operation);
+		expect(mocks.stripe.paymentIntents.create.mock.calls.length).toBeLessThanOrEqual(1);
+		if (!mocks.stripe.paymentIntents.create.mock.calls.length) expect((await orgRow()).autoTopupState).toBe('idle');
+		expect(logged()).not.toMatch(SECRETS);
+	}
+	// Once the charge has begun, no failure is blamed on the reconciliation before it.
+	expect(phases.lastIndexOf('auto_topup.eligible_reconciliation')).toBeLessThan(phases.indexOf('auto_topup.precharge_reconciliation'));
+	expect([...new Set(phases)].sort()).toEqual(
+		['charge_preparation', 'eligible_candidates', 'eligible_reconciliation', 'lifetime_candidates', 'lifetime_reconciliation', 'paused_bundles', 'paused_recovery', 'postcharge_check', 'precharge_reconciliation', 'release_claims'].map((phase) => `auto_topup.${phase}`)
+	);
+});
+
+test('a Stripe failure is reported under its phase with the provider status only', async () => {
+	const rejection = Object.assign(new Error('test-secret org-1 cus_org-1 https://private-host.invalid'), { type: 'StripeAPIError', statusCode: 500, headers: { authorization: 'test-secret' } });
+	const { paymentIntents } = mocks.stripe;
+	const stages = [
+		{ operation: 'lifetime_reconciliation', arrange: () => paymentIntents.list.mockRejectedValueOnce(rejection) },
+		{ operation: 'eligible_reconciliation', arrange: () => paymentIntents.list.mockResolvedValueOnce({ data: [], has_more: false }).mockRejectedValueOnce(rejection) },
+		{ operation: 'precharge_reconciliation', arrange: () => paymentIntents.list.mockResolvedValueOnce({ data: [], has_more: false }).mockResolvedValueOnce({ data: [], has_more: false }).mockResolvedValueOnce({ data: [], has_more: false }).mockRejectedValueOnce(rejection) },
+		{ operation: 'charge', arrange: () => (createFailure = rejection) },
+		{ operation: 'paused_recovery', arrange: () => paymentIntents.cancel.mockRejectedValueOnce(rejection) },
+		{
+			operation: 'paused_recovery',
+			arrange: () => {
+				paymentIntents.create.mockImplementationOnce(async (params: { metadata: Record<string, string> }) => {
+					await pauseAutoTopupForRefund(testDb().db, 'org-1');
+					errors.mockClear();
+					return addIntent({ status: 'requires_action', metadata: params.metadata });
+				});
+				paymentIntents.cancel.mockResolvedValueOnce({ id: 'pi_paused', status: 'canceled' }).mockRejectedValueOnce(rejection);
+			}
+		}
+	];
+	for (const { operation, arrange } of stages) {
+		await reset();
+		await seedBusySweep();
+		arrange();
+		const diagnostics = new CronDiagnostics();
+		await sweepAutoTopUp(5, Date.now() + 20_000, diagnostics);
+		expect(diagnostics.failures.map((failure) => failure.operation)).toEqual([`auto_topup.${operation}`]);
+		expect(diagnostics.failures[0]).toMatchObject({ sweep: 'autoTopupSweepError', category: 'http', httpStatus: 500, provider: 'stripe', cronRunId: diagnostics.cronRunId });
+		expect(errors).toHaveBeenCalledWith('cron failure:', JSON.stringify(diagnostics.failures[0]));
+		expect(logged()).not.toMatch(/test-secret|private-host|cus_org|authorization/);
+		expect(paymentIntents.create.mock.calls.length).toBeLessThanOrEqual(1);
+	}
+
+	// Without a Stripe key the bundle lookup itself fails.
+	await reset();
+	await seedOrg({ autoTopupLastAttemptAt: iso(Date.now() - 25 * HOUR) });
+	delete mocks.env.STRIPE_SECRET_KEY;
+	const lookup = new CronDiagnostics();
+	await sweepAutoTopUp(5, Date.now() + 20_000, lookup);
+	expect(lookup.failures).toMatchObject([{ operation: 'auto_topup.price_lookup', provider: 'stripe' }]);
+
+	// Outside a sweep the same failure is logged without inventing a cron run.
+	await reset();
+	await seedOrg();
+	createFailure = rejection;
+	expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
+	expect(errors).toHaveBeenCalledWith('auto top-up operation failed:', expect.stringMatching(/httpStatus=500.*provider=stripe.*operation=auto_topup\.charge/));
+	expect(logged()).not.toMatch(/cron failure:|run=|test-secret|cus_org/);
+});
+
+const raceArb = fc.record({
+	retry: fc.boolean(),
+	pauseAt: fc.constantFrom('after the claim' as const, 'during the charge' as const, 'after the charge' as const),
+	create: fc.constantFrom('succeeds' as const, 'requires action' as const, 'response lost' as const, 'never arrived' as const, 'declines' as const, 'rejected' as const),
+	webhook: fc.boolean(),
+	refundFails: fc.boolean()
+});
+
+test('whenever a refund pause overlaps a charge, the money goes back or never moves, and no credits are granted', async () => {
+	await fc.assert(
+		fc.asyncProperty(raceArb, async (race) => {
+			await reset();
+			await seedOrg();
+			if (race.retry) {
+				createFailure = new Error('timeout');
+				await maybeTriggerAutoTopUp('org-1');
+				createFailure = undefined;
+			}
+			const earlierCalls = mocks.stripe.paymentIntents.create.mock.calls.length;
+			const pause = () => pauseAutoTopupForRefund(testDb().db, 'org-1');
+			const create = mocks.stripe.paymentIntents.create.getMockImplementation()!;
+			mocks.stripe.paymentIntents.create.mockImplementationOnce(async (params, options) => {
+				if (race.create === 'declines') createFailure = { type: 'StripeCardError', code: 'card_declined' };
+				if (race.create === 'rejected') createFailure = { type: 'StripeInvalidRequestError', statusCode: 400 };
+				if (race.create === 'never arrived') createFailure = new Error('timeout');
+				const intent = createFailure ? null : await create(params, options);
+				if (intent && race.create === 'requires action') intent.status = 'requires_action';
+				if (race.pauseAt === 'during the charge') await pause();
+				if (race.create === 'response lost') throw new Error('response lost');
+				if (createFailure) throw createFailure;
+				return intent;
+			});
+			if (race.refundFails) mocks.stripe.refunds.create.mockRejectedValueOnce(new Error('network down'));
+			const restore = race.pauseAt === 'after the claim' ? interleave(CLAIM, pause, 'after') : undefined;
+			const triggered = await maybeTriggerAutoTopUp('org-1');
+			restore?.();
+			if (race.pauseAt === 'after the charge') await pause();
+			const sent = race.pauseAt !== 'after the claim';
+			expect(mocks.stripe.paymentIntents.create).toHaveBeenCalledTimes(earlierCalls + (sent ? 1 : 0));
+			if (race.pauseAt === 'during the charge') expect(triggered).toBe(false);
+
+			if (race.webhook) {
+				for (const intent of intents.filter((candidate) => candidate.status === 'succeeded')) {
+					await grantAutoTopupCredits('org-1', intent).catch((cause: Error) => expect(cause.message).toBe('network down'));
+				}
+			}
+			for (let tick = 0; tick < 3; tick++) await sweepPausedTopups(10);
+
+			expect(await getCredits('org-1')).toBe(0);
+			expect(await orgRow()).toMatchObject({ autoTopupEnabled: 0, autoTopupState: 'disabled', autoTopupPauseReason: 'refund' });
+			for (const intent of intents) {
+				expect([intent.status, intent.refunded]).toEqual(intent.status === 'succeeded' ? ['succeeded', intent.amount] : ['canceled', 0]);
+			}
+			const unresolved = (await recoveries()).filter((row) => row.resolvedAt === null);
+			// Only a payment Stripe may still be holding, and cannot yet show, stays open.
+			const unknowable = intents.length === 0 && (sent ? race.create === 'never arrived' || race.pauseAt === 'during the charge' : race.retry);
+			expect(unresolved).toHaveLength(unknowable ? 1 : 0);
+			for (const [params, options] of mocks.stripe.refunds.create.mock.calls) {
+				expect(options.idempotencyKey).toBe(`refund:autotopup-paused:${params.payment_intent}`);
+			}
+		}),
+		{ numRuns: 200 }
+	);
+});
+
+const outcomeArb = fc.record({
+	status: usually(fc.constant('succeeded'), fc.constantFrom('canceled', 'requires_payment_method', 'requires_capture', 'requires_confirmation', 'requires_action', 'processing', 'surprise', undefined)),
+	cancel: fc.constantFrom('canceled', 'canceled', 'another payment', 'not canceled', 'fails'),
+	charge: usually(fc.constantFrom('named', 'expanded'), fc.constantFrom('another intent', 'another intent expanded', 'no intent', 'no id', 'no amount', 'refunded too much', 'negative refund', 'two charges', 'no charge')),
+	refundedCents: fc.constantFrom(0, 50, 100),
+	// Refunds Stripe already holds for a fully refunded charge.
+	existing: fc.array(fc.record({ status: fc.constantFrom('succeeded', 'succeeded', 'pending', 'requires_action', 'failed', 'canceled', 'odd'), amount: fc.constantFrom(50, 100), id: usually(fc.constant('re_old'), fc.constantFrom('', ' ')) }), { maxLength: 2 }),
+	morePages: usually(fc.constant(false), fc.constant(true)),
+	newRefund: fc.constantFrom('succeeded', 'succeeded', 'pending', 'requires_action', 'failed', 'canceled'),
+	granted: fc.boolean(),
+	debitFails: fc.boolean()
+});
+
+test('a recovery resolves only on Stripe’s confirmation, reverses any granted credits once, and stays retryable otherwise', async () => {
+	await fc.assert(
+		fc.asyncProperty(outcomeArb, async (setup) => {
+			await reset();
+			await seedOrg({ creditsRemaining: setup.granted ? 100 : 0 });
+			if (setup.granted) await grantRow('pi_1');
+			await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt: 'completed:pi_1', paymentIntentId: 'pi_1' });
+			const [row] = await recoveries();
+			const pi = addIntent({ id: 'pi_1', amount: 100, status: setup.status, metadata: metadataFor(), refunded: setup.refundedCents });
+			const { paymentIntents, charges, refunds } = mocks.stripe;
+			const cancelFailure = Object.assign(new Error('test-secret https://private-host.invalid'), { type: 'StripeAPIError', statusCode: 500 });
+			if (setup.cancel === 'fails') paymentIntents.cancel.mockRejectedValue(cancelFailure);
+			else paymentIntents.cancel.mockResolvedValue({ id: setup.cancel === 'another payment' ? 'pi_2' : 'pi_1', status: setup.cancel === 'not canceled' ? 'processing' : 'canceled' });
+			charges.list.mockImplementation(async () => {
+				const charge: Record<string, unknown> = chargeOf(intentById('pi_1'));
+				charge.id = 'ch_pi_1';
+				if (setup.charge === 'expanded') charge.payment_intent = { id: 'pi_1' };
+				if (setup.charge === 'another intent') charge.payment_intent = 'pi_2';
+				if (setup.charge === 'another intent expanded') charge.payment_intent = { id: 'pi_2' };
+				if (setup.charge === 'no intent') delete charge.payment_intent;
+				if (setup.charge === 'no id') charge.id = '';
+				if (setup.charge === 'no amount') charge.amount = 0;
+				if (setup.charge === 'refunded too much') charge.amount_refunded = 101;
+				if (setup.charge === 'negative refund') charge.amount_refunded = -1;
+				return { data: setup.charge === 'no charge' ? [] : setup.charge === 'two charges' ? [charge, charge] : [charge] };
+			});
+			refunds.list.mockImplementation(async () => (intentById('pi_1').refunded === 100 && setup.refundedCents !== 100 ? { data: [{ id: 're_new', amount: 100, status: 'succeeded' }], has_more: false } : { data: setup.existing, has_more: setup.morePages }));
+			refunds.create.mockImplementation(async () => {
+				if (setup.newRefund === 'succeeded') intentById('pi_1').refunded = 100;
+				return { id: 're_new', status: setup.newRefund };
+			});
+			if (setup.debitFails) await testDb().client.execute("CREATE TRIGGER fail_debit BEFORE UPDATE OF credits_remaining ON organizations BEGIN SELECT RAISE(ABORT, 'debit unavailable'); END");
+
+			const badCharge = !['named', 'expanded'].includes(setup.charge);
+			const confirmable = !setup.morePages && setup.existing.every((refund) => refund.id.trim() && refund.status !== 'odd');
+			const sum = (...statuses: string[]) => setup.existing.filter((refund) => statuses.includes(refund.status)).reduce((total, refund) => total + refund.amount, 0);
+			let expected: boolean | 'error';
+			if (setup.status === 'canceled') expected = true;
+			else if (setup.status === 'surprise' || setup.status === undefined) expected = 'error';
+			else if (setup.status !== 'succeeded') expected = setup.cancel === 'canceled' ? true : 'error';
+			else if (badCharge) expected = 'error';
+			else if (setup.refundedCents === 100) expected = confirmable && sum('succeeded', 'pending', 'requires_action') === 100 ? sum('succeeded') === 100 : 'error';
+			else expected = setup.newRefund === 'succeeded' ? true : setup.newRefund === 'pending' || setup.newRefund === 'requires_action' ? false : 'error';
+			const debits = setup.granted && setup.status === 'succeeded' && expected === true;
+			const debitBlocked = debits && setup.debitFails;
+
+			let result: boolean | 'error';
+			let failure = '';
+			try {
+				result = await recoverPausedTopup(row, pi).catch((cause: Error) => {
+					failure = cause.message;
+					return 'error' as const;
+				});
+			} finally {
+				if (setup.debitFails) await testDb().client.execute('DROP TRIGGER fail_debit');
+			}
+			expect(result).toBe(debitBlocked ? 'error' : expected);
+			const [after] = await recoveries();
+			expect([after.resolvedAt !== null, after.lastError]).toEqual([result === true, result === 'error' ? 'refund_or_cancellation_failed' : null]);
+			expect(await getCredits('org-1')).toBe(!setup.granted || (debits && !debitBlocked) ? 0 : 100);
+			// Reversing our own refund never switches auto top-up off.
+			expect((await orgRow()).autoTopupEnabled).toBe(1);
+			// The reversal is anchored as the charge's refund, so the refund webhook cannot take it twice.
+			const reversals = (await testDb().db.select().from(creditTransactions)).filter((entry) => entry.delta < 0);
+			expect(reversals.map(({ reason, refType, refId }) => [reason, refType, refId])).toEqual(debits && !debitBlocked ? [['refund', 'refund', 'ch_pi_1']] : []);
+			if (setup.status !== 'succeeded' && setup.status !== 'canceled' && expected !== 'error') expect(paymentIntents.cancel).toHaveBeenCalledWith('pi_1', { cancellation_reason: 'requested_by_customer' });
+			if (setup.status === 'succeeded' && badCharge) expect(failure).toContain('invalid charge');
+			if (setup.cancel === 'not canceled' && result === 'error' && setup.status !== 'succeeded' && setup.status !== 'surprise' && setup.status !== undefined) expect(failure).toContain('cancellation did not complete');
+			if (setup.status === 'succeeded' && (badCharge || setup.refundedCents === 100)) expect(refunds.create).not.toHaveBeenCalled();
+			if (badCharge && setup.status === 'succeeded') expect(refunds.list).not.toHaveBeenCalled();
+			if (result === 'error') {
+				expect(logged()).toContain('manual refund required');
+				expect(logged()).toContain('"operation":"auto_topup.paused_recovery"');
+			}
+			if (setup.cancel === 'fails' && result === 'error' && setup.status !== 'succeeded') expect(logged()).not.toMatch(/test-secret|private-host|pi_1|org-1/);
+
+			if (result === true) {
+				const calls = () => [paymentIntents.cancel, charges.list, refunds.create].map((fn) => fn.mock.calls.length);
+				const before = calls();
+				expect(await recoverPausedTopup(row, pi)).toBe(true);
+				expect(calls()).toEqual(before);
+			} else if (result === false && setup.refundedCents !== 100) {
+				refunds.retrieve.mockResolvedValue({ id: 're_new', status: 'succeeded' });
+				expect(await recoverPausedTopup((await recoveries())[0], pi)).toBe(true);
+				expect(refunds.retrieve.mock.calls[0][0]).toBe('re_new');
+				expect(refunds.create).toHaveBeenCalledTimes(1);
+			} else if (debitBlocked && setup.refundedCents !== 100) {
+				expect(await recoverPausedTopup((await recoveries())[0], pi)).toBe(true);
+				expect(await getCredits('org-1')).toBe(0);
+				expect(refunds.create).toHaveBeenCalledTimes(1);
+			}
+		}),
+		{ numRuns: 400 }
+	);
+});
+
+// Seconds before now, coarse enough that two instants often coincide.
+const secondsAgo = fc.integer({ min: 1, max: 20 }).map((n) => -n * 10);
+const boundaryArb = fc.record({
+	payments: fc.array(fc.record({ created: secondsAgo, webhookLag: fc.constantFrom(0, 30) }), { minLength: 1, maxLength: 3 }),
+	refunds: fc.array(secondsAgo, { minLength: 1, maxLength: 3 }),
+	consent: fc.option(secondsAgo),
+	consentGivenLater: fc.boolean()
+});
+
+test('a refund takes back exactly the top-ups charged at or after it that no later consent covers', async () => {
+	await fc.assert(
+		fc.asyncProperty(boundaryArb, async (setup) => {
+			await reset();
+			const now = nowSeconds();
+			const at = (offset: number) => iso((now + offset) * 1000);
+			const consent = setup.consent === null ? null : at(setup.consent);
+			await seedOrg({ creditsRemaining: 100 * setup.payments.length, autoTopupConsentedAt: setup.consentGivenLater ? null : consent });
+			for (const [i, payment] of setup.payments.entries()) {
+				addIntent({ id: `pi_${i}`, amount: 100, created: now + payment.created, metadata: metadataFor() });
+				await grantRow(`pi_${i}`, at(Math.min(0, payment.created + payment.webhookLag)));
+			}
+			for (const refund of setup.refunds) await pauseAutoTopupForRefund(testDb().db, 'org-1', at(refund));
+			if (setup.consentGivenLater) await testDb().db.update(organizations).set({ autoTopupConsentedAt: consent });
+			await sweepPausedTopups(10);
+
+			const earliest = Math.min(...setup.refunds);
+			const takenBack = setup.payments
+				.map((payment, i) => ({ ...payment, id: `pi_${i}` }))
+				.filter((payment) => Math.min(0, payment.created + payment.webhookLag) >= earliest)
+				.filter((payment) => !(payment.created < earliest || (setup.consent !== null && setup.consent > earliest && payment.created >= setup.consent)));
+			expect(refundedIds()).toEqual(takenBack.map((payment) => payment.id));
+			expect(await getCredits('org-1')).toBe(100 * (setup.payments.length - takenBack.length));
+			expect((await recoveries()).filter((row) => row.resolvedAt === null)).toEqual([]);
+			const paused = setup.consentGivenLater || setup.consent === null || setup.refunds.some((refund) => refund >= setup.consent!);
+			expect((await orgRow()).autoTopupEnabled).toBe(paused ? 0 : 1);
+		}),
+		{ numRuns: 200 }
+	);
+});
+
+test('an earlier refund arriving during the lookup, or a charge time Stripe cannot mean, keeps the recovery open', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 100, max: 1000 }), fc.integer({ min: 1, max: 50 }), fc.constantFrom(Number.MAX_SAFE_INTEGER, 'future' as const, 0, -1, 1.5), async (age, gap, badTime) => {
+			await reset();
+			const now = nowSeconds();
+			const at = (offset: number) => iso((now + offset) * 1000);
+			await seedOrg({ creditsRemaining: 100 });
+			const intent = addIntent({ id: 'pi_0', amount: 100, created: now - age, metadata: metadataFor() });
+			await grantRow('pi_0', at(0));
+			await pauseAutoTopupForRefund(testDb().db, 'org-1', at(-age + gap));
+			const charges = mocks.stripe.charges.list.getMockImplementation()!;
+			mocks.stripe.charges.list.mockImplementationOnce(async (query) => {
+				await pauseAutoTopupForRefund(testDb().db, 'org-1', at(-age - gap));
+				return charges(query);
+			});
+			await sweepPausedTopups(1);
+			expect((await recoveries())[0].resolvedAt).toBeNull();
+			expect(refundedIds()).toEqual([]);
+
+			intent.created = badTime === 'future' ? now + 86_400 : badTime;
+			await sweepPausedTopups(1);
+			expect((await recoveries())[0]).toMatchObject({ resolvedAt: null, lastError: 'refund_or_cancellation_failed' });
+			expect(refundedIds()).toEqual([]);
+			expect(await getCredits('org-1')).toBe(100);
+
+			// A clock a minute ahead is ordinary skew, not a bad record.
+			intent.created = now - age;
+			await sweepPausedTopups(1);
+			expect(refundedIds()).toEqual(['pi_0']);
+			expect(await getCredits('org-1')).toBe(0);
+		}),
+		{ numRuns: 40 }
+	);
+});
+
+test('a refund seen before its own top-up is granted spares that top-up and takes back the replacements', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.nat(2), async (replacements) => {
+			await reset();
+			const attemptAt = iso(Date.now());
+			await seedOrg({ creditsRemaining: 50, autoTopupState: 'in_flight', autoTopupAttemptAt: attemptAt, autoTopupLastAttemptAt: attemptAt, autoTopupSubmittedAt: attemptAt });
+			for (let i = 0; i < replacements; i++) await grantRow(`pi_replacement_${i}`);
+			await testDb().db.insert(stripeRefundObservations).values({ chargeId: 'ch_own', refundedAmountCents: 100, occurredAt: iso(Date.now() - 60_000) });
+			const own = addIntent({ id: 'pi_own', metadata: metadataFor(attemptAt) });
+			expect(await grantAutoTopupCredits('org-1', { ...own, latest_charge: 'ch_own' })).toBe(true);
+			expect(await getCredits('org-1')).toBe(550);
+			expect((await recoveries()).map((row) => row.paymentIntentId)).toEqual(Array.from({ length: replacements }, (_, i) => `pi_replacement_${i}`));
+			expect(await orgRow()).toMatchObject({ autoTopupEnabled: 0, autoTopupState: 'disabled' });
+		}),
+		{ numRuns: 10 }
+	);
+});
+
+const NOISE = ['another attempt', 'another org', 'not a top-up', 'legacy later that day', 'bad date', 'bad status', 'no correlation'] as const;
+const lookupArb = fc.record({
+	targets: fc.array(fc.constantFrom('exact' as const, 'legacy' as const), { maxLength: 2 }),
+	noise: fc.array(fc.constantFrom(...NOISE), { maxLength: 4 }),
+	order: fc.infiniteStream(fc.nat()),
+	pageSize: fc.integer({ min: 1, max: 4 }),
+	orgErased: fc.boolean(),
+	swapsOnRetrieve: usually(fc.constant(false), fc.constant(true))
+});
+
+test('the paused payment is found across pages, and nothing else is ever refunded', async () => {
+	await fc.assert(
+		fc.asyncProperty(lookupArb, async (setup) => {
+			await reset();
+			const attempt = Math.floor(Date.now() / 1000) * 1000 - 3 * HOUR;
+			const attemptAt = iso(attempt);
+			const day = attemptAt.slice(0, 10);
+			await seedOrg({ creditsRemaining: 0 });
+			await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt, customerId: 'cus_org-1' });
+			if (setup.orgErased) await testDb().db.delete(organizations);
+			const base = { type: 'auto_topup', org_id: 'org-1' };
+			const items = [...setup.targets, ...setup.noise].map((kind) => ({ kind, rank: setup.order.next().value! })).sort((a, b) => a.rank - b.rank);
+			for (const [i, { kind }] of items.entries()) {
+				const variants: Record<typeof kind, Record<string, string>> = {
+					exact: { ...base, auto_topup_attempt_at: attemptAt },
+					legacy: { ...base, auto_topup_attempt_day: day },
+					'another attempt': { ...base, auto_topup_attempt_at: iso(attempt - HOUR) },
+					'another org': { ...base, org_id: 'org-2', auto_topup_attempt_at: attemptAt },
+					'not a top-up': { org_id: 'org-1', auto_topup_attempt_at: attemptAt },
+					'legacy later that day': { ...base, auto_topup_attempt_day: iso(attempt + 2 * HOUR).slice(0, 10) },
+					'bad date': { ...base, auto_topup_attempt_day: '2026-99-99' },
+					'bad status': { ...base, auto_topup_attempt_at: attemptAt },
+					'no correlation': base
+				};
+				const metadata = variants[kind];
+				addIntent({
+					id: `pi_${i}`,
+					status: kind === 'bad status' ? 'odd' : 'succeeded',
+					created: kind === 'no correlation' ? Number.MAX_SAFE_INTEGER : attempt / 1000 + (kind === 'legacy' ? 30 : kind === 'legacy later that day' ? 7200 : 0),
+					metadata
+				});
+			}
+			pageSize = setup.pageSize;
+			if (setup.swapsOnRetrieve) mocks.stripe.paymentIntents.retrieve.mockImplementation(async (id: string) => ({ ...intentById(id), id: 'pi_swapped' }));
+			const pages = Math.max(1, Math.ceil(items.length / setup.pageSize));
+			const targets = items.flatMap(({ kind }, i) => (kind === 'exact' || kind === 'legacy' ? [`pi_${i}`] : []));
+			const list = mocks.stripe.paymentIntents.list;
+
+			for (let tick = 0; tick < pages; tick++) {
+				expect(refundedIds()).toEqual([]);
+				await sweepPausedTopups(1);
+				// One persisted page per tick, resuming where the last one ended.
+				expect(list.mock.calls.length).toBeLessThanOrEqual(tick + 1);
+				if (list.mock.calls.length === tick + 1) {
+					expect(list.mock.calls[tick][0]).toEqual({ customer: 'cus_org-1', created: { gte: Math.floor((attempt - 60_000) / 1000) }, limit: 100, ...(tick ? { starting_after: `pi_${tick * setup.pageSize - 1}` } : {}) });
+				}
+			}
+			const [row] = await recoveries();
+			if (targets.length === 2) {
+				expect(row).toMatchObject({ lastError: 'ambiguous_payment', resolvedAt: null });
+				expect(refundedIds()).toEqual([]);
+				expect(await sweepPausedTopups(1)).toBe(0);
+				return;
+			}
+			const onLastPage = targets.length === 1 && Number(targets[0].slice(3)) >= (pages - 1) * setup.pageSize;
+			if (targets.length === 1 && (onLastPage || !setup.swapsOnRetrieve)) {
+				expect(refundedIds()).toEqual(targets);
+				expect(row).toMatchObject({ paymentIntentId: targets[0], lastError: null, resolvedAt: expect.any(String) });
+				return;
+			}
+			expect(refundedIds()).toEqual([]);
+			expect(row).toMatchObject({ paymentIntentId: null, resolvedAt: null, lastError: 'refund_or_cancellation_failed' });
+			if (targets.length === 0) {
+				// Nothing yet: the next tick starts over from the first page.
+				expect(row).toMatchObject({ paymentLookupCursor: null, lookupCandidateId: null });
+				await sweepPausedTopups(1);
+				expect(list.mock.calls.at(-1)![0]).not.toHaveProperty('starting_after');
+			}
+		}),
+		{ numRuns: 200 }
+	);
+});
+
+test('a recovery never acts on a payment it cannot tie to its attempt', async () => {
+	await seedOrg();
+	await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt: iso(Date.now()), customerId: 'cus_org-1' });
+	const [row] = await recoveries();
+	const pi = addIntent({ id: 'pi_1', status: 'requires_action', metadata: metadataFor() });
+
+	for (const metadata of [{ type: 'auto_topup', org_id: 'org-2' }, { type: 'checkout', org_id: 'org-1' }]) {
+		await expect(recoverPausedTopup(row, { ...pi, metadata })).rejects.toThrow('invalid organization metadata');
+	}
+	// A payment with no creation time or attempt identity cannot be cleared for a grant.
+	await expect(grantAutoTopupCredits('org-1', { id: 'pi_blind', status: 'succeeded', metadata: metadataFor() })).rejects.toThrow('cannot be correlated');
+	expect(await getCredits('org-1')).toBe(0);
+
+	await testDb().db.update(stripeAutoTopupRecoveries).set({ paymentIntentId: 'pi_other' });
+	await expect(recoverPausedTopup(row, pi)).rejects.toThrow('different payment intent');
+	expect(mocks.stripe.paymentIntents.cancel).not.toHaveBeenCalled();
+
+	// A losing worker does not overwrite the winner's success.
+	await testDb().db.update(stripeAutoTopupRecoveries).set({ paymentIntentId: null });
+	mocks.stripe.paymentIntents.cancel.mockImplementationOnce(async () => {
+		await testDb().db.update(stripeAutoTopupRecoveries).set({ resolvedAt: iso(Date.now()) });
+		throw new Error('another worker already canceled it');
+	});
 	expect(await recoverPausedTopup(row, pi)).toBe(true);
-	expect((await orgRow()).creditsRemaining).toBe(50);
-	expect((await testDb().db.select().from(stripeAutoTopupRecoveries).get())?.resolvedAt).toBeTruthy();
+	expect((await recoveries())[0]).toMatchObject({ lastError: null, resolvedAt: expect.any(String) });
+});
+
+test('a page that cannot advance, or ambiguity found by another worker, stops the lookup', async () => {
+	await seedOrg();
+	await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt: iso(Date.now()), customerId: 'cus_org-1' });
+	const other = { id: 'pi_other', status: 'succeeded', metadata: {} };
+	for (const data of [[], [{ ...other, id: '' }]]) {
+		mocks.stripe.paymentIntents.list.mockResolvedValueOnce({ data, has_more: true });
+		await sweepPausedTopups(1);
+		expect((await recoveries())[0]).toMatchObject({ paymentLookupCursor: null, lastError: 'refund_or_cancellation_failed' });
+	}
+	mocks.stripe.paymentIntents.list.mockResolvedValueOnce({ data: [other], has_more: true });
+	const restore = interleave(/^update "stripe_auto_topup_recoveries" set "payment_lookup_cursor"/i, () => testDb().db.update(stripeAutoTopupRecoveries).set({ lastError: 'ambiguous_payment' }));
+	await sweepPausedTopups(1);
+	restore();
+	expect((await recoveries())[0]).toMatchObject({ lastError: 'ambiguous_payment', paymentLookupCursor: null });
+});
+
+test('recovery takes at most half of a sweep’s slots and never spends one on an ambiguous row', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 6 }), fc.nat(4), fc.nat(2), fc.nat(5), async (limit, pending, ambiguous, due) => {
+			await reset();
+			await seedOrg({ id: 'org-paused', autoTopupEnabled: 0 });
+			for (let i = 0; i < pending + ambiguous; i++) {
+				const id = `pi_paused_${i}`;
+				addIntent({ id, customer: 'cus_org-paused', status: 'canceled', metadata: { type: 'auto_topup', org_id: 'org-paused' } });
+				await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-paused', attemptAt: `completed:${id}`, paymentIntentId: id, lastError: i < pending ? null : 'ambiguous_payment' });
+			}
+			for (let i = 1; i <= due; i++) await seedOrg({ id: `org-${i}` });
+			const triggered = await sweepAutoTopUp(limit);
+			const attempted = Math.min(pending, limit > 1 ? Math.floor(limit / 2) : limit);
+			expect(mocks.stripe.paymentIntents.retrieve).toHaveBeenCalledTimes(attempted);
+			expect(triggered).toBe(Math.min(due, limit - attempted));
+			expect((await recoveries()).filter((row) => row.lastError === 'ambiguous_payment' && row.lastCheckedAt === null)).toHaveLength(ambiguous);
+		})
+	);
+});
+
+test('every recovery request gets only the time left, without retries, and none is sent after the deadline', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.option(fc.integer({ min: -100, max: 500 })), fc.boolean(), fc.boolean(), async (budget, bound, refunded) => {
+			await reset();
+			const start = Date.now();
+			freezeAt(start);
+			await seedOrg();
+			const intent = addIntent({ id: 'pi_1', refunded: refunded ? 2040 : 0, metadata: metadataFor(iso(start)) });
+			await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt: iso(start), customerId: 'cus_org-1', paymentIntentId: bound ? intent.id : null });
+			const { paymentIntents, charges, refunds } = mocks.stripe;
+			const options: [number, unknown][] = [];
+			for (const fn of [paymentIntents.retrieve, paymentIntents.list, charges.list, refunds.list, refunds.create]) {
+				const answer = fn.getMockImplementation()!;
+				fn.mockImplementation(async (...args: unknown[]) => {
+					if (budget === null) expect(args.slice(1).filter((arg) => typeof arg === 'string' || Object.hasOwn(Object(arg), 'timeout'))).toEqual([]);
+					options.push([Date.now() - start, args.at(-1)]);
+					vi.setSystemTime(Date.now() + 100);
+					return answer(...args);
+				});
+			}
+			if (budget === null) {
+				expect(await sweepPausedTopups(1)).toBe(1);
+				expect((await recoveries())[0].resolvedAt).not.toBeNull();
+				return;
+			}
+			if (budget <= 0 && bound) await expect(recoverPausedTopup((await recoveries())[0], intent, start + budget)).rejects.toThrow('shared deadline expired');
+			const attempted = await sweepPausedTopups(1, start + budget);
+			expect(attempted).toBe(budget > 0 ? 1 : 0);
+			// Lookup, charge, then either a new refund or the existing ones.
+			expect(options).toHaveLength(Math.max(0, Math.min(3, Math.ceil(budget / 100))));
+			for (const [elapsed, sent] of options) expect(sent).toMatchObject({ timeout: budget - elapsed, maxNetworkRetries: 0 });
+			expect((await recoveries())[0].resolvedAt !== null).toBe(budget > 200);
+		})
+	);
+});
+
+test('a row skipped by the deadline costs no slot, and a failed one is reported and counted', async () => {
+	await seedOrg();
+	await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt: iso(Date.now()), customerId: 'cus_org-1' });
+	const diagnostics = new CronDiagnostics();
+	expect(await sweepPausedTopups(1, Date.now() - 1, diagnostics)).toBe(0);
+	mocks.stripe.paymentIntents.list.mockRejectedValueOnce(new Error('test-secret'));
+	expect(await sweepPausedTopups(1, undefined, diagnostics)).toBe(1);
+	expect(diagnostics.failures).toMatchObject([{ operation: 'auto_topup.paused_recovery', cronRunId: diagnostics.cronRunId }]);
+	expect(logged()).not.toMatch(SECRETS);
+});
+
+test('a payment charged before a refund keeps its credits and one charged after goes back, whether the webhook or the sweep comes first', async () => {
+	await fc.assert(
+		fc.asyncProperty(secondsAgo, secondsAgo, fc.boolean(), async (charged, refunded, webhookFirst) => {
+			await reset();
+			const now = nowSeconds();
+			const attemptAt = iso((now - 300) * 1000);
+			await seedOrg({ creditsRemaining: 0, autoTopupState: 'in_flight', autoTopupAttemptAt: attemptAt, autoTopupLastAttemptAt: attemptAt, autoTopupSubmittedAt: attemptAt });
+			const payment = addIntent({ id: 'pi_1', created: now + charged, metadata: metadataFor(attemptAt) });
+			await pauseAutoTopupForRefund(testDb().db, 'org-1', iso((now + refunded) * 1000));
+			const webhook = () => grantAutoTopupCredits('org-1', { ...payment, latest_charge: 'ch_pi_1' });
+			const kept = charged < refunded;
+
+			if (!webhookFirst) await sweepPausedTopups(10);
+			expect(await webhook()).toBe(kept);
+			await sweepPausedTopups(10);
+
+			expect(await getCredits('org-1')).toBe(kept ? 500 : 0);
+			expect(refundedIds()).toEqual(kept ? [] : ['pi_1']);
+			expect((await recoveries()).map((row) => [row.resolvedAt !== null, row.lastError])).toEqual([[true, kept ? 'payment_precedes_refund' : null]]);
+		}),
+		{ numRuns: 60 }
+	);
+});
+
+test('malformed listed payments are skipped and counted, and the paused one is still recovered', async () => {
+	const attemptAt = iso(Date.now() - HOUR);
+	const metadata = { type: 'auto_topup', org_id: 'org-1', auto_topup_attempt_at: attemptAt };
+	const malformed = fc.constantFrom(null, {}, { id: '', status: 'succeeded', metadata }, { id: 7, status: 'succeeded', metadata }, { id: 'pi_odd', status: 'odd', metadata }, { id: 'pi_blank', metadata }, { id: 'pi_loose', status: 'succeeded', metadata: { type: 'auto_topup', org_id: 'org-1' } });
+	await fc.assert(
+		fc.asyncProperty(fc.array(malformed, { maxLength: 4 }), fc.nat(4), async (noise, at) => {
+			await reset();
+			await seedOrg();
+			await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt, customerId: 'cus_org-1' });
+			const target = addIntent({ id: 'pi_1', metadata });
+			const data: unknown[] = [...noise];
+			data.splice(at % (noise.length + 1), 0, target);
+			mocks.stripe.paymentIntents.list.mockResolvedValueOnce({ data, has_more: false });
+
+			await sweepPausedTopups(1);
+
+			expect(refundedIds()).toEqual(['pi_1']);
+			if (noise.length) expect(errors).toHaveBeenCalledWith('auto top-up recovery skipped malformed payment items', { skipped: noise.length });
+			else expect(logged()).not.toContain('skipped malformed');
+		})
+	);
 });

@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs';
+import fc from 'fast-check';
 import { parse } from 'svelte/compiler';
 import { transpileModule } from 'typescript';
 import { expect, test, vi } from 'vitest';
+
+import '$lib/server/testarbitraries';
 
 // Exercise the page's actual callback: SSR rendering does not run enhance.
 function submissionState(source = readFileSync(new URL('./+page.svelte', import.meta.url), 'utf8')) {
@@ -22,28 +25,25 @@ function submissionState(source = readFileSync(new URL('./+page.svelte', import.
 	};
 }
 
-test('returning from another checkout leaves the 500-comment purchase enabled', async () => {
-	const state = submissionState();
-	const firstCheckout = state.submitting();
-	expect(state.pending).toBe(true);
-	// SvelteKit's external navigation never resolves. The page can be restored
-	// from the browser's back/forward cache while this promise is still pending.
-	const redirect = vi.fn(() => new Promise<void>(() => {}));
-	void firstCheckout({ update: redirect });
-	expect(redirect).toHaveBeenCalledOnce();
-	expect(state.pending).toBe(false);
-
-	const buy500 = state.submitting();
-	expect(state.pending).toBe(true);
-	const update = vi.fn(async () => {});
-	await buy500({ update });
-	expect(update).toHaveBeenCalledOnce();
-	expect(state.pending).toBe(false);
-});
-
-test('failed or completed submissions discard the local checkbox override before form reset', async () => {
-	const state = submissionState();
-	state.enableTopup = true;
-	await state.submitting()({ update: async () => { expect(state.enableTopup).toBeUndefined(); } });
-	expect(state.enableTopup).toBeUndefined();
+test('each submission shows pending only until its update starts, and drops the checkbox override before the form resets', async () => {
+	// An update can finish, or never settle: an external redirect leaves it pending in the back/forward cache.
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.record({ redirects: fc.boolean(), override: fc.option(fc.boolean(), { nil: undefined }) }), { minLength: 1, maxLength: 6 }), async (submissions) => {
+			const state = submissionState();
+			for (const { redirects, override } of submissions) {
+				state.enableTopup = override;
+				const callback = state.submitting();
+				expect(state.pending).toBe(true);
+				const update = vi.fn(() => {
+					expect(state.enableTopup).toBeUndefined();
+					return redirects ? new Promise<void>(() => {}) : Promise.resolve();
+				});
+				const done = callback({ update });
+				expect(update).toHaveBeenCalledOnce();
+				expect(state.pending).toBe(false);
+				if (!redirects) await done;
+				expect(state.enableTopup).toBeUndefined();
+			}
+		})
+	);
 });
