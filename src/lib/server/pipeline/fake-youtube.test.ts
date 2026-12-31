@@ -1,7 +1,7 @@
 import fc from 'fast-check';
 import { expect, test } from 'vitest';
 import '$lib/server/testarbitraries';
-import { createFakeYoutube } from './fake-youtube';
+import { createFakeYoutube, modelRemote } from './fake-youtube';
 
 const ROUTES = ['GET /commentThreads', 'GET /comments', 'POST /comments/setModerationStatus', 'DELETE /comments', 'GET /channels', 'GET /videos'];
 const methodArb = fc.constantFrom('GET', 'POST', 'DELETE', 'PUT');
@@ -24,5 +24,20 @@ test('only the YouTube host, prefix, method and path are answered; anything else
 			}
 		}),
 		{ numRuns: 200 }
+	);
+});
+
+test('the remembered comment shows the last accepted state, and a ban stays once made', async () => {
+	const writeArb = fc.record({ moderationStatus: fc.constantFrom('published', 'heldForReview', 'rejected'), banAuthor: fc.boolean() });
+	await fc.assert(
+		fc.asyncProperty(fc.array(writeArb, { minLength: 1, maxLength: 5 }), async (sent) => {
+			const youtube = createFakeYoutube();
+			const remote = modelRemote(youtube, [['c0', 'published']]);
+			for (const { moderationStatus, banAuthor } of sent) {
+				const params = new URLSearchParams({ id: 'c0', moderationStatus, banAuthor: String(banAuthor) });
+				await youtube.fetch(`https://www.googleapis.com/youtube/v3/comments/setModerationStatus?${params}`, { method: 'POST' });
+			}
+			expect(remote.comments.get('c0')).toEqual({ state: sent.at(-1)!.moderationStatus, banned: sent.some(({ banAuthor }) => banAuthor) });
+		})
 	);
 });

@@ -137,7 +137,8 @@ export function modelRemote(youtube: FakeYoutube, initial: Iterable<[string, Rem
 		if (refused) return refused;
 		const gone = write.ids.some((id) => (comments.get(id)?.state ?? 'deleted') === 'deleted');
 		if (gone) return refusal(404, 'commentNotFound');
-		for (const id of write.ids) comments.set(id, { state: write.state, banned: write.ban });
+		// YouTube has no way to lift a ban.
+		for (const id of write.ids) comments.set(id, { state: write.state, banned: write.ban || comments.get(id)!.banned });
 		accepted.push(write);
 		return new Response(null, { status: 204 });
 	}
