@@ -157,6 +157,21 @@ const eligibilityArb = fc.record({
 	lastMonth: fc.constantFrom(0, 31)
 });
 
+test('an unmetered or card-disabled org is skipped without asking Stripe anything, whatever attempt it left behind', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom({ plan: 'lifetime' }, { autoTopupState: 'disabled' }), fc.integer({ min: 1, max: 100 * HOUR }), async (blocked, age) => {
+			await reset();
+			const attempt = iso(Date.now() - age);
+			await seedOrg({ creditsRemaining: 0, autoTopupLastAttemptAt: attempt, autoTopupAttemptAt: attempt, ...blocked });
+			const before = await orgRow();
+			expect(await maybeTriggerAutoTopUp('org-1')).toBe(false);
+			for (const call of [mocks.stripe.paymentIntents.list, mocks.stripe.paymentIntents.retrieve, mocks.stripe.paymentIntents.create]) expect(call).not.toHaveBeenCalled();
+			expect(await orgRow()).toEqual(before);
+		}),
+		{ numRuns: 30 }
+	);
+});
+
 test('the saved card is charged exactly when every guard allows it, once, for the chosen bundle', async () => {
 	await fc.assert(
 		fc.asyncProperty(eligibilityArb, async (setup) => {
