@@ -12,6 +12,7 @@ import { makeCookiesWithState } from '$lib/server/testcookies';
 import { consents, sessions, users } from '$lib/server/db/schema';
 import { LEGAL_VERSION, PENDING_CONSENT_COOKIE, readPendingConsent } from '$lib/server/legal';
 import { readPendingStates } from '$lib/server/oauthState';
+import { appUrlArb, configureOauth, outcome, pendingArb, secretArb, textArb } from '$lib/server/testoauth';
 import { SESSION_COOKIE } from '$lib/server/session';
 import { GET as startLogin } from './+server';
 import { GET as loginCallback } from './callback/+server';
@@ -26,32 +27,6 @@ afterEach(() => {
 
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const USERINFO_URL = 'https://openidconnect.googleapis.com/v1/userinfo';
-
-const appUrlArb = fc.constantFrom('http://localhost:5173', 'https://moderaty.example', 'https://staging.moderaty.example');
-const textArb = fc.string({ minLength: 1, maxLength: 20 });
-const pendingArb = fc.uniqueArray(textArb, { maxLength: 5 });
-const secretArb = fc.stringMatching(/^secret-[a-z0-9]{12}$/);
-
-function configure(appUrl: string | undefined, clientId: string | undefined) {
-	Object.assign(mocks.env, {
-		GOOGLE_CLIENT_ID: clientId,
-		GOOGLE_CLIENT_SECRET: 'client-secret',
-		APP_URL: appUrl,
-		ENCRYPTION_KEY: 'test-encryption-key'
-	});
-}
-
-type Outcome = { status: number; location?: string; body?: { message: string } };
-
-/** Both routes end by throwing: a redirect on success, an HTTP error otherwise. */
-async function outcome(run: () => unknown): Promise<Outcome> {
-	try {
-		await run();
-	} catch (thrown) {
-		return thrown as Outcome;
-	}
-	throw new Error('the route neither redirected nor failed');
-}
 
 function callbackUrl(appUrl: string, params: { state: string | null; code: string | null }) {
 	const url = new URL('/api/auth/google/login/callback', appUrl);
@@ -88,7 +63,7 @@ test('starting sign-in sends the browser to Google with a fresh state that joins
 				pending: pendingArb
 			}),
 			async ({ clientId, appUrl, pending }) => {
-				configure(appUrl, clientId);
+				configureOauth(mocks.env, appUrl, clientId);
 				const cookies = makeCookiesWithState(...pending);
 				const seeded = cookies.setCalls.length;
 				const start = () => outcome(() => startLogin({ cookies } as never));
@@ -145,7 +120,7 @@ test('a callback without a pending state and a code is refused before Google is 
 				}))
 				.filter(({ state, code, pending }) => !state || !pending.includes(state) || !code),
 			async ({ appUrl, pending, state, code }) => {
-				configure(appUrl, 'client-id');
+				configureOauth(mocks.env, appUrl, 'client-id');
 				const fetchMock = stubGoogle(ok({ access_token: 'token' }), ok({ sub: 'sub' }));
 				const cookies = makeCookiesWithState(...pending);
 				const seeded = cookies.setCalls.length;
@@ -207,7 +182,7 @@ test('any bad answer from Google signs nobody in, leaks nothing and leaves the c
 		fc.asyncProperty(
 			fc.record({ appUrl: appUrlArb, state: textArb, failure: failureArb, accessToken: secretArb, code: secretArb }),
 			async ({ appUrl, state, failure, accessToken, code }) => {
-				configure(appUrl, 'client-id');
+				configureOauth(mocks.env, appUrl, 'client-id');
 				await wipeTables(TABLES);
 				const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 				logged.mockClear();
@@ -257,7 +232,7 @@ test('a verified identity gets a session only with current consent, and consumes
 				code: textArb
 			}),
 			async ({ appUrl, sub, email, name, account, staleVersion, pending, pick, accessToken, code }) => {
-				configure(appUrl, 'client-id');
+				configureOauth(mocks.env, appUrl, 'client-id');
 				await wipeTables(TABLES);
 				const { db } = testDb();
 				await db.insert(users).values({ id: 'other', googleSub: 'other', email: 'other@example.com', displayName: 'Other' });

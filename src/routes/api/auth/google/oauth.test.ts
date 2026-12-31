@@ -13,6 +13,7 @@ import { TEST_OWNER } from '$lib/server/testuser';
 import { channels } from '$lib/server/db/schema';
 import { createChannelState, decodeChannelState } from '$lib/server/channelConnect';
 import { readPendingStates } from '$lib/server/oauthState';
+import { appUrlArb, configureOauth, outcome, pendingArb, secretArb, textArb } from '$lib/server/testoauth';
 import { GET as startAuth } from './+server';
 import { GET as authCallback } from './callback/+server';
 
@@ -23,32 +24,6 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 });
-
-const appUrlArb = fc.constantFrom('http://localhost:5173', 'https://moderaty.example', 'https://staging.moderaty.example');
-const textArb = fc.string({ minLength: 1, maxLength: 20 });
-const pendingArb = fc.uniqueArray(textArb, { maxLength: 5 });
-const secretArb = fc.stringMatching(/^secret-[a-z0-9]{12}$/);
-
-function configure(appUrl: string | undefined, clientId: string | undefined) {
-	Object.assign(mocks.env, {
-		GOOGLE_CLIENT_ID: clientId,
-		GOOGLE_CLIENT_SECRET: 'client-secret',
-		APP_URL: appUrl,
-		ENCRYPTION_KEY: 'test-encryption-key'
-	});
-}
-
-type Outcome = { status: number; location?: string; body?: { message: string } };
-
-/** Both routes end by throwing: a redirect on success, an HTTP error otherwise. */
-async function outcome(run: () => unknown): Promise<Outcome> {
-	try {
-		await run();
-	} catch (thrown) {
-		return thrown as Outcome;
-	}
-	throw new Error('the route neither redirected nor failed');
-}
 
 function callbackUrl(params: { state: string | null; code: string | null }) {
 	const url = new URL('http://localhost:5173/api/auth/google/callback');
@@ -70,7 +45,7 @@ test('starting a connection asks Google for offline YouTube access, with a state
 				pending: pendingArb
 			}),
 			async ({ clientId, appUrl, userId, pending }) => {
-				configure(appUrl, clientId);
+				configureOauth(mocks.env, appUrl, clientId);
 				const cookies = makeCookiesWithState(...pending);
 				const seeded = cookies.setCalls.length;
 				const locals = { user: userId ? { ...TEST_OWNER, id: userId } : null };
@@ -117,7 +92,7 @@ test('a callback is exchanged only for an admin finishing the connection they st
 				pending: fc.uniqueArray(textArb, { maxLength: 3 })
 			}),
 			async ({ userId, role, kind, parked, forged, minutes, code, pending }) => {
-				configure('http://localhost:5173', 'client-id');
+				configureOauth(mocks.env, 'http://localhost:5173', 'client-id');
 				vi.useFakeTimers({ toFake: ['Date'] });
 				const now = Date.now();
 				if (kind === 'expired') vi.setSystemTime(now - (11 + minutes) * 60_000);
@@ -211,7 +186,7 @@ test('a failed exchange or channel lookup writes nothing, leaks nothing and leav
 		fc.asyncProperty(
 			fc.record({ failure: failureArb, accessToken: secretArb, refreshToken: secretArb }),
 			async ({ failure, accessToken, refreshToken }) => {
-				configure('http://localhost:5173', 'client-id');
+				configureOauth(mocks.env, 'http://localhost:5173', 'client-id');
 				await wipeTables(['channels']);
 				const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 				logged.mockClear();
