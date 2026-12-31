@@ -10,8 +10,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('$lib/server/pipeline', () => ({ runChannel: mocks.runChannel }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 
-import { HISTORY_MONTH_PRESETS } from '$lib/historyWindow';
-import { snapshot, submit } from '$lib/server/testactions';
+import { badMonthsArb, expectWindowStart, isPreset, presetArb, snapshot, submit } from '$lib/server/testactions';
 import { DAY_MS, TEST_OWNER, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { futureIsoArb, idArb, isoTimestampArb, pastIsoArb } from '$lib/server/testarbitraries';
 import { expectInformativeLogs } from '$lib/server/testlogs';
@@ -26,9 +25,6 @@ const NOW = Date.now();
 const SECRET = 'hrana 502: raw upstream detail';
 const roleArb = fc.constantFrom('member', 'admin', 'owner');
 const userOf = (orgRole: 'member' | 'admin' | 'owner') => ({ ...TEST_OWNER, orgRole });
-/** A window the page never offers. */
-const badMonthsArb = fc.oneof(fc.constantFrom('', '0', '2', '7', '25', 'x', '3.0', 'All'), fc.integer({ min: 25 }).map(String));
-const presetArb = fc.constantFrom(...HISTORY_MONTH_PRESETS);
 
 let logs: Record<'error' | 'warn' | 'info', ReturnType<typeof vi.spyOn>>;
 beforeEach(() => {
@@ -171,12 +167,6 @@ test('pausing and resuming change only the running state, and only a real resume
 const scanStateArb = fc.record({ cursor: isoTimestampArb, nextPageToken: fc.option(idArb, { nil: null }), scanCursor: fc.option(isoTimestampArb, { nil: null }), historyScanId: fc.option(idArb, { nil: null }) });
 const freeLeaseArb = fc.option(pastIsoArb(NOW), { nil: null });
 const envArb = fc.constantFrom('false', 'false', 'false', 'false', 'true', 'ture', '', undefined);
-/** The window starts the given months before a moment the call was running. */
-function expectWindowStart(boundary: string, months: number | 'all', from: number, to: number) {
-	const span = months === 'all' ? 0 : months * 30 * DAY_MS;
-	expect(Date.parse(boundary) + span).toBeGreaterThanOrEqual(months === 'all' ? 0 : from);
-	expect(Date.parse(boundary) + span).toBeLessThanOrEqual(months === 'all' ? 0 : to);
-}
 
 test('a history scan restarts from the chosen window when it can run and is paid for, and otherwise changes nothing', async () => {
 	const payerArb = fc.constantFrom(
@@ -200,7 +190,7 @@ test('a history scan restarts from the chosen window when it can run and is paid
 					expect(await everything()).toEqual(before);
 					return;
 				}
-				if (!HISTORY_MONTH_PRESETS.some((preset) => String(preset) === months)) return refused(400, /1, 3, 6, 12, or 24/);
+				if (!isPreset(months)) return refused(400, /1, 3, 6, 12, or 24/);
 				// A scan planted on a dry-run deployment could never advance.
 				if (dryRun === 'true') return refused(409, /DRY_RUN=false/);
 				if (payer.denied) {
@@ -302,7 +292,7 @@ test('a preview runs once on a usable channel, hands a longer window to the back
 
 			if (dryRun !== 'true' && dryRun !== 'false') await expect(request).rejects.toMatchObject({ status: 500, body: { message: expect.stringContaining('DRY_RUN') } });
 			const window = months ?? '3';
-			const validWindow = window === 'all' || HISTORY_MONTH_PRESETS.some((preset) => String(preset) === window);
+			const validWindow = window === 'all' || isPreset(window);
 			const spent = !funded && freeRunSpent && refusal !== 'used';
 			if ((dryRun !== 'true' && dryRun !== 'false') || !validWindow || refusal || spent) {
 				if (dryRun === 'true' || dryRun === 'false') {
