@@ -1145,7 +1145,7 @@ test('every recovery request gets only the time left, without retries, and none 
 			for (const fn of [paymentIntents.retrieve, paymentIntents.list, charges.list, refunds.list, refunds.create]) {
 				const answer = fn.getMockImplementation()!;
 				fn.mockImplementation(async (...args: unknown[]) => {
-					if (budget === null) expect(args.slice(1).filter((arg) => typeof arg === 'string' || (arg as object | undefined)?.hasOwnProperty('timeout'))).toEqual([]);
+					if (budget === null) expect(args.slice(1).filter((arg) => typeof arg === 'string' || Object.hasOwn(Object(arg), 'timeout'))).toEqual([]);
 					options.push([Date.now() - start, args.at(-1)]);
 					vi.setSystemTime(Date.now() + 100);
 					return answer(...args);
