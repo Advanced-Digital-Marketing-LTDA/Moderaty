@@ -104,3 +104,45 @@ export function createFakeYoutube(): FakeYoutube {
 	};
 	return youtube;
 }
+
+export type RemoteState = 'published' | 'heldForReview' | 'rejected' | 'deleted';
+export interface RemoteComment {
+	state: RemoteState;
+	banned: boolean;
+}
+export interface RemoteWrite {
+	ids: string[];
+	state: RemoteState;
+	ban: boolean;
+}
+
+/**
+ * Gives the fake a memory: what YouTube shows for each comment after the writes it
+ * accepted. A write that names a deleted or unknown comment answers 404 and changes
+ * nothing. `intercept` runs before a write is applied; a returned response refuses it.
+ */
+export function modelRemote(youtube: FakeYoutube, initial: Iterable<[string, RemoteState]>) {
+	const comments = new Map<string, RemoteComment>([...initial].map(([id, state]) => [id, { state, banned: false }]));
+	const writes: RemoteWrite[] = [];
+	const accepted: RemoteWrite[] = [];
+	const remote = {
+		comments,
+		writes,
+		accepted,
+		intercept: (async () => {}) as (write: RemoteWrite, index: number) => Promise<Response | void>
+	};
+	async function apply(write: RemoteWrite): Promise<Response> {
+		writes.push(write);
+		const refused = await remote.intercept(write, writes.length - 1);
+		if (refused) return refused;
+		const gone = write.ids.some((id) => (comments.get(id)?.state ?? 'deleted') === 'deleted');
+		if (gone) return refusal(404, 'commentNotFound');
+		for (const id of write.ids) comments.set(id, { state: write.state, banned: write.ban });
+		accepted.push(write);
+		return new Response(null, { status: 204 });
+	}
+	youtube.handlers.moderation = (params) =>
+		apply({ ids: params.get('id')!.split(','), state: params.get('moderationStatus') as RemoteState, ban: params.get('banAuthor') === 'true' });
+	youtube.handlers.remove = (params) => apply({ ids: [params.get('id')!], state: 'deleted', ban: false });
+	return remote;
+}

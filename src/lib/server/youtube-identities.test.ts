@@ -51,7 +51,7 @@ function stubIdentities(specs: { id: string; answer: keyof typeof snippets | 'mi
 		expect(url.searchParams.get('maxResults')).toBe('50');
 		const batch = url.searchParams.get('id')!.split(',');
 		batches.push(batch);
-		const items = batch.flatMap((id) => {
+		const items = batch.flatMap((id): { id: string; snippet: unknown }[] => {
 			const answer = byId.get(id)!;
 			if (answer === 'missing') return [];
 			if (answer === 'broken') return [{ id, snippet: null }];

@@ -284,7 +284,7 @@ test('a failed write says whether YouTube refused it, cannot find the comment, o
 
 test('a single-attempt write is never sent again, whatever goes wrong', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.constantFrom('transport', 429, 500, 503), fc.boolean(), async (failure, remove) => {
+		fc.asyncProperty(fc.constantFrom<'transport' | number>('transport', 429, 500, 503), fc.boolean(), async (failure, remove) => {
 			vi.useFakeTimers();
 			let sent = 0;
 			const calls = stubFetch(() => {
@@ -304,7 +304,7 @@ test('a single-attempt write is never sent again, whatever goes wrong', async ()
 
 test('outside a single attempt, a read or write that fails in transit is tried again', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.constantFrom('transport', 503), fc.constantFrom('read', 'hold', 'delete'), async (failure, operation) => {
+		fc.asyncProperty(fc.constantFrom<'transport' | number>('transport', 503), fc.constantFrom('read', 'hold', 'delete'), async (failure, operation) => {
 			vi.useFakeTimers();
 			let sent = 0;
 			const calls = stubFetch(() => {

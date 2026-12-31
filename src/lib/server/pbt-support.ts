@@ -11,6 +11,7 @@ import { vi } from 'vitest';
 import { testDb } from './testdb';
 import { channels, organizations } from './db/schema';
 import type { ToxicityScores } from './moderation';
+import type { Decision } from './pipeline/types';
 import type { CommentModerationStatus, NewComment } from './youtube';
 import {
 	channelIdArb,
@@ -121,6 +122,30 @@ export const commentSetArb = fc.uniqueArray(newCommentArb, {
 	maxLength: 20,
 	selector: (comment) => comment.id
 });
+
+/** Every verdict the pipeline can reach, as the columns staging is handed. */
+export const VERDICTS = [
+	{ status: 'approved', auditAction: 'approve', youtubeAction: null, decidedBy: 'ai' },
+	{ status: 'pending', auditAction: 'queue', youtubeAction: 'hold', decidedBy: 'none' },
+	{ status: 'held', auditAction: 'hold', youtubeAction: 'hold', decidedBy: 'rule' },
+	{ status: 'rejected', auditAction: 'reject', youtubeAction: 'reject', decidedBy: 'rule' },
+	{ status: 'deleted', auditAction: 'delete', youtubeAction: 'delete', decidedBy: 'ai' },
+	{ status: 'rejected', auditAction: 'ban', youtubeAction: 'ban', decidedBy: 'ai' }
+] as const;
+
+/** Decisions with unique comment ids, any verdict, replies, handles and billing marks. */
+export const decisionSetArb: fc.Arbitrary<Decision[]> = fc.uniqueArray(
+	fc.record({
+		comment: fc.record(
+			{ id: idArb, threadId: idArb, videoId: fc.option(idArb, { nil: null }), authorChannelId: channelIdArb, authorName: fc.constantFrom('@Some.User', '@', 'Ann'), authorHandle: fc.option(fc.constantFrom('kept.one', 'kept_two'), { nil: null }), text: fc.oneof(commentTextArb, overLimitTextArb), publishedAt: isoTimestampArb, parentId: idArb },
+			{ requiredKeys: ['id', 'threadId', 'videoId', 'authorChannelId', 'authorName', 'text', 'publishedAt'] }
+		),
+		verdict: fc.constantFrom(...VERDICTS),
+		reason: fc.stringMatching(/^[a-z]{1,20}$/),
+		billable: fc.boolean()
+	}).map(({ comment, verdict, reason, billable }): Decision => ({ comment, ...verdict, reason, billable, matchedRuleId: verdict.decidedBy === 'rule' ? 3 : null, aiScore: verdict.decidedBy === 'ai' ? '{}' : null })),
+	{ minLength: 1, maxLength: 8, selector: (decision) => decision.comment.id }
+);
 
 /**
  * Deterministic scorer: a pure hash of the comment text into [0, 0.99], so the
