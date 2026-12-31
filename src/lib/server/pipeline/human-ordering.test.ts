@@ -223,7 +223,8 @@ test('while one write is travelling, nothing else writes or settles that comment
 				if (other === 'reconcile') await reconcile();
 				else if (other === 'rescan') await rescan();
 				else if (other === 'finalize') await finalizeHumanIntent(CLAIM_CHANNEL, idAt(0), 'approve', held.restoreIntentId ?? 0);
-				else await start(other as Origin).catch(() => undefined);
+				// The owner is told that a second decision did not go through.
+				else expect(await start(other as Origin).catch((refused: unknown) => refused)).toMatchObject({ status: other === 'undo' ? 409 : 404 });
 				expect(await commentRow(idAt(0))).toMatchObject({ status: held.status, restoreIntentId: held.restoreIntentId, humanDispatchToken: held.humanDispatchToken, humanDispatchState: 'in_flight' });
 			}
 			expect(remote.writes).toHaveLength(1);
@@ -268,10 +269,15 @@ test('an unconfirmed write keeps its claim and is never repeated, and one that c
 					return execute(statement, args);
 				}));
 			}
-			await start(origin).catch(() => undefined);
+			const answer = await start(origin).catch((error: unknown) => error);
 			for (const spy of spies) spy.mockRestore();
 			const after = await commentRow(idAt(0));
 			const uncertain = ['lost', 'expired', 'serverError'].includes(fault);
+			if (origin !== 'correction') {
+				// The owner hears of success only when the write landed; a busy database is retried within the request.
+				expect(Object.hasOwn(answer as object, 'success')).toBe(fault === 'busy');
+				if (uncertain) expect(answer).toMatchObject({ status: 500 });
+			}
 			remote.intercept = async () => {};
 			youtube.handlers.token = () => ({ access_token: 'token' });
 			const sent = remote.writes.length;
@@ -280,7 +286,7 @@ test('an unconfirmed write keeps its claim and is never repeated, and one that c
 				expect(after.humanDispatchToken).not.toBeNull();
 				// Nothing newer may race the write that might still land.
 				await reconcile();
-				for (const other of ['approve', 'reject', 'undo'] as const) await start(other).catch(() => undefined);
+				for (const other of ['approve', 'reject', 'undo'] as const) await expect(await start(other).catch((refused: unknown) => refused)).toMatchObject({ status: other === 'undo' ? 409 : 404 });
 				await testDb().db.update(comments).set({ status: 'pending' });
 				await testDb().db.delete(moderationActions);
 				await testDb().db.insert(moderationActions).values({ commentId: idAt(0), channelId: CLAIM_CHANNEL, action: 'hold', reason: 'newer', state: 'pending' });
