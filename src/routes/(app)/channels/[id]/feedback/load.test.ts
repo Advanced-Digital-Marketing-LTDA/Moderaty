@@ -1,300 +1,189 @@
-// Load-level pins for digest history pagination: a long-lived channel's
-// backlog must page instead of loading every completed digest at once,
-// while ?digest= keeps deep-linking to any complete row (codex #155).
-
+import fc from 'fast-check';
+import { eq } from 'drizzle-orm';
 import { expect, test, vi } from 'vitest';
-import { TEST_OWNER, setupTestDb, testDb } from '$lib/server/testdb';
-import { channels, feedbackDigests, feedbackFindings, findingEvidence, organizations } from '$lib/server/db/schema';
 
+const mocks = vi.hoisted(() => ({ env: { MODERATY_DEPLOYMENT: 'official-hosted', UNLIMITED_ACCESS_EMAILS: '' } as Record<string, string | undefined> }));
+vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
+
+import { TEST_OWNER, countDbStatements, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { isoTimestampArb } from '$lib/server/testarbitraries';
+import { expectInformativeLogs } from '$lib/server/testlogs';
+import { channels, comments, feedbackDigests, feedbackFindings, feedbackHistoryComments, findingEvidence, organizations } from '$lib/server/db/schema';
 import { load } from './+page.server';
 
-// Pagination is not a billing test: the org is funded, so the paused banner stays off.
-vi.mock('$env/dynamic/private', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('$env/dynamic/private')>();
-	return { env: { ...actual.env, MODERATY_DEPLOYMENT: 'official-hosted' } };
-});
+const TABLES = ['finding_evidence', 'feedback_findings', 'feedback_digests', 'feedback_history_comments', 'comments', 'channels', 'organizations', 'memberships', 'users', 'stripe_subscription_periods'];
+setupTestDb(TABLES);
+const PAGE = 25;
+const STATUSES = ['complete', 'dry-run', 'failed', 'deferred', 'dry-run-pending', 'dry-run-failed'] as const;
+type Status = (typeof STATUSES)[number];
 
-setupTestDb(['feedback_digests', 'feedback_findings', 'finding_evidence', 'channels', 'organizations']);
-
-const PAGE_URL = new URL('http://localhost/channels/UC1/feedback');
-const ctx = (url: URL) => ({ params: { id: 'UC1' }, locals: { user: TEST_OWNER }, url }) as never;
-
-type HistoryResult = {
-	digests: { id: number; status: string }[];
-	latest: { id: number } | null;
-	selected: { id: number; status: string } | null;
-	currentAttempt: { id: number; status: string } | null;
-	previewAttempt: { id: number; status: string } | null;
+interface Shown { id: number; status: Status }
+interface Page {
+	digests: Shown[];
+	latest: Shown | null;
+	selected: Shown | null;
+	currentAttempt: Shown | null;
+	previewAttempt: Shown | null;
 	historyCursor: number | null;
 	historyNext: number | null;
-	findings: { summary: string; evidence: { sanitizedExcerpt: string }[] }[];
-};
-const callLoad = async (url: URL) => (await load(ctx(url))) as HistoryResult;
+	findings: { id: number; summary: string; supporterCount: number; evidence: object[] }[];
+	[key: string]: unknown;
+}
+const read = async (query = '', locals: object = { user: TEST_OWNER }, id = 'UC1') =>
+	(await load({ params: { id }, locals, url: new URL(`http://localhost/channels/${id}/feedback${query}`) } as never)) as unknown as Page;
 
-async function seedChannel() {
-	await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', creditsRemaining: 100 });
-	await testDb()
-		.db.insert(channels)
-		.values({ id: 'UC1', userId: TEST_OWNER.id, orgId: 'org-1', title: 'Ch', refreshTokenEnc: 'enc', feedbackEnabled: 1 });
+async function seed(channel: Partial<typeof channels.$inferInsert> = {}, org: Partial<typeof organizations.$inferInsert> | null = {}) {
+	await wipeTables(TABLES);
+	if (org) await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', creditsRemaining: 100, ...org });
+	await testDb().db.insert(channels).values([{ id: 'UC1', userId: 'user-1', orgId: 'org-1', title: 'Mine', refreshTokenEnc: 'secret-grant', ...channel }]);
+	await testDb().db.insert(channels).values([{ id: 'UC2', userId: 'user-1', orgId: 'org-1', title: 'Neighbour', refreshTokenEnc: 'secret-grant' }]);
+}
+async function addDigests(rows: { status: Status; channelId?: string }[]): Promise<number[]> {
+	if (!rows.length) return [];
+	// The same creation time everywhere: only the order of recording can sort them.
+	const values = rows.map(({ status, channelId = 'UC1' }) => ({ channelId, windowStart: '2025-01-01', windowEnd: '2026-01-01', status, createdAt: '2026-01-01T00:00:00.000Z' }));
+	return (await testDb().db.insert(feedbackDigests).values(values).returning({ id: feedbackDigests.id })).map(({ id }) => id);
 }
 
-async function seedDigests(count: number, status = 'complete') {
-	for (let i = 1; i <= count; i++) {
-		await testDb()
-			.db.insert(feedbackDigests)
-			.values({ channelId: 'UC1', windowStart: `2025-0${Math.min(9, Math.ceil(i / 2))}-01`, windowEnd: '2026-01-01', status });
-	}
-}
+const finished = ({ status }: Shown) => status === 'complete' || status === 'dry-run';
+const newest = (rows: Shown[]) => rows.at(-1) ?? null;
+const historyArb = fc.array(fc.record({ status: fc.constantFrom<Status[]>('complete', 'complete', 'complete', ...STATUSES), channelId: fc.constantFrom('UC1', 'UC1', 'UC1', 'UC1', 'UC2') }), { maxLength: 90, size: 'max' });
 
-test('the history list paginates behind a cursor; ?digest= still deep-links an older row', async () => {
-	await seedChannel();
-	await seedDigests(30);
-
-	const first = await callLoad(PAGE_URL);
-	expect(first.digests).toHaveLength(25);
-	// Newest first — ids are monotonic.
-	expect(first.digests.at(0)!.id).toBeGreaterThan(first.digests.at(-1)!.id);
-	expect(first.historyCursor).toBeNull();
-	expect(first.historyNext).toBe(first.digests.at(-1)!.id);
-
-	const second = await callLoad(new URL(`${PAGE_URL}?history=${first.historyNext}`));
-	expect(second.digests).toHaveLength(5);
-	expect(second.historyCursor).toBe(first.historyNext);
-	expect(second.historyNext).toBeNull();
-
-	// A complete digest off the current page stays directly selectable.
-	const deepId = second.digests.at(-1)!.id;
-	const deep = await callLoad(new URL(`${PAGE_URL}?digest=${deepId}`));
-	expect(deep.selected?.id).toBe(deepId);
+test('paging lists every finished digest and whatever is newer than the last complete one, newest first, with the banners on every page', async () => {
+	await fc.assert(
+		fc.asyncProperty(historyArb, async (rows) => {
+			await seed();
+			const ids = await addDigests(rows);
+			const mine = rows.flatMap(({ status, channelId }, index) => (channelId === 'UC1' ? [{ id: ids[index], status }] : []));
+			const latest = newest(mine.filter(({ status }) => status === 'complete'));
+			const current = mine.filter(({ id }) => id > (latest?.id ?? 0));
+			const listed: Shown[] = [];
+			let query = '';
+			let cursor: number | null = null;
+			do {
+				const page = await read(query);
+				expect(page.historyCursor).toBe(cursor);
+				expect(page.latest?.id ?? null).toBe(latest?.id ?? null);
+				// Older pages must not hide what is running or failing now.
+				expect(page.currentAttempt?.id ?? null).toBe(newest(current.filter(({ status }) => status === 'failed' || status === 'deferred'))?.id ?? null);
+				expect(page.previewAttempt?.id ?? null).toBe(newest(mine.filter(({ id, status }) => status === 'dry-run-pending' || (status === 'dry-run-failed' && id > (latest?.id ?? 0))))?.id ?? null);
+				listed.push(...page.digests.map(({ id, status }) => ({ id, status })));
+				cursor = page.historyNext;
+				if (cursor !== null) expect(page.digests).toHaveLength(PAGE);
+				else expect(page.digests.length).toBeLessThanOrEqual(PAGE);
+				query = `?history=${cursor}`;
+			} while (cursor !== null);
+			expect(listed).toEqual(mine.filter((row) => finished(row) || current.includes(row)).toReversed());
+		}),
+		{ numRuns: 40 }
+	);
 });
 
-test('a transient row newer than the latest complete rides page 1 only', async () => {
-	await seedChannel();
-	await seedDigests(26);
-	await testDb()
-		.db.insert(feedbackDigests)
-		.values({ channelId: 'UC1', windowStart: '2026-01-01', windowEnd: '2026-02-01', status: 'failed', error: 'error' });
-
-	const first = await callLoad(PAGE_URL);
-	expect(first.digests).toHaveLength(25);
-	expect(first.digests.at(0)!.status).toBe('failed');
-	expect(first.digests.at(1)!.status).toBe('complete');
-
-	const second = await callLoad(new URL(`${PAGE_URL}?history=${first.historyNext}`));
-	expect(second.digests).toHaveLength(2);
-	expect(second.digests.every((d) => d.status === 'complete')).toBe(true);
+test('a cursor that is not a digest number shows the first page', async () => {
+	await seed();
+	await addDigests(Array.from({ length: PAGE + 5 }, () => ({ status: 'complete' })));
+	const first = await read();
+	await fc.assert(
+		fc.asyncProperty(fc.oneof(fc.constantFrom('', '0', '1.5', 'abc', '1e20', '9007199254740992'), fc.integer({ max: 0 }).map(String)), async (cursor) => {
+			expect(await read(`?history=${cursor}`)).toEqual(first);
+		}),
+		{ numRuns: 20 }
+	);
 });
 
-test('a malformed ?history= cursor falls back to the first page', async () => {
-	// '', '0', negatives, fractions, non-numbers, and unsafe integers are all
-	// invalid cursors — accepting 0/-4 as "id < 0" hides every digest on a
-	// dead-end page with no way back (coderabbit/cubic/codeant).
-	await seedChannel();
-	await seedDigests(30);
-	for (const bad of ['', '0', '-4', '1.5', 'abc', '1e20']) {
-		const page = await callLoad(new URL(`${PAGE_URL}?history=${bad}`));
-		expect(page.digests, `cursor "${bad}"`).toHaveLength(25);
-		expect(page.historyCursor, `cursor "${bad}"`).toBeNull();
-	}
+test('the chosen digest is shown with its own findings, best supported first; any other choice falls back to the newest result', async () => {
+	const evidenceArb = fc.array(fc.constantFrom(0, 1), { maxLength: 3 });
+	const findingsArb = fc.array(fc.record({ supporterCount: fc.integer({ min: 1, max: 50 }), evidence: evidenceArb }), { maxLength: 4 });
+	const digestArb = fc.record({ status: fc.constantFrom(...STATUSES), channelId: fc.constantFrom('UC1', 'UC1', 'UC1', 'UC2'), findings: findingsArb });
+	await fc.assert(
+		fc.asyncProperty(fc.array(digestArb, { maxLength: 5 }), fc.oneof(fc.nat(4), fc.constantFrom('abc', '99999', '1.5', null)), async (rows, choice) => {
+			await seed();
+			const ids = await addDigests(rows);
+			const contents = new Map<number, Page['findings']>();
+			for (const [index, { findings }] of rows.entries()) {
+				const stored: Page['findings'] = [];
+				for (const { supporterCount, evidence } of findings) {
+					const finding = { category: 'question', summary: `finding of ${ids[index]}`, supporterCount };
+					const [{ id }] = await testDb().db.insert(feedbackFindings).values({ digestId: ids[index], ...finding }).returning({ id: feedbackFindings.id });
+					const quotes = [];
+					for (const [position, hasAbuse] of evidence.entries()) {
+						const quote = { sanitizedExcerpt: `excerpt ${position}`, hasAbuse };
+						const [row] = await testDb().db.insert(findingEvidence).values({ findingId: id, commentId: 'private-comment', sourceText: 'raw words', ...quote }).returning({ id: findingEvidence.id });
+						quotes.push({ id: row.id, ...quote });
+					}
+					stored.push({ id, ...finding, evidence: quotes });
+				}
+				contents.set(ids[index], stored);
+			}
+			const chosen = typeof choice === 'number' ? (ids[choice] ?? null) : null;
+			const page = await read(choice === null ? '' : `?digest=${typeof choice === 'number' ? (chosen ?? 88_888) : choice}`);
+			const mine = rows.flatMap(({ status, channelId }, index) => (channelId === 'UC1' ? [{ id: ids[index], status }] : []));
+			const expected = mine.find((row) => row.id === chosen && finished(row)) ?? newest(mine.filter(({ status }) => status === 'complete')) ?? newest(mine.filter(({ status }) => status === 'dry-run'));
+			expect(page.selected?.id ?? null).toBe(expected?.id ?? null);
+			const findings = expected ? contents.get(expected.id)! : [];
+			const byId = (a: { id: number }, b: { id: number }) => a.id - b.id;
+			expect(page.findings.toSorted(byId)).toEqual(findings);
+			expect(page.findings.map(({ supporterCount }) => supporterCount)).toEqual(findings.map(({ supporterCount }) => supporterCount).toSorted((a, b) => b - a));
+			// The exact words and the comment behind them stay on the server until revealed.
+			expect(JSON.stringify(page)).not.toMatch(/raw words|private-comment/);
+		}),
+		{ numRuns: 60 }
+	);
 });
 
-test('the current failed/deferred attempt is reported independently of the history page', async () => {
-	// On an older page the transient row is not in `digests` at all — the
-	// status banner must still see the current attempt (coderabbit/cubic).
-	await seedChannel();
-	await seedDigests(30);
-	const [failed] = await testDb()
-		.db.insert(feedbackDigests)
-		.values({ channelId: 'UC1', windowStart: '2026-01-01', windowEnd: '2026-02-01', status: 'failed', error: 'error' })
-		.returning({ id: feedbackDigests.id });
-
-	const first = await callLoad(PAGE_URL);
-	expect(first.currentAttempt).toMatchObject({ id: failed.id, status: 'failed' });
-
-	const older = await callLoad(new URL(`${PAGE_URL}?history=${first.historyNext}`));
-	expect(older.digests.every((d) => d.status === 'complete')).toBe(true);
-	expect(older.currentAttempt).toMatchObject({ id: failed.id, status: 'failed' });
+test('the page gets the channel’s own state and settings, and none of its secrets', async () => {
+	const optional = <T>(arb: fc.Arbitrary<T>) => fc.option(arb, { nil: null, freq: 2 });
+	const channelArb = fc.record({
+		active: fc.constantFrom(0, 1), feedbackEnabled: optional(fc.constantFrom(0, 1)), feedbackCadence: optional(fc.constantFrom('weekly', 'per_100', 'manual')), feedbackThreshold: optional(fc.integer({ min: 2, max: 10 })),
+		feedbackCategories: optional(fc.constantFrom('question', 'criticism,request')), feedbackHistoryBoundary: optional(isoTimestampArb), feedbackDryRunUsedAt: optional(isoTimestampArb)
+	});
+	await fc.assert(
+		fc.asyncProperty(channelArb, fc.constantFrom(null, 0, 5), fc.constantFrom('true', 'false', undefined), async (channel, creditsRemaining, dryRun) => {
+			await seed({ ...channel, feedbackHistoryPageToken: 'secret-page-token' }, { creditsRemaining });
+			mocks.env.DRY_RUN = dryRun;
+			const comment = { id: 'secret-comment', channelId: 'UC1', text: 'secret words', publishedAt: '2026-01-01T00:00:00.000Z' };
+			await testDb().db.insert(comments).values({ ...comment, status: 'approved', decidedBy: 'ai' });
+			await testDb().db.insert(feedbackHistoryComments).values(comment);
+			const page = await read();
+			expect(page).toMatchObject({
+				ch: { id: 'UC1', title: 'Mine', active: channel.active === 1 },
+				history: { active: channel.feedbackHistoryBoundary !== null, boundary: channel.feedbackHistoryBoundary },
+				dryRunUsed: channel.feedbackDryRunUsedAt !== null, ingestionPaused: !creditsRemaining, dryRunDeployment: dryRun === 'true', selected: null, findings: [],
+				settings: { enabled: channel.feedbackEnabled === 1, cadence: channel.feedbackCadence ?? 'weekly', threshold: channel.feedbackThreshold ?? 3, categories: channel.feedbackCategories?.split(',') ?? ['question', 'criticism', 'correction', 'request'] }
+			});
+			expect(JSON.stringify(page)).not.toContain('secret');
+		}),
+		{ numRuns: 60 }
+	);
 });
 
-test('preview rows list in the feed but never become the attempt banner', async () => {
-	// 'dry-run' is a permanent feed row; 'dry-run-pending'/'dry-run-failed'
-	// list while newer than the latest complete (MOD-232). None is attempt
-	// state (MOD-229): they must not hijack the failed/deferred banner.
-	await seedChannel();
-	const [failed] = await testDb()
-		.db.insert(feedbackDigests)
-		.values({ channelId: 'UC1', windowStart: '2026-01-01', windowEnd: '2026-02-01', status: 'failed', error: 'error' })
-		.returning({ id: feedbackDigests.id });
-	for (const status of ['dry-run', 'dry-run-pending', 'dry-run-failed']) {
-		await testDb()
-			.db.insert(feedbackDigests)
-			.values({ channelId: 'UC1', windowStart: '2026-03-01', windowEnd: '2026-04-01', status });
-	}
-
-	const page = await callLoad(PAGE_URL);
-	expect(page.currentAttempt).toMatchObject({ id: failed.id, status: 'failed' });
-	// No complete digest → every row is newer than the latest complete.
-	expect(page.digests.map((d) => d.status)).toEqual(['dry-run-failed', 'dry-run-pending', 'dry-run', 'failed']);
+test('the page belongs to the team, survives an outage, and fails loudly when the billing state cannot be read', async () => {
+	const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+	await seed();
+	await expect(read('', { user: null })).rejects.toMatchObject({ status: 401 });
+	await expect(read('', undefined, 'UC-missing')).rejects.toMatchObject({ status: 404 });
+	expect(await read('', { user: null, dbDown: true })).toEqual({ ch: { id: 'UC1', title: '' }, maintenance: true });
+	await testDb().db.update(channels).set({ orgId: 'org-2' }).where(eq(channels.id, 'UC1'));
+	await expect(read()).rejects.toMatchObject({ status: 404 });
+	expect(error).not.toHaveBeenCalled();
+	await seed({}, null);
+	await expect(read()).rejects.toMatchObject({ status: 500, body: { message: expect.stringMatching(/billing state/) } });
+	expect(error.mock.calls).toEqual([[expect.any(String), 'org-1', expect.any(Error)]]);
+	expectInformativeLogs(error);
 });
 
-test('a finished preview stays in the feed after later complete digests land', async () => {
-	// 'dry-run' is permanent history — a paid run landing after the preview
-	// must not push the free result out of the feed (MOD-232).
-	await seedChannel();
-	await testDb()
-		.db.insert(feedbackDigests)
-		.values({ channelId: 'UC1', windowStart: '2026-01-01', windowEnd: '2026-02-01', status: 'dry-run' });
-	await seedDigests(1);
-
-	const page = await callLoad(PAGE_URL);
-	expect(page.digests.map((d) => d.status)).toEqual(['complete', 'dry-run']);
-});
-
-test('pending and failed previews ride page 1 only, like other transient rows', async () => {
-	// Preview lifecycle rows are not permanent feed rows — they surface only
-	// while newer than the latest complete digest (MOD-232).
-	await seedChannel();
-	await seedDigests(26);
-	for (const status of ['dry-run-pending', 'dry-run-failed']) {
-		await testDb()
-			.db.insert(feedbackDigests)
-			.values({ channelId: 'UC1', windowStart: '2026-03-01', windowEnd: '2026-04-01', status });
-	}
-
-	const first = await callLoad(PAGE_URL);
-	expect(first.digests).toHaveLength(25);
-	expect(first.digests.slice(0, 2).map((d) => d.status)).toEqual(['dry-run-failed', 'dry-run-pending']);
-
-	const second = await callLoad(new URL(`${PAGE_URL}?history=${first.historyNext}`));
-	expect(second.digests.every((d) => d.status === 'complete')).toBe(true);
-});
-
-test('the preview lifecycle row is reported independently of the history page', async () => {
-	// MOD-233: the running-banner row must reach the page even when the
-	// user is paging older digest history — same independence as
-	// currentAttempt, but for preview lifecycle state.
-	await seedChannel();
-	await seedDigests(30);
-	const [pending] = await testDb()
-		.db.insert(feedbackDigests)
-		.values({ channelId: 'UC1', windowStart: '2026-03-01', windowEnd: '2026-04-01', status: 'dry-run-pending' })
-		.returning({ id: feedbackDigests.id });
-
-	const first = await callLoad(PAGE_URL);
-	expect(first.previewAttempt).toMatchObject({ id: pending.id, status: 'dry-run-pending' });
-	// It is NOT the transient attempt banner — paid attempt state stays separate.
-	expect(first.currentAttempt).toBeNull();
-
-	const older = await callLoad(new URL(`${PAGE_URL}?history=${first.historyNext}`));
-	expect(older.digests.every((d) => d.status === 'complete')).toBe(true);
-	expect(older.previewAttempt).toMatchObject({ id: pending.id, status: 'dry-run-pending' });
-});
-
-test('a pending preview stays visible even when a paid digest lands after it', async () => {
-	// The preview is live lifecycle state, not history: if it deadline-aborts
-	// and a paid digest completes before the retry tick, its id is older than
-	// the newest complete — an id-cutoff would hide the running banner and,
-	// if the retry later failed, the spent-preview notice too (gitar+cubic+
-	// codex+coderabbit, PR #181).
-	await seedChannel();
-	const [pending] = await testDb()
-		.db.insert(feedbackDigests)
-		.values({ channelId: 'UC1', windowStart: '2026-01-01', windowEnd: '2026-02-01', status: 'dry-run-pending' })
-		.returning({ id: feedbackDigests.id });
-	await seedDigests(1); // a complete digest with a NEWER id
-
-	const page = await callLoad(PAGE_URL);
-	expect(page.previewAttempt).toMatchObject({ id: pending.id, status: 'dry-run-pending' });
-});
-
-test('a preview lifecycle row older than the latest complete digest is stale — no banner', async () => {
-	// Same staleness rule as currentAttempt: once a paid digest lands after
-	// the failed preview, the spent-preview banner is history.
-	await seedChannel();
-	await testDb()
-		.db.insert(feedbackDigests)
-		.values({ channelId: 'UC1', windowStart: '2025-01-01', windowEnd: '2025-02-01', status: 'dry-run-failed', error: 'preview' });
-	await seedDigests(1);
-
-	const page = await callLoad(PAGE_URL);
-	expect(page.previewAttempt).toBeNull();
-});
-
-test('?digest= selects a finished preview; a pending or unknown id falls back', async () => {
-	await seedChannel();
-	const [complete] = await testDb()
-		.db.insert(feedbackDigests)
-		.values({ channelId: 'UC1', windowStart: '2026-01-01', windowEnd: '2026-02-01', status: 'complete' })
-		.returning({ id: feedbackDigests.id });
-	const [dryRun] = await testDb()
-		.db.insert(feedbackDigests)
-		.values({ channelId: 'UC1', windowStart: '2026-02-01', windowEnd: '2026-03-01', status: 'dry-run' })
-		.returning({ id: feedbackDigests.id });
-	const [pending] = await testDb()
-		.db.insert(feedbackDigests)
-		.values({ channelId: 'UC1', windowStart: '2026-03-01', windowEnd: '2026-04-01', status: 'dry-run-pending' })
-		.returning({ id: feedbackDigests.id });
-
-	expect((await callLoad(new URL(`${PAGE_URL}?digest=${dryRun.id}`))).selected?.id).toBe(dryRun.id);
-	// A pending preview is not a finished result — never selectable; the
-	// forged/unknown id falls back to the latest valid selection.
-	expect((await callLoad(new URL(`${PAGE_URL}?digest=${pending.id}`))).selected?.id).toBe(complete.id);
-	expect((await callLoad(new URL(`${PAGE_URL}?digest=99999`))).selected?.id).toBe(complete.id);
-});
-
-test('with no complete digest the newest finished preview is selected and its findings render', async () => {
-	// The free dry run is the channel's first digest view: without a paid
-	// digest the newest 'dry-run' row is selected so its findings render
-	// without needing a ?digest= deep link (MOD-232).
-	await seedChannel();
-	const [older] = await testDb()
-		.db.insert(feedbackDigests)
-		.values({ channelId: 'UC1', windowStart: '2026-01-01', windowEnd: '2026-02-01', status: 'dry-run' })
-		.returning({ id: feedbackDigests.id });
-	const [dryRun] = await testDb()
-		.db.insert(feedbackDigests)
-		.values({ channelId: 'UC1', windowStart: '2026-02-01', windowEnd: '2026-03-01', status: 'dry-run' })
-		.returning({ id: feedbackDigests.id });
-	const [finding] = await testDb()
-		.db.insert(feedbackFindings)
-		.values({ digestId: dryRun.id, category: 'question', summary: 'preview finding', supporterCount: 2 })
-		.returning({ id: feedbackFindings.id });
-	await testDb()
-		.db.insert(findingEvidence)
-		.values({ findingId: finding.id, commentId: 'preview-only', sanitizedExcerpt: 'preview evidence', hasAbuse: 0, sourceText: 'raw preview text' });
-
-	const page = await callLoad(PAGE_URL);
-	expect(page.currentAttempt).toBeNull();
-	expect(page.latest).toBeNull();
-	expect(page.selected).toMatchObject({ id: dryRun.id, status: 'dry-run' });
-	expect(page.selected?.id).not.toBe(older.id);
-	expect(page.findings).toHaveLength(1);
-	expect(page.findings[0].evidence[0].sanitizedExcerpt).toBe('preview evidence');
-	// The default load stays concealed-only — pinned sourceText never ships.
-	expect(JSON.stringify(page)).not.toContain('raw preview text');
-});
-
-test('the history query fetches a bounded page, not the whole backlog', async () => {
-	// Pin the bound itself (cubic): removing digestHistoryPage's .limit()
-	// would slice AFTER the fetch — every assertion on page shape, cursors,
-	// and deep links still passes while the load reads all 60 rows.
-	await seedChannel();
-	await seedDigests(60);
-	const client = testDb().client;
-	const originalExecute = client.execute.bind(client);
-	const digestRowCounts: number[] = [];
-	client.execute = (async (stmt: unknown) => {
-		const result = await originalExecute(stmt as never);
-		const sqlText = String((stmt as { sql?: string }).sql ?? stmt);
-		if (sqlText.includes('from "feedback_digests"')) digestRowCounts.push(result.rows.length);
-		return result;
-	}) as never;
-	try {
-		const page = await callLoad(PAGE_URL);
-		expect(page.digests).toHaveLength(25);
-		// 'latest' reads at most 1 row; the page read carries the +1 lookahead.
-		expect(Math.max(...digestRowCounts)).toBeLessThanOrEqual(25 + 1);
-	} finally {
-		client.execute = originalExecute;
-	}
+test('however long the history is, a page reads a bounded number of digests in a fixed number of queries', async () => {
+	const cost = async (digests: number) => {
+		await seed();
+		await addDigests(Array.from({ length: digests }, () => ({ status: 'complete' })));
+		const { client, db } = testDb();
+		const execute = vi.spyOn(client, 'execute');
+		const { count } = await countDbStatements(db, () => read());
+		const sizes = (await Promise.all(execute.mock.results.map(({ value }) => value))).map(({ rows }) => rows.length);
+		execute.mockRestore();
+		return { count, largest: Math.max(...sizes) };
+	};
+	const [short, long] = [await cost(PAGE * 2), await cost(PAGE * 4)];
+	expect(long).toEqual(short);
+	expect(long.largest).toBeLessThanOrEqual(PAGE + 1);
 });
