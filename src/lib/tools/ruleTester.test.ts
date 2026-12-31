@@ -9,9 +9,18 @@ const anyCase = (word: string) => fc.constantFrom(word, word.toUpperCase(), word
 const WORDS = ['free', 'free money', 'money', 'sub', 'sub 4 sub', 'bet'];
 const CHANNELS = ['UC-a', 'UC-b', 'UC-c'];
 const action = fc.constantFrom('hold', 'reject', 'delete', 'ban');
+const padded = (value: fc.Arbitrary<string>) => fc.tuple(padding, value, padding).map((p) => p.join(''));
+const word = fc.constantFrom(...WORDS).chain(anyCase);
+// Regex forms that `catches` can restate with plain string methods.
+const regexPattern = fc.oneof(
+	word.map((one) => `^${one}`),
+	word.map((one) => `${one}$`),
+	fc.tuple(word, word).map((both) => both.join('|'))
+);
 const draft: fc.Arbitrary<RuleDraft> = fc.oneof(
-	fc.record({ type: fc.constant('keyword'), pattern: fc.tuple(padding, fc.constantFrom(...WORDS).chain(anyCase), padding).map((p) => p.join('')), action }),
-	fc.record({ type: fc.constant('user'), pattern: fc.tuple(padding, fc.constantFrom(...CHANNELS), padding).map((p) => p.join('')), action })
+	fc.record({ type: fc.constant('keyword'), pattern: padded(word), action }),
+	fc.record({ type: fc.constant('user'), pattern: padded(fc.constantFrom(...CHANNELS)), action }),
+	fc.record({ type: fc.constant('regex'), pattern: padded(regexPattern), action })
 );
 const sample = fc.record({
 	text: fc.oneof(
@@ -24,8 +33,16 @@ const drafts = fc.array(draft, { minLength: 1, maxLength: MAX_RULES });
 const samples = fc.array(sample, { minLength: 1, maxLength: 8 }).filter((list) => list.some((one) => one.text.trim() !== ''));
 
 /** Whether a rule, as the Rules tab saves it, catches this comment. */
-const catches = (rule: RuleDraft, text: string, author: string) =>
-	rule.type === 'keyword' ? text.toLowerCase().includes(rule.pattern.trim().toLowerCase()) : author.trim() === rule.pattern.trim();
+const catches = (rule: RuleDraft, text: string, author: string) => {
+	const pattern = rule.pattern.trim();
+	if (rule.type === 'user') return author.trim() === pattern;
+	const comment = text.toLowerCase();
+	const wanted = pattern.toLowerCase();
+	if (rule.type === 'keyword') return comment.includes(wanted);
+	if (wanted.startsWith('^')) return comment.startsWith(wanted.slice(1));
+	if (wanted.endsWith('$')) return comment.endsWith(wanted.slice(0, -1));
+	return wanted.split('|').some((part) => comment.includes(part));
+};
 
 test('each non-blank comment, in order, is decided by the longest rule that catches it, the first added on a tie', () => {
 	fc.assert(
@@ -57,15 +74,21 @@ const refused: fc.Arbitrary<RuleDraft> = fc.constantFrom(
 );
 const good = fc.oneof(draft, fc.constant({ type: 'regex', pattern: 'sub\\s*4\\s*sub', action: 'hold' }));
 
+/** Why the engine refuses this rule, or undefined when it saves it. */
+const refusal = (rule: RuleDraft) => {
+	if (rule.type === 'words') return 'an unsupported type';
+	if (rule.action === 'approve') return 'an unsupported action';
+	return new Map([['(', 'an invalid regex'], ['(a+)+$', 'an unsafe regex'], ['   ', 'an empty pattern']]).get(rule.pattern);
+};
+
 test('every rule the engine refuses is named by its row, and then nothing is tested', () => {
 	const mixed = fc
 		.tuple(fc.array(good, { maxLength: 5 }), fc.array(fc.tuple(refused, fc.nat(9)), { minLength: 1, maxLength: 4 }))
 		.map(([rules, bad]) => bad.reduce((list, [rule, at]) => list.toSpliced(at % (list.length + 1), 0, rule), rules as RuleDraft[]));
-	const isRefused = (rule: RuleDraft) => ['(', '(a+)+$', '   '].includes(rule.pattern) || rule.type === 'words' || rule.action === 'approve';
 	fc.assert(
 		fc.property(mixed, samples, (rules, comments) => {
 			const run = testRules(rules, comments);
-			const rows = rules.flatMap((rule, i) => (isRefused(rule) ? [`rule #${i + 1} `] : []));
+			const rows = rules.flatMap((rule, i) => (refusal(rule) ? [`rule #${i + 1} has ${refusal(rule)}`] : []));
 			expect(run).toEqual({ ok: false, errors: rows.map((row) => expect.stringContaining(row)) });
 		}),
 		{ numRuns: 50 }
