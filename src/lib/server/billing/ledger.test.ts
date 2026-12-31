@@ -266,7 +266,8 @@ test('each anchor is applied exactly once; refunds floor at zero and an unlimite
 				} else {
 					expect(await call).toBe(true);
 					seen.add(anchor);
-					const floored = input.delta < 0 && (input.reason === 'refund' || input.floorAtZero);
+					// A refund never leaves debt behind, whatever it takes.
+					const floored = input.reason === 'refund' || (input.delta < 0 && input.floorAtZero);
 					balance = floored ? Math.max(0, (balance ?? 0) + input.delta) : (balance ?? 0) + input.delta;
 					applied.push([input.delta, balance]);
 				}
