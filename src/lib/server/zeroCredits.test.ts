@@ -148,7 +148,7 @@ async function stampsOf(id: string): Promise<Stamps> {
 
 const isDeleted = async (id: string) => (await userRow(id)).googleSub.startsWith('deleted:');
 const mails = () => mocks.sendProtonMailEmail.mock.calls.map((call) => call[0] as { toEmail: string; subject: string; textPart: string });
-const logged = (level: 'error' | 'warn' | 'info') => spies[level].mock.calls.map((args) => format(...(args as unknown[]))).join('\n');
+const logged = (level: 'error' | 'warn' | 'info') => spies[level].mock.calls.map((args: unknown[]) => format(...(args as unknown[]))).join('\n');
 const NO_STAMPS: Stamps = { since: null, notifiedAt: null, warnedAt: null };
 
 /** Runs `onSet` whenever an update through the app's db handle sets matching values. */

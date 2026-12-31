@@ -158,7 +158,7 @@ async function fresh(): Promise<void> {
 	resetStripe();
 	errorLog.mockClear();
 }
-const logged = () => errorLog.mock.calls.map((call) => String(call[0])).join('\n');
+const logged = () => errorLog.mock.calls.map((call: unknown[]) => String(call[0])).join('\n');
 
 const seedOrg = (values: Partial<typeof organizations.$inferInsert> = {}) => testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', ...values });
 const orgRow = async (id = 'org-1') => (await testDb().db.select().from(organizations).where(eq(organizations.id, id)).get())!;

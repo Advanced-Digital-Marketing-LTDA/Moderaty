@@ -275,7 +275,7 @@ test('only card failures count against the card; an unknown outcome retries the 
 				if (reused) expect(call).toEqual(pending!.call);
 				else expect(seenKeys.has(call[1].idempotencyKey)).toBe(false);
 				seenKeys.add(call[1].idempotencyKey);
-				const attemptAt = reused ? pending!.at : now;
+				const attemptAt: number = reused ? pending!.at : now;
 
 				pending = null;
 				cooldownUntil = 0;
@@ -962,7 +962,7 @@ test('the paused payment is found across pages, and nothing else is ever refunde
 			const base = { type: 'auto_topup', org_id: 'org-1' };
 			const items = [...setup.targets, ...setup.noise].map((kind) => ({ kind, rank: setup.order.next().value! })).sort((a, b) => a.rank - b.rank);
 			for (const [i, { kind }] of items.entries()) {
-				const metadata = {
+				const variants: Record<typeof kind, Record<string, string>> = {
 					exact: { ...base, auto_topup_attempt_at: attemptAt },
 					legacy: { ...base, auto_topup_attempt_day: day },
 					'another attempt': { ...base, auto_topup_attempt_at: iso(attempt - HOUR) },
@@ -972,7 +972,8 @@ test('the paused payment is found across pages, and nothing else is ever refunde
 					'bad date': { ...base, auto_topup_attempt_day: '2026-99-99' },
 					'bad status': { ...base, auto_topup_attempt_at: attemptAt },
 					'no correlation': base
-				}[kind];
+				};
+				const metadata = variants[kind];
 				addIntent({
 					id: `pi_${i}`,
 					status: kind === 'bad status' ? 'odd' : 'succeeded',

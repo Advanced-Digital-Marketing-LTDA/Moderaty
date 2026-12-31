@@ -58,7 +58,7 @@ async function loadPage(sessionId: string | null) {
 }
 
 /** The one outcome the page claims; fails if it claims none or several. */
-function outcomeOf(data: Record<Outcome, boolean>): Outcome {
+function outcomeOf(data: Record<string, unknown>): Outcome {
 	for (const o of OUTCOMES) expect(typeof data[o]).toBe('boolean');
 	const claimed = OUTCOMES.filter((o) => data[o]);
 	expect(claimed).toHaveLength(1);
