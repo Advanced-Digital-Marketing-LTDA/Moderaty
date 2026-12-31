@@ -118,6 +118,8 @@ async function reset() {
 }
 
 const lines = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.map((call) => call.map(String).join(' '));
+/** The error reports that name this customer or channel. */
+const reports = (id: string) => lines(logged).filter((line) => new RegExp(`\\b${id}\\b`).test(line));
 
 async function addOrg(id: string, values: Partial<typeof organizations.$inferInsert> = {}) {
 	await db().insert(organizations).values({ id, name: id, ...values });
@@ -378,7 +380,7 @@ test('a shared team is never left ownerless, and a deletion that fails changes n
 		}),
 		{ minLength: 1, maxLength: 5, selector: (member) => member.id }
 	);
-	const faultArb = fc.constantFrom('none', 'none', 'none', 'vetoed', 'tombstone fails', 'promotion lost');
+	const faultArb = fc.constantFrom('none', 'none', 'none', 'vetoed', 'tombstone fails', 'promotion lost', 'grant dropped');
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom(...ROLES), othersArb, faultArb, async (role, others, fault) => {
 			await reset();
@@ -389,13 +391,14 @@ test('a shared team is never left ownerless, and a deletion that fails changes n
 				await addMember(other.id, 'team', other.role, other.joined);
 			}
 			await addMember('gone', 'team', role);
+			await addChannel('UC-team', 'team', 'gone');
 			const promotes = role === 'owner' && !others.some((other) => other.role === 'owner');
 			const ranked = [...others].sort((a, b) => a.joined.localeCompare(b.joined) || a.id.localeCompare(b.id));
 			const successor = ranked.find((other) => other.role === 'admin') ?? ranked[0];
 			const roles = async () =>
 				Object.fromEntries((await db().select().from(memberships).all()).map((row) => [row.userId, row.role]));
 			const before = { roles: await roles(), account: await accountState() };
-			const trigger = { 'tombstone fails': 'BEFORE UPDATE ON users BEGIN SELECT RAISE(ABORT, \'boom\'); END', 'promotion lost': 'BEFORE UPDATE ON memberships BEGIN SELECT RAISE(IGNORE); END' }[fault as string];
+			const trigger = { 'tombstone fails': 'BEFORE UPDATE ON users BEGIN SELECT RAISE(ABORT, \'boom\'); END', 'promotion lost': 'BEFORE UPDATE ON memberships BEGIN SELECT RAISE(IGNORE); END', 'grant dropped': 'BEFORE INSERT ON google_revocation_outbox BEGIN SELECT RAISE(IGNORE); END' }[fault as string];
 			if (trigger) await testDb().client.execute(`CREATE TRIGGER fault ${trigger}`);
 			const assertDeletable = async () => {
 				if (fault === 'vetoed') throw new Error('not deletable');
@@ -403,7 +406,7 @@ test('a shared team is never left ownerless, and a deletion that fails changes n
 
 			try {
 				const run = deleteUserRecords('gone', { assertDeletable });
-				if (fault === 'vetoed' || fault === 'tombstone fails' || (fault === 'promotion lost' && promotes)) {
+				if (fault === 'vetoed' || fault === 'tombstone fails' || fault === 'grant dropped' || (fault === 'promotion lost' && promotes)) {
 					await expect(run).rejects.toThrow();
 					expect({ roles: await roles(), account: await accountState() }).toEqual(before);
 					expect(lines(informed)).toEqual([]);
@@ -423,13 +426,13 @@ test('a shared team is never left ownerless, and a deletion that fails changes n
 });
 
 const SUBSCRIPTION_STATUSES = ['active', 'past_due', 'trialing', 'canceled', 'incomplete_expired'];
-const DELETE_FAULTS = ['none', 'none', 'none', 'list fails', 'list: customer gone', 'list: other resource missing', 'list malformed', 'subscription malformed', 'more than 100', 'cancel fails', 'delete fails', 'delete: customer gone'] as const;
+const DELETE_FAULTS = ['none', 'none', 'none', 'list fails', 'list: customer gone', 'list: other resource missing', 'list: customer rejected', 'list malformed', 'subscription malformed', 'more than 100', 'cancel fails', 'delete fails', 'delete: customer gone'] as const;
 
 const erasureArb = fc.record({
 	fault: fc.constantFrom(...DELETE_FAULTS),
 	subscriptions: fc.array(fc.constantFrom(...SUBSCRIPTION_STATUSES), { maxLength: 3 }),
 	recovery: fc.constantFrom('none', 'none', 'resolved', 'unresolved'),
-	malformed: fc.nat(2)
+	malformed: fc.nat(3)
 });
 
 type Erasure = typeof erasureArb extends fc.Arbitrary<infer T> ? T : never;
@@ -447,6 +450,7 @@ function erasurePlan(customer: string, spec: Erasure) {
 			return { calls: [list], erased: !unresolved };
 		case 'list fails':
 		case 'list: other resource missing':
+		case 'list: customer rejected':
 		case 'list malformed':
 		case 'more than 100':
 			return { calls: [list], erased: false };
@@ -478,9 +482,10 @@ function stripeWorld(erasures: Map<string, Erasure>, updates = new Map<string, s
 		if (spec.fault === 'list fails') throw new Error('stripe down');
 		if (spec.fault === 'list: customer gone') throw missing('customer');
 		if (spec.fault === 'list: other resource missing') throw missing('subscription');
-		if (spec.fault === 'list malformed') return [null, { data: null, has_more: false }, { data: [] }][spec.malformed];
+		if (spec.fault === 'list: customer rejected') throw Object.assign(new Error('invalid'), { code: 'parameter_invalid', param: 'customer' });
+		if (spec.fault === 'list malformed') return [null, { data: null, has_more: false }, { data: [] }, { data: '', has_more: false }][spec.malformed];
 		const data: unknown[] = spec.subscriptions.map((status, i) => ({ id: `${params.customer}_${i}`, status }));
-		if (spec.fault === 'subscription malformed') data.push([null, { id: 7, status: 'active' }, { id: 'sub' }][spec.malformed]);
+		if (spec.fault === 'subscription malformed') data.push([null, { id: 7, status: 'active' }, { id: 'sub' }][spec.malformed % 3]);
 		return { data, has_more: spec.fault === 'more than 100' };
 	});
 	mocks.subscriptionsCancel.mockImplementation(async (id: string, _params: unknown, options: unknown) => {
@@ -524,7 +529,7 @@ const budgetArb = fc.option(fc.integer({ min: 0, max: 12 }), { nil: undefined, f
 test('deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed', async () => {
 	const dissolvedArb = fc.record({
 		erasure: erasureArb,
-		topUp: fc.constantFrom('none', 'none', 'claimed', 'sent'),
+		topUp: fc.constantFrom('none', 'none', 'claimed', 'sent', 'unstamped'),
 		scrubAlreadyQueued: fc.boolean()
 	});
 	const survivingArb = fc.record({ answer: fc.constantFrom('ok', 'ok', 'fails'), role: fc.constantFrom(...ROLES), other: fc.constantFrom('owner', 'member') });
@@ -541,18 +546,20 @@ test('deleting an account tells Stripe to erase its customers and unname survivi
 				const updates = new Map<string, string>();
 				for (const [i, spec] of dissolved.entries()) {
 					const customer = `cus_d${i}`;
-					// A top-up already sent to Stripe leaves a payment to chase, which holds the customer back.
-					// One only claimed was never sent.
-					const erasure: Erasure = spec.topUp === 'sent' ? { ...spec.erasure, recovery: 'unresolved' } : spec.erasure;
+					// A top-up sent to Stripe, or one that cannot be proved unsent, leaves a payment to chase,
+					// which holds the customer back. One only claimed was never sent.
+					const chased = spec.topUp === 'sent' || spec.topUp === 'unstamped';
+					const erasure: Erasure = chased ? { ...spec.erasure, recovery: 'unresolved' } : spec.erasure;
 					erasures.set(customer, erasure);
 					await addOrg(`d${i}`, {
 						stripeCustomerId: customer,
 						autoTopupState: spec.topUp === 'none' ? null : 'in_flight',
-						autoTopupAttemptAt: spec.topUp === 'none' ? null : NOW,
+						autoTopupAttemptAt: spec.topUp === 'claimed' || spec.topUp === 'sent' ? NOW : null,
+						autoTopupLastAttemptAt: spec.topUp === 'none' ? null : NOW,
 						autoTopupSubmittedAt: spec.topUp === 'sent' ? NOW : null
 					});
 					await addMember('gone', `d${i}`, 'owner');
-					if (spec.topUp !== 'sent' && erasure.recovery !== 'none') await addRecovery(customer, erasure.recovery === 'resolved');
+					if (!chased && erasure.recovery !== 'none') await addRecovery(customer, erasure.recovery === 'resolved');
 					if (spec.scrubAlreadyQueued) await db().insert(stripeScrubOutbox).values({ customerId: customer, orgId: `d${i}` });
 				}
 				for (const [i, spec] of surviving.entries()) {
@@ -580,6 +587,11 @@ test('deleting an account tells Stripe to erase its customers and unname survivi
 					expect(scrubRows.includes(customer)).toBe(!scrubbed);
 					if (enoughTime) expect(made).toContain(`update ${customer}`);
 					expect(made).not.toContain(`del ${customer}`);
+					if (made.includes(`update ${customer}`) && !scrubbed) expect(reports(customer)).not.toEqual([]);
+				}
+				const deferral = lines(logged).find((line) => line.includes('stays queued in the scrub outbox for')) ?? '';
+				for (const [i] of surviving.entries()) {
+					expect(new RegExp(`\\bs${i}\\b`).test(deferral)).toBe(!made.includes(`update cus_s${i}`));
 				}
 				for (const [customer, spec] of erasures) {
 					const plan = erasurePlan(customer, spec);
@@ -589,6 +601,8 @@ test('deleting an account tells Stripe to erase its customers and unname survivi
 					if (enoughTime) expect(mine).toEqual(plan.calls);
 					expect(deletionRows.includes(customer)).toBe(!erased);
 					if (erased) expect(scrubRows).not.toContain(customer);
+					const alreadyGone = (spec.fault === 'list: customer gone' && mine.length > 0) || (spec.fault === 'delete: customer gone' && made.includes(`del ${customer}`));
+					if (alreadyGone || (mine.length > 0 && !erased)) expect(reports(customer)).not.toEqual([]);
 					const recoveries = await db().select().from(stripeAutoTopupRecoveries).where(eq(stripeAutoTopupRecoveries.customerId, customer)).all();
 					expect(recoveries.some((row) => row.resolvedAt === null)).toBe(spec.recovery === 'unresolved');
 				}
@@ -645,6 +659,7 @@ test('the customer erasure retry works through due rows within its limit and dea
 			}
 			expect(world.calls.map((entry) => entry.call)).toEqual(expectedCalls);
 			expectBoundedCalls(world.calls, deadline);
+			expect(lines(logged).some((line) => line.includes('row(s) deferred'))).toBe(tried.size < dueRows(rows, limit).length);
 			expect(deleted).toBe([...tried.values()].filter(Boolean).length);
 
 			const outbox = await db().select().from(stripeDeletionOutbox).all();
@@ -658,12 +673,13 @@ test('the customer erasure retry works through due rows within its limit and dea
 				expect(recoveries.some((recovery) => recovery.customerId === row.customer)).toBe(
 					row.erasure.recovery === 'unresolved' || (row.erasure.recovery === 'resolved' && !erased)
 				);
+				if (erased && row.erasure.fault.endsWith('customer gone')) expect(reports(row.customer)).not.toEqual([]);
 				if (!stored) continue;
 				const failed = tried.get(row.customer) === false;
 				expect(stored.attempts).toBe(row.attempts + (failed ? 1 : 0));
 				if (failed) {
 					expect(Date.parse(stored.lastAttemptAt!)).toBeGreaterThanOrEqual(start - 60_000);
-					expect(lines(logged)).toContainEqual(expect.stringContaining(`failed for customer ${row.customer}`));
+					expect(reports(row.customer)).not.toEqual([]);
 				}
 			}
 		}),
@@ -690,6 +706,8 @@ test('the unnaming retry settles each due customer once Stripe confirms or says 
 			const tried = dueRows(rows, limit).slice(0, budget);
 			expect(world.calls.map((entry) => entry.call)).toEqual(tried.map((row) => `update ${row.customer}`));
 			expectBoundedCalls(world.calls, deadline);
+			expect(lines(logged).some((line) => line.includes('row(s) deferred'))).toBe(tried.length < dueRows(rows, limit).length);
+			for (const row of tried) expect(reports(row.customer).length > 0).toBe(row.answer !== 'ok');
 			expect(scrubbed).toBe(tried.filter((row) => row.answer === 'ok').length);
 			const outbox = await db().select().from(stripeScrubOutbox).all();
 			for (const row of rows) {
@@ -758,7 +776,7 @@ test('a grant leaves the revocation outbox only once Google confirms, on first t
 					const marked = tried.includes(row) && !marksBreak;
 					expect(stored.attempts).toBe(row.attempts + (marked ? 1 : 0));
 					if (marked) expect(Date.parse(stored.lastAttemptAt!)).toBeGreaterThanOrEqual(start - 60_000);
-					if (tried.includes(row)) expect(lines(logged)).toContainEqual(expect.stringContaining(row.channel));
+					if (tried.includes(row)) expect(reports(row.channel).length).toBeGreaterThanOrEqual(marksBreak ? 2 : 1);
 				}
 				const unreached = (firstTry ? rows.length : dueRows(rows, limit).length) - tried.length;
 				expect(lines(logged).some((line) => line.includes(firstTry ? `${unreached} grant revocation(s) stay queued` : `${unreached} row(s) deferred`))).toBe(unreached > 0);
