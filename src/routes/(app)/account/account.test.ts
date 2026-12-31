@@ -58,7 +58,10 @@ test('the account page shows only the signed-in facts and the team channel count
 				if (state === 'outage') expect(await run).toEqual(MAINTENANCE);
 				else if (!signedIn) await expect(run).rejects.toMatchObject({ status: 401 });
 				else if (state === 'refused') await expect(run).rejects.toBe(refusal);
-				else if (state === 'query fails') expect(await run).toEqual(MAINTENANCE);
+				else if (state === 'query fails') {
+					expect(await run).toEqual(MAINTENANCE);
+					expect(logged.mock.calls[0]?.[0]).toMatch(/\S/);
+				}
 				else {
 					expect(await run).toEqual({
 						user: { displayName: TEST_OWNER.displayName, email: TEST_OWNER.email },
@@ -126,8 +129,8 @@ test('a confirmed deletion erases the account, revokes each grant and signs out;
 				}
 
 				if (!signedIn || confirm !== 'on' || eraseFails) {
-					if (!signedIn) expect(result).toMatchObject({ status: 401 });
-					else if (confirm !== 'on') expect(result).toMatchObject({ status: 400, data: { error: expect.any(String) } });
+					if (!signedIn) expect(result).toMatchObject({ status: 401, body: { message: expect.stringMatching(/\S/) } });
+					else if (confirm !== 'on') expect(result).toMatchObject({ status: 400, data: { error: expect.stringMatching(/\S/) } });
 					else expect(result).toBeInstanceOf(Error);
 					expect(await state()).toEqual(before);
 					expect(revoked).toEqual([]);

@@ -121,6 +121,7 @@ test('a callback is exchanged only for an admin finishing the connection they st
 
 				const status = !role ? 401 : role === 'member' ? 403 : kind !== 'mine' || !code ? 400 : 502;
 				expect(result.status).toBe(status);
+				expect(result.body?.message).toMatch(/\S/);
 				expect(fetchMock.mock.calls.length > 0).toBe(status === 502);
 				expect(cookies.setCalls).toHaveLength(seeded);
 				expect(cookies.deleteCalls).toEqual([]);
@@ -222,6 +223,8 @@ test('a failed exchange or channel lookup writes nothing, leaks nothing and leav
 				const said = [result.body?.message, ...logged.mock.calls.map((call) => call.join(' '))].join('\n');
 				expect(said).not.toContain('secret-');
 				if (failure.status === 502) expect(logged).toHaveBeenCalled();
+				expect(result.body?.message).toMatch(/\S/);
+				for (const [line] of logged.mock.calls) expect(line).toMatch(/\S/);
 				expect(await channelRows()).toEqual([]);
 				expect(cookies.setCalls).toHaveLength(seeded);
 				expect(cookies.deleteCalls).toEqual([]);

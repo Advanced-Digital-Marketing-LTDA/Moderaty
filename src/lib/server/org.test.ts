@@ -92,8 +92,10 @@ const storedSessions = async () =>
 const status = (run: Promise<unknown>) =>
 	run.then(
 		() => 200,
-		(thrown: { status?: number }) => {
+		(thrown: { status?: number; body?: { message: string } }) => {
 			if (!thrown.status) throw thrown;
+			// A refusal always says why.
+			expect(thrown.body?.message).toMatch(/\S/);
 			return thrown.status;
 		}
 	);
@@ -164,7 +166,7 @@ test('roles change, members leave and are removed only as the rules allow, and a
 				if (owners(rows, org).length > 0) expect(owners(after, org).length).toBeGreaterThan(0);
 			}
 		}),
-		{ numRuns: 600 }
+		{ numRuns: 1500 }
 	);
 });
 

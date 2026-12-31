@@ -66,7 +66,7 @@ test('an invite link shows its team to anyone who holds it, and joins only a sig
 
 				const shown = await settled(() => load({ params: { token: asked }, locals: { user } } as never));
 
-				if (asked === 'unknown') expect(shown).toMatchObject({ status: 404 });
+				if (asked === 'unknown') expect(shown).toMatchObject({ status: 404, body: { message: expect.stringMatching(/\S/) } });
 				else {
 					expect(shown).toEqual({
 						invite: { orgName: teamName, role, expired: open === 'expired', accepted: open === 'used' },
@@ -91,6 +91,7 @@ test('an invite link shows its team to anyone who holds it, and joins only a sig
 				expect(result).toMatchObject({ status });
 				const after = await state();
 				if (status !== 303) {
+					expect(result).toMatchObject({ body: { message: expect.stringMatching(/\S/) } });
 					// A refusal neither spends the invite nor touches the working session.
 					expect(after).toEqual(before);
 					expect(cookies.setCalls).toHaveLength(seeded);

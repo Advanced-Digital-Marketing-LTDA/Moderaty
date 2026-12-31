@@ -201,6 +201,8 @@ test('any bad answer from Google signs nobody in, leaks nothing and leaves the c
 
 				expect(result.status).toBe(502);
 				expect(logged).toHaveBeenCalled();
+				expect(result.body?.message).toMatch(/\S/);
+				for (const [line] of logged.mock.calls) expect(line).toMatch(/\S/);
 				const said = [result.body?.message, ...logged.mock.calls.map((call) => call.join(' '))].join('\n');
 				expect(said).not.toContain('secret-');
 				expect(await sessionRows()).toEqual([]);

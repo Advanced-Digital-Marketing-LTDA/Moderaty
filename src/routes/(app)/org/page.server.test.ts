@@ -159,7 +159,8 @@ test('each team action is refused below its role, and signed out, before anythin
 				const fields = { name: 'New', role: 'member', token: 'open', userId: 'mate', openAiKey: 'sk-key' };
 
 				await expect(run(action, ctx(role ? userOf(role) : null, fields))).rejects.toMatchObject({
-					status: role ? 403 : 401
+					status: role ? 403 : 401,
+					body: { message: expect.stringMatching(/\S/) }
 				});
 
 				expect(await stored()).toEqual(before);
@@ -219,7 +220,7 @@ test('the form is passed to the team rules as sent, and their refusals come back
 				} else status = !cookie ? 401 : mate !== 'owner' ? 400 : 303;
 
 				if (status && status !== 303) {
-					expect(settled).toMatchObject({ status, data: { error: expect.any(String) } });
+					expect(settled).toMatchObject({ status, data: { error: expect.stringMatching(/\S/) } });
 					expect(after).toEqual(before);
 					return;
 				}
@@ -301,13 +302,14 @@ test('a team key is stored, encrypted, only for a lifetime owner and only once O
 				expect(calls[0].init?.headers).toMatchObject({ authorization: `Bearer ${trimmed}` });
 			}
 			for (const call of logged.mock.calls) {
+				expect(call[0]).toMatch(/\S/);
 				for (const argument of call) expect(argument).not.toBeInstanceOf(Error);
 				if (trimmed) expect(JSON.stringify(call)).not.toContain(trimmed);
 			}
 			expect(logged.mock.calls.length > 0).toBe(status === 502);
 
 			if (status !== 200) {
-				expect(result).toMatchObject({ status, data: { error: expect.any(String) } });
+				expect(result).toMatchObject({ status, data: { error: expect.stringMatching(/\S/) } });
 				expect(await readKey()).toBeNull();
 				return;
 			}

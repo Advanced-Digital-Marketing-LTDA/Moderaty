@@ -78,7 +78,7 @@ test('a session signs its person in at the right team until it expires, and only
 				}
 				if (joins.length === 0) {
 					// A person with no team is broken data: said loudly, never treated as signed out.
-					await expect(resolving).rejects.toMatchObject({ status: 500 });
+					await expect(resolving).rejects.toMatchObject({ status: 500, body: { message: expect.stringMatching(/\S/) } });
 					expect(await rows()).toEqual(before);
 					return;
 				}
@@ -159,7 +159,7 @@ test('rotating gives the same person a new token with the same expiry, and refus
 
 			const rotating = rotateSession(token(chosen), 'user-a', active);
 			if (old?.userId !== 'user-a') {
-				await expect(rotating).rejects.toMatchObject({ status: 401 });
+				await expect(rotating).rejects.toMatchObject({ status: 401, body: { message: expect.stringMatching(/\S/) } });
 				expect(await rows()).toEqual(before);
 				return;
 			}
@@ -180,7 +180,7 @@ test('a form action gets the signed-in person, and a signed-out request is refus
 	fc.assert(
 		fc.property(fc.option(fc.record({ id: word, email: word, displayName: word, plan: word, orgId, orgName: word, orgRole: role })), (user) => {
 			if (user) expect(requireUser({ user })).toBe(user);
-			else expect(() => requireUser({ user })).toThrow(expect.objectContaining({ status: 401 }));
+			else expect(() => requireUser({ user })).toThrow(expect.objectContaining({ status: 401, body: expect.objectContaining({ message: expect.stringMatching(/\S/) }) }));
 		})
 	);
 });

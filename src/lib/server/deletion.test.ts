@@ -119,7 +119,12 @@ async function reset() {
 
 const lines = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.map((call) => call.map(String).join(' '));
 /** The error reports that name this customer or channel. */
-const reports = (id: string) => lines(logged).filter((line) => new RegExp(`\\b${id}\\b`).test(line));
+const reports = (id: string) => {
+	const named = logged.mock.calls.filter((call: unknown[]) => new RegExp(`\\b${id}\\b`).test(call.map(String).join(' ')));
+	// A report says what happened, not only whom it happened to.
+	for (const [said] of named) expect(String(said)).toMatch(/\S/);
+	return lines({ mock: { calls: named } });
+};
 
 async function addOrg(id: string, values: Partial<typeof organizations.$inferInsert> = {}) {
 	await db().insert(organizations).values({ id, name: id, ...values });
@@ -407,7 +412,7 @@ test('a shared team is never left ownerless, and a deletion that fails changes n
 			try {
 				const run = deleteUserRecords('gone', { assertDeletable });
 				if (fault === 'vetoed' || fault === 'tombstone fails' || fault === 'grant dropped' || (fault === 'promotion lost' && promotes)) {
-					await expect(run).rejects.toThrow();
+					await expect(run).rejects.toThrow(/\S/);
 					expect({ roles: await roles(), account: await accountState() }).toEqual(before);
 					expect(lines(informed)).toEqual([]);
 					if (fault === 'promotion lost') expect(lines(logged)).toContainEqual(expect.stringContaining(`successor ${successor.id} vanished from org team`));

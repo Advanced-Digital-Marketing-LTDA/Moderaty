@@ -68,6 +68,7 @@ test('switching teams replaces the session and its cookie only for a signed-in m
 				expect(result).toMatchObject({ status });
 				const after = await db.select().from(sessions).all();
 				if (status !== 303) {
+					expect(result).toMatchObject({ body: { message: expect.stringMatching(/\S/) } });
 					expect(after).toEqual(before);
 					expect(cookies.setCalls).toHaveLength(seeded);
 					return;
