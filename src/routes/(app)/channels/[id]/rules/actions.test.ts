@@ -1,451 +1,212 @@
-import { beforeEach, expect, test, vi } from 'vitest';
-import { TEST_OWNER, postForm, setupTestDb, testDb } from '$lib/server/testdb';
-import { channelAllowedHandles, channels, rules } from '$lib/server/db/schema';
+import fc from 'fast-check';
+import { eq } from 'drizzle-orm';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-import { HandleNotFoundError, GoogleGrantExpiredError } from '$lib/server/youtube';
-import { encrypt } from '$lib/server/crypto';
 const provider = vi.hoisted(() => ({ resolve: vi.fn(), refresh: vi.fn() }));
 vi.mock('$env/dynamic/private', () => ({ env: { ENCRYPTION_KEY: 'synthetic-test-key' } }));
 vi.mock('$lib/server/youtube', async (original) => ({ ...(await original<typeof import('$lib/server/youtube')>()), resolveHandleChannelId: provider.resolve, refreshAccessToken: provider.refresh }));
-beforeEach(() => {
-	provider.resolve.mockReset().mockResolvedValue('verified-author');
-	provider.refresh.mockReset().mockResolvedValue('synthetic-token');
-});
+
+// First: it replaces the database that the modules below open.
+import { TEST_OWNER, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { MAX_HANDLES_PER_CHANNEL } from '$lib/server/allowlist';
+import { encrypt } from '$lib/server/crypto';
+import { channelAllowedHandles, channels, rules } from '$lib/server/db/schema';
+import { validateRule } from '$lib/server/rules';
+import { snapshot, submit } from '$lib/server/testactions';
+import { RULE_ACTIONS, RULE_TYPES, isoTimestampArb, ruleConfigRowArb, safeRegexArb, unsafeRegexArb } from '$lib/server/testarbitraries';
+import { expectInformativeLogs } from '$lib/server/testlogs';
+import { GoogleGrantExpiredError, HandleNotFoundError } from '$lib/server/youtube';
 import { actions, load } from './+page.server';
 
-setupTestDb(['rules', 'channels', 'channel_allowed_handles']);
+const TABLES = ['rules', 'channels', 'channel_allowed_handles'];
+setupTestDb(TABLES);
+const SECRET = 'raw provider diagnostic';
+const CIPHERTEXT = encrypt('refresh-token');
 
-const OWNER = TEST_OWNER;
+let error: ReturnType<typeof vi.spyOn>;
+beforeEach(() => {
+	error = vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => {
+	expectInformativeLogs(error);
+	vi.restoreAllMocks();
+});
 
-async function seedChannel(channelId: string, userId: string | null = OWNER.id, orgId: string | null = 'org-1') {
-	await testDb().db.insert(channels).values({ id: channelId, userId, orgId, title: 'Ch', refreshTokenEnc: encrypt('synthetic-refresh') });
+const handleArb = fc.stringMatching(/^[a-z0-9._-]{3,30}$/);
+const roleArb = fc.constantFrom('member', 'admin', 'owner');
+const channelRow = (id: string, orgId = 'org-1', refreshTokenEnc = CIPHERTEXT) => ({ id, userId: 'user-1', orgId, title: `Channel ${id}`, refreshTokenEnc });
+async function seed(orgId = 'org-1', refreshTokenEnc = CIPHERTEXT) {
+	await wipeTables(TABLES);
+	error.mockClear();
+	provider.resolve.mockReset().mockResolvedValue('verified-author');
+	provider.refresh.mockReset().mockResolvedValue('access-token');
+	await testDb().db.insert(channels).values([channelRow('UC1', orgId, refreshTokenEnc), channelRow('UC2')]);
 }
+const addHandles = async (channelId: string, handles: string[]) => (handles.length ? testDb().db.insert(channelAllowedHandles).values(handles.map((handle) => ({ channelId, handle }))).returning() : []);
+const read = (locals: object, id = 'UC1') => load({ params: { id }, locals } as never);
+/** An id that names the row, a stranger, or nothing at all. */
+const targetArb = fc.oneof(fc.constantFrom('own', 'own', 'other channel', 'unknown'), fc.constantFrom('abc', '', '0', '-3', '1.5', null).map((raw) => ({ raw })));
 
-const RULES_URL = 'http://localhost/channels/UC1/rules?/remove';
-
-async function seedRule(channelId: string): Promise<number> {
-	const rows = await testDb()
-		.db.insert(rules)
-		.values({ channelId, type: 'keyword', pattern: 'spam', action: 'hold' })
-		.returning({ id: rules.id });
-	return rows[0].id;
-}
-
-function remove(channelId: string, ruleId: string, user: typeof OWNER | null = OWNER) {
-	return actions.remove({ params: { id: channelId }, request: postForm({ ruleId }, RULES_URL), locals: { user } } as never);
-}
-
-async function ruleRows() {
-	return testDb().db.select().from(rules).all();
-}
-
-test('load returns the maintenance payload during a database outage instead of a 401', async () => {
-	// The layout renders the overlay; the child load must not throw on the
-	// null-user outage shape.
-	const result = await load({ params: { id: 'UC1' }, locals: { user: null, dbDown: true } } as never);
-	expect(result).toEqual({ ch: { id: 'UC1', title: '' }, rs: [], handles: [], maintenance: true });
-});
-
-test('load projects only the channel fields the page renders — never the credential', async () => {
-	await seedChannel('UC1');
-	const result = await load({ params: { id: 'UC1' }, locals: { user: OWNER } } as never);
-	expect(result?.ch).toEqual({ id: 'UC1', title: 'Ch' });
-	expect(result?.ch).not.toHaveProperty('refreshTokenEnc');
-});
-
-test('remove deletes this channel rule and reports ok', async () => {
-	await seedChannel('UC1');
-	const id = await seedRule('UC1');
-	const res = await remove('UC1', String(id));
-	expect(res).toMatchObject({ ok: true });
-	expect(await ruleRows()).toHaveLength(0);
-});
-
-test('remove cannot delete another channel rule', async () => {
-	await seedChannel('UC1');
-	await seedChannel('UC2');
-	const otherId = await seedRule('UC2');
-	const res = await remove('UC1', String(otherId));
-	expect(res).toMatchObject({ status: 404, data: { error: 'rule not found' } });
-	expect(await ruleRows()).toHaveLength(1);
-});
-
-test('remove rejects a malformed ruleId with 400', async () => {
-	await seedChannel('UC1');
-	const id = await seedRule('UC1');
-	for (const ruleId of ['abc', '', '0', '-3']) {
-		const res = await remove('UC1', ruleId);
-		expect(res).toMatchObject({ status: 400, data: { error: 'Invalid rule ID' } });
-	}
-	const rows = await ruleRows();
-	expect(rows).toHaveLength(1);
-	expect(rows[0].id).toBe(id);
-});
-
-test('remove on a channel owned by another team fails with 404', async () => {
-	await seedChannel('UC1', 'user-2', 'org-2');
-	const id = await seedRule('UC1');
-
-	await expect(remove('UC1', String(id))).rejects.toMatchObject({ status: 404 });
-	expect(await ruleRows()).toHaveLength(1);
-});
-
-test('remove rejects a signed-out request with 401', async () => {
-	await seedChannel('UC1');
-	const id = await seedRule('UC1');
-
-	await expect(remove('UC1', String(id), null)).rejects.toMatchObject({ status: 401 });
-	expect(await ruleRows()).toHaveLength(1);
-});
-
-function add(channelId: string, user: typeof OWNER | null = OWNER) {
-	return actions.add({
-		params: { id: channelId },
-		request: postForm({ type: 'keyword', pattern: 'spam', action: 'hold' }, 'http://localhost/channels/UC1/rules?/add'),
-		locals: { user }
-	} as never);
-}
-
-test('add on a channel owned by another team fails with 404 and inserts nothing', async () => {
-	await seedChannel('UC1', 'user-2', 'org-2');
-
-	await expect(add('UC1')).rejects.toMatchObject({ status: 404 });
-	expect(await ruleRows()).toHaveLength(0);
-});
-
-test('add rejects a signed-out request with 401 and inserts nothing', async () => {
-	await seedChannel('UC1');
-
-	await expect(add('UC1', null)).rejects.toMatchObject({ status: 401 });
-	expect(await ruleRows()).toHaveLength(0);
-});
-
-test('load returns only this channel rules with the projected channel', async () => {
-	await seedChannel('UC1');
-	await seedChannel('UC2');
-	const id = await seedRule('UC1');
-	await seedRule('UC2');
-
-	const result = await load({ params: { id: 'UC1' }, locals: { user: OWNER } } as never);
-	expect(result).toEqual({
-		ch: { id: 'UC1', title: 'Ch' },
-		rs: [expect.objectContaining({ id, channelId: 'UC1', type: 'keyword', pattern: 'spam', action: 'hold' })],
-		handles: []
-	});
-});
-
-test('load on a channel owned by another team fails with 404', async () => {
-	await seedChannel('UC1', 'user-2', 'org-2');
-
-	await expect(load({ params: { id: 'UC1' }, locals: { user: OWNER } } as never)).rejects.toMatchObject({
-		status: 404
-	});
-});
-
-function addForm(channelId: string, fields: Record<string, string>, user: typeof OWNER | null = OWNER) {
-	return actions.add({
-		params: { id: channelId },
-		request: postForm(fields, 'http://localhost/channels/UC1/rules?/add'),
-		locals: { user }
-	} as never);
-}
-
-test('add validates, trims the pattern, and inserts the rule', async () => {
-	await seedChannel('UC1');
-
-	const res = await addForm('UC1', { type: 'keyword', pattern: '  spam  ', action: 'hold' });
-	expect(res).toEqual({ ok: true });
-
-	const rows = await ruleRows();
-	expect(rows).toHaveLength(1);
-	expect(rows[0]).toMatchObject({ channelId: 'UC1', type: 'keyword', pattern: 'spam', action: 'hold' });
-	expect(rows[0].createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
-});
-
-test('add rejects an unsupported rule type with the validator message and inserts nothing', async () => {
-	await seedChannel('UC1');
-
-	const res = await addForm('UC1', { type: 'banana', pattern: 'spam', action: 'hold' });
-	expect(res).toMatchObject({ status: 400, data: { error: 'rule #0 has an unsupported type: banana' } });
-	expect(await ruleRows()).toHaveLength(0);
-});
-
-test('add rejects an unsupported rule action with the validator message and inserts nothing', async () => {
-	await seedChannel('UC1');
-
-	const res = await addForm('UC1', { type: 'keyword', pattern: 'spam', action: 'nuke' });
-	expect(res).toMatchObject({ status: 400, data: { error: 'rule #0 has an unsupported action: nuke' } });
-	expect(await ruleRows()).toHaveLength(0);
-});
-
-test('add rejects an unsafe regex with the validator message and inserts nothing', async () => {
-	await seedChannel('UC1');
-
-	const res = await addForm('UC1', { type: 'regex', pattern: '(a|a)+', action: 'hold' });
-	expect(res).toMatchObject({ status: 400, data: { error: 'rule #0 has an unsafe regex' } });
-	expect(await ruleRows()).toHaveLength(0);
-});
-
-test('add rejects a whitespace-only pattern as empty and inserts nothing', async () => {
-	await seedChannel('UC1');
-
-	const res = await addForm('UC1', { type: 'keyword', pattern: '   ', action: 'hold' });
-	expect(res).toMatchObject({ status: 400, data: { error: 'rule #0 has an empty pattern' } });
-	expect(await ruleRows()).toHaveLength(0);
-});
-
-test('add rejects missing form fields with the validator message and inserts nothing', async () => {
-	await seedChannel('UC1');
-
-	const noType = await addForm('UC1', { pattern: 'spam', action: 'hold' });
-	expect(noType).toMatchObject({ status: 400, data: { error: 'rule #0 has an unsupported type: ' } });
-
-	const noAction = await addForm('UC1', { type: 'keyword', pattern: 'spam' });
-	expect(noAction).toMatchObject({ status: 400, data: { error: 'rule #0 has an unsupported action: ' } });
-
-	const noPattern = await addForm('UC1', { type: 'keyword', action: 'hold' });
-	expect(noPattern).toMatchObject({ status: 400, data: { error: 'rule #0 has an empty pattern' } });
-
-	expect(await ruleRows()).toHaveLength(0);
-});
-
-// ---------------------------------------------------------------------------
-// Protected handles (channel_allowed_handles)
-// ---------------------------------------------------------------------------
-
-async function seedHandle(channelId: string, handle: string): Promise<number> {
-	const rows = await testDb()
-		.db.insert(channelAllowedHandles)
-		.values({ channelId, handle })
-		.returning({ id: channelAllowedHandles.id });
-	return rows[0].id;
-}
-
-async function handleRows() {
-	return testDb().db.select().from(channelAllowedHandles).all();
-}
-
-function addHandle(channelId: string, handle: string, user: typeof OWNER | null = OWNER) {
-	return actions.addHandle({
-		params: { id: channelId },
-		request: postForm({ handle }, 'http://localhost/channels/UC1/rules?/addHandle'),
-		locals: { user }
-	} as never);
-}
-
-function removeHandle(channelId: string, handleId: string, user: typeof OWNER | null = OWNER) {
-	return actions.removeHandle({
-		params: { id: channelId },
-		request: postForm({ handleId }, 'http://localhost/channels/UC1/rules?/removeHandle'),
-		locals: { user }
-	} as never);
-}
-
-test('load returns this channel protected handles, newest first', async () => {
-	await seedChannel('UC1');
-	await seedChannel('UC2');
-	const first = await seedHandle('UC1', 'first-handle');
-	const second = await seedHandle('UC1', 'second-handle');
-	await seedHandle('UC2', 'other-channel');
-
-	const result = await load({ params: { id: 'UC1' }, locals: { user: OWNER } } as never);
-	expect(result?.handles.map((row) => row.id)).toEqual([second, first]);
-});
-
-test('addHandle validates, normalizes, and stores the handle', async () => {
-	await seedChannel('UC1');
-
-	vi.useFakeTimers({ toFake: ['Date'] });
-	vi.setSystemTime(new Date('2026-10-09T00:00:00.000Z'));
-	let res: Awaited<ReturnType<typeof addHandle>>;
-	try { res = await addHandle('UC1', '  @SomeUser '); } finally { vi.useRealTimers(); }
-	expect(res).toEqual({ ok: true });
-
-	expect(await handleRows()).toEqual([expect.objectContaining({ channelId: 'UC1', handle: 'someuser', createdAt: '2026-10-09T00:00:00.000Z' })]);
-	expect(provider.resolve).toHaveBeenCalledWith('someuser', 'synthetic-token');
-	expect((await handleRows())[0]).not.toHaveProperty('resolvedChannelId');
-	expect(JSON.stringify(await handleRows())).not.toContain('verified-author');
-});
-
-test('addHandle rejects an invalid handle with 400 and inserts nothing', async () => {
-	await seedChannel('UC1');
-
-	const res = await addHandle('UC1', 'no spaces allowed');
-	expect(res).toMatchObject({
-		status: 400,
-		data: { error: expect.stringContaining('handle may only contain') }
-	});
-	expect(await handleRows()).toEqual([]);
-});
-
-test('addHandle rejects the 101st handle with 400 and keeps the existing 100', async () => {
-	await seedChannel('UC1');
-	await testDb().db.insert(channelAllowedHandles).values(
-		Array.from({ length: 100 }, (_, index) => ({ channelId: 'UC1', handle: `handle${index}` }))
+test('only the channel’s own team can read or change its rules and handles', async () => {
+	const forms = { add: { type: 'keyword', pattern: 'spam', action: 'hold' }, remove: { ruleId: '1' }, addHandle: { handle: 'someuser' }, removeHandle: { handleId: '1' } };
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(...(Object.keys(forms) as (keyof typeof forms)[])), fc.constantFrom('signed out', 'foreign', 'missing'), async (name, caller) => {
+			await seed(caller === 'foreign' ? 'org-2' : 'org-1');
+			await testDb().db.insert(rules).values({ id: 1, channelId: 'UC1', type: 'keyword', pattern: 'spam', action: 'hold' });
+			await testDb().db.insert(channelAllowedHandles).values({ id: 1, channelId: 'UC1', handle: 'someuser' });
+			const before = await snapshot(TABLES);
+			const [id, user] = [caller === 'missing' ? 'UC-missing' : 'UC1', caller === 'signed out' ? null : TEST_OWNER];
+			const status = caller === 'signed out' ? 401 : 404;
+			await expect(submit(actions[name], { id, user, fields: forms[name] })).rejects.toMatchObject({ status });
+			await expect(read({ user }, id)).rejects.toMatchObject({ status });
+			expect(await snapshot(TABLES)).toEqual(before);
+			expect(provider.resolve).not.toHaveBeenCalled();
+		}),
+		{ numRuns: 40 }
 	);
-
-	const res = await addHandle('UC1', 'one-more');
-	expect(res).toMatchObject({ status: 400, data: { error: expect.stringContaining('maximum of 100') } });
-	expect(await handleRows()).toHaveLength(100);
 });
 
-test('addHandle on a channel owned by another team fails with 404 and inserts nothing', async () => {
-	await seedChannel('UC1', 'user-2', 'org-2');
-
-	await expect(addHandle('UC1', 'someuser')).rejects.toMatchObject({ status: 404 });
-	expect(await handleRows()).toHaveLength(0);
+test('the page gets this channel’s rules and handles, newest handle first, and never the credential', async () => {
+	const ruleArb = fc.record({ row: ruleConfigRowArb, channelId: fc.constantFrom('UC1', 'UC2') });
+	await fc.assert(
+		fc.asyncProperty(fc.array(ruleArb, { maxLength: 5 }), fc.uniqueArray(handleArb, { maxLength: 4 }), fc.uniqueArray(handleArb, { maxLength: 2 }), async (stored, mine, others) => {
+			await seed();
+			for (const { row, channelId } of stored) await testDb().db.insert(rules).values({ type: row.type, pattern: row.pattern, action: row.action, channelId });
+			const handles = await addHandles('UC1', mine);
+			await addHandles('UC2', others);
+			const own = await testDb().db.select().from(rules).where(eq(rules.channelId, 'UC1')).all();
+			expect(own).toHaveLength(stored.filter(({ channelId }) => channelId === 'UC1').length);
+			expect(await read({ user: TEST_OWNER })).toEqual({ ch: { id: 'UC1', title: 'Channel UC1' }, rs: own, handles: handles.toReversed() });
+			// The layout explains an outage, so this load must not fail on the missing user.
+			expect(await read({ user: null, dbDown: true })).toEqual({ ch: { id: 'UC1', title: '' }, rs: [], handles: [], maintenance: true });
+		}),
+		{ numRuns: 40 }
+	);
 });
 
-test('addHandle rejects a signed-out request with 401 and inserts nothing', async () => {
-	await seedChannel('UC1');
-
-	await expect(addHandle('UC1', 'someuser', null)).rejects.toMatchObject({ status: 401 });
-	expect(await handleRows()).toHaveLength(0);
-});
-
-test('removeHandle deletes this channel handle and reports ok', async () => {
-	await seedChannel('UC1');
-	const id = await seedHandle('UC1', 'someuser');
-
-	const res = await removeHandle('UC1', String(id));
-	expect(res).toMatchObject({ ok: true });
-	expect(await handleRows()).toHaveLength(0);
-});
-
-test('removeHandle cannot delete another channel handle', async () => {
-	await seedChannel('UC1');
-	await seedChannel('UC2');
-	const otherId = await seedHandle('UC2', 'someuser');
-
-	const res = await removeHandle('UC1', String(otherId));
-	expect(res).toMatchObject({ status: 404, data: { error: 'protected handle not found' } });
-	expect(await handleRows()).toHaveLength(1);
-});
-
-test('removeHandle rejects a malformed handleId with 400', async () => {
-	await seedChannel('UC1');
-	const id = await seedHandle('UC1', 'someuser');
-
-	for (const handleId of ['abc', '', '0', '-3']) {
-		const res = await removeHandle('UC1', handleId);
-		expect(res).toMatchObject({ status: 400, data: { error: 'Invalid handle ID' } });
-	}
-	const rows = await handleRows();
-	expect(rows).toHaveLength(1);
-	expect(rows[0].id).toBe(id);
-});
-
-test('removeHandle on a channel owned by another team fails with 404 and the row survives', async () => {
-	await seedChannel('UC1', 'user-2', 'org-2');
-	const id = await seedHandle('UC1', 'someuser');
-
-	await expect(removeHandle('UC1', String(id))).rejects.toMatchObject({ status: 404 });
-	expect(await handleRows()).toHaveLength(1);
-});
-
-test('removeHandle rejects a signed-out request with 401 and the row survives', async () => {
-	await seedChannel('UC1');
-	const id = await seedHandle('UC1', 'someuser');
-
-	await expect(removeHandle('UC1', String(id), null)).rejects.toMatchObject({ status: 401 });
-	expect(await handleRows()).toHaveLength(1);
-});
-
-test('failed verification leaves the protection database unchanged', async () => {
-	await seedChannel('UC1');
-	provider.resolve.mockRejectedValueOnce(new Error('lookup unavailable'));
-	expect(await addHandle('UC1', 'someuser')).toMatchObject({ status: 503 });
-	expect(await handleRows()).toEqual([]);
-});
-test('existing entered handle remains unchanged after explicit verification', async () => {
-	await seedChannel('UC1');
-	await testDb().db.insert(channelAllowedHandles).values({ channelId: 'UC1', handle: 'someuser' });
-	expect(await addHandle('UC1', 'someuser')).toEqual({ ok: true });
-	expect(await handleRows()).toEqual([expect.objectContaining({handle:'someuser'})]);
-	expect(provider.resolve).toHaveBeenCalledWith('someuser', 'synthetic-token');
-});
-test('a duplicate handle is verified without retaining the current channel identity', async () => {
-	await seedChannel('UC1');
-	await testDb().db.insert(channelAllowedHandles).values({ channelId: 'UC1', handle: 'someuser' });
-	expect(await addHandle('UC1', 'someuser')).toEqual({ ok: true });
-	expect((await handleRows())[0]).not.toHaveProperty('resolvedChannelId');
-	expect(provider.resolve).toHaveBeenCalledWith('someuser', 'synthetic-token');
-});
-
-test.each(['refresh', 'lookup', 'decrypt'])('verification %s failures are server-only and cannot alter protection', async (boundary) => {
-	await seedChannel('UC1');
-	await testDb().db.insert(channelAllowedHandles).values({ channelId: 'UC1', handle: 'someuser' });
-	const before = await handleRows();
-	const diagnostic = new Error('provider diagnostic: synthetic-sensitive-marker');
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		if (boundary === 'refresh') provider.refresh.mockRejectedValueOnce(diagnostic);
-		if (boundary === 'lookup') provider.resolve.mockRejectedValueOnce(diagnostic);
-		if (boundary === 'decrypt') {
-			await testDb().db.update(channels).set({ refreshTokenEnc: 'invalid-synthetic-ciphertext' });
-		}
-		const result = await addHandle('UC1', 'someuser');
-		expect(result).toMatchObject({ status: 503, data: { error: 'Protected handle configuration is unavailable; protection was not changed' } });
-		expect(JSON.stringify(result)).not.toContain('synthetic-sensitive-marker');
-		expect(log).toHaveBeenCalledWith('protected handle configuration failed', 'UC1', expect.any(Error));
-		expect(await handleRows()).toEqual(before);
-	} finally { log.mockRestore(); }
-});
-
-test('a verified no-match response gives a safe actionable error and adds nothing', async () => {
-	await seedChannel('UC1');
-	provider.resolve.mockRejectedValueOnce(new HandleNotFoundError());
-	expect(await addHandle('UC1', 'unknown_handle')).toMatchObject({ status: 400, data: { error: 'No YouTube channel uses this handle' } });
-	expect(await handleRows()).toEqual([]);
-});
-
-test.each(['disconnect', 'reconnect', 'transfer'])('a %s during verification cannot persist stale protection', async (change) => {
-	await seedChannel('UC1');
-	provider.resolve.mockImplementationOnce(async () => {
-		if (change === 'disconnect') await testDb().db.delete(channels);
-		if (change === 'reconnect') {
-			await testDb().db.delete(channels);
-			await seedChannel('UC1');
-		}
-		if (change === 'transfer') await testDb().db.update(channels).set({ orgId: 'other-org' });
-		return 'verified-author';
+test('a rule is stored without surrounding spaces exactly when the validator accepts it, and otherwise its reason is shown', async () => {
+	const formArb = fc.record({
+		type: fc.oneof({ weight: 4, arbitrary: fc.constantFrom(...RULE_TYPES) }, fc.constantFrom('banana', '', null)),
+		pattern: fc.oneof({ weight: 3, arbitrary: safeRegexArb }, unsafeRegexArb, fc.constantFrom('', '   ', '(a|a)+', null)),
+		action: fc.oneof({ weight: 4, arbitrary: fc.constantFrom(...RULE_ACTIONS) }, fc.constantFrom('nuke', '', null))
 	});
-	expect(await addHandle('UC1', 'someuser')).toMatchObject({ status: 409, data: { error: 'channel connection changed during handle verification' } });
-	expect(await handleRows()).toEqual([]);
+	const spaceArb = fc.constantFrom('', ' ', '\t ');
+	await fc.assert(
+		fc.asyncProperty(formArb, spaceArb, roleArb, async ({ type, pattern, action }, space, orgRole) => {
+			await seed();
+			const before = await snapshot(TABLES);
+			const rule = { type: type ?? '', pattern: (pattern ?? '').trim(), action: action ?? '' };
+			let reason: string | null = null;
+			try {
+				validateRule({ id: 0, ...rule });
+			} catch (cause) {
+				reason = (cause as Error).message;
+			}
+			const from = Date.now();
+			const reply = await submit(actions.add, { id: 'UC1', user: { ...TEST_OWNER, orgRole }, fields: { type, pattern: pattern === null ? null : `${space}${pattern}${space}`, action } });
+			if (reason !== null) {
+				expect(reply).toEqual({ status: 400, data: { error: reason } });
+				expect(await snapshot(TABLES)).toEqual(before);
+				return;
+			}
+			expect(reply).toEqual({ ok: true });
+			const stored = await testDb().db.select().from(rules).all();
+			expect(stored).toEqual([{ id: expect.any(Number), channelId: 'UC1', ...rule, createdAt: expect.any(String) }]);
+			expect(new Date(stored[0].createdAt!).toISOString()).toBe(stored[0].createdAt);
+			expect(Date.parse(stored[0].createdAt!)).toBeGreaterThanOrEqual(from);
+			expect(Date.parse(stored[0].createdAt!)).toBeLessThanOrEqual(Date.now());
+		})
+	);
 });
 
-test('database failures during handle addition return a generic service error and log diagnostics', async () => {
-	await seedChannel('UC1');
-	const diagnostic = new Error('synthetic-private-database-diagnostic');
-	const transaction = vi.spyOn(testDb().db, 'transaction').mockRejectedValueOnce(diagnostic);
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		const result = await addHandle('UC1', 'someuser');
-		expect(result).toMatchObject({status:503, data:{error:'Protected handle configuration is unavailable; protection was not changed'}});
-		expect(JSON.stringify(result)).not.toContain(diagnostic.message);
-		expect(log).toHaveBeenCalledWith('protected handle configuration failed', 'UC1', diagnostic);
-		expect(await handleRows()).toEqual([]);
-	} finally { transaction.mockRestore(); log.mockRestore(); }
+test('removing takes away exactly the named rule or handle of this channel', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('remove', 'removeHandle'), targetArb, fc.integer({ min: 1, max: 4 }), async (name, target, count) => {
+			await seed();
+			const handles = Array.from({ length: count }, (_, index) => `user${index}`);
+			const values = (channelId: string) => handles.map((pattern) => ({ channelId, type: 'user', pattern, action: 'ban' }));
+			const add = async (channelId: string) => (name === 'remove' ? testDb().db.insert(rules).values(values(channelId)).returning() : addHandles(channelId, handles));
+			const [own] = await add('UC1');
+			const [other] = await add('UC2');
+			const before = await snapshot(TABLES);
+			const named = { own: own.id, 'other channel': other.id, unknown: 9_999 };
+			const id = typeof target === 'string' ? String(named[target as keyof typeof named]) : target.raw;
+			const reply = await submit(actions[name], { id: 'UC1', fields: { [name === 'remove' ? 'ruleId' : 'handleId']: id } });
+			if (target === 'own') expect(reply).toEqual({ ok: true });
+			else expect(reply).toEqual({ status: typeof target === 'string' ? 404 : 400, data: { error: expect.stringMatching(typeof target === 'string' ? /not found/ : /Invalid/) } });
+			const table = name === 'remove' ? 'rules' : 'channel_allowed_handles';
+			expect(await snapshot(TABLES)).toEqual({ ...before, [table]: before[table].filter((row) => target !== 'own' || row.id !== own.id) });
+		})
+	);
 });
 
-test('database failures during handle removal return a generic service error and preserve configuration', async () => {
-	await seedChannel('UC1');
-	const id = await seedHandle('UC1', 'someuser');
-	const diagnostic = new Error('synthetic-private-removal-diagnostic');
-	const remove = vi.spyOn(testDb().db, 'delete').mockImplementationOnce(() => {throw diagnostic;});
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		const result = await removeHandle('UC1', String(id));
-		expect(result).toMatchObject({status:503, data:{error:'Protected handle configuration is unavailable; protection was not changed'}});
-		expect(JSON.stringify(result)).not.toContain(diagnostic.message);
-		expect(log).toHaveBeenCalledWith('protected handle configuration failed', 'UC1', diagnostic);
-		expect(await handleRows()).toHaveLength(1);
-	} finally {remove.mockRestore(); log.mockRestore();}
+test('a handle is protected only after YouTube confirms it for the channel’s current connection, and a refusal says what to do', async () => {
+	const REFUSALS: Record<string, { status: number; error: RegExp; hidden?: boolean }> = {
+		malformed: { status: 400, error: /handle may only contain/ },
+		full: { status: 400, error: new RegExp(`maximum of ${MAX_HANDLES_PER_CHANNEL}`) },
+		'no such handle': { status: 400, error: /No YouTube channel/ },
+		'grant expired': { status: 401, error: /reconnect/, hidden: true },
+		'refresh fails': { status: 503, error: /not changed/, hidden: true },
+		'lookup fails': { status: 503, error: /not changed/, hidden: true },
+		'token unreadable': { status: 503, error: /not changed/, hidden: true },
+		'database fails': { status: 503, error: /not changed/, hidden: true },
+		disconnected: { status: 409, error: /connection changed/ },
+		reconnected: { status: 409, error: /connection changed/ },
+		transferred: { status: 409, error: /connection changed/ }
+	};
+	await fc.assert(
+		fc.asyncProperty(
+			fc.constantFrom('verified', 'verified', 'verified', ...Object.keys(REFUSALS)), handleArb, fc.constantFrom('', '@', ' @'), fc.boolean(), isoTimestampArb,
+			async (outcome, handle, prefix, alreadyThere, createdAt) => {
+				await seed('org-1', outcome === 'token unreadable' ? 'not-ciphertext' : CIPHERTEXT);
+				if (outcome === 'full') await addHandles('UC1', Array.from({ length: MAX_HANDLES_PER_CHANNEL }, (_, index) => `${index}`.padStart(31, 'x')));
+				else if (alreadyThere) await testDb().db.insert(channelAllowedHandles).values({ channelId: 'UC1', handle, createdAt });
+				const before = await snapshot(TABLES);
+				if (outcome === 'grant expired') provider.refresh.mockRejectedValue(new GoogleGrantExpiredError(SECRET));
+				if (outcome === 'refresh fails') provider.refresh.mockRejectedValue(new Error(SECRET));
+				if (outcome === 'lookup fails') provider.resolve.mockRejectedValue(new Error(SECRET));
+				if (outcome === 'no such handle') provider.resolve.mockRejectedValue(new HandleNotFoundError());
+				const { db } = testDb();
+				const change = async () => {
+					if (outcome === 'transferred') await db.update(channels).set({ orgId: 'org-2' }).where(eq(channels.id, 'UC1'));
+					if (outcome === 'reconnected') await db.update(channels).set({ refreshTokenEnc: encrypt('newer-token') }).where(eq(channels.id, 'UC1'));
+					if (outcome === 'disconnected') await db.delete(channels).where(eq(channels.id, 'UC1'));
+					return 'verified-author';
+				};
+				if (outcome in REFUSALS && REFUSALS[outcome].status === 409) provider.resolve.mockImplementation(change);
+				const broken = outcome === 'database fails' ? vi.spyOn(db, 'transaction').mockRejectedValue(new Error(SECRET)) : null;
+				const reply = await submit(actions.addHandle, { id: 'UC1', fields: { handle: outcome === 'malformed' ? `${handle} x!`.slice(-20) : `${prefix}${handle.toUpperCase()} ` } });
+				broken?.mockRestore();
+				const { channel_allowed_handles: after } = await snapshot(TABLES);
+				if (outcome === 'verified') {
+					expect(reply).toEqual({ ok: true });
+					expect(provider.refresh.mock.calls).toEqual([['refresh-token']]);
+					expect(provider.resolve.mock.calls).toEqual([[handle, 'access-token']]);
+					// The verified channel identity is not kept.
+					expect(after).toEqual(alreadyThere ? before.channel_allowed_handles : [{ id: expect.any(Number), channel_id: 'UC1', handle, resolved_channel_id: null, created_at: expect.any(String) }]);
+					return;
+				}
+				const { status, error: message, hidden } = REFUSALS[outcome];
+				expect(reply).toEqual({ status, data: { error: expect.stringMatching(message) } });
+				expect(after).toEqual(before.channel_allowed_handles);
+				expect(JSON.stringify(reply)).not.toContain(SECRET);
+				expect(error.mock.calls).toEqual(hidden ? [[expect.any(String), 'UC1', outcome === 'token unreadable' ? expect.any(Error) : expect.objectContaining({ message: SECRET })]] : []);
+			}
+		),
+		{ numRuns: 150 }
+	);
 });
 
-test('an expired refresh grant gives a safe reconnect instruction without changing protection', async () => {
-	await seedChannel('UC1');
-	provider.refresh.mockRejectedValueOnce(new GoogleGrantExpiredError('synthetic-private-detail'));
-	expect(await addHandle('UC1','someuser')).toMatchObject({status:401,data:{error:'YouTube access expired — reconnect the channel; protection was not changed'}});
-	expect(await handleRows()).toEqual([]);
+test('a handle that cannot be removed stays protected and the cause stays on the server', async () => {
+	await seed();
+	const [{ id }] = await addHandles('UC1', ['someuser']);
+	const before = await snapshot(TABLES);
+	vi.spyOn(testDb().db, 'delete').mockImplementation(() => {
+		throw new Error(SECRET);
+	});
+	const reply = await submit(actions.removeHandle, { id: 'UC1', fields: { handleId: String(id) } });
+	expect(reply).toEqual({ status: 503, data: { error: expect.stringMatching(/not changed/) } });
+	expect(JSON.stringify(reply)).not.toContain(SECRET);
+	expect(error.mock.calls).toEqual([[expect.any(String), 'UC1', expect.objectContaining({ message: SECRET })]]);
+	expect(await snapshot(TABLES)).toEqual(before);
 });

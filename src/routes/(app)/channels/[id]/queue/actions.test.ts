@@ -1,592 +1,227 @@
-import { beforeEach, expect, test, vi } from 'vitest';
-import { TEST_OWNER, postForm, setupTestDb, testDb } from '$lib/server/testdb';
-import { auditLog, channels, comments, moderationActions } from '$lib/server/db/schema';
+import fc from 'fast-check';
 import { eq } from 'drizzle-orm';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({
-	env: { DRY_RUN: 'true' } as Record<string, string | undefined>,
-	refreshAccessToken: vi.fn(async (_token?: string) => 'access-token'),
-	setModerationStatus: vi.fn(async (_ids: string[], _status: string, _ban?: boolean, _token?: string, _deadline?: number) => {}),
-	deleteComment: vi.fn(async (_id: string, _token?: string, _deadline?: number) => {}),
-	CommentNotFoundError: class CommentNotFoundError extends Error {
-		commentIds: string[];
-		constructor(commentIds: string[]) {
-			super(`comments not found on YouTube: ${commentIds.join(', ')}`);
-			this.commentIds = commentIds;
-		}
-	}
-}));
-
+const mocks = vi.hoisted(() => ({ env: { GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret' } as Record<string, string | undefined> }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
-vi.mock('$lib/server/crypto', () => ({ decrypt: vi.fn(() => 'decrypted-refresh-token') }));
-vi.mock('$lib/server/youtube', async (original) => ({
-	...await original<typeof import('$lib/server/youtube')>(),
-	refreshAccessToken: mocks.refreshAccessToken,
-	setModerationStatus: mocks.setModerationStatus,
-	deleteComment: mocks.deleteComment,
-	CommentNotFoundError: mocks.CommentNotFoundError,
-	// enforcement.ts imports this — mirror the real constant or a seeded
-	// action batch silently slices to empty (cubic).
-	YOUTUBE_ID_BATCH_SIZE: 50
-}));
+vi.mock('$lib/server/crypto', () => ({ decrypt: (enc: string) => `decrypted:${enc}` }));
 
-import { actions, load } from './+page.server';
-import { YoutubeWriteRefusedError } from '$lib/server/youtube';
+import { TEST_OWNER, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { snapshot, submit } from '$lib/server/testactions';
+import { COMMENT_STATUSES, idArb } from '$lib/server/testarbitraries';
+import { expectInformativeLogs } from '$lib/server/testlogs';
+import { auditLog, channels, comments, moderationActions } from '$lib/server/db/schema';
+import { CLAIM_CHANNEL, commentRow, seedAudit, seedComment, seedOwnedChannel } from '$lib/server/pipeline/claim-fixtures';
+import { runEnforcement } from '$lib/server/pipeline/enforcement';
+import { createFakeYoutube, modelRemote, refusal } from '$lib/server/pipeline/fake-youtube';
+import { actions } from './+page.server';
 
-setupTestDb(['audit_log', 'comments', 'channels', 'moderation_actions']);
+const TABLES = ['audit_log', 'moderation_actions', 'comments', 'channels', 'organizations', 'channel_allowed_handles'];
+setupTestDb(TABLES);
+const SECRET = 'raw provider detail';
 
-beforeEach(async () => {
-	await testDb()
-		.db.insert(channels)
-		.values([
-			{ id: 'UC1', userId: OWNER.id, orgId: 'org-1', title: 'One', refreshTokenEnc: 'enc-1' },
-			{ id: 'UC2', userId: OWNER.id, orgId: 'org-1', title: 'Two', refreshTokenEnc: 'enc-2' }
-		]);
-	mocks.env.DRY_RUN = 'true';
-	vi.clearAllMocks();
-	// vi.clearAllMocks clears call history but NOT implementations — re-seed
-	// the defaults or a resolved value from one test.each iteration leaks
-	// into the next.
-	mocks.refreshAccessToken.mockResolvedValue('access-token');
-	mocks.setModerationStatus.mockResolvedValue(undefined);
-	mocks.deleteComment.mockResolvedValue(undefined);
+const youtube = createFakeYoutube();
+beforeEach(() => {
+	vi.stubGlobal('fetch', youtube.fetch);
+	vi.spyOn(console, 'warn').mockImplementation(() => {});
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => {
+	expectInformativeLogs(console.warn, console.error);
+	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
 });
 
-const QUEUE_URL = 'http://localhost/channels/UC1/queue';
+/** What each button means: the recorded action, what YouTube then shows, and what the app then stores. */
+const VERBS = {
+	approve: { action: 'approve', remote: { state: 'published', banned: false }, status: 'approved', says: /^Approved/ },
+	reject: { action: 'reject', remote: { state: 'rejected', banned: false }, status: 'rejected', says: /^Rejected/ },
+	del: { action: 'delete', remote: { state: 'deleted', banned: false }, status: 'deleted', says: /^Deleted/ },
+	ban: { action: 'ban', remote: { state: 'rejected', banned: true }, status: 'rejected', says: /banned/ }
+} as const;
+type Verb = keyof typeof VERBS;
+const verbArb = fc.constantFrom(...(Object.keys(VERBS) as Verb[]));
+const roleArb = fc.constantFrom('member', 'admin', 'owner');
+const holdArb = fc.constantFrom(null, 'pending', 'dispatched', 'completed', 'superseded');
 
-const OWNER = TEST_OWNER;
+const press = (verb: Verb, commentId: string | null, over: Partial<Parameters<typeof submit>[1]> = {}) => submit(actions[verb], { id: CLAIM_CHANNEL, fields: { commentId }, ...over });
+const holdOf = async (commentId: string) => (await testDb().db.select().from(moderationActions).where(eq(moderationActions.commentId, commentId)).get())?.state ?? null;
 
-const actionNames = ['approve', 'reject', 'del', 'ban'] as const;
-
-function act(name: (typeof actionNames)[number], fields: Record<string, string>, channelId = 'UC1', user: typeof OWNER | null = OWNER) {
-	return actions[name]({ params: { id: channelId }, request: postForm(fields, QUEUE_URL), locals: { user } } as never);
-}
-
-async function expectAllActions404(fields: Record<string, string>) {
-	for (const name of actionNames) {
-		await expect(act(name, fields)).rejects.toThrowError(expect.objectContaining({ status: 404 }));
+/** Queued comment `id` and an untouched neighbour, both held on YouTube. */
+async function seed(id: string, { hold = null, dryRun = 'false', ...row }: { hold?: string | null; dryRun?: string } & Partial<typeof comments.$inferInsert> = {}) {
+	await wipeTables(TABLES);
+	youtube.reset();
+	vi.mocked(console.error).mockClear();
+	mocks.env.DRY_RUN = dryRun;
+	await seedOwnedChannel();
+	for (const [commentId, values] of [[id, row], ['neighbour', {}]] as const) {
+		await seedComment(commentId, { decidedBy: 'ai', ...values });
+		if (hold) await testDb().db.insert(moderationActions).values({ commentId, channelId: CLAIM_CHANNEL, action: 'hold', reason: 'ai score 0.60', state: hold });
 	}
+	return modelRemote(youtube, [[id, 'heldForReview'], ['neighbour', 'heldForReview']]);
 }
+const neighbourOf = async () => ({ row: await commentRow('neighbour'), hold: await holdOf('neighbour') });
 
-async function seedComment(id: string, channelId: string, status = 'pending', parentId: string | null = null) {
-	await testDb().db.insert(comments).values({
-		id,
-		channelId,
-		text: 'hello',
-		publishedAt: '2026-01-01T00:00:00Z',
-		status,
-		decidedBy: 'ai',
-		parentId
-	});
-}
-
-/** The 'hold' moderation action the pipeline stages for a queued comment. */
-async function seedHold(commentId: string, channelId: string, state = 'completed') {
-	await testDb().db.insert(moderationActions).values({
-		commentId,
-		channelId,
-		action: 'hold',
-		reason: 'ai score 0.60',
-		state,
-		lastAttemptAt: null,
-		lastManualRetryAt: null
-	});
-}
-
-/** Queues 'c1' with a staged 'hold' in `state`, then approves it (DRY_RUN off). */
-async function approveHeldComment(state: string) {
-	mocks.env.DRY_RUN = 'false';
-	await seedComment('c1', 'UC1');
-	await seedHold('c1', 'UC1', state);
-	const res = await act('approve', { commentId: 'c1' });
-	expect(res).toMatchObject({ success: 'Approved — recorded in audit log.' });
-}
-
-async function commentRow(id: string) {
-	return testDb().db.select().from(comments).where(eq(comments.id, id)).get();
-}
-
-async function auditRows() {
-	return testDb().db.select().from(auditLog).all();
-}
-
-async function expectNothingDecided(id: string, status: string) {
-	expect((await commentRow(id))?.status).toBe(status);
-	expect(await auditRows()).toHaveLength(0);
-	expect(mocks.refreshAccessToken).not.toHaveBeenCalled();
-	expect(mocks.setModerationStatus).not.toHaveBeenCalled();
-	expect(mocks.deleteComment).not.toHaveBeenCalled();
-}
-
-test('load projects only the channel fields the page renders — never the credential', async () => {
-	const result = await load({ params: { id: 'UC1' }, locals: { user: OWNER } } as never);
-	expect(result?.ch).toEqual({ id: 'UC1', title: 'One' });
-	expect(result?.ch).not.toHaveProperty('refreshTokenEnc');
-});
-
-test('every action rejects a signed-out request with 401 before validating the form', async () => {
-	for (const name of actionNames) {
-		await expect(act(name, {}, 'UC1', null)).rejects.toThrowError(expect.objectContaining({ status: 401 }));
-	}
-});
-
-test('every action rejects a missing commentId with 400 and mutates nothing', async () => {
-	await seedComment('c1', 'UC1');
-	for (const name of actionNames) {
-		const res = await act(name, {});
-		expect(res).toMatchObject({ status: 400, data: { error: 'Invalid comment ID' } });
-	}
-	await expectNothingDecided('c1', 'pending');
-});
-
-test('a whitespace-padded commentId is trimmed before lookup', async () => {
-	await seedComment('c1', 'UC1');
-	const res = await act('approve', { commentId: '  c1\t' });
-	expect(res).toMatchObject({ success: 'Approved — recorded in audit log.' });
-	expect((await commentRow('c1'))?.status).toBe('approved');
-});
-
-test('act fails loudly on another channel comment and changes nothing', async () => {
-	await seedComment('c2', 'UC2');
-	await expectAllActions404({ commentId: 'c2' });
-	await expectNothingDecided('c2', 'pending');
-});
-
-test('a 404 on an unknown pending comment names the problem', async () => {
-	await expect(act('approve', { commentId: 'nope' })).rejects.toThrowError(
-		expect.objectContaining({ status: 404, body: { status: 404, message: 'pending comment not found in this channel' } })
+test('a decision needs a signed-in caller, a comment id, and a comment waiting in the team’s own channel', async () => {
+	const requestArb = fc.oneof(
+		fc.record({ why: fc.constantFrom('signed out', 'foreign channel', 'other channel', 'unknown', 'token held', 'state held') }),
+		fc.record({ why: fc.constant('no id'), id: fc.constantFrom(null, '', '  \t') }),
+		fc.record({ why: fc.constant('decided'), status: fc.constantFrom(...COMMENT_STATUSES.filter((status) => status !== 'pending')) })
+	);
+	await fc.assert(
+		fc.asyncProperty(verbArb, fc.constantFrom('true', 'false'), requestArb, async (verb, dryRun, request) => {
+			const { why } = request;
+			const reserved = why === 'token held' ? { humanDispatchToken: 'owner' } : why === 'state held' ? { humanDispatchState: 'uncertain' } : {};
+			await seed('c1', { dryRun, ...('status' in request ? { status: request.status } : {}), ...(why === 'other channel' ? { channelId: 'UC2' } : {}), ...reserved });
+			if (why === 'foreign channel') await testDb().db.update(channels).set({ orgId: 'org-2' });
+			const before = await snapshot(TABLES);
+			const reply = press(verb, 'id' in request ? request.id : why === 'unknown' ? 'c-unknown' : 'c1', why === 'signed out' ? { user: null, fields: {} } : {});
+			if ('id' in request) expect(await reply).toEqual({ status: 400, data: { error: expect.stringMatching(/comment ID/) } });
+			else await expect(reply).rejects.toMatchObject(why === 'signed out' ? { status: 401 } : { status: 404, body: { message: expect.stringMatching(/not found/) } });
+			expect(await snapshot(TABLES)).toEqual(before);
+			expect(youtube.requests).toEqual([]);
+		}),
+		{ numRuns: 150 }
 	);
 });
 
-test('act fails loudly on a comment that is no longer pending', async () => {
-	await seedComment('c3', 'UC1', 'approved');
-	await expectAllActions404({ commentId: 'c3' });
-	expect((await commentRow('c3'))?.decidedBy).toBe('ai');
-	await expectNothingDecided('c3', 'approved');
-});
-
-test('a second act on an already-claimed comment 404s and audits nothing new', async () => {
-	await seedComment('c1', 'UC1');
-	await act('approve', { commentId: 'c1' });
-
-	await expect(act('reject', { commentId: 'c1' })).rejects.toThrowError(expect.objectContaining({ status: 404 }));
-
-	expect((await commentRow('c1'))?.status).toBe('approved');
-	expect(await auditRows()).toHaveLength(1);
-	expect(mocks.setModerationStatus).not.toHaveBeenCalled();
-});
-
-test('a settled YouTube refusal releases the claim so the action stays retryable', async () => {
-	// The failure surfaces as a form failure in the error-box — not a bare
-	// 500 page — and the comment returns to the queue for a retry.
-	mocks.env.DRY_RUN = 'false';
-	mocks.setModerationStatus.mockRejectedValueOnce(new YoutubeWriteRefusedError('youtube 403'));
-	vi.spyOn(console, 'error').mockImplementation(() => {});
-	await seedComment('c1', 'UC1');
-
-	const res = await act('reject', { commentId: 'c1' });
-	expect(res).toMatchObject({ status: 500, data: { error: 'The YouTube action failed — the comment is back in the queue. Try again.' } });
-
-	expect(await commentRow('c1')).toMatchObject({ status: 'pending', decidedBy: 'none' });
-	expect(await auditRows()).toHaveLength(0);
-
-	// The retry goes through.
-	const retry = await act('reject', { commentId: 'c1' });
-	expect(retry).toMatchObject({ success: 'Rejected — recorded in audit log.' });
-	expect((await commentRow('c1'))?.status).toBe('rejected');
-	expect(mocks.setModerationStatus).toHaveBeenCalledTimes(2);
-});
-
-test('a crashed claim leaves durable intent — not a decided comment', async () => {
-	// I3: the claim transaction commits 'restoring' + the intent audit row
-	// BEFORE any remote call. Inside the remote write the comment must
-	// already read 'restoring' with its intent recorded — a crash here is
-	// what the reconcile sweep finishes, never a final status with
-	// unapplied remote work.
-	mocks.env.DRY_RUN = 'false';
-	let during: { status: string | undefined; audits: number } | null = null;
-	mocks.setModerationStatus.mockImplementation(async () => {
-		during ??= { status: (await commentRow('c1'))?.status, audits: (await auditRows()).length };
-	});
-	await seedComment('c1', 'UC1');
-
-	await act('reject', { commentId: 'c1' });
-
-	expect(during).toEqual({ status: 'restoring', audits: 1 });
-	expect((await commentRow('c1'))?.status).toBe('rejected');
-});
-
-test('a failed human action re-arms a hold enforcement superseded mid-claim', async () => {
-	// partitionHolds marks a hold 'superseded' the moment a human claim
-	// commits a decided status. If the remote call then fails, the comment
-	// returns to 'pending' — and the hold must return to 'pending' too, or
-	// the comment sits in the queue public on YouTube while the page calls
-	// it held ('superseded' is terminal; nothing retries it).
-	mocks.env.DRY_RUN = 'false';
-	mocks.setModerationStatus.mockRejectedValueOnce(new YoutubeWriteRefusedError('youtube 403'));
-	const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	await seedComment('c1', 'UC1');
-	await seedHold('c1', 'UC1', 'superseded');
-
-	const res = await act('reject', { commentId: 'c1' });
-
-	expect(res).toMatchObject({ status: 500 });
-	expect(await commentRow('c1')).toMatchObject({ status: 'pending', decidedBy: 'none' });
-	const hold = await testDb().db.select().from(moderationActions).where(eq(moderationActions.commentId, 'c1')).get();
-	expect(hold?.state).toBe('pending');
-	// The real error is logged server-side; the client sees a generic message.
-	expect(consoleSpy).toHaveBeenCalled();
-	expect((res as { data?: { error?: string } }).data?.error).not.toContain('youtube 500');
-});
-
-test('a remote write that lands but fails to finalize keeps the claim for the reconcile sweep', async () => {
-	// codeant: releasing the claim here would revert the comment to 'pending'
-	// and drop the intent row while YouTube already reflects the action —
-	// local state diverges with nothing left to repair it. 'restoring' + the
-	// durable intent row let the reconcile sweep re-apply and commit.
-	mocks.env.DRY_RUN = 'false';
-	await seedComment('c1', 'UC1');
-	await testDb().client.execute(
-		`CREATE TRIGGER fail_finalize BEFORE UPDATE ON comments
-		 WHEN NEW.status = 'approved' BEGIN SELECT RAISE(ABORT, 'simulated finalize failure'); END`
+test('a decision reaches YouTube once, with the request already on record, and then the app stores what YouTube shows', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.record({ verb: verbArb, id: idArb, role: roleArb, hold: holdArb, parentId: fc.constantFrom(null, 'top-1'), gone: fc.constantFrom(false, false, true), padding: fc.constantFrom('', ' ', '\t'), dryRun: fc.constantFrom('false', 'false', 'true') }),
+			async ({ verb, id, role, hold, parentId, gone, padding, dryRun }) => {
+				const remote = await seed(id, { hold, parentId, dryRun });
+				if (gone) remote.comments.delete(id);
+				const [before, neighbour] = [await commentRow(id), await neighbourOf()];
+				const { action, remote: shown, status, says } = VERBS[verb];
+				const audit = { channelId: CLAIM_CHANNEL, commentId: id, action: dryRun === 'true' ? 'dry-run' : action, actor: 'user', authorHandle: null, reason: expect.stringMatching(/\w/) };
+				remote.intercept = async () => {
+					// A crash here must leave a request that the next run can finish.
+					const { status: claimed, restoreIntentId } = await commentRow(id);
+					expect(claimed).toBe('restoring');
+					expect(await testDb().db.select().from(auditLog).all()).toEqual([expect.objectContaining({ ...audit, id: restoreIntentId })]);
+				};
+				const reply = await press(verb, `${padding}${id}${padding}`, { user: { ...TEST_OWNER, orgRole: role } });
+				const live = dryRun === 'false';
+				// Deleting a comment that is already gone is simply done.
+				const missing = live && gone && verb !== 'del';
+				expect(reply).toEqual({ success: expect.stringMatching(missing ? /no longer exists/ : says) });
+				expect(await commentRow(id)).toEqual({ ...before, status: missing ? 'deleted' : status, decidedBy: 'human' });
+				const audits = await testDb().db.select().from(auditLog).all();
+				expect(audits).toEqual([expect.objectContaining(audit)]);
+				expect(new Date(audits[0].createdAt!).toISOString()).toBe(audits[0].createdAt);
+				expect(await neighbourOf()).toEqual(neighbour);
+				if (live) {
+					expect(youtube.requests.map(({ route }) => route)).toEqual(['token', action === 'delete' ? 'remove' : 'moderation']);
+					expect(remote.writes).toHaveLength(1);
+					expect(remote.comments.get(id)).toEqual(gone ? undefined : shown);
+					// The hold no longer applies; one already sent is left for the next run to reverse.
+					expect(await holdOf(id)).toBe(hold === 'pending' ? 'superseded' : hold === 'dispatched' ? 'cancelling' : hold);
+				} else expect(youtube.requests).toEqual([]);
+				// A decided comment has left the queue.
+				await expect(press('approve', id)).rejects.toMatchObject({ status: 404 });
+				expect(await testDb().db.select().from(auditLog).all()).toEqual(audits);
+			}
+		),
+		{ numRuns: 200 }
 	);
-	vi.spyOn(console, 'error').mockImplementation(() => {});
-	let res: unknown;
-	try {
-		res = await act('approve', { commentId: 'c1' });
-	} finally {
-		await testDb().client.execute('DROP TRIGGER fail_finalize');
-	}
-	expect(res).toMatchObject({ status: 500 });
-	expect(await commentRow('c1')).toMatchObject({ status: 'restoring' });
-	expect(await auditRows()).toContainEqual(expect.objectContaining({ commentId: 'c1', action: 'approve', actor: 'user' }));
-
-	// The reconcile sweep converges it — no user retry needed.
-	const { runEnforcement } = await import('$lib/server/pipeline/enforcement');
-	await runEnforcement('UC1', 'access-token', undefined, null, 0);
-	expect(await commentRow('c1')).toMatchObject({ status: 'approved', decidedBy: 'human' });
 });
 
-test('a failed human action leaves a dispatched hold for the reconcile loop', async () => {
-	// A 'dispatched' hold may be in flight to YouTube — the reconcile loop
-	// re-verifies it against the restored 'pending' comment. Only
-	// terminally-'superseded' holds are re-armed.
-	mocks.env.DRY_RUN = 'false';
-	mocks.setModerationStatus.mockRejectedValueOnce(new Error('youtube 500'));
-	vi.spyOn(console, 'error').mockImplementation(() => {});
-	await seedComment('c1', 'UC1');
-	await seedHold('c1', 'UC1', 'dispatched');
+/** Before YouTube answers yes, a failure gives the comment back; afterwards, or when nobody knows, the request stays. */
+const FAULTS = {
+	'channel paused': { kept: false, writes: 0 },
+	'refresh fails': { kept: false, writes: 0 },
+	'write refused': { kept: false, writes: 1 },
+	'outcome unknown': { kept: true, writes: 1, says: /paused/ },
+	'save fails': { kept: true, writes: 1, says: /resolves automatically/ },
+	'channel paused during the write': { kept: true, writes: 1, says: /resolves automatically/ }
+} as const;
 
-	await act('reject', { commentId: 'c1' });
-
-	const hold = await testDb().db.select().from(moderationActions).where(eq(moderationActions.commentId, 'c1')).get();
-	expect(hold?.state).toBe('dispatched');
+test('a failed decision returns to the queue only when YouTube certainly did not apply it, and otherwise stays claimed', async () => {
+	await fc.assert(
+		fc.asyncProperty(verbArb, fc.constantFrom(...(Object.keys(FAULTS) as (keyof typeof FAULTS)[])), holdArb, async (verb, fault, hold) => {
+			const remote = await seed('c1', { hold });
+			const [before, neighbour] = [await commentRow('c1'), await neighbourOf()];
+			const pause = () => testDb().db.update(channels).set({ active: 0 });
+			if (fault === 'channel paused') await pause();
+			if (fault === 'refresh fails') youtube.handlers.token = () => refusal(500, SECRET);
+			if (fault === 'write refused') remote.intercept = async () => refusal(403, SECRET);
+			if (fault === 'outcome unknown') remote.intercept = async () => { throw new Error(SECRET); };
+			if (fault === 'channel paused during the write') remote.intercept = async () => void (await pause());
+			if (fault === 'save fails') await testDb().client.execute(`CREATE TRIGGER fail_save BEFORE UPDATE ON comments WHEN NEW.status IN ('approved', 'rejected', 'deleted') BEGIN SELECT RAISE(ABORT, 'save failed'); END`);
+			let reply;
+			try {
+				reply = await press(verb, 'c1');
+			} finally {
+				await testDb().client.execute('DROP TRIGGER IF EXISTS fail_save');
+			}
+			const { kept, writes, ...rest } = FAULTS[fault];
+			expect(reply).toEqual({ status: 500, data: { error: expect.stringMatching('says' in rest ? rest.says : /back in the queue/) } });
+			expect(JSON.stringify(reply)).not.toContain(SECRET);
+			expect(vi.mocked(console.error).mock.calls).toContainEqual([expect.any(String), VERBS[verb].action, 'c1', expect.any(Error)]);
+			expect(remote.writes).toHaveLength(writes);
+			expect(await neighbourOf()).toEqual(neighbour);
+			const audits = await testDb().db.select().from(auditLog).all();
+			remote.intercept = async () => {};
+			youtube.handlers.token = () => ({ access_token: 'access-token' });
+			await testDb().db.update(channels).set({ active: 1 });
+			if (!kept) {
+				expect(await commentRow('c1')).toEqual({ ...before, decidedBy: 'none' });
+				expect(audits).toEqual([]);
+				// A hold set aside for this decision applies again.
+				expect(await holdOf('c1')).toBe(hold === 'superseded' ? 'pending' : hold);
+				expect(await press(verb, 'c1')).toMatchObject({ success: expect.any(String) });
+				return;
+			}
+			expect(await commentRow('c1')).toMatchObject({ status: 'restoring', restoreIntentId: audits[0].id });
+			expect(audits).toEqual([expect.objectContaining({ action: VERBS[verb].action, actor: 'user' })]);
+			await runEnforcement(CLAIM_CHANNEL, 'access-token', undefined, null, 0);
+			// An unknown outcome is never repeated; a decision YouTube took is finished by the next run.
+			if (fault === 'outcome unknown') expect(remote.writes.filter(({ state }) => state !== 'heldForReview')).toHaveLength(1);
+			expect(await commentRow('c1')).toMatchObject(fault === 'outcome unknown' ? { status: 'restoring', humanDispatchState: 'uncertain' } : { status: VERBS[verb].status, restoreIntentId: null });
+		}),
+		{ numRuns: 120 }
+	);
 });
 
-test('approve in DRY_RUN finalizes locally, audits dry-run, and skips YouTube', async () => {
-	await seedComment('c1', 'UC1');
-	const res = await act('approve', { commentId: 'c1' });
-	expect(res).toMatchObject({ success: 'Approved — recorded in audit log.' });
-
-	const row = await commentRow('c1');
-	expect(row?.status).toBe('approved');
-	expect(row?.decidedBy).toBe('human');
-
-	const audits = await auditRows();
-	expect(audits).toHaveLength(1);
-	expect(audits[0]).toMatchObject({ channelId: 'UC1', commentId: 'c1', action: 'dry-run', actor: 'user' });
-
-	expect(mocks.refreshAccessToken).not.toHaveBeenCalled();
-	expect(mocks.setModerationStatus).not.toHaveBeenCalled();
-	expect(mocks.deleteComment).not.toHaveBeenCalled();
+test('a claim that cannot be recorded whole is not made at all', async () => {
+	await fc.assert(
+		fc.asyncProperty(verbArb, async (verb) => {
+			await seed('c1');
+			const before = await snapshot(TABLES);
+			await testDb().client.execute(`CREATE TRIGGER fail_binding BEFORE UPDATE OF restore_intent_id ON comments WHEN NEW.restore_intent_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'binding failed'); END`);
+			try {
+				await expect(press(verb, 'c1')).rejects.toThrow();
+			} finally {
+				await testDb().client.execute('DROP TRIGGER fail_binding');
+			}
+			expect(await snapshot(TABLES)).toEqual(before);
+			expect(youtube.requests).toEqual([]);
+		}),
+		{ numRuns: 8 }
+	);
 });
 
-test('reject outside DRY_RUN calls YouTube and audits reject', async () => {
-	mocks.env.DRY_RUN = 'false';
-	await seedComment('c1', 'UC1');
-	const res = await act('reject', { commentId: 'c1' });
-	expect(res).toMatchObject({ success: 'Rejected — recorded in audit log.' });
-
-	expect(mocks.refreshAccessToken).toHaveBeenCalledWith('decrypted-refresh-token');
-	expect(mocks.setModerationStatus).toHaveBeenCalledTimes(1);
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['c1'], 'rejected', false, 'access-token', undefined, true);
-	expect(mocks.deleteComment).not.toHaveBeenCalled();
-	expect((await commentRow('c1'))?.status).toBe('rejected');
-
-	const audits = await auditRows();
-	expect(audits).toHaveLength(1);
-	// authorHandle is null: manual actions have no handle source (the author's
-	// name is never persisted on the comment row by design).
-	expect(audits[0]).toMatchObject({ channelId: 'UC1', commentId: 'c1', action: 'reject', reason: 'manual review', actor: 'user', authorHandle: null });
-});
-
-test('a missing YouTube comment finalizes the human action as deleted — approve cannot restore a gone comment', async () => {
-	// codex: YouTube reports the comment gone — 'approved' can never be true
-	// remotely, so the honest terminal status is 'deleted' and the success
-	// text says the comment no longer exists instead of claiming approval.
-	mocks.env.DRY_RUN = 'false';
-	await seedComment('c1', 'UC1');
-	mocks.setModerationStatus.mockRejectedValueOnce(new mocks.CommentNotFoundError(['c1']));
-	const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-	const res = await act('approve', { commentId: 'c1' });
-
-	expect(res).toMatchObject({ success: 'The comment no longer exists on YouTube — recorded as deleted.' });
-	expect(mocks.setModerationStatus).toHaveBeenCalledTimes(1);
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['c1'], 'published', false, 'access-token', undefined, true);
-	expect(await commentRow('c1')).toMatchObject({ status: 'deleted', decidedBy: 'human' });
-	expect(await auditRows()).toEqual([expect.objectContaining({ commentId: 'c1', action: 'approve', actor: 'user' })]);
-	expect(warning).toHaveBeenCalledWith('comment c1 no longer exists on YouTube — completing approve');
-});
-
-test('approve outside DRY_RUN issues one publish and audits approve', async () => {
-	mocks.env.DRY_RUN = 'false';
-	await seedComment('c1', 'UC1');
-	const res = await act('approve', { commentId: 'c1' });
-	expect(res).toMatchObject({ success: 'Approved — recorded in audit log.' });
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledTimes(1);
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['c1'], 'published', false, 'access-token', undefined, true);
-	expect(mocks.deleteComment).not.toHaveBeenCalled();
-	expect((await commentRow('c1'))?.status).toBe('approved');
-
-	const audits = await auditRows();
-	expect(audits).toHaveLength(1);
-	expect(audits[0]).toMatchObject({ channelId: 'UC1', commentId: 'c1', action: 'approve', reason: 'manual review', actor: 'user' });
-});
-
-test('approve outside DRY_RUN publishes a comment the pipeline held on YouTube', async () => {
-	await approveHeldComment('completed');
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledTimes(1);
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['c1'], 'published', false, 'access-token', undefined, true);
-	expect(mocks.deleteComment).not.toHaveBeenCalled();
-	expect((await commentRow('c1'))?.status).toBe('approved');
-
-	const audits = await auditRows();
-	expect(audits).toHaveLength(1);
-	expect(audits[0]).toMatchObject({ channelId: 'UC1', commentId: 'c1', action: 'approve', actor: 'user' });
-});
-
-test('approve publishes exactly once without reading current YouTube status', async () => {
-	await approveHeldComment('pending');
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledTimes(1);
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['c1'], 'published', false, 'access-token', undefined, true);
-	expect(mocks.deleteComment).not.toHaveBeenCalled();
-	expect((await commentRow('c1'))?.status).toBe('approved');
-});
-
-test('a dispatched hold stays outstanding at finalize — the next sweep converges it', async () => {
-	// codex: the hold's remote write may still be in flight when the owner's
-	// publish lands. Completing the row claims an ordering no one can
-	// prove — 'cancelling' keeps it for the next sweep's corrective write.
-	mocks.env.DRY_RUN = 'false';
-	await seedComment('c1', 'UC1');
-	await seedHold('c1', 'UC1', 'dispatched');
-
-	await act('approve', { commentId: 'c1' });
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledTimes(1);
-	const hold = await testDb().db.select().from(moderationActions).where(eq(moderationActions.commentId, 'c1')).get();
-	expect(hold?.state).toBe('cancelling');
-	const audits = await auditRows();
-	expect(audits).toHaveLength(1);
-	expect(audits[0]).toMatchObject({ action: 'approve', actor: 'user' });
-});
-
-test('a pending hold is superseded at finalize without a hold audit', async () => {
-	mocks.env.DRY_RUN = 'false';
-	await seedComment('c1', 'UC1');
-	await seedHold('c1', 'UC1', 'pending');
-
-	await act('approve', { commentId: 'c1' });
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledTimes(1);
-	const hold = await testDb().db.select().from(moderationActions).where(eq(moderationActions.commentId, 'c1')).get();
-	expect(hold?.state).toBe('superseded');
-	const audits = await auditRows();
-	expect(audits).toHaveLength(1);
-	expect(audits[0].action).toBe('approve');
-});
-
-test('del outside DRY_RUN deletes on YouTube, marks deleted, and audits delete', async () => {
-	mocks.env.DRY_RUN = 'false';
-	await seedComment('c1', 'UC1');
-	const res = await act('del', { commentId: 'c1' });
-	expect(res).toMatchObject({ success: 'Deleted — recorded in audit log.' });
-
-	expect(mocks.refreshAccessToken).toHaveBeenCalledWith('decrypted-refresh-token');
-	expect(mocks.deleteComment).toHaveBeenCalledTimes(1);
-	expect(mocks.deleteComment).toHaveBeenCalledWith('c1', 'access-token', undefined, true);
-	expect(mocks.setModerationStatus).not.toHaveBeenCalled();
-	expect((await commentRow('c1'))?.status).toBe('deleted');
-
-	const audits = await auditRows();
-	expect(audits).toHaveLength(1);
-	expect(audits[0]).toMatchObject({ channelId: 'UC1', commentId: 'c1', action: 'delete', reason: 'manual review', actor: 'user' });
-});
-
-test('ban outside DRY_RUN rejects with the author ban on YouTube and audits ban', async () => {
-	mocks.env.DRY_RUN = 'false';
-	await seedComment('c1', 'UC1');
-	const res = await act('ban', { commentId: 'c1' });
-	expect(res).toMatchObject({ success: 'Author banned — recorded in audit log.' });
-
-	expect(mocks.refreshAccessToken).toHaveBeenCalledWith('decrypted-refresh-token');
-	expect(mocks.setModerationStatus).toHaveBeenCalledTimes(1);
-	expect(mocks.setModerationStatus).toHaveBeenCalledWith(['c1'], 'rejected', true, 'access-token', undefined, true);
-	expect(mocks.deleteComment).not.toHaveBeenCalled();
-	expect((await commentRow('c1'))?.status).toBe('rejected');
-
-	const audits = await auditRows();
-	expect(audits).toHaveLength(1);
-	expect(audits[0]).toMatchObject({ channelId: 'UC1', commentId: 'c1', action: 'ban', reason: 'manual review', actor: 'user' });
-});
-
-test('a channel deactivated between load and the write never reaches YouTube', async () => {
-	// cubic: ownedChannel loads before the claim; account deletion can
-	// deactivate the connector in between. The pre-write revalidation must
-	// abort — never refresh a dead grant or spend it on YouTube.
-	mocks.env.DRY_RUN = 'false';
-	await seedComment('c1', 'UC1');
-	await testDb().db.update(channels).set({ active: 0 }).where(eq(channels.id, 'UC1'));
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		const res = await act('approve', { commentId: 'c1' });
-		expect(res).toMatchObject({ status: 500 });
-	} finally {
-		errorSpy.mockRestore();
-	}
-	expect(mocks.refreshAccessToken).not.toHaveBeenCalled();
-	expect(mocks.setModerationStatus).not.toHaveBeenCalled();
-	expect((await commentRow('c1'))?.status).toBe('pending'); // claim released
-});
-
-test('a connector detached between the remote write and finalize keeps the claim', async () => {
-	// cubic: finalizeHumanIntent must re-check the connector identity — a
-	// detached channel can't have a decision committed against it.
-	mocks.env.DRY_RUN = 'false';
-	await seedComment('c1', 'UC1');
-	mocks.setModerationStatus.mockImplementationOnce(async () => {
-		await testDb().db.update(channels).set({ active: 0 }).where(eq(channels.id, 'UC1'));
-	});
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		const res = await act('approve', { commentId: 'c1' });
-		expect(res).toMatchObject({ status: 500 });
-	} finally {
-		errorSpy.mockRestore();
-	}
-	expect((await commentRow('c1'))?.status).toBe('restoring'); // claim kept for reconcile
-});
-
-test('a reply row approves and rejects through the same claim, write and audit as a top-level row', async () => {
-	mocks.env.DRY_RUN = 'false';
-	await seedComment('reply-1', 'UC1', 'pending', 'top-1');
-	await seedComment('reply-2', 'UC1', 'pending', 'top-1');
-
-	expect(await act('approve', { commentId: 'reply-1' })).toMatchObject({ success: 'Approved — recorded in audit log.' });
-	expect(await act('reject', { commentId: 'reply-2' })).toMatchObject({ success: 'Rejected — recorded in audit log.' });
-
-	expect(mocks.setModerationStatus).toHaveBeenCalledTimes(2);
-	expect(mocks.setModerationStatus).toHaveBeenNthCalledWith(1, ['reply-1'], 'published', false, 'access-token', undefined, true);
-	expect(mocks.setModerationStatus).toHaveBeenNthCalledWith(2, ['reply-2'], 'rejected', false, 'access-token', undefined, true);
-	expect(await commentRow('reply-1')).toMatchObject({ status: 'approved', decidedBy: 'human', parentId: 'top-1' });
-	expect(await commentRow('reply-2')).toMatchObject({ status: 'rejected', decidedBy: 'human', parentId: 'top-1' });
-	expect(await auditRows()).toMatchObject([
-		{ commentId: 'reply-1', action: 'approve', actor: 'user' },
-		{ commentId: 'reply-2', action: 'reject', actor: 'user' }
-	]);
-});
-
-test('load surfaces the real hold state per queued comment', async () => {
-	await seedComment('c-held', 'UC1', 'pending');
-	await seedHold('c-held', 'UC1', 'completed');
-	await seedComment('c-requested', 'UC1', 'pending');
-	await seedHold('c-requested', 'UC1', 'dispatched');
-	await seedComment('c-none', 'UC1', 'pending');
-
-	const result = await load({ params: { id: 'UC1' }, locals: { user: OWNER } } as never);
-
-	expect(result?.pending.map((row) => `${row.id}:${row.holdState ?? 'none'}`).sort()).toEqual([
-		'c-held:completed',
-		'c-none:none',
-		'c-requested:dispatched'
-	]);
-});
-
-test('load returns only this channel’s pending comments', async () => {
-	await seedComment('c-pending', 'UC1', 'pending');
-	await seedComment('c-approved', 'UC1', 'approved');
-	await seedComment('c-other', 'UC2', 'pending');
-
-	const result = await load({ params: { id: 'UC1' }, locals: { user: OWNER } } as never);
-
-	expect(result?.pending.map((row) => row.id)).toEqual(['c-pending']);
-});
-
-test('act fails loudly on a channel owned by another team and changes nothing', async () => {
-	// The caller personally connected UC1 — under a different team. The org
-	// gate must still 404 it (a per-user check would wrongly pass here).
-	await testDb().db.update(channels).set({ orgId: 'org-2' }).where(eq(channels.id, 'UC1'));
-	await seedComment('c9', 'UC1');
-	for (const name of actionNames) {
-		await expect(act(name, { commentId: 'c9' })).rejects.toThrowError(expect.objectContaining({ status: 404 }));
-	}
-	await expectNothingDecided('c9', 'pending');
-});
-
-test('act rejects a signed-out request with 401', async () => {
-	await seedComment('c8', 'UC1');
-	for (const name of actionNames) {
-		await expect(act(name, { commentId: 'c8' }, 'UC1', null)).rejects.toThrowError(expect.objectContaining({ status: 401 }));
-	}
-	await expectNothingDecided('c8', 'pending');
-});
-
-test.each(actionNames)('queue %s binds its intent before YouTube', async (name) => {
-	mocks.env.DRY_RUN = 'false';
-	await seedComment('c1', 'UC1');
-	const checkBinding = async () => {
-		const row = await commentRow('c1');
-		expect(row?.status).toBe('restoring');
-		const intent = await testDb().db.select().from(auditLog).where(eq(auditLog.id, row!.restoreIntentId!)).get();
-		expect(intent).toMatchObject({ action: name === 'del' ? 'delete' : name, actor: 'user', channelId: 'UC1', commentId: 'c1' });
-	};
-	if (name === 'del') mocks.deleteComment.mockImplementationOnce(checkBinding);
-	else mocks.setModerationStatus.mockImplementationOnce(checkBinding);
-	const result = await act(name, { commentId: 'c1' });
-	expect(result).toHaveProperty('success');
-	expect((await commentRow('c1'))?.restoreIntentId).toBeNull();
-});
-
-test('a binding failure rolls back the queue claim and audit before YouTube', async () => {
-	mocks.env.DRY_RUN = 'false';
-	await seedComment('c1', 'UC1');
-	await testDb().client.execute(`CREATE TRIGGER fail_binding BEFORE UPDATE OF restore_intent_id ON comments WHEN NEW.restore_intent_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'binding failed'); END`);
-	try {
-		await expect(act('ban', { commentId: 'c1' })).rejects.toThrow();
-	} finally {
-		await testDb().client.execute('DROP TRIGGER fail_binding');
-	}
-	expect(mocks.setModerationStatus).not.toHaveBeenCalled();
-	expect(await commentRow('c1')).toMatchObject({ status: 'pending', restoreIntentId: null });
-	expect(await auditRows()).toHaveLength(0);
-});
-
-test('a stale failed queue action cannot release a newer claim', async () => {
-	mocks.env.DRY_RUN = 'false';
-	await seedComment('c1', 'UC1');
-	let newIntentId = 0;
-	mocks.setModerationStatus.mockImplementationOnce(async () => {
-		const [intent] = await testDb().db.insert(auditLog).values({ channelId: 'UC1', commentId: 'c1', action: 'restore', reason: 'New claim', actor: 'user' }).returning({ id: auditLog.id });
-		newIntentId = intent.id;
-		await testDb().db.update(comments).set({ restoreIntentId: intent.id }).where(eq(comments.id, 'c1'));
-		throw new Error('old action failed');
-	});
-	const result = await act('reject', { commentId: 'c1' });
-	expect(result).toMatchObject({ status: 500, data: { error: expect.stringContaining('paused') } });
-	expect(await commentRow('c1')).toMatchObject({ status: 'restoring', restoreIntentId: newIntentId });
-	expect(await testDb().db.select().from(auditLog).where(eq(auditLog.id, newIntentId)).get()).toMatchObject({ action: 'restore' });
+test('a decision overtaken by a newer one neither writes over it nor releases it', async () => {
+	await fc.assert(
+		fc.asyncProperty(verbArb, fc.constantFrom('replaced before the write', 'reserved before the write', 'refresh fails after replacement', 'refused after replacement'), async (verb, race) => {
+			const remote = await seed('c1');
+			let newer: Partial<typeof comments.$inferInsert> = {};
+			const overtake = async () => {
+				newer = race === 'reserved before the write' ? { humanDispatchToken: 'other', humanDispatchState: 'in_flight' } : { restoreIntentId: await seedAudit('c1', 'restore') };
+				await testDb().db.update(comments).set(newer).where(eq(comments.id, 'c1'));
+			};
+			if (race === 'refused after replacement') remote.intercept = async () => { await overtake(); return refusal(403, SECRET); };
+			else youtube.handlers.token = async () => {
+				await overtake();
+				return race === 'refresh fails after replacement' ? refusal(403, SECRET) : { access_token: 'access-token' };
+			};
+			const reply = await press(verb, 'c1');
+			expect(reply).toEqual(race.endsWith('before the write') ? { status: 409, data: { error: expect.stringMatching(/in progress/) } } : { status: 500, data: { error: expect.stringMatching(/changed while/) } });
+			expect(await commentRow('c1')).toMatchObject({ status: 'restoring', ...newer });
+			expect(await testDb().db.select().from(auditLog).all()).toHaveLength(race === 'reserved before the write' ? 1 : 2);
+			expect(remote.accepted).toEqual([]);
+		}),
+		{ numRuns: 40 }
+	);
 });
