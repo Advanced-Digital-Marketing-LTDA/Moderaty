@@ -1,147 +1,85 @@
-import { describe, expect, test } from 'vitest';
-import {
-	CONCEALED_MESSAGE,
-	REDACTION,
-	concealEvidence,
-	redactAbuse,
-	sanitizeClaim
-} from './feedbackSanitize';
+import fc from 'fast-check';
+import { expect, test } from 'vitest';
+import { ABUSE_TERMS } from './feedbackLexicon';
+import { CONCEALED_MESSAGE, REDACTION, concealEvidence, redactAbuse, sanitizeClaim } from './feedbackSanitize';
+import './testarbitraries';
 
-describe('redactAbuse', () => {
-	test('passes clean text through unchanged', () => {
-		expect(redactAbuse('the audio at 3:00 is blown out')).toEqual({
-			text: 'the audio at 3:00 is blown out',
-			redacted: 0
-		});
-	});
+const LOOKALIKES: Record<string, string> = { o: '0', i: '1', e: '3€', a: '4@', s: '5$', t: '7+', b: '8', l: '£' };
+const ACCENTS: Record<string, string> = { a: 'áã', e: 'éê', i: 'í', o: 'óõ', u: 'ú', c: 'ç' };
 
-	test('masks a profane span with the redaction marker', () => {
-		const { text, redacted } = redactAbuse('you idiot, check the torque spec');
-		expect(redacted).toBe(1);
-		expect(text).toBe(`you ${REDACTION}, check the torque spec`);
+/** A lexicon term written the way commenters dodge filters: casing, lookalikes, accents, one masked vowel, odd spacing. */
+const abuseArb = fc
+	.tuple(fc.constantFrom(...ABUSE_TERMS), fc.array(fc.nat({ max: 9 }), { minLength: 40, maxLength: 40 }), fc.constantFrom(' ', '   ', '-', '. ', '\n'))
+	.map(([term, rolls, gap]) => {
+		const vowels = [...term.matchAll(/[aeiou]/g)].map((match) => match.index);
+		const masked = !term.includes('*') && vowels.length && rolls[38] === 0 ? vowels[rolls[39] % vowels.length] : -1;
+		const disguise = (letter: string, index: number) => {
+			const [roll, pick] = rolls.slice(index % 38);
+			if (letter === ' ') return gap;
+			if (index === masked) return '*';
+			if (roll === 0 && LOOKALIKES[letter]) return LOOKALIKES[letter][pick % LOOKALIKES[letter].length];
+			if (roll === 1 && ACCENTS[letter]) return ACCENTS[letter][pick % ACCENTS[letter].length];
+			return roll < 5 ? letter.toUpperCase() : letter;
+		};
+		return { abuse: true, text: [...term].map(disguise).join('') };
 	});
-
-	test('redaction preserves original casing and punctuation around the mask', () => {
-		const { text } = redactAbuse('This is SHITTY work, honestly.');
-		expect(text).toBe(`This is ${REDACTION} work, honestly.`);
-	});
-
-	test('folds leetspeak so obfuscated abuse still masks', () => {
-		expect(redactAbuse('what a 5h1t take').text).toBe(`what a ${REDACTION} take`);
-		expect(redactAbuse('total b*llsh1t').redacted).toBe(1);
-	});
-
-	test('folds masked spellings like f*ck', () => {
-		expect(redactAbuse('f*ck this editor').text).toBe(`${REDACTION} this editor`);
-	});
-
-	test('matches accented Portuguese terms without diacritics', () => {
-		expect(redactAbuse('esse vídeo é uma bosta').text).toBe(`esse vídeo é uma ${REDACTION}`);
-		expect(redactAbuse('vai se foder cara').text).toBe(`${REDACTION} cara`);
-		expect(redactAbuse('cuzão demais').redacted).toBe(1);
-	});
-
-	test('never matches substrings inside longer words', () => {
-		for (const clean of [
-			'the class assignment',
-			'computar isso é fácil',
-			'Scunthorpe United',
-			'hello there',
-			'analyzing the data',
-			'my therapist said'
-		]) {
-			expect(redactAbuse(clean)).toEqual({ text: clean, redacted: 0 });
-		}
-	});
-
-	test('collapses a run of adjacent masked spans into one marker', () => {
-		const { text } = redactAbuse('this shit fuck sucks hard');
-		expect(text).toBe(`this ${REDACTION} sucks hard`);
-	});
-
-	test('matches multi-word phrases across punctuation and extra spaces', () => {
-		expect(redactAbuse('kill   yourself already').text).toBe(`${REDACTION} already`);
-		expect(redactAbuse('go.die').redacted).toBe(1);
-	});
-
-	test('a mask must not bridge a multi-word insult back into view', () => {
-		// 'shut fuck up': masking 'fuck' leaves 'shut █ up', which still reads
-		// as 'shut up' — the pass re-scans until nothing matches, so the whole
-		// phrase conceals (cubic).
-		expect(redactAbuse('shut fuck up').text).toBe(REDACTION);
-		expect(redactAbuse(redactAbuse('shut fuck up').text).redacted).toBe(0);
-	});
-
-	test('does not over-match innocent Portuguese words after diacritic folding', () => {
-		// 'pos' folds pôs/pós onto it — common words like 'pós-graduação'
-		// must never mask (cubic).
-		for (const clean of ['minha pós-graduação começa segunda', 'ele pôs a mesa', 'pós-jogo']) {
-			expect(redactAbuse(clean)).toEqual({ text: clean, redacted: 0 });
-		}
-	});
-
-	test('empty and whitespace input returns empty unchanged', () => {
-		expect(redactAbuse('')).toEqual({ text: '', redacted: 0 });
-	});
+// Innocent words, several of which contain a term or fold onto one without its accents.
+const cleanArb = fc.constantFrom('audio', 'Class', 'computar', 'Scunthorpe', 'pós-graduação', 'pôs', 'therapist', 'analyzing', 'a', '7').map((text) => ({ abuse: false, text }));
+const separatorArb = fc.constantFrom(' ', ' ', ' ', '  ', ', ', '. ', ' — ', '\n');
+const commentArb = fc.array(fc.record({ token: fc.oneof(cleanArb, cleanArb, abuseArb), separator: separatorArb }), { maxLength: 9 }).map((parts) => {
+	const text = (render: (token: { abuse: boolean; text: string }) => string) => parts.map(({ token, separator }) => render(token) + separator).join('');
+	return {
+		original: text((token) => token.text),
+		// Neighbouring masks read as one.
+		masked: text((token) => (token.abuse ? REDACTION : token.text)).replace(new RegExp(`${REDACTION}(\\s+${REDACTION})+`, 'g'), REDACTION),
+		abuse: parts.filter(({ token }) => token.abuse).length,
+		readable: parts.filter(({ token }) => !token.abuse && token.text.length > 1).length
+	};
 });
 
-describe('concealEvidence', () => {
-	test('clean comments render their redacted text unconcealed', () => {
-		expect(concealEvidence('the audio at 3:00 is blown out', { hasAbuse: false })).toEqual({
-			text: 'the audio at 3:00 is blown out',
-			concealed: false,
-			redacted: 0
-		});
-	});
-
-	test('a flagged comment conceals even when the lexicon masked part of it', () => {
-		// The lexicon can never prove it masked ALL the abuse — 'idiot' is
-		// masked here but an unlisted second insult would render verbatim.
-		// A hasAbuse flag therefore conceals the whole excerpt; the sanitized
-		// claim still carries the feedback in the finding summary
-		// (cubic+codex+coderabbit).
-		const out = concealEvidence('you idiot, the audio at 3:00 is blown out', { hasAbuse: true });
-		expect(out).toMatchObject({ text: CONCEALED_MESSAGE, concealed: true });
-	});
-
-	test('hasAbuse with no lexicon hit conceals the whole comment', () => {
-		// The model saw abuse the lexicon cannot pinpoint — hide everything
-		// rather than gamble on which word was the insult.
-		expect(concealEvidence('absolute noodle-tier effort buddy', { hasAbuse: true }).text).toBe(
-			CONCEALED_MESSAGE
-		);
-	});
-
-	test('a comment that is mostly mask conceals even without the flag', () => {
-		expect(concealEvidence('fuck you idiot', { hasAbuse: false }).text).toBe(CONCEALED_MESSAGE);
-	});
-
-	test('pure-abuse residue like "you" left after masking conceals', () => {
-		expect(concealEvidence('you bitch', {}).text).toBe(CONCEALED_MESSAGE);
-	});
-
-	test('hasAbuse defaults to false when flags are omitted', () => {
-		const out = concealEvidence('the pacing dragged in the middle section');
-		expect(out).toEqual({
-			text: 'the pacing dragged in the middle section',
-			concealed: false,
-			redacted: 0
-		});
-	});
+test('every listed insult is masked however it is disguised, and every other character is left alone', () => {
+	fc.assert(
+		fc.property(commentArb, ({ original, masked, abuse }) => {
+			expect(redactAbuse(original)).toEqual({ text: masked, redacted: abuse });
+		}),
+		{ numRuns: 500 }
+	);
 });
 
-describe('sanitizeClaim', () => {
-	test('returns clean claims untouched', () => {
-		expect(sanitizeClaim('the torque spec is 25 ft-lb')).toBe('the torque spec is 25 ft-lb');
-	});
+test('a mask never bridges the halves of a phrase back into view', () => {
+	const words = (term: string) => term.split(' ');
+	const phrases = ABUSE_TERMS.filter((term) => term.includes(' ') && !words(term).some((word) => ABUSE_TERMS.includes(word)));
+	fc.assert(
+		fc.property(fc.constantFrom(...phrases), fc.nat(), fc.constantFrom(...ABUSE_TERMS.filter((term) => !term.includes(' '))), (phrase, at, inserted) => {
+			const split = 1 + (at % (words(phrase).length - 1));
+			expect(redactAbuse(words(phrase).toSpliced(split, 0, inserted).join(' ')).text).toBe(REDACTION);
+		})
+	);
+});
 
-	test('returns empty string when the claim is nothing but abuse', () => {
-		expect(sanitizeClaim('fuck this idiot')).toBe('');
-	});
+test('a term inside a longer word is not an insult', () => {
+	fc.assert(
+		fc.property(fc.constantFrom(...ABUSE_TERMS), fc.constantFrom(['zq', ''], ['', 'zq'], ['zq', 'zq'], ['*', ''], ['', '9']), (term, [before, after]) => {
+			const word = before + term.replaceAll(' ', '') + after;
+			expect(redactAbuse(word)).toEqual({ text: word, redacted: 0 });
+		})
+	);
+});
 
-	test('redacts a stray profane word inside an otherwise usable claim', () => {
-		expect(sanitizeClaim('audio mix sounds like shit on mobile speakers')).toBe(
-			`audio mix sounds like ${REDACTION} on mobile speakers`
-		);
-	});
+test('evidence is concealed whole when the classifier saw abuse or masking leaves too little to read', () => {
+	fc.assert(
+		fc.property(commentArb, fc.constantFrom(true, false, undefined), ({ original, masked, abuse, readable }, hasAbuse) => {
+			const concealed = hasAbuse === true || (abuse > 0 && readable < 2);
+			expect(concealEvidence(original, { hasAbuse })).toEqual({ text: concealed ? CONCEALED_MESSAGE : masked, concealed, redacted: abuse });
+			if (hasAbuse === undefined) expect(concealEvidence(original)).toEqual(concealEvidence(original, {}));
+		})
+	);
+});
+
+test('a claim is kept as written, masked, or dropped when nothing readable survives', () => {
+	fc.assert(
+		fc.property(commentArb, ({ original, masked, abuse, readable }) => {
+			expect(sanitizeClaim(original)).toBe(abuse === 0 ? original : readable < 2 ? '' : masked);
+		})
+	);
 });

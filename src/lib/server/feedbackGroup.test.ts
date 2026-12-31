@@ -1,225 +1,123 @@
-import { describe, expect, test } from 'vitest';
-import {
-	DEFAULT_THRESHOLD,
-	MAX_EVIDENCE,
-	findingSummary,
-	groupFeedback,
-	normalizeClaimKey
-} from './feedbackGroup';
+import fc from 'fast-check';
+import { expect, test } from 'vitest';
+import { DEFAULT_THRESHOLD, MAX_EVIDENCE, findingSummary, groupFeedback, normalizeClaimKey } from './feedbackGroup';
+import './testarbitraries';
 
-/** @param {Partial<import('./feedbackGroup').ClassifiedComment> & { commentId: string }} over */
-function comment(over: { commentId: string } & Record<string, unknown>) {
-	return {
-		text: `text of ${over.commentId}`,
-		publishedAt: '2026-01-05T00:00:00.000Z',
-		category: 'question',
-		hasAbuse: false,
-		claim: 'when is the next video',
-		...over
-	};
-}
+const CATEGORIES = ['question', 'criticism', 'correction', 'request'] as const;
+const DAY = 86_400_000;
+const START = Date.UTC(2026, 0, 1);
+/** Ways of typing one claim that change nothing about what it says. */
+const STYLES = [
+	(claim: string) => claim,
+	(claim: string) => claim.toUpperCase(),
+	(claim: string) => `  ${claim}?!`,
+	(claim: string) => claim.replaceAll(' ', ' - '),
+	(claim: string) => claim.normalize('NFD').replace(/[\u0300-\u036f]/g, ''),
+	(claim: string) => claim.normalize('NFD')
+];
+const CLAIMS = ['the audio is loud', 'o áudio está alto', 'zażółć gęślą jaźń', 'субтитры на русском', 'subtítulos en español', 'part 2', 'part 3'];
+/** The same instant, optionally written with an offset that sorts differently as text. */
+const at = (ms: number, offset: boolean) => (offset ? new Date(ms + 5.5 * 3_600_000).toISOString().replace('Z', '+05:30') : new Date(ms).toISOString());
 
-function supporters(claim: string, n: number, prefix = 'c', over: Record<string, unknown> = {}) {
-	return Array.from({ length: n }, (_, i) =>
-		comment({ commentId: `${prefix}${i}`, claim, ...over })
+const supporterArb = fc.record({ style: fc.constantFrom(...STYLES), day: fc.nat({ max: 5 }), offset: fc.boolean(), hasAbuse: fc.boolean(), text: fc.constantFrom('same words', 'Same words!', 'other', 'a longer comment', '😂', '🎉', ' 😂 ', '字幕'), repeats: fc.constantFrom(1, 1, 1, 2) });
+const themeArb = fc.record({
+	category: fc.constantFrom(...CATEGORIES),
+	claim: fc.constantFrom(...CLAIMS),
+	groupingSource: fc.constantFrom<'theme' | 'original' | undefined>('theme', 'original', undefined),
+	supporters: fc.array(supporterArb, { minLength: 1, maxLength: 8 })
+});
+const themesArb = fc.uniqueArray(themeArb, { maxLength: 6, selector: (theme) => `${theme.category}|${theme.claim}|${theme.groupingSource ?? 'original'}` });
+
+const commentsOf = (themes: Array<typeof themeArb extends fc.Arbitrary<infer T> ? T : never>) =>
+	themes.map(({ category, claim, groupingSource, supporters }, theme) =>
+		supporters.map(({ style, day, offset, hasAbuse, text }, index) => ({ commentId: `t${theme}-${index}`, category, claim: style(claim), groupingSource, hasAbuse, text, publishedAt: at(START + day * DAY, offset) }))
 	);
-}
 
-describe('normalizeClaimKey', () => {
-	test('folds case, punctuation, and diacritics to one key', () => {
-		expect(normalizeClaimKey('When is the NEXT video?!')).toBe(normalizeClaimKey('when is the next video'));
-		expect(normalizeClaimKey('o áudio está alto')).toBe('o audio esta alto');
-	});
+test('comments making the same claim form one finding, other themes stay apart, and small or disabled ones are only counted', () => {
+	fc.assert(
+		fc.property(themesArb, fc.option(fc.subarray([...CATEGORIES]), { nil: undefined }), fc.option(fc.integer({ min: 1, max: 6 }), { nil: undefined }), fc.nat({ max: 3 }), (themes, categories, threshold, none) => {
+			const groups = commentsOf(themes);
+			// The same comment listed twice is still one supporter; a comment without feedback is nothing at all.
+			const input = [
+				...groups.flatMap((group, theme) => group.flatMap((comment, index) => Array.from({ length: themes[theme].supporters[index].repeats }, () => comment))),
+				...Array.from({ length: none }, (_, index) => ({ commentId: `none-${index}`, category: 'none', claim: '', hasAbuse: true, text: 'wow', publishedAt: at(START, false) }))
+			];
+			const enabled = (category: string) => !categories || (categories as string[]).includes(category);
+			const surfaced = groups.filter((group) => enabled(group[0].category) && group.length >= (threshold ?? DEFAULT_THRESHOLD));
 
-	test('keeps non-Latin letters — a claim written entirely in another script still has a key', () => {
-		// The prompt instructs claims in the commenter's own language; an
-		// ASCII-only key normalizes them to '' and pools every one forever
-		// (codeant).
-		expect(normalizeClaimKey('字幕を付けてください')).not.toBe('');
-		expect(normalizeClaimKey('добавьте субтитры')).not.toBe('');
-	});
+			const { findings, pooled } = groupFeedback(input, { categories, threshold });
+
+			const shape = (supporterCount: number, category: string, latest: number, summary: string) => ({ supporterCount, category, latest, summary });
+			const expected = surfaced.map((group) => shape(group.length, group[0].category, Math.max(...group.map((comment) => Date.parse(comment.publishedAt))), findingSummary(group[0].category, group.length, group[0].claim)));
+			const actual = findings.map((finding) => shape(finding.supporterCount, finding.category, Date.parse(finding.latestAt), finding.summary));
+			expect(actual).toHaveLength(expected.length);
+			expect(actual).toEqual(expect.arrayContaining(expected));
+			// Most supported first, then most recent, then by wording.
+			for (const [index, finding] of actual.entries()) {
+				if (index === 0) continue;
+				const previous = actual[index - 1];
+				const order = previous.supporterCount - finding.supporterCount || previous.latest - finding.latest || finding.summary.localeCompare(previous.summary);
+				expect(order).toBeGreaterThanOrEqual(0);
+			}
+			if (surfaced.length === 0) {
+				const disabledRepeats = input.filter((comment) => comment.category !== 'none' && !enabled(comment.category)).length;
+				expect(pooled).toBe(disabledRepeats + groups.filter((group) => enabled(group[0].category)).flat().length);
+			}
+		}),
+		{ numRuns: 300 }
+	);
 });
 
-describe('groupFeedback', () => {
-	test('original-claim fallback cannot join a theme just because the wording matches', () => {
-		const { findings, pooled } = groupFeedback([
-			...supporters('visa procedures', 2, 'theme', { groupingSource: 'theme' }),
-			...supporters('visa procedures', 3, 'original', { groupingSource: 'original' })
-		]);
-		expect(findings).toHaveLength(1);
-		expect(findings[0]).toMatchObject({ supporterCount: 3 });
-		expect(findings[0].evidence.map((entry) => entry.commentId)).toEqual(['original0', 'original1', 'original2']);
-		expect(pooled).toBe(2);
-	});
-	test('groups same-theme comments into one finding per category', () => {
-		const { findings } = groupFeedback([
-			...supporters('when is the next video', 3),
-			...supporters('when is the next video?', 2, 'd'), // punctuation drift groups with the first
-			...supporters('the audio is loud', 3, 'a', { category: 'criticism' })
-		]);
-		expect(findings).toHaveLength(2);
-		expect(findings[0]).toMatchObject({ category: 'question', supporterCount: 5 });
-		expect(findings[0].summary).toBe('5 comments asked: when is the next video');
-		expect(findings[1]).toMatchObject({ category: 'criticism', supporterCount: 3 });
-	});
-
-	test('drops below-threshold themes into the pooled count', () => {
-		const { findings, pooled } = groupFeedback([
-			...supporters('one-off question', 1),
-			...supporters('another lone question', 2, 'd'),
-			...supporters('a popular request', 4, 'r', { category: 'request' })
-		]);
-		expect(findings).toHaveLength(1);
-		expect(findings[0].category).toBe('request');
-		// 1 + 2 sub-threshold supporters pool into the count-only line.
-		expect(pooled).toBe(3);
-	});
-
-	test('a lone comment never becomes a finding at the default threshold', () => {
-		const { findings, pooled } = groupFeedback([comment({ commentId: 'solo', category: 'correction', claim: 'the spec is wrong' })]);
-		expect(findings).toEqual([]);
-		expect(pooled).toBe(1);
-	});
-
-	test('none-category comments are excluded entirely, never pooled', () => {
-		const { findings, pooled } = groupFeedback([
-			comment({ commentId: 'n1', category: 'none', claim: '' }),
-			comment({ commentId: 'n2', category: 'none', claim: '', hasAbuse: true }),
-			...supporters('what mic do you use', 3)
-		]);
-		expect(findings).toHaveLength(1);
-		expect(pooled).toBe(0);
-	});
-
-	test('a comment cannot count twice toward its own theme', () => {
-		// Same commentId twice must not inflate the supporter count.
-		const dup = comment({ commentId: 'same-id' });
-		const { findings, pooled } = groupFeedback([dup, dup, dup]);
-		expect(findings).toEqual([]);
-		expect(pooled).toBe(1);
-	});
-
-	test('identical reposted text counts as separate supporters toward the threshold', () => {
-		// Distinct viewers writing the same words IS recurring feedback —
-		// there is no author signal, so each distinct comment counts.
-		const repost = (id: string) => comment({ commentId: id, text: 'can I bring my wife who is under 50' });
-		const { findings, pooled } = groupFeedback([repost('a'), repost('b'), repost('c')], { threshold: 2 });
-		expect(findings).toHaveLength(1);
-		expect(findings[0].supporterCount).toBe(3);
-		// One excerpt still — identical supporters add no information.
-		expect(findings[0].evidence.map((e) => e.commentId)).toEqual(['a']);
-		expect(pooled).toBe(0);
-	});
-
-	test('emoji- or punctuation-only texts dedupe by raw wording, not the empty key', () => {
-		// normalizeClaimKey strips everything non-alphanumeric, so without a
-		// fallback every emoji-only comment shares the '' key and the
-		// evidence list would collapse distinct comments into one.
-		const emoji = (id: string, text: string) => comment({ commentId: id, text, category: 'question', claim: 'shared' });
-		const { findings } = groupFeedback([emoji('a', '😂'), emoji('b', '🎉'), emoji('c', '😂')], { threshold: 2 });
-		expect(findings).toHaveLength(1);
-		expect(findings[0].supporterCount).toBe(3);
-		expect(findings[0].evidence.map((e) => e.commentId)).toEqual(['a', 'b']);
-	});
-
-	test('a surfaced finding lists each distinct wording once in evidence', () => {
-		const { findings } = groupFeedback(
-			[
-				comment({ commentId: 'a', text: 'same words' }),
-				comment({ commentId: 'b', text: 'same words' }),
-				comment({ commentId: 'c', text: 'different words' })
-			],
-			{ threshold: 2 }
-		);
-		expect(findings).toHaveLength(1);
-		expect(findings[0].supporterCount).toBe(3);
-		expect(findings[0].evidence.map((e) => e.commentId)).toEqual(['a', 'c']);
-	});
-
-	test('honors a custom evidence threshold', () => {
-		const comments = supporters('borderline theme', 2);
-		expect(groupFeedback(comments, { threshold: 2 }).findings).toHaveLength(1);
-		expect(groupFeedback(comments, { threshold: 3 }).findings).toHaveLength(0);
-	});
-
-	test('honors the channel category mask', () => {
-		const { findings, pooled } = groupFeedback(
-			[
-				...supporters('a question', 3),
-				...supporters('a request', 3, 'r', { category: 'request' })
-			],
-			{ categories: ['question'] }
-		);
-		expect(findings).toHaveLength(1);
-		expect(findings[0].category).toBe('question');
-		expect(pooled).toBe(3); // requests were feedback, just toggled off
-	});
-
-	test('caps evidence at MAX_EVIDENCE and prefers clean, short supporters first', () => {
-		const members = supporters('popular claim', 8);
-		members[0].hasAbuse = true; // abusive supporter sinks below clean ones
-		const { findings } = groupFeedback(members);
-		expect(findings[0].evidence).toHaveLength(MAX_EVIDENCE);
-		expect(findings[0].evidence.every((e) => !e.hasAbuse)).toBe(true);
-		expect(findings[0].supporterCount).toBe(8);
-	});
-
-	test('ranks findings by supporter count then recency', () => {
-		const { findings } = groupFeedback([
-			...supporters('older theme', 3, 'a', { publishedAt: '2026-01-01T00:00:00.000Z' }),
-			...supporters('newest theme', 3, 'b', { publishedAt: '2026-01-07T00:00:00.000Z' }),
-			...supporters('biggest theme', 4, 'c')
-		]);
-		expect(findings.map((f) => f.supporterCount)).toEqual([4, 3, 3]);
-		expect(findings[1].summary).toContain('newest theme');
-		expect(findings[2].summary).toContain('older theme');
-	});
-
-	test('recency compares instants — an offset timestamp sorting later as text is still older', () => {
-		// '2026-01-07T01:00:00+05:30' is 2026-01-06T19:30:00Z: lexically it
-		// sorts AFTER '2026-01-06T23:00:00.000Z' but its instant is EARLIER —
-		// a text compare would rank the wrong theme as newest (codeant).
-		const { findings } = groupFeedback([
-			...supporters('offset theme', 3, 'a', { publishedAt: '2026-01-07T01:00:00+05:30' }),
-			...supporters('truly newest theme', 3, 'b', { publishedAt: '2026-01-06T23:00:00.000Z' })
-		]);
-		expect(findings[0].summary).toContain('truly newest theme');
-		expect(findings[0].latestAt).toBe('2026-01-06T23:00:00.000Z');
-	});
-
-	test('non-Latin claims group into a finding instead of pooling', () => {
-		const { findings, pooled } = groupFeedback(
-			supporters('字幕を付けてください', 3, 'j', { category: 'request' })
-		);
-		expect(findings).toHaveLength(1);
-		expect(findings[0].supporterCount).toBe(3);
-		expect(pooled).toBe(0);
-	});
-
-	test('a claim that is nothing but abuse drops to the pool instead of headlining a finding', () => {
-		const { findings, pooled } = groupFeedback(
-			supporters('fuck this shit', 3, 'a', { category: 'criticism', hasAbuse: true })
-		);
-		expect(findings).toEqual([]);
-		expect(pooled).toBe(3);
-	});
-
-	test('is deterministic — identical input produces identical findings', () => {
-		const comments = [
-			...supporters('theme one', 4, 'a'),
-			...supporters('theme two', 3, 'b', { category: 'request' })
-		];
-		expect(groupFeedback(comments)).toEqual(groupFeedback(comments));
-	});
+test('evidence shows each wording once, clean before flagged, then short, then recent, and no more than the cap', () => {
+	const wording = (text: string) => (text.includes('ame words') ? 'same words' : text.trim());
+	fc.assert(
+		fc.property(fc.array(supporterArb, { minLength: 1, maxLength: 14, size: 'max' }), (supporters) => {
+			const [comments] = commentsOf([{ category: 'question', claim: 'part 2', groupingSource: 'theme', supporters }]);
+			const [{ evidence }] = groupFeedback(comments, { threshold: 1 }).findings;
+			const wordings = evidence.map((comment) => wording(comment.text));
+			expect(evidence).toHaveLength(Math.min(MAX_EVIDENCE, new Set(comments.map((comment) => wording(comment.text))).size));
+			expect(new Set(wordings).size).toBe(evidence.length);
+			const rank = (a: (typeof comments)[number], b: (typeof comments)[number]) =>
+				Number(a.hasAbuse) - Number(b.hasAbuse) || a.text.length - b.text.length || Date.parse(b.publishedAt) - Date.parse(a.publishedAt) || a.commentId.localeCompare(b.commentId);
+			for (const [index, shown] of evidence.entries()) {
+				expect(comments).toContainEqual(shown);
+				if (index) expect(rank(evidence[index - 1] as (typeof comments)[number], shown as (typeof comments)[number])).toBeLessThan(0);
+				// Whatever was left out ranks below what is shown, unless its wording is already there.
+				for (const comment of comments) if (!wordings.slice(0, index).includes(wording(comment.text))) expect(rank(shown as (typeof comments)[number], comment)).toBeLessThanOrEqual(0);
+			}
+		}),
+		{ numRuns: 300 }
+	);
 });
 
-describe('findingSummary', () => {
-	test('quantity-qualifies singular and plural', () => {
-		expect(findingSummary('question', 1, 'the claim')).toBe('One comment asked: the claim');
-		expect(findingSummary('request', 7, 'the claim')).toBe('7 comments requested: the claim');
-	});
+test('a claim that says nothing, or nothing but abuse, is counted and never becomes a finding', () => {
+	fc.assert(
+		fc.property(fc.array(fc.constantFrom('', '...', '!!!', '😂', 'fuck this shit', 'you idiot'), { maxLength: 8 }), (claims) => {
+			const result = groupFeedback(claims.map((claim, index) => ({ commentId: `c${index}`, category: 'criticism', claim, hasAbuse: false, text: 'text', publishedAt: at(START, false) })), { threshold: 1 });
+			expect(result).toEqual({ findings: [], pooled: claims.length });
+		})
+	);
+});
 
-	test('throws on an unknown category rather than writing a misleading summary', () => {
-		expect(() => findingSummary('spam', 3, 'x')).toThrow();
-	});
+test('a claim key ignores typing style and keeps different claims, in any script, apart', () => {
+	fc.assert(
+		fc.property(fc.constantFrom(...CLAIMS, '字幕を付けて'), fc.constantFrom(...CLAIMS, '字幕を付けて'), fc.constantFrom(...STYLES), (claim, other, style) => {
+			expect(normalizeClaimKey(style(claim))).toBe(normalizeClaimKey(claim));
+			expect(normalizeClaimKey(claim)).not.toBe('');
+			expect(normalizeClaimKey(claim) === normalizeClaimKey(other)).toBe(claim === other);
+		})
+	);
+});
+
+test('a summary states how many comments said what, and an unknown category is refused', () => {
+	fc.assert(
+		fc.property(fc.constantFrom(...CATEGORIES), fc.integer({ min: 1, max: 500 }), fc.string({ minLength: 1 }), (category, supporters, claim) => {
+			const summary = findingSummary(category, supporters, claim);
+			expect(summary.endsWith(`: ${claim}`)).toBe(true);
+			expect(summary.startsWith(supporters === 1 ? 'One comment ' : `${supporters} comments `)).toBe(true);
+			// Each category reads differently, and none leaks an undefined verb.
+			expect(new Set(CATEGORIES.map((each) => findingSummary(each, supporters, claim))).size).toBe(CATEGORIES.length);
+			expect(() => findingSummary(`${category}s`, supporters, claim)).toThrow(`${category}s`);
+		})
+	);
 });
