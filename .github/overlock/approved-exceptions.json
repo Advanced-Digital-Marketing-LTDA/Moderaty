@@ -16,6 +16,246 @@
 			"rule": "ASSERTION_NARROWED",
 			"file": "src/routes/blogs/blogs.test.ts",
 			"review_basis": "Maintainer instruction prohibits website-copy assertions; the exact patch retains structural preview-link checks."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_NARROWED:src/lib/server/deletion.test.ts:578",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/lib/server/deletion.test.ts",
+			"review_basis": "The returned grants are compared in full, with outbox ids, in the account deletion property; this one checks that Stripe trouble keeps them."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_NARROWED:src/lib/server/signupAlert.test.ts:63",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/lib/server/signupAlert.test.ts",
+			"review_basis": "The dropped subject check is wording; the recipient and message id are still checked."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_NARROWED:src/lib/server/signupAlert.test.ts:66",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/lib/server/signupAlert.test.ts",
+			"review_basis": "The dropped body check is wording; escaping and the inputs carried are checked over generated values."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_NARROWED:src/lib/server/signupAlert.test.ts:93",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/lib/server/signupAlert.test.ts",
+			"review_basis": "The spent-deadline case is covered by the send property, which generates budgets of -1 and 0."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_NARROWED:src/routes/(app)/account/account-page.test.ts:33",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/routes/(app)/account/account-page.test.ts",
+			"review_basis": "The dropped channel sentence is wording; the channel count is still checked."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_NARROWED:src/routes/(app)/account/account-page.test.ts:44",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/routes/(app)/account/account-page.test.ts",
+			"review_basis": "The same disabled check, now for both the confirmed and unconfirmed states."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_NARROWED:src/routes/(app)/org/page.server.test.ts:340",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/routes/(app)/org/page.server.test.ts",
+			"review_basis": "Replaced by the presence of the set-key form for every role and state."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_NARROWED:src/routes/(app)/org/page.server.test.ts:342",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/routes/(app)/org/page.server.test.ts",
+			"review_basis": "Replaced by the presence of the remove-key form for every role and state."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_NARROWED:src/routes/api/auth/google/callback/callback.test.ts:217",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/routes/api/auth/google/callback/callback.test.ts",
+			"review_basis": "The connected row id and title are compared in the channel listing property."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_NARROWED:src/routes/api/auth/google/callback/callback.test.ts:220",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/routes/api/auth/google/callback/callback.test.ts",
+			"review_basis": "The connected row id and title are compared in the channel listing property."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_NARROWED:src/routes/login/page.test.ts:19",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/routes/login/page.test.ts",
+			"review_basis": "The same count, written with toHaveLength."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/hooks.server.test.ts:60",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/hooks.server.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/lib/consentText.test.ts:8",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/lib/consentText.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/lib/server/deletion.test.ts:50",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/lib/server/deletion.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/lib/server/legal.test.ts:32",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/lib/server/legal.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/lib/server/oauthState.test.ts:28",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/lib/server/oauthState.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/lib/server/org.test.ts:47",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/lib/server/org.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/lib/server/ownership.test.ts:18",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/lib/server/ownership.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/lib/server/session.test.ts:29",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/lib/server/session.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/lib/server/signupAlert.test.ts:43",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/lib/server/signupAlert.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/routes/(app)/account/account-page.test.ts:10",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/(app)/account/account-page.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/routes/(app)/account/account.test.ts:68",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/(app)/account/account.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/routes/(app)/org/page.server.test.ts:71",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/(app)/org/page.server.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/routes/(app)/org/switch/switch.test.ts:48",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/(app)/org/switch/switch.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/routes/api/auth/google/callback/callback.test.ts:2",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/api/auth/google/callback/callback.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/routes/api/auth/google/login/login.test.ts:67",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/api/auth/google/login/login.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/routes/api/auth/google/oauth.test.ts:119",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/api/auth/google/oauth.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/routes/consent/consent.test.ts:114",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/consent/consent.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/routes/invite/[token]/page.server.test.ts:65",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/invite/[token]/page.server.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
+		},
+		{
+			"pull_request": 368,
+			"patch_sha256": "72631515330fc88645f1a51a700fd4165e9e58919fdc719556d60ee1d9a10af5",
+			"finding_id": "ASSERTION_REMOVED:src/routes/login/page.test.ts:22",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/login/page.test.ts",
+			"review_basis": "Test-only rewrite: example assertions replaced by properties over generated inputs, with removed test names mapped in merge-evidence-test-map.json."
 		}
 	]
 }
