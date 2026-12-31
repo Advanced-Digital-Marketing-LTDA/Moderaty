@@ -1,87 +1,123 @@
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-vi.mock('$env/dynamic/private', () => ({env:{DRY_RUN:'false', ENCRYPTION_KEY:'synthetic-quota-key', GOOGLE_CLIENT_ID:'synthetic-client', GOOGLE_CLIENT_SECRET:'synthetic-secret'}}));
-import { setupTestDb, testDb } from './testdb';
-import { channels, channelAllowedHandles, rules, moderationActions, auditLog } from './db/schema';
+import fc from 'fast-check';
+import { beforeEach, expect, test, vi } from 'vitest';
+import '$lib/server/testarbitraries';
+
+vi.mock('$env/dynamic/private', () => ({ env: { DRY_RUN: 'false', GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret' } }));
+vi.mock('$lib/server/crypto', () => ({ decrypt: () => 'refresh-token' }));
+
+import { setupTestDb, testDb, wipeTables } from './testdb';
+import { auditLog, channelAllowedHandles, channels, moderationActions, rules } from './db/schema';
 import { DeadlineExceededError } from './http';
-import { encrypt } from './crypto';
+import { createFakeYoutube, listPage, modelRemote, refusal } from './pipeline/fake-youtube';
 import { runChannel } from './pipeline/run';
 
-setupTestDb(['channels','channel_allowed_handles','rules','comments','moderation_actions','audit_log']);
-let page: unknown[];
-let lookups: string[];
-let writes: string[];
-let enrichmentFailure: Error | number | undefined;
-beforeEach(async () => {
-	page = []; lookups = []; writes = []; enrichmentFailure = undefined;
-	await testDb().db.insert(channels).values({id:'owner',title:'Synthetic',refreshTokenEnc:encrypt('synthetic-grant')});
-	await testDb().db.insert(channelAllowedHandles).values({channelId:'owner',handle:'protected_handle'});
-	await testDb().db.insert(rules).values({channelId:'owner',type:'keyword',pattern:'ban-trigger',action:'ban'});
-	vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
-		const url = new URL(input instanceof Request ? input.url : String(input));
-		if (url.pathname === '/token') return Response.json({access_token:'synthetic-token'});
-		if (url.pathname.endsWith('/commentThreads')) return Response.json({items:page});
-		if (url.pathname.endsWith('/channels')) {
-			if (url.searchParams.has('forHandle')) {lookups.push(url.searchParams.get('forHandle')!); return Response.json({items:[{id:'protected-author'}]});}
-			if (enrichmentFailure instanceof Error) throw enrichmentFailure;
-			if (enrichmentFailure) return new Response('synthetic-enrichment-failure',{status:enrichmentFailure});
-			return Response.json({items:[{id:'ordinary-author',snippet:{customUrl:'@ordinary_handle'}}]});
-		}
-		if (url.pathname.endsWith('/comments')) return Response.json({items:[{id:'ordinary-comment',snippet:{authorChannelId:{value:'ordinary-author'}}}]});
-		if (url.pathname.endsWith('/setModerationStatus') && init?.method === 'POST') {writes.push(url.href); return new Response(null,{status:204});}
-		throw new Error('Unexpected provider request');
-	});
+const TABLES = ['channels', 'channel_allowed_handles', 'rules', 'comments', 'moderation_actions', 'audit_log', 'youtube_quota_usage'];
+setupTestDb(TABLES);
+
+const youtube = createFakeYoutube();
+beforeEach(() => {
+	youtube.reset();
+	vi.stubGlobal('fetch', youtube.fetch);
+	vi.spyOn(console, 'warn').mockImplementation(() => {});
+	vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
-test.each([false,true])('audit enrichment failure does not prevent rule moderation (configured=%s)', async configured => {
-	if (!configured) await testDb().db.delete(channelAllowedHandles);
-	enrichmentFailure = 403;
-	page = [{id:'thread',snippet:{topLevelComment:{id:'ordinary-comment',snippet:{authorChannelId:{value:'ordinary-author'},authorDisplayName:'Different Name',textDisplay:'ban-trigger',publishedAt:'2026-10-09T00:00:00Z'}}}}];
-	expect(await runChannel('owner',{forceDryRun:false})).toMatchObject({fetched:1,acted:1,partial:false,handleLookupError:true});
-	expect(writes).toHaveLength(1);
-	expect(await testDb().db.select().from(moderationActions).all()).toEqual([expect.objectContaining({state:'completed',action:'ban'})]);
-	expect(await testDb().db.select().from(auditLog).all()).toEqual([expect.objectContaining({action:'ban',authorHandle:null})]);
+const AT = '2026-01-01T00:00:00.000Z';
+const WARNING = 'YouTube author handles could not be loaded';
+const idOf = (index: number) => `c${index}`;
+const handleLookups = () => youtube.requests.filter((request) => request.params.has('forHandle')).map((request) => request.params.get('forHandle')!);
+
+/** A page of comments, one per author, every one matching the channel's ban rule. */
+async function seed(authors: number, protectedAuthors: number[], extraHandles: number) {
+	await wipeTables(TABLES);
+	youtube.reset();
+	const db = testDb().db;
+	await db.insert(channels).values({ id: 'owner', title: 'Channel', refreshTokenEnc: 'grant' });
+	await db.insert(rules).values({ channelId: 'owner', type: 'keyword', pattern: 'ban-trigger', action: 'ban' });
+	const handles = [...protectedAuthors.map((index) => `handle_${index}`), ...Array.from({ length: extraHandles }, (_, index) => `elsewhere_${index}`)];
+	for (const handle of handles) await db.insert(channelAllowedHandles).values({ channelId: 'owner', handle });
+	const remote = modelRemote(youtube, Array.from({ length: authors }, (_, index) => [idOf(index), 'published']));
+	const items = Array.from({ length: authors }, (_, index) => ({
+		id: `thread-${index}`,
+		snippet: { topLevelComment: { id: idOf(index), snippet: { textDisplay: 'ban-trigger', publishedAt: AT, authorChannelId: { value: `author-${index}` }, authorDisplayName: 'Name' } } }
+	}));
+	youtube.handlers.threads = () => listPage(items);
+	youtube.handlers.listing = (params) => {
+		if (params.has('forHandle')) return { items: [{ id: 'someone-elsewhere' }] };
+		return { items: params.get('id')!.split(',').map((id) => ({ id, snippet: { customUrl: `@handle_${id.slice('author-'.length)}` } })) };
+	};
+	youtube.handlers.identities = (params) => ({ items: params.get('id')!.split(',').map((id) => ({ id, snippet: { authorChannelId: { value: `author-${id.slice(1)}` } } })) });
+	return remote;
+}
+const audits = () => testDb().db.select().from(auditLog).all();
+const actions = () => testDb().db.select().from(moderationActions).all();
+
+test('while the page names its authors no handle is looked up, and protected ones are spared', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 0, max: 6 }), fc.array(fc.nat(5), { maxLength: 3 }), fc.integer({ min: 0, max: 97 }), async (authors, picks, extra) => {
+			const spared = [...new Set(picks.filter((pick) => pick < authors))];
+			const remote = await seed(authors, spared, extra);
+			for (let run = 0; run < 2; run++) await runChannel('owner', { forceDryRun: false });
+			expect(handleLookups()).toEqual([]);
+			const banned = Array.from({ length: authors }, (_, index) => index).filter((index) => !spared.includes(index)).map(idOf);
+			expect(remote.writes.flatMap((write) => write.ids).sort()).toEqual(banned);
+			expect(remote.writes.every((write) => write.ban)).toBe(true);
+			expect((await actions()).map((action) => action.commentId).sort()).toEqual(banned);
+		}),
+		{ numRuns: 40 }
+	);
 });
 
-test('audit enrichment deadline still stops the run before any moderation write', async () => {
-	enrichmentFailure = new DeadlineExceededError();
-	page = [{id:'thread',snippet:{topLevelComment:{id:'ordinary-comment',snippet:{authorChannelId:{value:'ordinary-author'},authorDisplayName:'Different Name',textDisplay:'ban-trigger',publishedAt:'2026-10-09T00:00:00Z'}}}}];
-	expect(await runChannel('owner',{forceDryRun:false})).toMatchObject({partial:true,stoppedReason:'deadline'});
-	expect(writes).toEqual([]);
-	expect(await testDb().db.select().from(moderationActions).all()).toEqual([]);
+const failureArb = fc.constantFrom('forbidden', 'serverError', 'transport');
+function failHandles(failure: string) {
+	const listing = youtube.handlers.listing;
+	youtube.handlers.listing = (params) => {
+		if (params.has('forHandle')) return listing(params);
+		if (failure === 'transport') throw new TypeError('connection lost');
+		return refusal(failure === 'forbidden' ? 403 : 500, 'backendError');
+	};
+}
+async function settle<T>(work: Promise<T>): Promise<T> {
+	let done = false;
+	const finished = work.finally(() => { done = true; });
+	while (!done) await vi.advanceTimersByTimeAsync(1_000);
+	return finished;
+}
+
+test('a failed handle lookup never stops moderation, and every record of it says handles are missing', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 4 }), failureArb, fc.boolean(), fc.boolean(), async (authors, failure, configured, preview) => {
+			vi.useFakeTimers({ toFake: ['setTimeout'] });
+			const remote = await seed(authors, [], configured ? 2 : 0);
+			failHandles(failure);
+			const options = preview ? { forceDryRun: true, window: { boundary: '2025-01-01T00:00:00Z', pageToken: null } } : { forceDryRun: false };
+			const result = await settle(runChannel('owner', options));
+			vi.useRealTimers();
+			expect(result).toMatchObject({ fetched: authors, acted: authors, partial: false, handleLookupError: true, dryRun: preview });
+			expect(remote.writes.flatMap((write) => write.ids)).toHaveLength(preview ? 0 : authors);
+			const written = await audits();
+			expect(written).toHaveLength(authors);
+			for (const row of written) {
+				expect(row.authorHandle).toBeNull();
+				expect(row.action).toBe(preview ? 'dry-run' : 'ban');
+				if (preview) expect(row.reason).toContain(WARNING);
+			}
+		}),
+		{ numRuns: 30 }
+	);
 });
 
-test('a background preview persists missing-handle warnings in its visible audit reason', async () => {
-	enrichmentFailure = 403;
-	page = [{id:'thread',snippet:{topLevelComment:{id:'ordinary-comment',snippet:{authorChannelId:{value:'ordinary-author'},textDisplay:'ban-trigger',publishedAt:'2026-10-09T00:00:00Z'}}}}];
-	expect(await runChannel('owner',{forceDryRun:true,window:{boundary:'2026-01-01T00:00:00Z',pageToken:null}})).toMatchObject({dryRun:true,partial:false,handleLookupError:true});
-	expect(writes).toEqual([]);
-	expect(await testDb().db.select().from(auditLog).all()).toEqual([expect.objectContaining({action:'dry-run',authorHandle:null,reason:expect.stringContaining('YouTube author handles could not be loaded; moderation continued, but some audit entries have no handle.')})]);
-});
-afterEach(() => vi.unstubAllGlobals());
-
-test('an idle run makes no protected-handle lookups', async () => {
-	expect(await runChannel('owner',{forceDryRun:false})).toMatchObject({fetched:0,acted:0,partial:false});
-	expect(lookups).toEqual([]);
-	expect(writes).toEqual([]);
-});
-
-test('scoring and enforcement share current-run proofs, and a repeated page costs no handle lookup', async () => {
-	page = [{id:'thread',snippet:{topLevelComment:{id:'ordinary-comment',snippet:{authorChannelId:{value:'ordinary-author'},authorDisplayName:'Different Name',textDisplay:'ban-trigger',publishedAt:'2026-10-09T00:00:00Z'}}}}];
-	expect(await runChannel('owner',{forceDryRun:false})).toMatchObject({fetched:1,acted:1,partial:false});
-	expect(lookups).toEqual([]);
-	expect(writes).toHaveLength(1);
-	expect(new URL(writes[0]).searchParams.get('banAuthor')).toBe('true');
-	expect(await testDb().db.select().from(moderationActions).all()).toEqual([expect.objectContaining({state:'completed',action:'ban'})]);
-	lookups = []; writes = [];
-	expect(await runChannel('owner',{forceDryRun:false})).toMatchObject({acted:0,partial:false});
-	expect(lookups).toEqual([]);
-	expect(writes).toEqual([]);
-});
-
-test('100 configured handles do not require per-handle lookups for verified page authors', async () => {
-	await testDb().db.insert(channelAllowedHandles).values(Array.from({length:99},(_,index)=>({channelId:'owner',handle:`protected_${index}`})));
-	page = [{id:'thread',snippet:{topLevelComment:{id:'ordinary-comment',snippet:{authorChannelId:{value:'ordinary-author'},textDisplay:'ban-trigger',publishedAt:'2026-10-09T00:00:00Z'}}}}];
-	expect(await runChannel('owner',{forceDryRun:false})).toMatchObject({acted:1,partial:false});
-	expect(lookups).toEqual([]);
-	expect(writes).toHaveLength(1);
+test('a deadline during the handle lookup stops the run before any write', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 4 }), fc.boolean(), async (authors, configured) => {
+			const remote = await seed(authors, [], configured ? 2 : 0);
+			youtube.handlers.listing = () => {
+				throw new DeadlineExceededError();
+			};
+			await expect(runChannel('owner', { forceDryRun: false })).resolves.toMatchObject({ partial: true, stoppedReason: 'deadline' });
+			expect(remote.writes).toEqual([]);
+			expect(await actions()).toEqual([]);
+		}),
+		{ numRuns: 8 }
+	);
 });

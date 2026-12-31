@@ -1,200 +1,91 @@
+import fc from 'fast-check';
 import { afterEach, expect, test, vi } from 'vitest';
+import '$lib/server/testarbitraries';
 
-vi.mock('$env/dynamic/private', () => ({
-	env: { OPENAI_API_KEY: 'test-openai-key' }
-}));
+vi.mock('$env/dynamic/private', () => ({ env: { OPENAI_API_KEY: 'deployment-key' } }));
 
-import { scoreComment, serializeScores } from './moderation';
+import { scoreComment, serializeScores, type ToxicityScores } from './moderation';
 
-const BASE_SCORES = {
-	harassment: 0.11,
-	'harassment/threatening': 0.22,
-	hate: 0.33,
-	'hate/threatening': 0.44,
-	illicit: 0.05,
-	'illicit/violent': 0.06,
-	'self-harm': 0.07,
-	'self-harm/intent': 0.08,
-	'self-harm/instructions': 0.09,
-	sexual: 0.1,
-	'sexual/minors': 0.01,
-	violence: 0.55,
-	'violence/graphic': 0.91
-};
+const CATEGORIES = ['harassment', 'harassment/threatening', 'hate', 'hate/threatening', 'illicit', 'illicit/violent', 'self-harm', 'self-harm/intent', 'self-harm/instructions', 'sexual', 'sexual/minors', 'violence', 'violence/graphic'] as const;
 
-const LOW_SCORES = Object.fromEntries(Object.keys(BASE_SCORES).map((category) => [category, 0.01]));
+const score = fc.oneof(fc.constantFrom(0, 1), fc.double({ min: 0, max: 1, noNaN: true }));
+const scoresArb = fc.tuple(...CATEGORIES.map(() => score)).map((values) => Object.fromEntries(CATEGORIES.map((category, i) => [category, values[i] + 0])) as ToxicityScores);
+const keyArb = fc.stringMatching(/^sk-[A-Za-z0-9]{8,20}$/);
 
-function mockScores(overrides: Record<string, number> = {}) {
-	return { ...BASE_SCORES, ...overrides };
+afterEach(() => vi.unstubAllGlobals());
+
+function stubReply(body: string, status = 200) {
+	const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response(body, { status }));
+	vi.stubGlobal('fetch', fetch);
+	return fetch;
 }
+const reply = (scores: unknown) => JSON.stringify({ results: [{ category_scores: scores }] });
 
-function stubScores(categoryScores: Record<string, number>) {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
-		results: [{ category_scores: categoryScores }]
-	}), { status: 200 })));
-}
-
-afterEach(() => {
-	vi.unstubAllGlobals();
-});
-
-test('returns the maximum score across all moderation categories, including sexual', async () => {
-	const scores = mockScores({ sexual: 0.95 });
-	stubScores(scores);
-
-	const result = await scoreComment('comment text', undefined, 'test-openai-key');
-
-	expect(result.scores).toEqual(scores);
-	expect(result.score).toBe(0.95);
-});
-
-test.each([
-	['sexual', 0.95],
-	['self-harm', 0.9],
-	['illicit', 0.88]
-])('treats %s as a scored category (%f wins the max)', async (category, categoryScore) => {
-	stubScores({ ...LOW_SCORES, [category]: categoryScore });
-
-	const result = await scoreComment('comment text', undefined, 'test-openai-key');
-
-	expect(result.score).toBe(categoryScore);
-});
-
-test.each([
-	['above range', 2],
-	['below range', -0.5]
-])('rejects a category score %s (%f)', async (_label, badScore) => {
-	stubScores(mockScores({ violence: badScore }));
-
-	await expect(scoreComment('comment text', undefined, 'test-openai-key')).rejects.toThrow('out-of-range');
-});
-
-test('rejects a category score that JSON overflow parses as Infinity', async () => {
-	const scoresJson = JSON.stringify(mockScores()).replace('"violence":0.55', '"violence":1e999');
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
-		new Response(`{"results":[{"category_scores":${scoresJson}}]}`, { status: 200 })
-	));
-
-	await expect(scoreComment('comment text', undefined, 'test-openai-key')).rejects.toThrow(
-		'moderation response has missing or out-of-range category scores'
+test('the result is every category score and their maximum, for the text sent with the given key', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.string(), keyArb, scoresArb, async (text, key, scores) => {
+			const fetch = stubReply(reply(scores));
+			const result = await scoreComment(text, undefined, key);
+			// JSON has no -0, so compare against what the provider could actually send.
+			const sent = JSON.parse(JSON.stringify(scores)) as ToxicityScores;
+			expect(result.scores).toEqual(sent);
+			expect(result.score).toBe(Math.max(...Object.values(sent)));
+			expect(JSON.parse(serializeScores(result.scores))).toEqual(sent);
+			expect(fetch).toHaveBeenCalledTimes(1);
+			const [url, init] = fetch.mock.calls[0];
+			expect(new URL(url).href).toBe('https://api.openai.com/v1/moderations');
+			expect(init.method).toBe('POST');
+			expect(init.headers).toEqual({ Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' });
+			expect(JSON.parse(String(init.body))).toEqual({ model: 'omni-moderation-latest', input: text });
+		})
 	);
 });
 
-test('rejects a response missing a required category score', async () => {
-	stubScores({
-		harassment: 0.11,
-		'harassment/threatening': 0.22,
-		hate: 0.33,
-		'hate/threatening': 0.44,
-		violence: 0.55,
-		'violence/graphic': 0.91
-	});
-
-	await expect(scoreComment('comment text', undefined, 'test-openai-key')).rejects.toThrow('missing or out-of-range');
-});
-
-test('an explicit apiKey overrides the env key in the Authorization header', async () => {
-	const fetch = vi.fn().mockResolvedValue(
-		new Response(JSON.stringify({ results: [{ category_scores: mockScores() }] }), { status: 200 })
+test('a score set with any one category missing or outside 0 to 1 is rejected whole', async () => {
+	const bad = fc.oneof(
+		fc.constantFrom(undefined, null, '0.5', true, [], {}),
+		fc.double({ min: 1, minExcluded: true, max: 1e6, noNaN: true }),
+		fc.double({ min: -1e6, max: -1e-9, noNaN: true })
 	);
-	vi.stubGlobal('fetch', fetch);
-
-	await scoreComment('comment text', undefined, 'sk-org-key');
-
-	expect(fetch.mock.calls[0]?.[1]?.headers).toMatchObject({ Authorization: 'Bearer sk-org-key' });
+	await fc.assert(
+		fc.asyncProperty(scoresArb, fc.constantFrom(...CATEGORIES), bad, async (scores, category, value) => {
+			stubReply(reply({ ...scores, [category]: value }));
+			await expect(scoreComment('text', undefined, 'sk-key')).rejects.toThrow('out-of-range category scores');
+		})
+	);
+	// JSON overflow parses as Infinity.
+	stubReply(reply(Object.fromEntries(CATEGORIES.map((category) => [category, 0]))).replace('"hate":0', '"hate":1e999'));
+	await expect(scoreComment('text', undefined, 'sk-key')).rejects.toThrow('out-of-range category scores');
 });
 
-test('an omitted apiKey throws instead of falling back to the deployment key', async () => {
-	// The BYOK boundary: a lifetime org whose key resolved to undefined must
-	// queue its comments, not bill the operator's env key — a default
-	// parameter would silently re-enable exactly the fallback resolveOpenAiKey
-	// withheld (codex P1).
-	const fetch = vi.fn();
-	vi.stubGlobal('fetch', fetch);
+test('a failed request or a body without category scores is an error, never a zero score', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('null', '5', '"x"', '{}', '[]', '{"results":[]}', '{"results":[{}]}', '<html>'), async (body) => {
+			stubReply(body);
+			await expect(scoreComment('text', undefined, 'sk-key')).rejects.toThrow(/moderation/);
+		})
+	);
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(400, 401, 403, 404, 422), scoresArb, async (status, scores) => {
+			stubReply(reply(scores), status);
+			await expect(scoreComment('text', undefined, 'sk-key')).rejects.toThrow(`moderation failed: ${status}`);
+		}),
+		{ numRuns: 10 }
+	);
+});
 
-	await expect(scoreComment('comment text', undefined, undefined)).rejects.toThrow('OPENAI_API_KEY is required');
+test('without a key from the caller nothing is sent, whatever the deployment has', async () => {
+	const fetch = stubReply(reply({}));
+	for (const key of [undefined, '']) await expect(scoreComment('text', undefined, key)).rejects.toThrow('OPENAI_API_KEY is required');
 	expect(fetch).not.toHaveBeenCalled();
 });
 
-test('serializeScores returns the JSON encoding of every category score', () => {
-	const scores = mockScores();
-
-	const serialized = serializeScores(scores as Parameters<typeof serializeScores>[0]);
-
-	expect(serialized).toBe(JSON.stringify(scores));
-	expect(JSON.parse(serialized)).toEqual(scores);
-});
-
-test('rejects when the API key is empty', async () => {
-	const fetch = vi.fn();
-	vi.stubGlobal('fetch', fetch);
-
-	await expect(scoreComment('comment text', undefined, '')).rejects.toThrow('OPENAI_API_KEY is required');
+test('an expired deadline stops the request before it is sent', async () => {
+	const fetch = stubReply(reply({}));
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 0, max: 100_000 }), async (late) => {
+			await expect(scoreComment('text', Date.now() - late, 'sk-key')).rejects.toThrow('deadline');
+		})
+	);
 	expect(fetch).not.toHaveBeenCalled();
-});
-
-test('posts the comment to the OpenAI moderations endpoint as JSON', async () => {
-	const fetch = vi.fn().mockResolvedValue(
-		new Response(JSON.stringify({ results: [{ category_scores: mockScores() }] }), { status: 200 })
-	);
-	vi.stubGlobal('fetch', fetch);
-
-	await scoreComment('comment text', undefined, 'test-openai-key');
-
-	const [url, init] = fetch.mock.calls[0] as unknown as [string, { method: string; headers: Record<string, string>; body: string }];
-	expect(url).toBe('https://api.openai.com/v1/moderations');
-	expect(init.method).toBe('POST');
-	expect(init.headers['Content-Type']).toBe('application/json');
-	expect(JSON.parse(init.body)).toEqual({ model: 'omni-moderation-latest', input: 'comment text' });
-});
-
-test('rejects a non-OK moderation response with the moderation label and status', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('bad request', { status: 400 })));
-
-	await expect(scoreComment('comment text', undefined, 'test-openai-key')).rejects.toThrow('moderation failed: 400');
-});
-
-test('rejects a null moderation response body as missing category scores', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('null', { status: 200 })));
-
-	await expect(scoreComment('comment text', undefined, 'test-openai-key')).rejects.toThrow(
-		'moderation response is missing required category scores'
-	);
-});
-
-test('rejects a non-object moderation response body as missing category scores', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('5', { status: 200 })));
-
-	await expect(scoreComment('comment text', undefined, 'test-openai-key')).rejects.toThrow(
-		'moderation response is missing required category scores'
-	);
-});
-
-test('rejects a moderation response without a results array', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 200 })));
-
-	await expect(scoreComment('comment text', undefined, 'test-openai-key')).rejects.toThrow('missing or out-of-range');
-});
-
-test('rejects a moderation response with an empty results array', async () => {
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{"results": []}', { status: 200 })));
-
-	await expect(scoreComment('comment text', undefined, 'test-openai-key')).rejects.toThrow('missing or out-of-range');
-});
-
-test('accepts a category score of exactly 0', async () => {
-	stubScores(Object.fromEntries(Object.keys(BASE_SCORES).map((category) => [category, 0])));
-
-	const result = await scoreComment('comment text', undefined, 'test-openai-key');
-
-	expect(result.score).toBe(0);
-});
-
-test('accepts a category score of exactly 1', async () => {
-	stubScores(mockScores({ violence: 1 }));
-
-	const result = await scoreComment('comment text', undefined, 'test-openai-key');
-
-	expect(result.score).toBe(1);
-	expect(result.scores.violence).toBe(1);
 });

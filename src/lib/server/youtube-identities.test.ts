@@ -1,26 +1,102 @@
-import { afterEach, expect, test, vi } from 'vitest';
-import { fetchAuthorHandles, resolveHandleChannelId } from './youtube';
-afterEach(() => vi.unstubAllGlobals());
+import fc from 'fast-check';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import '$lib/server/testarbitraries';
+import { YoutubeLookupError, fetchAuthorHandles, fetchCommentAuthorIds, resolveHandleChannelId } from './youtube';
 
-test('lookup failures retain provider diagnostics and HTTP status on the server', async () => {
-	vi.stubGlobal('fetch', async () => new Response('synthetic-quota-diagnostic', {status:403}));
-	try { await resolveHandleChannelId('handle', 'synthetic-token'); throw new Error('Expected lookup failure'); }
-	catch (error) { expect(error).toMatchObject({httpStatus:403}); expect((error as Error).message).toContain('synthetic-quota-diagnostic'); }
+beforeEach(() => vi.spyOn(console, 'warn').mockImplementation(() => {}));
+afterEach(() => {
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
 });
 
-test('ordinary commenter handles come only from authoritative channel snippets in batches of fifty', async () => {
-	const ids = Array.from({length:51}, (_, index) => `author-${index}`);
-	const calls: string[][] = [];
-	vi.stubGlobal('fetch', async (input: string | URL) => {
-		const url = new URL(String(input));
-		expect(url.pathname).toBe('/youtube/v3/channels');
+test('a refused handle lookup keeps the provider’s status and detail for the server', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(400, 401, 403, 404), fc.stringMatching(/^[a-z-]{4,30}$/), async (status, detail) => {
+			vi.stubGlobal('fetch', async () => new Response(detail, { status }));
+			const error = await resolveHandleChannelId('handle', 'token').catch((cause: unknown) => cause);
+			expect(error).toBeInstanceOf(YoutubeLookupError);
+			expect(error).toMatchObject({ httpStatus: status, message: expect.stringContaining(detail) });
+		}),
+		{ numRuns: 20 }
+	);
+});
+
+const snippets = {
+	handle: (id: string) => ({ title: 'Someone Else', customUrl: `@Handle_${id}` }),
+	legacy: (id: string) => ({ title: `@Handle_${id}`, customUrl: `Handle_${id}` }),
+	short: () => ({ customUrl: '@ab' }),
+	long: () => ({ customUrl: `@${'a'.repeat(31)}` }),
+	spaced: () => ({ customUrl: '@not a handle' }),
+	none: () => ({ title: '@title_only' }),
+	author: (id: string) => ({ authorChannelId: { value: `UC${id}` }, authorDisplayName: 'Someone' }),
+	padded: (id: string) => ({ authorChannelId: { value: ` UC${id}` } }),
+	bare: (id: string) => ({ authorChannelId: `UC${id}` }),
+	nulled: () => ({ authorChannelId: null }),
+	numbered: () => ({ authorChannelId: { value: 7 } })
+};
+const specArb = fc.record({
+	id: fc.stringMatching(/^[a-z0-9]{1,8}$/),
+	answer: fc.constantFrom(...(Object.keys(snippets) as (keyof typeof snippets)[]), 'missing' as const, 'broken' as const, 'unasked' as const)
+});
+
+/** Answers an identity list call with one item per asked id, shaped as that id's spec says. */
+function stubIdentities(specs: { id: string; answer: keyof typeof snippets | 'missing' | 'broken' | 'unasked' }[]) {
+	const byId = new Map(specs.map((spec) => [spec.id, spec.answer]));
+	const batches: string[][] = [];
+	const paths = new Set<string>();
+	vi.stubGlobal('fetch', async (input: string) => {
+		const url = new URL(input);
+		paths.add(url.pathname);
 		expect(url.searchParams.get('part')).toBe('snippet');
-		const batch = url.searchParams.get('id')!.split(','); calls.push(batch);
-		return Response.json({items:batch.map(id => ({id, snippet:{title:'Impersonating Display Name', customUrl: id === 'author-0' ? 'legacy-url' : '@Handle_' + id.split('-')[1]}}))});
+		expect(url.searchParams.get('maxResults')).toBe('50');
+		const batch = url.searchParams.get('id')!.split(',');
+		batches.push(batch);
+		const items = batch.flatMap((id): { id: string; snippet: unknown }[] => {
+			const answer = byId.get(id)!;
+			if (answer === 'missing') return [];
+			if (answer === 'broken') return [{ id, snippet: null }];
+			if (answer === 'unasked') return [{ id: `${id}-other`, snippet: snippets.handle(id) }];
+			return [{ id, snippet: snippets[answer](id) }];
+		});
+		return Response.json({ items });
 	});
-	const result = await fetchAuthorHandles(ids, 'synthetic-token');
-	expect(calls.map(batch => batch.length)).toEqual([50,1]);
-	expect(result.get('author-50')).toBe('handle_50');
-	expect(result.has('author-0')).toBe(false);
-	expect([...result.values()]).not.toContain('Impersonating Display Name');
+	return { batches, paths, byId };
+}
+
+const askedArb = fc.tuple(fc.uniqueArray(specArb, { selector: (spec) => spec.id, maxLength: 120, size: 'max' }), fc.array(fc.nat(), { maxLength: 10 }));
+
+test('identities come only from the asked ids’ own snippets, each asked once in batches of 50', async () => {
+	await fc.assert(
+		fc.asyncProperty(askedArb, async ([specs, repeats]) => {
+			// Repeated and empty ids are asked about once or not at all.
+			const asked = [...specs.map((spec) => spec.id), '', ...(specs.length ? repeats.map((n) => specs[n % specs.length].id) : [])];
+			const unusable = specs.filter((spec) => spec.answer === 'broken' || spec.answer === 'unasked').length;
+			for (const [lookup, resource, wanted, value] of [
+				[fetchAuthorHandles, 'channels', 'handle', (id: string) => `handle_${id}`],
+				[fetchCommentAuthorIds, 'comments', 'author', (id: string) => `UC${id}`]
+			] as const) {
+				const api = stubIdentities(specs);
+				vi.mocked(console.warn).mockClear();
+				const result: Map<string, string> & { skippedItems?: number } = await lookup(asked, 'token');
+				expect(api.batches).toEqual(Array.from({ length: Math.ceil(specs.length / 50) }, (_, i) => specs.slice(i * 50, (i + 1) * 50).map((spec) => spec.id)));
+				for (const path of api.paths) expect(path).toBe(`/youtube/v3/${resource}`);
+				// A three-character handle is the shortest YouTube allows, so a very short id still makes one.
+				expect([...result]).toEqual(specs.filter((spec) => spec.answer === wanted).map((spec) => [spec.id, value(spec.id)]));
+				expect(vi.mocked(console.warn).mock.calls.length > 0).toBe(unusable > 0);
+				if (lookup === fetchAuthorHandles) expect(result.skippedItems ?? 0).toBe(unusable);
+			}
+		}),
+		{ numRuns: 60 }
+	);
+});
+
+test('an identity list without items fails the lookup', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('{}', '[]', '{"items":{}}', 'not json'), async (body) => {
+			vi.stubGlobal('fetch', async () => new Response(body));
+			await expect(fetchAuthorHandles(['a'], 'token')).rejects.toThrow();
+			await expect(fetchCommentAuthorIds(['a'], 'token')).rejects.toThrow();
+		}),
+		{ numRuns: 8 }
+	);
 });

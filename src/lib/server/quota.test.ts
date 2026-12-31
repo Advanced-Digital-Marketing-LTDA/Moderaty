@@ -1,224 +1,142 @@
 import { eq } from 'drizzle-orm';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import fc from 'fast-check';
+import { beforeEach, expect, test, vi } from 'vitest';
+import './testarbitraries';
 import { youtubeQuotaUsage } from '$lib/server/db/schema';
+import { expectInformativeLogs } from '$lib/server/testlogs';
 import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { youtubeEndpoint } from './youtube';
-import {
-	flushYoutubeUnits,
-	isQuotaFailure,
-	markQuotaExhausted,
-	pacificDay,
-	readQuotaExhaustedToday,
-	readYoutubeUnitsToday,
-	recordYoutubeUnits,
-	YOUTUBE_UNIT_COST
-} from './quota';
+import { flushYoutubeUnits, isQuotaFailure, markQuotaExhausted, pacificDay, readQuotaExhaustedToday, readYoutubeUnitsToday, recordYoutubeUnits, type YoutubeEndpoint } from './quota';
 
 setupTestDb(['youtube_quota_usage']);
 
-// 2026-11-07 04:00 in Los Angeles (PST), so the Pacific day is 2026-11-07 for every test below.
-const NOON_UTC_MS = Date.parse('2026-11-07T12:00:00.000Z');
-const TODAY = '2026-11-07';
+// Google's published prices and the request each one bills.
+const PRICES: [method: string, path: string, endpoint: YoutubeEndpoint, units: number][] = [
+	['GET', '/commentThreads', 'commentThreads.list', 1],
+	['GET', '/comments', 'comments.list', 1],
+	['GET', '/channels', 'channels.list', 1],
+	['GET', '/videos', 'videos.list', 1],
+	['POST', '/comments/setModerationStatus', 'comments.setModerationStatus', 50],
+	['DELETE', '/comments', 'comments.delete', 50]
+];
 
-/** The stored units for a Pacific day, or undefined when the day has no row. */
-async function storedUnits(day = TODAY): Promise<number | undefined> {
-	return (await testDb().db.select({ units: youtubeQuotaUsage.units }).from(youtubeQuotaUsage).where(eq(youtubeQuotaUsage.day, day)).get())?.units;
+const HOUR = 3_600_000;
+/** US Pacific time: UTC-7 from 10:00 UTC on March's second Sunday to 09:00 UTC on November's first, else UTC-8. */
+function pacificDate(instant: number): string {
+	const year = new Date(instant).getUTCFullYear();
+	const sunday = (month: number, nth: number) => 1 + ((7 - new Date(Date.UTC(year, month, 1)).getUTCDay()) % 7) + 7 * (nth - 1);
+	const summer = instant >= Date.UTC(year, 2, sunday(2, 2), 10) && instant < Date.UTC(year, 10, sunday(10, 1), 9);
+	return new Date(instant - (summer ? 7 : 8) * HOUR).toISOString().slice(0, 10);
 }
+// Any instant, with extra weight on the hours around Pacific midnight and the clock changes.
+const instantArb = fc.oneof(
+	fc.integer({ min: Date.UTC(2020, 0, 1), max: Date.UTC(2040, 0, 1) }),
+	fc.record({ day: fc.integer({ min: 18_000, max: 25_000 }), hour: fc.constantFrom(6, 7, 8, 9, 10), offset: fc.constantFrom(-1, 0, 1) }).map(({ day, hour, offset }) => day * 24 * HOUR + hour * HOUR + offset)
+);
 
-beforeEach(async () => {
-	// Units recorded by earlier tests in this file are still pending in memory. Drain them, then start from an empty meter.
+const rows = () => testDb().db.select().from(youtubeQuotaUsage).all();
+const totals = async () => new Map((await rows()).map((row) => [row.day, row.units]));
+async function reset() {
+	// Units recorded earlier are still pending in memory.
 	await flushYoutubeUnits(testDb().db);
 	await wipeTables(['youtube_quota_usage']);
+}
+beforeEach(async () => {
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+	await reset();
 });
 
-afterEach(() => {
-	vi.restoreAllMocks();
+test('each request is billed at its published price, and a request with no price is refused', () => {
+	fc.assert(
+		fc.property(fc.constantFrom(...PRICES), fc.stringMatching(/^[a-z]{1,6}=[a-z]{1,6}$/), fc.boolean(), ([method, path, endpoint], query, lower) => {
+			expect(youtubeEndpoint(lower ? method.toLowerCase() : method, `${path}?${query}`)).toBe(endpoint);
+			const other = `${path}/extra`;
+			expect(() => youtubeEndpoint(method, `${other}?${query}`)).toThrow(other);
+		})
+	);
 });
 
-describe('unit costs', () => {
-	test('each documented YouTube endpoint has its documented unit cost', () => {
-		expect(YOUTUBE_UNIT_COST).toEqual({
-			'commentThreads.list': 1,
-			'comments.list': 1,
-			'channels.list': 1,
-			'videos.list': 1,
-			'comments.setModerationStatus': 50,
-			'comments.delete': 50
-		});
-	});
-
-	test.each([
-		['GET', '/commentThreads?part=snippet', 'commentThreads.list'],
-		['GET', '/comments?part=snippet', 'comments.list'],
-		['POST', '/comments/setModerationStatus?id=c1', 'comments.setModerationStatus'],
-		['DELETE', '/comments?id=c1', 'comments.delete'],
-		['GET', '/channels?part=id', 'channels.list'],
-		['GET', '/videos?part=snippet', 'videos.list']
-	])('%s %s is billed to %s', (method, path, endpoint) => {
-		expect(youtubeEndpoint(method, path)).toBe(endpoint);
-	});
-
-	test('a request with no documented endpoint throws, naming the route', () => {
-		expect(() => youtubeEndpoint('POST', '/channels?part=id')).toThrow('no quota endpoint for YouTube request POST /channels');
-	});
+test('a day is the calendar date in Pacific time, clock changes included', () => {
+	fc.assert(
+		fc.property(instantArb, (instant) => {
+			expect(pacificDay(instant)).toBe(pacificDate(instant));
+		}),
+		{ numRuns: 500 }
+	);
 });
 
-describe('pacificDay', () => {
-	test('one second before Pacific midnight in winter is still the previous day', () => {
-		expect(pacificDay(Date.parse('2026-11-08T07:59:59.000Z'))).toBe('2026-11-07');
-	});
+const callArb = fc.record({ price: fc.constantFrom(...PRICES), instant: instantArb, flush: fc.boolean() });
 
-	test('the Pacific day rolls over at 08:00 UTC in winter', () => {
-		expect(pacificDay(Date.parse('2026-11-08T08:00:00.000Z'))).toBe('2026-11-08');
-	});
-
-	test('the Pacific day follows daylight saving time, so 06:59:59 UTC in July is still the previous day', () => {
-		expect(pacificDay(Date.parse('2026-07-01T06:59:59.000Z'))).toBe('2026-06-30');
-	});
+test('however calls and flushes interleave, each day holds the price of its own calls once', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(callArb, { maxLength: 12 }), fc.nat(5000), async (calls, stored) => {
+			await reset();
+			const now = Date.UTC(2030, 5, 1, 12);
+			await testDb().db.insert(youtubeQuotaUsage).values({ day: pacificDate(now), units: stored });
+			const expected = new Map([[pacificDate(now), stored]]);
+			const flushes: Promise<void>[] = [];
+			for (const { price, instant, flush } of [...calls, { price: PRICES[0], instant: now, flush: false }]) {
+				recordYoutubeUnits(price[2], instant);
+				expected.set(pacificDate(instant), (expected.get(pacificDate(instant)) ?? 0) + price[3]);
+				// Not awaited, so flushes overlap.
+				if (flush) flushes.push(flushYoutubeUnits(testDb().db));
+			}
+			await Promise.all(flushes);
+			// Units still pending count towards today before they are stored.
+			if (flushes.length === 0) await expect(readYoutubeUnitsToday(testDb().db, now)).resolves.toBe(expected.get(pacificDate(now)));
+			await flushYoutubeUnits(testDb().db);
+			expect(await totals()).toEqual(expected);
+			await expect(readYoutubeUnitsToday(testDb().db, now)).resolves.toBe(expected.get(pacificDate(now)));
+		}),
+		{ numRuns: 60 }
+	);
 });
 
-describe('isQuotaFailure', () => {
-	test.each([
-		'setModerationStatus failed: 403 {"reason":"quotaExceeded"}',
-		'commentThreads.list failed: 403 {"reason":"dailyLimitExceeded"}',
-		'comments.list failed: 429 {"reason":"rateLimitExceeded"}',
-		'comments.delete failed: 403 {"reason":"userRateLimitExceeded"}'
-	])('%s is a quota failure', (message) => {
-		expect(isQuotaFailure(new Error(message))).toBe(true);
-	});
-
-	test('a refused comment and a non-error value are not quota failures', () => {
-		expect(isQuotaFailure(new Error('setModerationStatus failed: 400 {"reason":"badRequest"}'))).toBe(false);
-		expect(isQuotaFailure('quotaExceeded')).toBe(false);
-	});
+test('a flush with nothing pending writes nothing, and a failed flush keeps the units for the next', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(...PRICES), instantArb, async ([, , endpoint, units], instant) => {
+			await reset();
+			await flushYoutubeUnits(testDb().db);
+			expect(await rows()).toEqual([]);
+			recordYoutubeUnits(endpoint, instant);
+			const insert = vi.spyOn(testDb().db, 'insert').mockImplementationOnce(() => {
+				throw new Error('database unavailable');
+			});
+			await expect(flushYoutubeUnits(testDb().db)).rejects.toThrow('database unavailable');
+			insert.mockRestore();
+			await flushYoutubeUnits(testDb().db);
+			expect(await totals()).toEqual(new Map([[pacificDate(instant), units]]));
+		}),
+		{ numRuns: 20 }
+	);
 });
 
-describe('the day meter', () => {
-	test('one commentThreads.list call and one setModerationStatus call flush as exactly 51 units for today', async () => {
-		recordYoutubeUnits('commentThreads.list', NOON_UTC_MS);
-		recordYoutubeUnits('comments.setModerationStatus', NOON_UTC_MS);
-
-		await flushYoutubeUnits(testDb().db);
-
-		expect(await storedUnits()).toBe(51);
-	});
-
-	test('a later flush with one comments.delete adds exactly 50, for a total of 101', async () => {
-		recordYoutubeUnits('commentThreads.list', NOON_UTC_MS);
-		recordYoutubeUnits('comments.setModerationStatus', NOON_UTC_MS);
-		await flushYoutubeUnits(testDb().db);
-
-		recordYoutubeUnits('comments.delete', NOON_UTC_MS);
-		await flushYoutubeUnits(testDb().db);
-
-		expect(await storedUnits()).toBe(101);
-	});
-
-	test('a flush with nothing pending writes nothing', async () => {
-		const insert = vi.spyOn(testDb().db, 'insert');
-
-		await flushYoutubeUnits(testDb().db);
-
-		expect(insert).not.toHaveBeenCalled();
-		expect(await storedUnits()).toBeUndefined();
-	});
-
-	test('a failed flush propagates and keeps the pending units for the next flush', async () => {
-		recordYoutubeUnits('comments.delete', NOON_UTC_MS);
-		await testDb().client.execute('DROP TABLE youtube_quota_usage');
-
-		await expect(flushYoutubeUnits(testDb().db)).rejects.toThrow(/youtube_quota_usage/);
-
-		await testDb().client.execute('CREATE TABLE youtube_quota_usage (day TEXT PRIMARY KEY NOT NULL, units INTEGER NOT NULL DEFAULT 0, exhausted_at TEXT)');
-		await flushYoutubeUnits(testDb().db);
-		expect(await storedUnits()).toBe(50);
-	});
-
-	test('readYoutubeUnitsToday includes units recorded but not yet flushed', async () => {
-		await testDb().db.insert(youtubeQuotaUsage).values({ day: TODAY, units: 7 });
-		recordYoutubeUnits('comments.delete', NOON_UTC_MS);
-
-		expect(await readYoutubeUnitsToday(testDb().db, NOON_UTC_MS)).toBe(57);
-
-		await flushYoutubeUnits(testDb().db);
-		expect(await readYoutubeUnitsToday(testDb().db, NOON_UTC_MS)).toBe(57);
-	});
-
-	test('units are dated by the Pacific day they were recorded on, even when flushed after midnight', async () => {
-		recordYoutubeUnits('comments.delete', Date.parse('2026-11-08T07:59:50.000Z'));
-		// Recorded at 23:59:50 Pacific on 2026-11-07. Flushed at 00:00:10 Pacific on 2026-11-08.
-
-		await flushYoutubeUnits(testDb().db);
-
-		expect(await storedUnits('2026-11-07')).toBe(50);
-		expect(await storedUnits('2026-11-08')).toBeUndefined();
-	});
-
-	test('two overlapping flushes write the pending units once, not twice', async () => {
-		recordYoutubeUnits('comments.delete', NOON_UTC_MS);
-
-		await Promise.all([flushYoutubeUnits(testDb().db), flushYoutubeUnits(testDb().db)]);
-
-		expect(await storedUnits()).toBe(50);
-		expect(await readYoutubeUnitsToday(testDb().db, NOON_UTC_MS)).toBe(50);
-	});
-
-	test("readYoutubeUnitsToday counts only today: yesterday's row is ignored", async () => {
-		await testDb().db.insert(youtubeQuotaUsage).values({ day: '2026-11-06', units: 900 });
-
-		expect(await readYoutubeUnitsToday(testDb().db, NOON_UTC_MS)).toBe(0);
-	});
+test('a quota refusal holds for the rest of its Pacific day only, is logged, and leaves the units', async () => {
+	await fc.assert(
+		fc.asyncProperty(instantArb, instantArb, fc.option(fc.nat(5000), { nil: null }), async (refused, asked, units) => {
+			await reset();
+			vi.mocked(console.error).mockClear();
+			if (units !== null) await testDb().db.insert(youtubeQuotaUsage).values({ day: pacificDate(refused), units });
+			await expect(readQuotaExhaustedToday(testDb().db, refused)).resolves.toBe(false);
+			await markQuotaExhausted(testDb().db, refused);
+			expect(console.error).toHaveBeenCalledTimes(1);
+			expectInformativeLogs(console.error);
+			await expect(readQuotaExhaustedToday(testDb().db, refused)).resolves.toBe(true);
+			await expect(readQuotaExhaustedToday(testDb().db, asked)).resolves.toBe(pacificDate(asked) === pacificDate(refused));
+			const row = await testDb().db.select().from(youtubeQuotaUsage).where(eq(youtubeQuotaUsage.day, pacificDate(refused))).get();
+			expect(row).toEqual({ day: pacificDate(refused), units: units ?? 0, exhaustedAt: new Date(refused).toISOString() });
+		}),
+		{ numRuns: 40 }
+	);
 });
 
-describe('readQuotaExhaustedToday', () => {
-	test('is false when today has no row', async () => {
-		expect(await readQuotaExhaustedToday(testDb().db, NOON_UTC_MS)).toBe(false);
-	});
-
-	test('is false for today when units were recorded but no quota refusal stamped the day', async () => {
-		await testDb().db.insert(youtubeQuotaUsage).values({ day: TODAY, units: 900 });
-
-		expect(await readQuotaExhaustedToday(testDb().db, NOON_UTC_MS)).toBe(false);
-	});
-
-	test("is false when only yesterday's Pacific day was stamped", async () => {
-		await testDb().db.insert(youtubeQuotaUsage).values({ day: '2026-11-06', units: 0, exhaustedAt: '2026-11-06T12:00:00.000Z' });
-
-		expect(await readQuotaExhaustedToday(testDb().db, NOON_UTC_MS)).toBe(false);
-	});
-
-	test('is true once a quota refusal has stamped today', async () => {
-		await testDb().db.insert(youtubeQuotaUsage).values({ day: TODAY, units: 0, exhaustedAt: '2026-11-07T12:00:00.000Z' });
-
-		expect(await readQuotaExhaustedToday(testDb().db, NOON_UTC_MS)).toBe(true);
-	});
-
-	test('the stamp holds until the Pacific day rolls over at 08:00 UTC in winter', async () => {
-		await testDb().db.insert(youtubeQuotaUsage).values({ day: TODAY, units: 0, exhaustedAt: '2026-11-07T12:00:00.000Z' });
-
-		expect(await readQuotaExhaustedToday(testDb().db, Date.parse('2026-11-08T07:59:59.000Z'))).toBe(true);
-		expect(await readQuotaExhaustedToday(testDb().db, Date.parse('2026-11-08T08:00:00.000Z'))).toBe(false);
-	});
-});
-
-describe('markQuotaExhausted', () => {
-	test('stamps today with the exact instant and leaves its units unchanged', async () => {
-		await testDb().db.insert(youtubeQuotaUsage).values({ day: TODAY, units: 900 });
-		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-		await markQuotaExhausted(testDb().db, NOON_UTC_MS);
-
-		const row = await testDb().db.select().from(youtubeQuotaUsage).where(eq(youtubeQuotaUsage.day, TODAY)).get();
-		expect(row).toEqual({ day: TODAY, units: 900, exhaustedAt: '2026-11-07T12:00:00.000Z' });
-		expect(error).toHaveBeenCalledWith('YouTube quota exhausted; reply checks stop until the Pacific day rolls over');
-	});
-
-	test('with no row for today, the stamp creates it with zero units', async () => {
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-
-		await markQuotaExhausted(testDb().db, NOON_UTC_MS);
-
-		const row = await testDb().db.select().from(youtubeQuotaUsage).where(eq(youtubeQuotaUsage.day, TODAY)).get();
-		expect(row).toEqual({ day: TODAY, units: 0, exhaustedAt: '2026-11-07T12:00:00.000Z' });
-	});
+test('only an error naming a spent quota or rate budget is a quota failure', () => {
+	const reasons = ['quotaExceeded', 'dailyLimitExceeded', 'rateLimitExceeded', 'userRateLimitExceeded'];
+	fc.assert(
+		fc.property(fc.constantFrom(...reasons), fc.stringMatching(/^[a-z .:{}"]{0,30}$/), fc.constantFrom('badRequest', 'forbidden', 'processingFailure'), (reason, detail, other) => {
+			expect(isQuotaFailure(new Error(`${detail}${reason}${detail}`))).toBe(true);
+			expect(isQuotaFailure(new Error(`${detail}${other}`))).toBe(false);
+			expect(isQuotaFailure(reason)).toBe(false);
+		})
+	);
 });

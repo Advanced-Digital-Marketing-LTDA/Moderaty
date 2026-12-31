@@ -1,447 +1,198 @@
-import { beforeEach, afterEach, expect, test, vi } from 'vitest';
+import fc from 'fast-check';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import '$lib/server/testarbitraries';
+import { expectInformativeLogs } from '$lib/server/testlogs';
 
 vi.mock('$env/dynamic/private', () => ({ env: {} }));
 
-import { fetchNewComments, MAX_REPLY_LOOKUPS_PER_TICK, MAX_REPLY_PAGES_PER_THREAD } from './youtube';
+import { fetchNewComments } from './youtube';
 
-const CHANNEL = 'channel';
+const CHANNEL = 'own-channel';
+const CURSOR = Date.parse('2026-01-02T00:00:00.000Z');
+// Provider quota decisions: lookup pages per thread, and lookups per call when no budget is given.
+const PAGES_PER_THREAD = 5;
+const DEFAULT_BUDGET = 10;
 
-// Pins the reply lookup limits; a change is a quota decision, not a refactor.
-test('the reply lookup limits match the documented values', () => {
-	expect(MAX_REPLY_PAGES_PER_THREAD).toBe(5);
-	expect(MAX_REPLY_LOOKUPS_PER_TICK).toBe(10);
+type Kind = 'other' | 'own' | 'malformed';
+const BROKEN_REPLIES: ((id: string) => unknown)[] = [() => 'not-an-object', () => null, (id) => ({ id }), (id) => ({ id, snippet: { publishedAt: new Date(CURSOR).toISOString() } })];
+
+function resource(id: string, author: string, publishedAt = CURSOR) {
+	return { id, snippet: { textDisplay: `text ${id}`, publishedAt: new Date(publishedAt).toISOString(), authorChannelId: { value: author }, authorDisplayName: `name ${id}`, videoId: 'reply-video' } };
+}
+
+const replyArb = fc.record({ kind: fc.constantFrom<Kind>('other', 'other', 'own', 'malformed'), fault: fc.nat(BROKEN_REPLIES.length - 1) });
+const threadArb = fc.record({
+	replies: fc.array(replyArb, { maxLength: 8 }),
+	embedded: fc.nat(8),
+	repeatEmbedded: fc.boolean(),
+	pageSize: fc.integer({ min: 1, max: 3 }),
+	brokenParent: fc.integer({ min: 0, max: 4 }).map((n) => n === 0),
+	age: fc.integer({ min: 0, max: 100_000 })
 });
+type Thread = typeof threadArb extends fc.Arbitrary<infer T> ? T : never;
 
-/** A commentThreads item. `replies` is omitted when undefined, so `replies: 'garbage'` is a wrong-typed container. `text: null` drops the top-level textDisplay. */
-function thread(id: string, options: { publishedAt?: string; totalReplyCount?: unknown; replies?: unknown; videoId?: string; text?: null } = {}) {
-	const snippet: Record<string, unknown> = {
-		videoId: options.videoId ?? `video-${id}`,
-		topLevelComment: {
-			id,
-			snippet: {
-				textDisplay: options.text === null ? undefined : `Comment ${id}`,
-				publishedAt: options.publishedAt ?? '2026-01-04T00:00:00.000Z',
-				authorChannelId: { value: `author-${id}` },
-				authorDisplayName: `Author ${id}`
-			}
-		}
-	};
-	if (options.totalReplyCount !== undefined) snippet.totalReplyCount = options.totalReplyCount;
-	const item: Record<string, unknown> = { id: `thread-${id}`, snippet };
-	if (options.replies !== undefined) item.replies = options.replies;
-	return item;
+const parentId = (t: number) => `p${t}`;
+const replyId = (t: number, r: number) => `p${t}-r${r}`;
+const raw = (t: number, r: number, reply: Thread['replies'][number]) =>
+	reply.kind === 'malformed' ? BROKEN_REPLIES[reply.fault](replyId(t, r)) : resource(replyId(t, r), reply.kind === 'own' ? CHANNEL : `viewer-${r}`);
+
+function item(t: number, publishedAt: number, broken: boolean, total: unknown, replies: unknown) {
+	const top = resource(parentId(t), `viewer-${t}`, publishedAt) as { id: string; snippet: Record<string, unknown> };
+	if (broken) delete top.snippet.textDisplay;
+	return { id: `thread-${t}`, snippet: { videoId: `video-${t}`, topLevelComment: top, ...(total === undefined ? {} : { totalReplyCount: total }) }, ...(replies === undefined ? {} : { replies }) };
 }
 
-/** A comments resource. `text: null` drops textDisplay; `videoId` is set on the reply itself. */
-function reply(id: string, options: { author?: string; text?: string | null; videoId?: string } = {}) {
-	return {
-		id,
-		snippet: {
-			textDisplay: options.text === null ? undefined : (options.text ?? `Reply ${id}`),
-			publishedAt: '2026-01-04T01:00:00.000Z',
-			authorChannelId: { value: options.author ?? `replier-${id}` },
-			authorDisplayName: `Replier ${id}`,
-			...(options.videoId === undefined ? {} : { videoId: options.videoId })
-		}
-	};
-}
-
-function json(payload: unknown): Response {
-	return new Response(JSON.stringify(payload), { status: 200 });
-}
-
-/**
- * Answers fetch calls in order. A call with no queued response throws a plain
- * Error (never retried by fetchWithRetry), so an unexpected request fails the test.
- */
-function stubFetch(...responses: Response[]) {
-	const queue = [...responses];
-	const fetch = vi.fn(async (url: RequestInfo | URL) => {
-		const next = queue.shift();
-		if (!next) throw new Error(`unexpected fetch ${String(url)}`);
-		return next;
+/** Serves one commentThreads page, then each thread's full reply list in pages, like comments.list does. */
+function stubApi(items: unknown[], lists: unknown[][] = [], pageSizes: number[] = []) {
+	const calls: URL[] = [];
+	vi.stubGlobal('fetch', async (input: string) => {
+		const url = new URL(input);
+		calls.push(url);
+		if (url.pathname.endsWith('/commentThreads')) return Response.json({ items });
+		const t = Number(url.searchParams.get('parentId')!.slice(1));
+		const page = Number(url.searchParams.get('pageToken') ?? 0);
+		const size = pageSizes[t];
+		const more = (page + 1) * size < lists[t].length;
+		return Response.json({ items: lists[t].slice(page * size, (page + 1) * size), ...(more ? { nextPageToken: String(page + 1) } : {}) });
 	});
-	vi.stubGlobal('fetch', fetch);
-	return fetch;
+	return calls;
 }
 
-function calledUrls(fetch: ReturnType<typeof stubFetch>): URL[] {
-	return fetch.mock.calls.map(([url]) => new URL(String(url)));
-}
-
-beforeEach(() => {
-	vi.spyOn(console, 'warn').mockImplementation(() => {});
-});
-
+beforeEach(() => vi.spyOn(console, 'warn').mockImplementation(() => {}));
 afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 });
 
-test('without includeReplies it requests part=snippet, never looks up replies, ignores embedded replies, and returns exactly three keys', async () => {
-	const fetch = stubFetch(json({
-		items: [thread('p', { totalReplyCount: 5, replies: { comments: [reply('r1')] } })]
-	}));
+test('every reply a thread reports is returned once, skipped as the channel’s own, or counted as shortfall, within the lookup limits', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(threadArb, { minLength: 1, maxLength: 7 }), fc.option(fc.integer({ min: 0, max: 14 }), { nil: undefined }), fc.nat(8), async (threads, budget, cut) => {
+			const stop = Math.min(cut, threads.length);
+			const lists = threads.map((thread, t) => thread.replies.map((reply, r) => raw(t, r, reply)));
+			// A malformed reply is listed once, so the reported total stays the number of replies.
+			const embedded = threads.map((thread, t) => {
+				const shown = lists[t].slice(0, thread.embedded);
+				return thread.repeatEmbedded ? [...shown, ...shown.filter((_, r) => thread.replies[r].kind !== 'malformed')] : shown;
+			});
+			const items = threads.map((thread, t) =>
+				item(t, t < stop ? CURSOR + thread.age : CURSOR - 1 - thread.age, thread.brokenParent, thread.replies.length, embedded[t].length ? { comments: embedded[t] } : undefined)
+			);
+			const calls = stubApi(items, lists, threads.map((thread) => thread.pageSize));
+			vi.mocked(console.warn).mockClear();
+			const result = await fetchNewComments(CHANNEL, 'token', new Date(CURSOR).toISOString(), { includeReplies: true, ...(budget === undefined ? {} : { replyLookupBudget: budget }) });
 
-	const result = await fetchNewComments(CHANNEL, 'token', null);
+			// The walk ends at the first intact comment older than the cursor.
+			const end = threads.findIndex((thread, t) => t >= stop && !thread.brokenParent);
+			const walked = threads.map((thread, t) => ({ thread, t })).filter(({ t }) => end === -1 || t < end);
+			let remaining = budget ?? DEFAULT_BUDGET;
+			const lookups: { t: number; page: string | null }[] = [];
+			const incomplete: number[] = [];
+			for (const { thread, t } of walked) {
+				if (thread.brokenParent || thread.embedded >= thread.replies.length) continue;
+				incomplete.push(t);
+				const pages = Math.min(Math.ceil(thread.replies.length / thread.pageSize), PAGES_PER_THREAD, remaining);
+				remaining -= pages;
+				for (let page = 0; page < pages; page++) lookups.push({ t, page: page ? String(page) : null });
+			}
+			const sent = calls.slice(1);
+			expect(sent.map((url) => ({ t: Number(url.searchParams.get('parentId')!.slice(1)), page: url.searchParams.get('pageToken') }))).toEqual(lookups);
+			for (const url of sent) expect(Object.fromEntries(url.searchParams)).toMatchObject({ part: 'snippet', maxResults: '100', textFormat: 'plainText' });
+			expect(calls[0].searchParams.get('part')).toBe('snippet,replies');
+			expect(result.overflow).toEqual(incomplete.length ? { threads: incomplete.length, lookups: lookups.length } : undefined);
 
-	expect(calledUrls(fetch).map((url) => url.pathname)).toEqual(['/youtube/v3/commentThreads']);
-	expect(calledUrls(fetch)[0]?.searchParams.get('part')).toBe('snippet');
-	expect(result.comments.map((comment) => comment.id)).toEqual(['p']);
-	expect(result.comments[0]).not.toHaveProperty('parentId');
-	expect(Object.keys(result).sort()).toEqual(['comments', 'nextPageToken', 'reachedCursor']);
-});
+			const expected: unknown[] = [];
+			let own = 0;
+			for (const { thread, t } of walked) {
+				if (thread.brokenParent) continue;
+				const looked = lookups.filter((call) => call.t === t).length * thread.pageSize;
+				expected.push({ id: parentId(t), threadId: `thread-${t}`, videoId: 'reply-video' });
+				thread.replies.forEach((reply, r) => {
+					if (r >= Math.max(thread.embedded, looked)) return;
+					if (reply.kind === 'own') own += 1;
+					if (reply.kind === 'other') expected.push({ id: replyId(t, r), parentId: parentId(t), threadId: `thread-${t}`, videoId: `video-${t}` });
+				});
+			}
+			expect(result.comments.map(({ id, parentId: parent, threadId, videoId }) => (parent === undefined ? { id, threadId, videoId } : { id, parentId: parent, threadId, videoId }))).toEqual(expected);
+			expect(result.ownRepliesSkipped ?? 0).toBe(own);
 
-test('includeReplies requests part=snippet,replies and returns each embedded reply after its parent, with the thread video', async () => {
-	const fetch = stubFetch(json({
-		items: [thread('p', {
-			videoId: 'video-thread',
-			totalReplyCount: 2,
-			replies: { comments: [reply('r1', { videoId: 'video-reply-own' }), reply('r2', { videoId: 'video-reply-own' })] }
-		})]
-	}));
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	expect(calledUrls(fetch).map((url) => url.searchParams.get('part'))).toEqual(['snippet,replies']);
-	expect(result.comments).toEqual([
-		{
-			id: 'p',
-			threadId: 'thread-p',
-			videoId: 'video-thread',
-			authorChannelId: 'author-p',
-			authorName: 'Author p',
-			text: 'Comment p',
-			publishedAt: '2026-01-04T00:00:00.000Z'
-		},
-		{
-			id: 'r1',
-			threadId: 'thread-p',
-			parentId: 'p',
-			videoId: 'video-thread',
-			authorChannelId: 'replier-r1',
-			authorName: 'Replier r1',
-			text: 'Reply r1',
-			publishedAt: '2026-01-04T01:00:00.000Z'
-		},
-		{
-			id: 'r2',
-			threadId: 'thread-p',
-			parentId: 'p',
-			videoId: 'video-thread',
-			authorChannelId: 'replier-r2',
-			authorName: 'Replier r2',
-			text: 'Reply r2',
-			publishedAt: '2026-01-04T01:00:00.000Z'
-		}
-	]);
-	expect(Object.keys(result).sort()).toEqual(['comments', 'nextPageToken', 'reachedCursor']);
-});
-
-test('a reply without textDisplay is warned and counted in replyShortfall while its siblings and parent are kept', async () => {
-	const warn = vi.mocked(console.warn);
-	stubFetch(json({
-		items: [thread('p', { totalReplyCount: 3, replies: { comments: [reply('r1'), reply('bad', { text: null }), reply('r2')] } })]
-	}));
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	expect(result.comments.map((comment) => comment.id)).toEqual(['p', 'r1', 'r2']);
-	expect(result.replyShortfall).toBe(1);
-	expect(warn).toHaveBeenCalledWith(expect.stringContaining('commentThreads.list response item 0 reply 1 is malformed'));
-	expect(Object.keys(result).sort()).toEqual(['comments', 'nextPageToken', 'reachedCursor', 'replyShortfall']);
-});
-
-test('without a total, each malformed reply is counted in replyShortfall and no lookup runs', async () => {
-	const fetch = stubFetch(json({
-		items: [thread('p', { replies: { comments: [reply('r1'), reply('bad', { text: null })] } })]
-	}));
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	expect(calledUrls(fetch)).toHaveLength(1);
-	expect(result.comments.map((comment) => comment.id)).toEqual(['p', 'r1']);
-	expect(result.replyShortfall).toBe(1);
-});
-
-test('a thread with no totalReplyCount warns once that its reply count is unknown, and keeps its embedded replies with no lookup', async () => {
-	const warn = vi.mocked(console.warn);
-	const fetch = stubFetch(json({ items: [thread('p', { replies: { comments: [reply('r1')] } })] }));
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	expect(result.comments.map((comment) => comment.id)).toEqual(['p', 'r1']);
-	expect(result).not.toHaveProperty('replyShortfall');
-	expect(calledUrls(fetch)).toHaveLength(1);
-	expect(warn).toHaveBeenCalledTimes(1);
-	expect(warn).toHaveBeenCalledWith('commentThreads.list response item 0 has no totalReplyCount; the reply count is unknown');
-});
-
-test('a malformed top-level comment is skipped, and its thread total is counted in replyShortfall without a lookup', async () => {
-	const warn = vi.mocked(console.warn);
-	const fetch = stubFetch(json({
-		items: [thread('bad', { text: null, totalReplyCount: 3 }), thread('good', { totalReplyCount: 0 })]
-	}));
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	expect(result.comments.map((comment) => comment.id)).toEqual(['good']);
-	expect(result.replyShortfall).toBe(3);
-	expect(calledUrls(fetch)).toHaveLength(1);
-	expect(warn).toHaveBeenCalledWith('commentThreads.list response item 0 is malformed; its 3 replies are counted in replyShortfall without a lookup');
-	// One warning for the parse fault (raised by the parser) and one for the reply accounting.
-	expect(warn).toHaveBeenCalledTimes(2);
-});
-
-test('a malformed top-level comment whose thread total is not valid adds nothing to replyShortfall and only warns', async () => {
-	const warn = vi.mocked(console.warn);
-	const fetch = stubFetch(json({ items: [thread('bad', { text: null, totalReplyCount: 'many' })] }));
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	expect(result.comments).toEqual([]);
-	expect(result).not.toHaveProperty('replyShortfall');
-	expect(calledUrls(fetch)).toHaveLength(1);
-	expect(warn).toHaveBeenCalledWith('commentThreads.list response item 0 totalReplyCount "many" is not a non-negative integer; the reply count is unknown');
-	expect(warn).toHaveBeenCalledTimes(2);
-});
-
-test.each([
-	['a string', 'garbage'],
-	['an object whose comments is not an array', { comments: 'nope' }]
-])('a replies container that is %s keeps the parent, drops the replies, warns, and counts totalReplyCount as shortfall', async (_label, replies) => {
-	const warn = vi.mocked(console.warn);
-	const fetch = stubFetch(json({ items: [thread('p', { totalReplyCount: 3, replies })] }));
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	expect(calledUrls(fetch)).toHaveLength(1);
-	expect(result.comments.map((comment) => comment.id)).toEqual(['p']);
-	expect(result.replyShortfall).toBe(3);
-	expect(warn).toHaveBeenCalledWith(expect.stringContaining('dropping its embedded replies'));
-});
-
-test('a wrong-typed replies container without a total counts one shortfall', async () => {
-	stubFetch(json({ items: [thread('p', { replies: 'garbage' })] }));
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	expect(result.comments.map((comment) => comment.id)).toEqual(['p']);
-	expect(result.replyShortfall).toBe(1);
-});
-
-test('embedded replies short of totalReplyCount are completed by lookups that follow pageToken and dedupe against kept replies', async () => {
-	const embedded = [1, 2, 3, 4, 5].map((n) => reply(`r${n}`));
-	const fetch = stubFetch(
-		json({ items: [thread('p', { videoId: 'video-thread', totalReplyCount: 7, replies: { comments: embedded } })] }),
-		json({ items: [reply('r5'), reply('r6')], nextPageToken: 'reply-page-2' }),
-		json({ items: [reply('r2'), reply('r7')] })
-	);
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	const urls = calledUrls(fetch);
-	expect(urls.map((url) => url.pathname)).toEqual([
-		'/youtube/v3/commentThreads',
-		'/youtube/v3/comments',
-		'/youtube/v3/comments'
-	]);
-	expect(urls[1]?.searchParams.get('parentId')).toBe('p');
-	expect(urls[1]?.searchParams.get('maxResults')).toBe('100');
-	expect(urls[1]?.searchParams.get('textFormat')).toBe('plainText');
-	expect(urls[1]?.searchParams.has('pageToken')).toBe(false);
-	expect(urls[2]?.searchParams.get('pageToken')).toBe('reply-page-2');
-	expect(result.comments.map((comment) => comment.id)).toEqual(['p', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7']);
-	expect(result.comments.slice(1).map((comment) => comment.parentId)).toEqual(['p', 'p', 'p', 'p', 'p', 'p', 'p']);
-	expect(result.comments.slice(1).map((comment) => comment.videoId)).toEqual([
-		'video-thread', 'video-thread', 'video-thread', 'video-thread', 'video-thread', 'video-thread', 'video-thread'
-	]);
-	expect(result.overflow).toEqual({ threads: 1, lookups: 2 });
-	expect(result).not.toHaveProperty('replyShortfall');
-});
-
-test('a comments.list response whose items is not an array fails the call and names comments.list', async () => {
-	stubFetch(
-		json({ items: [thread('p', { totalReplyCount: 1 })] }),
-		json({ items: 'nope' })
-	);
-
-	await expect(fetchNewComments(CHANNEL, 'token', null, { includeReplies: true })).rejects.toThrow(
-		'comments.list response items is missing or invalid'
+			const reported = walked.reduce((sum, { thread }) => sum + thread.replies.length, 0);
+			const returned = result.comments.filter((comment) => comment.parentId).length;
+			expect(returned + own + (result.replyShortfall ?? 0)).toBe(reported);
+			expect(result).toMatchObject({ reachedCursor: end !== -1, nextPageToken: null });
+			// With every comment readable, a warning means replies went unchecked.
+			if (walked.every(({ thread }) => !thread.brokenParent && thread.replies.every((reply) => reply.kind !== 'malformed'))) expect(vi.mocked(console.warn).mock.calls.length > 0).toBe((result.replyShortfall ?? 0) > 0);
+			expectInformativeLogs(console.warn);
+			for (const key of ['replyShortfall', 'ownRepliesSkipped'] as const) if (key in result) expect(result[key]).toBeGreaterThan(0);
+		}),
+		{ numRuns: 300 }
 	);
 });
 
-test('a reply by the channel itself is not returned, is counted in ownRepliesSkipped, and is not shortfall when the total covers it', async () => {
-	const fetch = stubFetch(json({
-		items: [thread('p', { totalReplyCount: 2, replies: { comments: [reply('own', { author: CHANNEL }), reply('r1')] } })]
-	}));
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	expect(calledUrls(fetch)).toHaveLength(1);
-	expect(result.comments.map((comment) => comment.id)).toEqual(['p', 'r1']);
-	expect(result.ownRepliesSkipped).toBe(1);
-	expect(result).not.toHaveProperty('replyShortfall');
-	expect(result).not.toHaveProperty('overflow');
-});
-
-test('a malformed reply returned by a comments.list lookup is not returned and is counted in replyShortfall', async () => {
-	const warn = vi.mocked(console.warn);
-	stubFetch(
-		json({ items: [thread('p', { totalReplyCount: 2 })] }),
-		json({ items: [reply('r1'), reply('bad', { text: null })] })
-	);
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	expect(result.comments.map((comment) => comment.id)).toEqual(['p', 'r1']);
-	expect(result.replyShortfall).toBe(1);
-	expect(result.overflow).toEqual({ threads: 1, lookups: 1 });
-	expect(warn).toHaveBeenCalledWith(expect.stringContaining('commentThreads.list response item 0 reply lookup item 1 is malformed'));
-});
-
-test('an own-account reply returned by a comments.list lookup is not returned and is counted in ownRepliesSkipped', async () => {
-	stubFetch(
-		json({ items: [thread('p', { totalReplyCount: 2 })] }),
-		json({ items: [reply('own', { author: CHANNEL }), reply('r1')] })
-	);
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	expect(result.comments.map((comment) => comment.id)).toEqual(['p', 'r1']);
-	expect(result.ownRepliesSkipped).toBe(1);
-	expect(result).not.toHaveProperty('replyShortfall');
-	expect(result.overflow).toEqual({ threads: 1, lookups: 1 });
-});
-
-test('the lookup budget caps comments.list calls across the call and the uncovered threads become shortfall, logged loudly', async () => {
-	const warn = vi.mocked(console.warn);
-	const fetch = stubFetch(
-		json({ items: [thread('a', { totalReplyCount: 2 }), thread('b', { totalReplyCount: 1 }), thread('c', { totalReplyCount: 2 })] }),
-		json({ items: [reply('a1'), reply('a2')] }),
-		json({ items: [reply('b1')] })
-	);
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true, replyLookupBudget: 2 });
-
-	const lookups = calledUrls(fetch).filter((url) => url.pathname === '/youtube/v3/comments');
-	expect(lookups.map((url) => url.searchParams.get('parentId'))).toEqual(['a', 'b']);
-	expect(result.comments.map((comment) => comment.id)).toEqual(['a', 'a1', 'a2', 'b', 'b1', 'c']);
-	expect(result.replyShortfall).toBe(2);
-	expect(result.overflow).toEqual({ threads: 3, lookups: 2 });
-	expect(warn).toHaveBeenCalledTimes(1);
-	expect(warn).toHaveBeenCalledWith(expect.stringContaining('commentThreads.list response item 2 has 2 replies still unfetched'));
-});
-
-test('a total smaller than the replies found never makes the shortfall negative', async () => {
-	stubFetch(json({
-		items: [
-			thread('p', { totalReplyCount: 1, replies: { comments: [reply('r1'), reply('r2')] } }),
-			thread('q', { totalReplyCount: 2 })
-		]
-	}));
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true, replyLookupBudget: 0 });
-
-	expect(result.comments.map((comment) => comment.id)).toEqual(['p', 'r1', 'r2', 'q']);
-	// Thread p's extra reply must not cancel thread q's two unfetched replies.
-	expect(result.replyShortfall).toBe(2);
-});
-
-test('the lookup budget defaults to MAX_REPLY_LOOKUPS_PER_TICK when no budget is given', async () => {
-	const threads = Array.from({ length: 11 }, (_, index) => thread(`t${index}`, { totalReplyCount: 1 }));
-	const lookupPages = Array.from({ length: 10 }, () => json({ items: [] }));
-	const fetch = stubFetch(json({ items: threads }), ...lookupPages);
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	expect(calledUrls(fetch)).toHaveLength(11);
-	expect(result.overflow).toEqual({ threads: 11, lookups: 10 });
-	expect(result.replyShortfall).toBe(11);
-});
-
-test('a thread stops after MAX_REPLY_PAGES_PER_THREAD lookup pages even when the token keeps coming', async () => {
-	const lookupPages = Array.from({ length: 5 }, (_, index) => json({
-		items: [reply(`n${index}`)],
-		nextPageToken: `token-${index + 1}`
-	}));
-	const fetch = stubFetch(json({ items: [thread('p', { totalReplyCount: 100 })] }), ...lookupPages);
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	expect(calledUrls(fetch)).toHaveLength(6);
-	expect(result.comments).toHaveLength(6);
-	expect(result.replyShortfall).toBe(95);
-	expect(result.overflow).toEqual({ threads: 1, lookups: 5 });
-});
-
-test.each([-1, 1.5, Number.NaN])('a replyLookupBudget of %s is rejected before any request', async (replyLookupBudget) => {
-	stubFetch();
-
-	await expect(fetchNewComments(CHANNEL, 'token', null, { includeReplies: true, replyLookupBudget })).rejects.toThrow(
-		'fetchNewComments replyLookupBudget is invalid'
+test('with no usable total or reply list nothing is looked up, and what cannot be checked is counted loudly', async () => {
+	const totalArb = fc.oneof(fc.constant(undefined), fc.constantFrom(-1, 2.5, '3', null, 'many'), fc.nat(50));
+	const containerArb = fc.oneof(fc.constant('list' as const), fc.constantFrom('garbage', 5, null, {}, { comments: 'nope' }));
+	await fc.assert(
+		fc.asyncProperty(totalArb, containerArb, fc.array(replyArb, { minLength: 1, maxLength: 5 }), fc.boolean(), async (total, container, replies, brokenParent) => {
+			const known = typeof total === 'number' && Number.isInteger(total) && total >= 0;
+			const usable = container === 'list';
+			// A readable list is only looked past when its total is unusable.
+			fc.pre(brokenParent || !usable || !known);
+			const listed = replies.map((reply, r) => raw(0, r, reply));
+			const calls = stubApi([item(0, CURSOR, brokenParent, total, usable ? { comments: listed } : container)]);
+			vi.mocked(console.warn).mockClear();
+			const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
+			expect(calls).toHaveLength(1);
+			expectInformativeLogs(console.warn);
+			if (brokenParent) {
+				// Only the reported total says how many replies went with it; one more warning says so, or says that it is unknown.
+				expect(result.comments).toEqual([]);
+				expect(result.replyShortfall ?? 0).toBe(known ? (total as number) : 0);
+				expect(console.warn).toHaveBeenCalledTimes(2);
+				return;
+			}
+			const kept = usable ? replies.flatMap((reply, r) => (reply.kind === 'other' ? [replyId(0, r)] : [])) : [];
+			const unchecked = usable ? replies.filter((reply) => reply.kind === 'malformed').length : known ? (total as number) : 1;
+			expect(result.comments.map((comment) => comment.id)).toEqual([parentId(0), ...kept]);
+			expect(result.replyShortfall ?? 0).toBe(unchecked);
+			expect(result.overflow).toBeUndefined();
+			if (!known || !usable) expect(console.warn).toHaveBeenCalled();
+		})
 	);
 });
 
-test.each([-1, 2.5, '3', null])('an invalid totalReplyCount (%j) is warned and treated as unknown, so no lookup runs', async (totalReplyCount) => {
-	const warn = vi.mocked(console.warn);
-	const fetch = stubFetch(json({
-		items: [thread('p', { totalReplyCount, replies: { comments: [reply('r1')] } })]
-	}));
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	expect(calledUrls(fetch)).toHaveLength(1);
-	expect(result.comments.map((comment) => comment.id)).toEqual(['p', 'r1']);
-	expect(result).not.toHaveProperty('replyShortfall');
-	expect(warn).toHaveBeenCalledWith(expect.stringContaining('totalReplyCount'));
+test('a total below what was found never cancels another thread’s unfetched replies', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.record({ found: fc.nat(4), total: fc.nat(4) }), { minLength: 2, maxLength: 5 }), async (threads) => {
+			stubApi(threads.map(({ found, total }, t) => item(t, CURSOR, false, total, { comments: Array.from({ length: found }, (_, r) => resource(replyId(t, r), 'viewer')) })));
+			const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true, replyLookupBudget: 0 });
+			expect(result.replyShortfall ?? 0).toBe(threads.reduce((sum, { found, total }) => sum + Math.max(0, total - found), 0));
+		})
+	);
 });
 
-test('an embedded reply listed twice is kept once', async () => {
-	stubFetch(json({
-		items: [thread('p', { totalReplyCount: 2, replies: { comments: [reply('r1'), reply('r1'), reply('r2')] } })]
-	}));
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	expect(result.comments.map((comment) => comment.id)).toEqual(['p', 'r1', 'r2']);
-	expect(result).not.toHaveProperty('replyShortfall');
+test('without includeReplies only top-level comments are asked for and returned', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(threadArb, { maxLength: 5 }), async (threads) => {
+			const calls = stubApi(threads.map((thread, t) => item(t, CURSOR, false, thread.replies.length + 1, { comments: thread.replies.map((reply, r) => raw(t, r, reply)) })));
+			const result = await fetchNewComments(CHANNEL, 'token', null);
+			expect(calls.map((url) => url.searchParams.get('part'))).toEqual(['snippet']);
+			expect(result.comments.map((comment) => comment.id)).toEqual(threads.map((_, t) => parentId(t)));
+			expect(result.comments.filter((comment) => 'parentId' in comment)).toEqual([]);
+			expect(Object.keys(result).sort()).toEqual(['comments', 'nextPageToken', 'reachedCursor']);
+		}),
+		{ numRuns: 30 }
+	);
 });
 
-test('a page whose second top-level comment is older than the cursor ends the walk without fetching the older thread replies', async () => {
-	const fetch = stubFetch(json({
-		items: [
-			thread('new', { publishedAt: '2026-01-04T00:00:00.000Z', totalReplyCount: 1, replies: { comments: [reply('n1')] } }),
-			thread('old', { publishedAt: '2026-01-01T00:00:00.000Z', totalReplyCount: 5, replies: { comments: [reply('o1')] } })
-		],
-		nextPageToken: 'page-2'
-	}));
-
-	const result = await fetchNewComments(CHANNEL, 'token', '2026-01-02T00:00:00.000Z', { includeReplies: true });
-
-	expect(calledUrls(fetch)).toHaveLength(1);
-	expect(result.comments.map((comment) => comment.id)).toEqual(['new', 'n1']);
-	expect(result).toMatchObject({ nextPageToken: null, reachedCursor: true });
-	expect(result).not.toHaveProperty('overflow');
-});
-
-test('reply faults of every shape are skipped and counted without throwing', async () => {
-	const warn = vi.mocked(console.warn);
-	stubFetch(json({
-		items: [thread('p', { totalReplyCount: 4, replies: { comments: ['not-an-object', { id: 'no-snippet' }, reply('r1'), null] } })]
-	}));
-
-	const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
-
-	expect(result.comments.map((comment) => comment.id)).toEqual(['p', 'r1']);
-	expect(result.replyShortfall).toBe(3);
-	expect(warn).toHaveBeenCalledTimes(3);
-});
-
-test('a structurally malformed top-level item still throws when replies are requested', async () => {
-	stubFetch(json({ items: [{ snippet: {} }] }));
-
-	await expect(fetchNewComments(CHANNEL, 'token', null, { includeReplies: true })).rejects.toThrow(
-		'commentThreads.list response item 0.topLevelComment is missing or invalid'
+test('an unusable lookup budget or reply list page fails the call', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY), fc.constantFrom({ items: 'nope' }, {}, [], { items: [], nextPageToken: 4 }), async (replyLookupBudget, page) => {
+			const untouched = stubApi([]);
+			await expect(fetchNewComments(CHANNEL, 'token', null, { includeReplies: true, replyLookupBudget })).rejects.toThrow('replyLookupBudget');
+			expect(untouched).toEqual([]);
+			vi.stubGlobal('fetch', async (input: string) => Response.json(new URL(input).pathname.endsWith('/comments') ? page : { items: [item(0, CURSOR, false, 1, undefined)] }));
+			await expect(fetchNewComments(CHANNEL, 'token', null, { includeReplies: true })).rejects.toThrow('comments.list');
+		}),
+		{ numRuns: 30 }
 	);
 });

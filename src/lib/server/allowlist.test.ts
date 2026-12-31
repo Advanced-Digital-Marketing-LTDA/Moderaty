@@ -1,197 +1,148 @@
+import fc from 'fast-check';
 import { expect, test } from 'vitest';
-import { setupTestDb, testDb } from '$lib/server/testdb';
-import { channelAllowedHandles } from '$lib/server/db/schema';
+import './testarbitraries';
+import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { channelAllowedHandles, channels } from '$lib/server/db/schema';
+import { MAX_HANDLES_PER_CHANNEL, addHandle, listHandles, loadHandleSet, normalizeHandle, removeHandle, validateHandle } from './allowlist';
 
-import {
-	MAX_HANDLES_PER_CHANNEL,
-	addHandle,
-	listHandles,
-	loadHandleSet,
-	normalizeHandle,
-	removeHandle,
-	validateHandle
-} from './allowlist';
+const TABLES = ['channel_allowed_handles', 'channels'];
+setupTestDb(TABLES);
 
-setupTestDb(['channel_allowed_handles']);
+const rows = () => testDb().db.select().from(channelAllowedHandles).all();
+const handleArb = fc.stringMatching(/^[a-z0-9._-]{3,30}$/);
+/** How an owner might type a stored handle: padding, one @, any letter case. */
+const typedArb = fc.record({ handle: handleArb, at: fc.boolean(), pad: fc.constantFrom('', ' ', '  ', '\t'), casing: fc.array(fc.boolean(), { minLength: 30, maxLength: 30 }) }).map(({ handle, at, pad, casing }) => ({
+	handle,
+	typed: `${pad}${at ? '@' : ''}${[...handle].map((c, i) => (casing[i] ? c.toUpperCase() : c)).join('')}${pad}`
+}));
 
-async function rows() {
-	return testDb().db.select().from(channelAllowedHandles).all();
-}
-
-test.each([
-	{ raw: 'someuser', expected: 'someuser' },
-	{ raw: '  @SomeUser  ', expected: 'someuser' },
-	{ raw: '@USER.name_1-x', expected: 'user.name_1-x' },
-	// Only ONE leading '@' is stripped: a doubled prefix keeps the second '@'
-	// (and then fails validation, loudly, at the form).
-	{ raw: '@@some', expected: '@some' },
-	// Inner whitespace is NOT collapsed: YouTube handles cannot contain spaces,
-	// so the value survives normalization and fails the character check.
-	{ raw: 'so me', expected: 'so me' }
-])('normalizeHandle($raw) is $expected', ({ raw, expected }) => {
-	expect(normalizeHandle(raw)).toBe(expected);
-});
-
-test.each([
-	{ raw: '@Valid.User_1-x', expected: 'valid.user_1-x' },
-	{ raw: 'abc', expected: 'abc' },
-	{ raw: 'a'.repeat(30), expected: 'a'.repeat(30) }
-])('validateHandle($raw) returns the normalized handle', ({ raw, expected }) => {
-	expect(validateHandle(raw)).toBe(expected);
-});
-
-test.each([
-	{ raw: '', reason: 'handle is empty' },
-	{ raw: '   ', reason: 'handle is empty' },
-	{ raw: '@', reason: 'handle is empty' },
-	{ raw: 'ab', reason: 'handle must be between 3 and 30 characters' },
-	{ raw: 'a'.repeat(31), reason: 'handle must be between 3 and 30 characters' },
-	{ raw: 'so me', reason: 'handle may only contain' },
-	{ raw: 'üsername', reason: 'handle may only contain' },
-	{ raw: 'user!', reason: 'handle may only contain' },
-	{ raw: '@@some', reason: 'handle may only contain' }
-])('validateHandle rejects $raw ($reason)', ({ raw, reason }) => {
-	expect(() => validateHandle(raw)).toThrow(reason);
-});
-
-test('addHandle validates, normalizes, inserts, and returns the stored row', async () => {
-	const row = await addHandle('UC1', '  @SomeUser ');
-
-	expect(row).toMatchObject({ channelId: 'UC1', handle: 'someuser' });
-	expect(await rows()).toEqual([expect.objectContaining({ channelId: 'UC1', handle: 'someuser' })]);
-});
-
-test('addHandle rejects an invalid handle and inserts nothing', async () => {
-	await expect(addHandle('UC1', 'no spaces allowed')).rejects.toThrow('handle may only contain');
-	expect(await rows()).toEqual([]);
-});
-
-test('addHandle is idempotent: re-adding the same normalized handle returns the existing row', async () => {
-	const first = await addHandle('UC1', 'someuser');
-	const second = await addHandle('UC1', '@SOMEUSER');
-
-	expect(second).toMatchObject({ id: first.id, handle: 'someuser' });
-	expect(await rows()).toHaveLength(1);
-});
-
-test('addHandle throws loudly at the per-channel maximum', async () => {
-	await testDb().db.insert(channelAllowedHandles).values(
-		Array.from({ length: MAX_HANDLES_PER_CHANNEL }, (_, index) => ({
-			channelId: 'UC1',
-			handle: `handle${index}`
-		}))
+test('however a handle is typed it is stored in one form, and only YouTube’s handle alphabet and length pass', () => {
+	fc.assert(
+		fc.property(typedArb, fc.constantFrom(' ', '!', 'ü', '@', '/', ':'), fc.nat(), fc.nat(40), ({ handle, typed }, bad, at, length) => {
+			expect(validateHandle(typed)).toBe(handle);
+			expect(normalizeHandle(normalizeHandle(typed))).toBe(normalizeHandle(typed));
+			// A forbidden character anywhere inside, or a second @, is refused.
+			const position = 1 + (at % (handle.length - 1));
+			const spoiled = `${handle.slice(0, position)}${bad}${handle.slice(position)}`.slice(0, 30);
+			expect(() => validateHandle(spoiled)).toThrow('handle');
+			expect(() => validateHandle(`@@${handle.slice(0, 28)}`)).toThrow('handle');
+			const sized = 'a'.repeat(length);
+			if (length >= 3 && length <= 30) expect(validateHandle(sized)).toBe(sized);
+			else expect(() => validateHandle(sized)).toThrow('handle');
+		}),
+		{ numRuns: 200 }
 	);
+});
 
-	await expect(addHandle('UC1', 'one-more')).rejects.toThrow(
-		`channel already has the maximum of ${MAX_HANDLES_PER_CHANNEL} protected handles`
+const channelArb = fc.constantFrom('UC1', 'UC2');
+const stepArb = fc.record({ channel: channelArb, pick: fc.nat(3), remove: fc.boolean(), at: fc.boolean() });
+
+test('each channel keeps its own handles, once each and newest first, through any adds and removals', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.uniqueArray(handleArb, { minLength: 4, maxLength: 4 }), fc.array(stepArb, { maxLength: 12 }), async (names, steps) => {
+			await wipeTables(TABLES);
+			const model: Record<string, string[]> = { UC1: [], UC2: [] };
+			for (const { channel, pick, remove, at } of steps) {
+				const name = names[pick];
+				const stored = (await rows()).find((row) => row.channelId === channel && row.handle === name);
+				const other = channel === 'UC1' ? 'UC2' : 'UC1';
+				if (remove) {
+					if (!stored) continue;
+					// Only the owning channel can remove a row.
+					await expect(removeHandle(other, stored.id)).resolves.toBeNull();
+					await expect(removeHandle(channel, stored.id)).resolves.toMatchObject({ id: stored.id, handle: name });
+					model[channel] = model[channel].filter((h) => h !== name);
+				} else {
+					const row = await addHandle(channel, at ? `@${name.toUpperCase()}` : name);
+					expect(row).toMatchObject({ channelId: channel, handle: name, ...(stored ? { id: stored.id } : {}) });
+					if (!stored) model[channel].unshift(name);
+				}
+			}
+			for (const channel of ['UC1', 'UC2']) {
+				expect((await listHandles(channel)).map((row) => row.handle)).toEqual(model[channel]);
+				expect(await loadHandleSet(channel)).toEqual(new Set(model[channel]));
+			}
+		}),
+		{ numRuns: 40 }
 	);
-	expect(await rows()).toHaveLength(MAX_HANDLES_PER_CHANNEL);
 });
 
-test('duplicates remain idempotent at capacity without a resolver', async () => {
-	await testDb().db.insert(channelAllowedHandles).values(Array.from({length: 100}, (_, index) => ({channelId: 'UC1', handle: `handle-${index}`})));
-	expect(await addHandle('UC1', '@HANDLE-0')).toMatchObject({handle: 'handle-0'});
-	expect(await rows()).toHaveLength(100);
+test('an unusable handle or row id changes nothing', async () => {
+	await fc.assert(
+		fc.asyncProperty(handleArb, fc.constantFrom('', '@', 'ab', 'so me', 'a'.repeat(31)), fc.constantFrom(0, -3, 1.5, Number.NaN, Number.POSITIVE_INFINITY), async (name, bad, id) => {
+			await wipeTables(TABLES);
+			const row = await addHandle('UC1', name);
+			await expect(addHandle('UC1', bad)).rejects.toThrow('handle');
+			await expect(removeHandle('UC1', id)).rejects.toThrow('Invalid handle ID');
+			expect(await rows()).toEqual([row]);
+		}),
+		{ numRuns: 20 }
+	);
 });
 
-test('the same handle can be protected on two different channels', async () => {
-	await addHandle('UC1', 'someuser');
-	await addHandle('UC2', '@SomeUser');
+const fill = (count: number) => testDb().db.insert(channelAllowedHandles).values(Array.from({ length: count }, (_, i) => ({ channelId: 'UC1', handle: `handle-${i}`, createdAt: '2026-01-01T00:00:00.000Z' })));
 
-	expect(await rows()).toHaveLength(2);
+test('the cap holds against adds that wait for verification at the same time, and stored handles stay addable', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 0, max: 3 }), fc.integer({ min: 1, max: 4 }), fc.nat(), async (room, adds, pick) => {
+			await wipeTables(TABLES);
+			await fill(MAX_HANDLES_PER_CHANNEL - room);
+			let release!: () => void;
+			const gate = new Promise<void>((resolve) => (release = resolve));
+			const pending = Array.from({ length: adds }, (_, i) => addHandle('UC1', `new-${i}`, async () => {
+				await gate;
+				return 'verified-author';
+			}));
+			release();
+			const results = await Promise.allSettled(pending);
+			// The in-memory database may also refuse an overlapping write outright.
+			const added = results.filter((r) => r.status === 'fulfilled').length;
+			expect(added).toBeGreaterThanOrEqual(Math.min(room, 1));
+			expect(added).toBeLessThanOrEqual(room);
+			expect(await rows()).toHaveLength(MAX_HANDLES_PER_CHANNEL - room + added);
+			for (let i = added; i < room; i++) await addHandle('UC1', `later-${i}`);
+			await expect(addHandle('UC1', 'one-more')).rejects.toThrow(`${MAX_HANDLES_PER_CHANNEL}`);
+			const stored = await rows();
+			expect(stored).toHaveLength(MAX_HANDLES_PER_CHANNEL);
+			const existing = stored[pick % stored.length];
+			await expect(addHandle('UC1', existing.handle, async () => 'verified-author')).resolves.toEqual(existing);
+			expect(await rows()).toEqual(stored);
+			// No channel identity is ever written.
+			expect(JSON.stringify(stored)).not.toContain('verified-author');
+		}),
+		{ numRuns: 12 }
+	);
 });
 
-test('listHandles returns this channel handles only, newest first', async () => {
-	const first = await addHandle('UC1', 'first-handle');
-	const second = await addHandle('UC1', 'second-handle');
-	await addHandle('UC2', 'other-channel');
-
-	const listed = await listHandles('UC1');
-
-	expect(listed.map((row) => row.id)).toEqual([second.id, first.id]);
-});
-
-test('removeHandle deletes this channel row and returns it', async () => {
-	const row = await addHandle('UC1', 'someuser');
-
-	const removed = await removeHandle('UC1', row.id);
-
-	expect(removed).toMatchObject({ id: row.id, handle: 'someuser' });
-	expect(await rows()).toEqual([]);
-});
-
-test('removeHandle is channel-scoped: another channel row signals a miss and survives', async () => {
-	const row = await addHandle('UC2', 'someuser');
-
-	const removed = await removeHandle('UC1', row.id);
-
-	expect(removed).toBeNull();
-	expect(await rows()).toEqual([expect.objectContaining({ id: row.id })]);
-});
-
-test.each([0, -3, 1.5, Number.NaN])('removeHandle rejects the malformed id %s', async (id) => {
-	const row = await addHandle('UC1', 'someuser');
-
-	await expect(removeHandle('UC1', id)).rejects.toThrow('Invalid handle ID');
-	expect(await rows()).toHaveLength(1);
-	expect((await rows())[0].id).toBe(row.id);
-});
-
-test('loadHandleSet returns this channel normalized handles as a Set', async () => {
-	await addHandle('UC1', '@SomeUser');
-	await addHandle('UC1', 'other.user');
-	await addHandle('UC2', 'not-this-channel');
-
-	const set = await loadHandleSet('UC1');
-
-	expect(set).toEqual(new Set(['someuser', 'other.user']));
-});
-
-test('verification at capacity preserves the entered handle without storing identity', async () => {
-	await testDb().db.insert(channelAllowedHandles).values(Array.from({ length: 100 }, (_, index) => ({ channelId: 'UC1', handle: `handle-${index}` })));
-	await addHandle('UC1', 'handle-0', async () => 'verified-author');
-	const stored = await rows();
-	expect(stored).toHaveLength(100);
-	expect(stored.find(row => row.handle === 'handle-0')).not.toHaveProperty('resolvedChannelId');
-	expect(JSON.stringify(stored)).not.toContain('verified-author');
-});
-
-test('failed explicit resolution retains the unresolved row and original configuration', async () => {
-	await addHandle('UC1', 'legacy-handle');
-	const before = await rows();
-	await expect(addHandle('UC1', 'legacy-handle', async () => { throw new Error('lookup unavailable'); })).rejects.toThrow('lookup unavailable');
-	expect(await rows()).toEqual(before);
-});
-
-test('duplicate verification discards a different current holder without rebinding stored data', async () => {
-	const original = await addHandle('UC1', 'legacy-handle', async () => 'first-holder');
-	await addHandle('UC1', 'legacy-handle', async () => {
-		await addHandle('UC1', 'legacy-handle', async () => 'concurrent-holder');
-		return 'later-holder';
-	});
-	expect(await rows()).toEqual([original]);
-	expect(original).not.toHaveProperty('resolvedChannelId');
-});
-
-test('removal during external resolution cannot report an added protection', async () => {
-	const original = await addHandle('UC1', 'legacy-handle');
-	await expect(addHandle('UC1', 'legacy-handle', async () => {
-		await removeHandle('UC1', original.id);
-		return 'verified-author';
-	})).rejects.toThrow('removed during resolution');
-	expect(await rows()).toEqual([]);
-});
-
-test('concurrent resolved adds cannot exceed the cap after awaiting the provider', async () => {
-	await testDb().db.insert(channelAllowedHandles).values(Array.from({ length: 99 }, (_, index) => ({ channelId: 'UC1', handle: `handle-${index}` })));
-	const bothStarted = Promise.withResolvers<void>();
-	let started = 0;
-	const resolve = async () => {
-		if (++started === 2) bothStarted.resolve();
-		await bothStarted.promise;
-		return 'verified-author';
-	};
-	const results = await Promise.allSettled([addHandle('UC1', 'first-new', resolve), addHandle('UC1', 'second-new', resolve)]);
-	expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
-	expect(await rows()).toHaveLength(100);
+test('what happens while the provider is asked decides whether the handle is stored', async () => {
+	await fc.assert(
+		fc.asyncProperty(handleArb, fc.boolean(), fc.constantFrom('fails', 'removed', 'added', 'reconnected', 'unchanged'), async (name, existed, meanwhile) => {
+			fc.pre(meanwhile !== 'removed' || existed);
+			await wipeTables(TABLES);
+			await testDb().db.insert(channels).values({ id: 'UC1', title: 'Channel', refreshTokenEnc: 'grant', orgId: null });
+			if (existed) await addHandle('UC1', name);
+			const before = await rows();
+			let during = before;
+			const run = addHandle('UC1', name, async () => {
+				if (meanwhile === 'fails') throw new Error('lookup unavailable');
+				if (meanwhile === 'removed') await removeHandle('UC1', before[0].id);
+				if (meanwhile === 'added') await addHandle('UC1', name);
+				if (meanwhile === 'reconnected') await testDb().db.update(channels).set({ refreshTokenEnc: 'new-grant' });
+				during = await rows();
+				return 'verified-author';
+			}, { orgId: null, refreshTokenEnc: 'grant' });
+			if (meanwhile === 'fails') {
+				await expect(run).rejects.toThrow('lookup unavailable');
+				expect(await rows()).toEqual(before);
+			} else if (meanwhile === 'removed' || meanwhile === 'reconnected') {
+				await expect(run).rejects.toMatchObject({ status: meanwhile === 'reconnected' ? 409 : 400, message: expect.stringMatching(/\w/) });
+				expect(await rows()).toEqual(during);
+			} else {
+				await expect(run).resolves.toMatchObject({ handle: name });
+				expect(await rows()).toHaveLength(1);
+				if (existed || meanwhile === 'added') expect(await rows()).toEqual(during);
+			}
+		}),
+		{ numRuns: 50 }
+	);
 });
