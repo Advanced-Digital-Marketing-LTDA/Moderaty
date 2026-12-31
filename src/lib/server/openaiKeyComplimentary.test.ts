@@ -1,73 +1,50 @@
-import { beforeEach, expect, test, vi } from 'vitest';
+import fc from 'fast-check';
+import { expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-	env: { OPENAI_API_KEY: 'env-openai-key', UNLIMITED_ACCESS_EMAILS: '', MODERATY_DEPLOYMENT: 'official-hosted' } as Record<string, string | undefined>
+	env: { OPENAI_API_KEY: 'env-openai-key', ENCRYPTION_KEY: 'test-encryption-key', MODERATY_DEPLOYMENT: 'official-hosted' } as Record<string, string | undefined>
 }));
-
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
-vi.mock('$lib/server/crypto', () => ({ decrypt: vi.fn((enc: string) => `decrypted:${enc}`) }));
 
 import { memberships, organizations, users } from '$lib/server/db/schema';
-import { setupTestDb, testDb } from '$lib/server/testdb';
+import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { resolveOpenAiKey } from './openaiKey';
+import './testarbitraries';
 
-setupTestDb(['memberships', 'organizations', 'users']);
+const TABLES = ['memberships', 'organizations', 'users'];
+setupTestDb(TABLES);
 
-beforeEach(() => {
-	mocks.env.OPENAI_API_KEY = 'env-openai-key';
-	mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
-	mocks.env.UNLIMITED_ACCESS_EMAILS = '';
-});
+test('a complimentary lifetime organization scores on the deployment key, and an unreadable list gives no key', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.emailAddress(),
+			fc.constantFrom('listed', 'unlisted', 'unset'),
+			fc.constantFrom('owner', 'member'),
+			fc.option(fc.constant('not decryptable')),
+			fc.boolean(),
+			async (email, list, role, stored, loud) => {
+				vi.restoreAllMocks();
+				await wipeTables(TABLES);
+				const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+				await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime', openaiKeyEnc: stored });
+				await testDb().db.insert(users).values({ id: 'user-1', googleSub: 'sub-1', email, displayName: 'User' });
+				await testDb().db.insert(memberships).values({ userId: 'user-1', orgId: 'org-1', role });
+				mocks.env.UNLIMITED_ACCESS_EMAILS = list === 'unset' ? undefined : list === 'listed' ? email : `other-${email}`;
 
-async function seedLifetimeOrg(orgId: string, openaiKeyEnc: string | null, ownerEmail: string): Promise<void> {
-	await testDb().db.insert(organizations).values({ id: orgId, name: 'Test org', plan: 'lifetime', openaiKeyEnc });
-	const userId = `user-${orgId}`;
-	await testDb().db.insert(users).values({ id: userId, googleSub: `sub-${userId}`, email: ownerEmail, displayName: userId });
-	await testDb().db.insert(memberships).values({ userId, orgId, role: 'owner' });
-}
+				const outcome = await resolveOpenAiKey('org-1', { throwOnReadError: loud }).then((key) => ({ key }), (thrown: Error) => ({ thrown }));
 
-test('a complimentary lifetime org scores on the deployment key without a stored key', async () => {
-	await seedLifetimeOrg('org-1', null, 'owner@example.test');
-	mocks.env.UNLIMITED_ACCESS_EMAILS = 'owner@example.test';
-	expect(await resolveOpenAiKey('org-1')).toBe('env-openai-key');
-});
-
-test('a complimentary lifetime org ignores a stored key and uses the deployment key', async () => {
-	await seedLifetimeOrg('org-1', 'stored-ciphertext', 'owner@example.test');
-	mocks.env.UNLIMITED_ACCESS_EMAILS = 'owner@example.test';
-	expect(await resolveOpenAiKey('org-1')).toBe('env-openai-key');
-});
-
-test('an unlisted lifetime org without a stored key still resolves nothing', async () => {
-	await seedLifetimeOrg('org-1', null, 'owner@example.test');
-	mocks.env.UNLIMITED_ACCESS_EMAILS = 'someone-else@example.test';
-	const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		expect(await resolveOpenAiKey('org-1')).toBeUndefined();
-	} finally {
-		error.mockRestore();
-	}
-});
-
-test('a failing complimentary check resolves nothing and logs loudly, with no deployment-key fallback', async () => {
-	await seedLifetimeOrg('org-1', null, 'owner@example.test');
-	mocks.env.UNLIMITED_ACCESS_EMAILS = undefined;
-	const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		expect(await resolveOpenAiKey('org-1')).toBeUndefined();
-		expect(error).toHaveBeenCalledWith(expect.stringContaining('complimentary'), expect.anything());
-	} finally {
-		error.mockRestore();
-	}
-});
-
-test('a failing complimentary check rethrows when the caller asked for read errors', async () => {
-	await seedLifetimeOrg('org-1', null, 'owner@example.test');
-	mocks.env.UNLIMITED_ACCESS_EMAILS = undefined;
-	const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		await expect(resolveOpenAiKey('org-1', { throwOnReadError: true })).rejects.toThrow('UNLIMITED_ACCESS_EMAILS is not set');
-	} finally {
-		error.mockRestore();
-	}
+				const complimentary = list === 'listed' && role === 'owner';
+				if (complimentary) {
+					expect(outcome).toEqual({ key: 'env-openai-key' });
+					expect(error).not.toHaveBeenCalled();
+					return;
+				}
+				expect(error).toHaveBeenCalled();
+				// Without a stored key that can be read, a lifetime organization gets nothing.
+				if (loud && list === 'unset') expect(outcome).toMatchObject({ thrown: { message: expect.stringContaining('UNLIMITED_ACCESS_EMAILS') } });
+				else if (loud && stored !== null) expect(outcome).toHaveProperty('thrown');
+				else expect(outcome).toEqual({ key: undefined });
+			}
+		)
+	);
 });
