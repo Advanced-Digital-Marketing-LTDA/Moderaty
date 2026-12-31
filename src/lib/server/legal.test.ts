@@ -1,10 +1,8 @@
+import fc from 'fast-check';
 import { afterEach, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-	env: {
-		APP_URL: 'https://moderaty.example',
-		ENCRYPTION_KEY: 'test-encryption-key'
-	} as Record<string, string | undefined>
+	env: {} as Record<string, string | undefined>
 }));
 
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
@@ -19,250 +17,153 @@ import {
 } from './legal';
 import { makeCookies } from './testcookies';
 
-type Cookies = ReturnType<typeof makeCookies>;
-
-const NEW_SUB: PendingConsent = { kind: 'new', sub: 'sub-1', email: 'one@example.com', displayName: 'One' };
-const EXISTING: PendingConsent = { kind: 'existing', userId: 'user-1' };
-// Mirrors PENDING_TTL_MS in legal.ts; pinned by the maxAge assertion below.
 const TTL_MS = 10 * 60 * 1000;
-
-/** Decrypts the pending-consent cookie into its raw parked entries. */
-function parkedEntries(cookies: Cookies): Array<Record<string, unknown>> {
-	const raw = cookies.get(PENDING_CONSENT_COOKIE);
-	expect(raw, 'pending cookie should be set').toBeTruthy();
-	return JSON.parse(decrypt(raw as string));
-}
-
-/** Seeds the cookie directly with crafted entries (bypasses park validation). */
-function seedEntries(cookies: Cookies, entries: Array<Record<string, unknown>>): void {
-	cookies.set(PENDING_CONSENT_COOKIE, encrypt(JSON.stringify(entries)), { path: '/' });
-}
-
-/** A valid raw entry shell with fresh state/ts, overridable per test. */
-function rawEntry(overrides: Record<string, unknown>): Record<string, unknown> {
-	return { state: 'state-1', ts: Date.now(), ...overrides };
-}
 
 afterEach(() => {
 	vi.useRealTimers();
 });
 
-test('park writes an encrypted httpOnly cookie with path, SameSite=Lax, Secure, and a 600s maxAge', () => {
-	const cookies = makeCookies();
+const textArb = fc.string({ minLength: 1, maxLength: 12 });
+const payloadArb: fc.Arbitrary<PendingConsent> = fc.oneof(
+	fc.record({ kind: fc.constant('new' as const), sub: textArb, email: textArb, displayName: textArb }),
+	fc.record({ kind: fc.constant('existing' as const), userId: textArb })
+);
+const STATES = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+const stateArb = fc.constantFrom(...STATES);
 
-	parkPendingConsent(cookies as never, 'state-1', NEW_SUB);
+function configure(appUrl: string) {
+	Object.assign(mocks.env, { APP_URL: appUrl, ENCRYPTION_KEY: 'test-encryption-key' });
+}
 
-	const call = cookies.setCalls.find((c) => c.name === PENDING_CONSENT_COOKIE);
-	expect(call).toBeTruthy();
-	expect(call?.opts).toEqual({
-		path: '/',
-		httpOnly: true,
-		sameSite: 'lax',
-		secure: true,
-		maxAge: 600
+test('each flow reads back its own identity until it is cleared, expires or is pushed out by five newer ones', () => {
+	// Parking dominates, so more than five unexpired flows pile up.
+	const opArb = fc.oneof(
+		{ arbitrary: fc.record({ op: fc.constant('park' as const), state: stateArb, payload: payloadArb }), weight: 8 },
+		{ arbitrary: fc.record({ op: fc.constant('clear' as const), state: stateArb }), weight: 1 },
+		{ arbitrary: fc.record({ op: fc.constant('wait' as const), ms: fc.constantFrom(1, TTL_MS / 2, TTL_MS - 1, TTL_MS, TTL_MS + 1) }), weight: 1 }
+	);
+	fc.assert(
+		fc.property(
+			fc.constantFrom('https://moderaty.example', 'http://localhost:5173'),
+			fc.array(opArb, { maxLength: 24, size: 'max' }),
+			(appUrl, ops) => {
+				configure(appUrl);
+				vi.useFakeTimers({ toFake: ['Date'] });
+				let now = 1_800_000_000_000;
+				vi.setSystemTime(now);
+				const cookies = makeCookies();
+				let parked: { state: string; ts: number; payload: PendingConsent }[] = [];
+
+				for (const step of ops) {
+					const written = cookies.setCalls.length;
+					if (step.op === 'wait') {
+						now += step.ms;
+						vi.setSystemTime(now);
+					} else if (step.op === 'park') {
+						parkPendingConsent(cookies as never, step.state, step.payload);
+						parked = parked.filter((entry) => entry.state !== step.state && now - entry.ts <= TTL_MS);
+						parked = [...parked, { state: step.state, ts: now, payload: step.payload }].slice(-5);
+					} else {
+						clearPendingConsent(cookies as never, step.state);
+						parked = parked.filter((entry) => entry.state !== step.state);
+					}
+
+					for (const call of cookies.setCalls.slice(written)) {
+						expect(call.name).toBe(PENDING_CONSENT_COOKIE);
+						expect(call.opts).toEqual({
+							path: '/',
+							httpOnly: true,
+							sameSite: 'lax',
+							secure: appUrl.startsWith('https'),
+							maxAge: TTL_MS / 1000
+						});
+						// Encrypted: what travels to the browser is not the readable entries.
+						expect(() => JSON.parse(call.value)).toThrow();
+					}
+					expect(cookies.get(PENDING_CONSENT_COOKIE) === undefined).toBe(parked.length === 0);
+					for (const state of STATES) {
+						const entry = parked.find((candidate) => candidate.state === state);
+						expect(readPendingConsent(cookies as never, state)).toEqual(
+							entry && now - entry.ts <= TTL_MS ? entry.payload : null
+						);
+					}
+				}
+				for (const call of cookies.deleteCalls) {
+					expect(call).toEqual({ name: PENDING_CONSENT_COOKIE, opts: { path: '/' } });
+				}
+			}
+		),
+		{ numRuns: 1000 }
+	);
+});
+
+test('only a well-formed, unexpired entry is ever read as an identity', () => {
+	// A good entry with up to two faults in it, so every single fault is met often.
+	const faultArb = fc.record({
+		field: fc.constantFrom('state', 'ts', 'kind', 'userId', 'sub', 'email', 'displayName'),
+		value: fc.constantFrom('', 0, 7, true, 'soon', 'admin', undefined)
 	});
-	// The payload is ciphertext, not readable JSON.
-	expect(() => JSON.parse(call?.value as string)).toThrow();
-});
+	const entryArb = fc.oneof(
+		{
+			arbitrary: fc.record({
+				age: fc.oneof(fc.integer({ min: 0, max: TTL_MS }), fc.constant(TTL_MS + 1)),
+				kind: fc.constantFrom('new', 'existing'),
+				userId: textArb,
+				sub: textArb,
+				email: textArb,
+				displayName: textArb,
+				faults: fc.array(faultArb, { maxLength: 2 })
+			}),
+			weight: 9
+		},
+		{ arbitrary: fc.constantFrom(null, 7, 'a'), weight: 1 }
+	);
+	const cookieArb = fc.oneof(
+		{ arbitrary: fc.array(entryArb, { maxLength: 2 }).map((entries) => ({ entries: entries as unknown })), weight: 8 },
+		{ arbitrary: fc.jsonValue().map((entries) => ({ entries })), weight: 1 },
+		{ arbitrary: textArb.map((raw) => ({ raw })), weight: 1 }
+	);
+	fc.assert(
+		fc.property(cookieArb, (cookie) => {
+			configure('https://moderaty.example');
+			vi.useFakeTimers({ toFake: ['Date'] });
+			const now = 1_800_000_000_000;
+			vi.setSystemTime(now);
+			const cookies = makeCookies();
+			let stored: unknown = null;
+			if ('raw' in cookie) {
+				cookies.set(PENDING_CONSENT_COOKIE, cookie.raw, {});
+			} else {
+				const entries = Array.isArray(cookie.entries)
+					? cookie.entries.map((entry) => {
+							if (typeof entry !== 'object' || entry === null || !('faults' in entry)) return entry;
+							const { age, faults, ...rest } = entry as { age: number; faults: { field: string; value: unknown }[] };
+							const good = { state: 'a', ts: now - age, ...rest };
+							return Object.assign(good, ...faults.map(({ field, value }) => ({ [field]: value })));
+						})
+					: cookie.entries;
+				cookies.set(PENDING_CONSENT_COOKIE, encrypt(JSON.stringify(entries)), {});
+				stored = JSON.parse(decrypt(cookies.get(PENDING_CONSENT_COOKIE)!));
+			}
 
-test('a parked new identity round-trips exactly, without the flow state or timestamp', () => {
-	const cookies = makeCookies();
-	parkPendingConsent(cookies as never, 'state-1', NEW_SUB);
-
-	expect(readPendingConsent(cookies as never, 'state-1')).toEqual({
-		kind: 'new',
-		sub: 'sub-1',
-		email: 'one@example.com',
-		displayName: 'One'
-	});
-});
-
-test('a parked existing-user identity round-trips with kind "existing"', () => {
-	const cookies = makeCookies();
-	parkPendingConsent(cookies as never, 'state-1', EXISTING);
-
-	expect(readPendingConsent(cookies as never, 'state-1')).toEqual({ kind: 'existing', userId: 'user-1' });
-});
-
-test('reading a state that was never parked returns null and leaves the parked entry intact', () => {
-	const cookies = makeCookies();
-	parkPendingConsent(cookies as never, 'state-a', NEW_SUB);
-
-	expect(readPendingConsent(cookies as never, 'state-b')).toBeNull();
-	expect(readPendingConsent(cookies as never, 'state-a')).toEqual(NEW_SUB);
-});
-
-test('clearing removes only the target flow; removing the last entry deletes the cookie at path /', () => {
-	const cookies = makeCookies();
-	parkPendingConsent(cookies as never, 'state-a', NEW_SUB);
-	parkPendingConsent(cookies as never, 'state-b', EXISTING);
-
-	clearPendingConsent(cookies as never, 'state-a');
-
-	expect(readPendingConsent(cookies as never, 'state-a')).toBeNull();
-	expect(readPendingConsent(cookies as never, 'state-b')).toEqual(EXISTING);
-	expect(cookies.deleteCalls).toHaveLength(0);
-
-	clearPendingConsent(cookies as never, 'state-b');
-
-	expect(cookies.deleteCalls).toContainEqual({ name: PENDING_CONSENT_COOKIE, opts: { path: '/' } });
-	expect(cookies.get(PENDING_CONSENT_COOKIE)).toBeUndefined();
-});
-
-test('clearing with no cookie present deletes rather than writing a new cookie', () => {
-	const cookies = makeCookies();
-
-	clearPendingConsent(cookies as never, 'state-x');
-
-	expect(cookies.deleteCalls).toContainEqual({ name: PENDING_CONSENT_COOKIE, opts: { path: '/' } });
-	expect(cookies.setCalls.find((c) => c.name === PENDING_CONSENT_COOKIE)).toBeUndefined();
-	expect(cookies.get(PENDING_CONSENT_COOKIE)).toBeUndefined();
-});
-
-test('a tampered cookie reads as null and clears to a deletion, never a rewrite', () => {
-	const cookies = makeCookies();
-	cookies.set(PENDING_CONSENT_COOKIE, 'forged-ciphertext', { path: '/' });
-
-	expect(readPendingConsent(cookies as never, 'state-1')).toBeNull();
-
-	clearPendingConsent(cookies as never, 'state-1');
-	expect(cookies.deleteCalls).toContainEqual({ name: PENDING_CONSENT_COOKIE, opts: { path: '/' } });
-	expect(cookies.get(PENDING_CONSENT_COOKIE)).toBeUndefined();
-});
-
-test('a cookie whose decrypted payload is valid JSON but not an array reads as null', () => {
-	const cookies = makeCookies();
-	cookies.set(PENDING_CONSENT_COOKIE, encrypt(JSON.stringify({ state: 'state-1' })), { path: '/' });
-
-	expect(readPendingConsent(cookies as never, 'state-1')).toBeNull();
-
-	clearPendingConsent(cookies as never, 'state-1');
-	expect(cookies.get(PENDING_CONSENT_COOKIE)).toBeUndefined();
-});
-
-test('entries without a string state are dropped when reading the cookie', () => {
-	const cookies = makeCookies();
-	seedEntries(cookies, [{ state: 42, ts: Date.now(), kind: 'existing', userId: 'user-1' }]);
-
-	expect(readPendingConsent(cookies as never, '42')).toBeNull();
-	// The invalid entry does not survive a park round-trip either.
-	parkPendingConsent(cookies as never, 'state-1', NEW_SUB);
-	expect(parkedEntries(cookies)).toHaveLength(1);
-});
-
-test('parking a state that is already parked replaces the old entry instead of duplicating it', () => {
-	const cookies = makeCookies();
-	parkPendingConsent(cookies as never, 'state-1', NEW_SUB);
-	parkPendingConsent(cookies as never, 'state-1', EXISTING);
-
-	const entries = parkedEntries(cookies);
-	expect(entries).toHaveLength(1);
-	expect(entries[0]).toMatchObject({ state: 'state-1', kind: 'existing', userId: 'user-1' });
-	expect(readPendingConsent(cookies as never, 'state-1')).toEqual(EXISTING);
-});
-
-test('parking drops entries older than the TTL instead of carrying them forward', () => {
-	const cookies = makeCookies();
-	seedEntries(cookies, [rawEntry({ state: 'state-old', ts: Date.now() - TTL_MS - 1000, kind: 'existing', userId: 'user-1' })]);
-
-	parkPendingConsent(cookies as never, 'state-new', NEW_SUB);
-
-	const entries = parkedEntries(cookies);
-	expect(entries).toHaveLength(1);
-	expect(entries[0]).toMatchObject({ state: 'state-new' });
-});
-
-test('an entry exactly at the TTL boundary is still inside the window when parking', () => {
-	vi.useFakeTimers();
-	vi.setSystemTime(1_800_000_000_000);
-	const cookies = makeCookies();
-	seedEntries(cookies, [rawEntry({ state: 'state-edge', ts: Date.now() - TTL_MS, kind: 'existing', userId: 'user-1' })]);
-
-	parkPendingConsent(cookies as never, 'state-new', NEW_SUB);
-
-	const states = parkedEntries(cookies).map((e) => e.state);
-	expect(states).toEqual(['state-edge', 'state-new']);
-});
-
-test('parking keeps only the newest 5 entries, dropping the oldest first', () => {
-	const cookies = makeCookies();
-	for (const state of ['s1', 's2', 's3', 's4', 's5', 's6']) {
-		parkPendingConsent(cookies as never, state, NEW_SUB);
-	}
-
-	const states = parkedEntries(cookies).map((e) => e.state);
-	expect(states).toEqual(['s2', 's3', 's4', 's5', 's6']);
-});
-
-test('a parked identity expires after the TTL and reads as null', () => {
-	vi.useFakeTimers();
-	vi.setSystemTime(1_800_000_000_000);
-	const cookies = makeCookies();
-	parkPendingConsent(cookies as never, 'state-1', NEW_SUB);
-
-	vi.setSystemTime(1_800_000_000_000 + TTL_MS + 1);
-
-	expect(readPendingConsent(cookies as never, 'state-1')).toBeNull();
-});
-
-test('a parked identity exactly at the TTL boundary is still readable', () => {
-	vi.useFakeTimers();
-	vi.setSystemTime(1_800_000_000_000);
-	const cookies = makeCookies();
-	parkPendingConsent(cookies as never, 'state-1', NEW_SUB);
-
-	vi.setSystemTime(1_800_000_000_000 + TTL_MS);
-
-	expect(readPendingConsent(cookies as never, 'state-1')).toEqual(NEW_SUB);
-});
-
-test('an entry with a non-numeric timestamp reads as null', () => {
-	const cookies = makeCookies();
-	seedEntries(cookies, [rawEntry({ ...EXISTING, ts: 'soon' })]);
-
-	expect(readPendingConsent(cookies as never, 'state-1')).toBeNull();
-});
-
-test('an existing-kind entry with a non-string userId reads as null', () => {
-	const cookies = makeCookies();
-	seedEntries(cookies, [rawEntry({ kind: 'existing', userId: 123 })]);
-
-	expect(readPendingConsent(cookies as never, 'state-1')).toBeNull();
-});
-
-test('an existing-kind entry with an empty userId reads as null', () => {
-	const cookies = makeCookies();
-	seedEntries(cookies, [rawEntry({ kind: 'existing', userId: '' })]);
-
-	expect(readPendingConsent(cookies as never, 'state-1')).toBeNull();
-});
-
-test('a new-kind entry that also carries a userId still reads as its own kind', () => {
-	// Forgery guard: the kind discriminator decides, not field presence — a
-	// crafted entry must not be promoted to an existing-user identity.
-	const cookies = makeCookies();
-	seedEntries(cookies, [rawEntry({ ...NEW_SUB, userId: 'user-1' })]);
-
-	expect(readPendingConsent(cookies as never, 'state-1')).toEqual(NEW_SUB);
-});
-
-test('an existing-kind entry missing a valid userId is not reinterpreted as a new signup', () => {
-	const cookies = makeCookies();
-	seedEntries(cookies, [rawEntry({ kind: 'existing', userId: 123, sub: 'sub-1', email: 'one@example.com', displayName: 'One' })]);
-
-	expect(readPendingConsent(cookies as never, 'state-1')).toBeNull();
-});
-
-test.each([
-	['non-string sub', { kind: 'new', sub: 123, email: 'one@example.com', displayName: 'One' }],
-	['empty sub', { kind: 'new', sub: '', email: 'one@example.com', displayName: 'One' }],
-	['non-string email', { kind: 'new', sub: 'sub-1', email: 123, displayName: 'One' }],
-	['empty email', { kind: 'new', sub: 'sub-1', email: '', displayName: 'One' }],
-	['non-string displayName', { kind: 'new', sub: 'sub-1', email: 'one@example.com', displayName: 123 }],
-	['empty displayName', { kind: 'new', sub: 'sub-1', email: 'one@example.com', displayName: '' }]
-])('a new-kind entry with %s reads as null', (_label, entry) => {
-	const cookies = makeCookies();
-	seedEntries(cookies, [rawEntry(entry)]);
-
-	expect(readPendingConsent(cookies as never, 'state-1')).toBeNull();
+			const entry = (Array.isArray(stored) ? stored : []).find(
+				(candidate) => (candidate as { state?: unknown } | null)?.state === 'a'
+			) as Record<string, unknown> | undefined;
+			const filled = (...names: string[]) => names.every((name) => typeof entry?.[name] === 'string' && entry[name] !== '');
+			let expected: unknown = null;
+			if (typeof entry?.ts === 'number' && now - entry.ts <= TTL_MS) {
+				if (entry.kind === 'existing' && filled('userId')) expected = { kind: 'existing', userId: entry.userId };
+				if (entry.kind === 'new' && filled('sub', 'email', 'displayName')) {
+					expected = { kind: 'new', sub: entry.sub, email: entry.email, displayName: entry.displayName };
+				}
+			}
+			expect(readPendingConsent(cookies as never, 'a')).toEqual(expected);
+			if ('raw' in cookie) {
+				// A tampered cookie is removed rather than rewritten.
+				clearPendingConsent(cookies as never, 'a');
+				expect(cookies.get(PENDING_CONSENT_COOKIE)).toBeUndefined();
+			}
+		}),
+		{ numRuns: 5000 }
+	);
 });

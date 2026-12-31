@@ -1,16 +1,20 @@
-import { and, eq } from 'drizzle-orm';
+import fc from 'fast-check';
+import { eq, getTableName, type Table } from 'drizzle-orm';
 import { afterEach, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
 	customersDel: vi.fn(),
 	customersUpdate: vi.fn(),
-	subscriptionsList: vi.fn().mockResolvedValue({ data: [], has_more: false }),
-	subscriptionsCancel: vi.fn().mockResolvedValue({}),
+	subscriptionsList: vi.fn(),
+	subscriptionsCancel: vi.fn(),
 	revokeGoogleToken: vi.fn()
 }));
 
 vi.mock('$lib/server/stripe/client', () => ({
-	getStripe: () => ({ customers: { del: mocks.customersDel, update: mocks.customersUpdate }, subscriptions: { list: mocks.subscriptionsList, cancel: mocks.subscriptionsCancel } })
+	getStripe: () => ({
+		customers: { del: mocks.customersDel, update: mocks.customersUpdate },
+		subscriptions: { list: mocks.subscriptionsList, cancel: mocks.subscriptionsCancel }
+	})
 }));
 
 vi.mock('./google', () => ({ revokeGoogleToken: mocks.revokeGoogleToken }));
@@ -18,8 +22,35 @@ vi.mock('./google', () => ({ revokeGoogleToken: mocks.revokeGoogleToken }));
 vi.mock('$env/dynamic/private', () => ({ env: { ENCRYPTION_KEY: 'deletion-test-key' } }));
 
 import { encrypt } from './crypto';
-import { DAY_MS, seedConsent, seedUser as seedBareUser, setupTestDb, testDb } from './testdb';
-import { auditLog, channelAllowedHandles, channels, comments, consents, creditTransactions, feedbackDigests, feedbackFindings, feedbackHistoryComments, findingEvidence, googleRevocationOutbox, invites, memberships, moderationActions, organizations, rules, sessions, stripeAutoTopupRecoveries, stripeRefundObservations, stripeDeletionOutbox, stripeLifetimeEntitlements, stripeLifetimeSlots, stripeScrubOutbox, users } from './db/schema';
+import { seedConsent, seedUser, setupTestDb, testDb, wipeTables } from './testdb';
+import {
+	auditLog,
+	channelAllowedHandles,
+	channels,
+	comments,
+	consents,
+	creditTransactions,
+	feedbackDigests,
+	feedbackFindings,
+	feedbackHistoryComments,
+	findingEvidence,
+	googleRevocationOutbox,
+	invites,
+	memberships,
+	moderationActions,
+	organizations,
+	rules,
+	sessions,
+	stripeAutoTopupRecoveries,
+	stripeDeletionOutbox,
+	stripeLifetimeEntitlements,
+	stripeLifetimeSlots,
+	stripeRefundObservations,
+	stripeScrubOutbox,
+	stripeSubscriptionPeriods,
+	users,
+	welcomeEmails
+} from './db/schema';
 import {
 	AUDIT_HANDLE_RETENTION_MS,
 	CONSENT_EMAIL_RETENTION_MS,
@@ -28,1557 +59,822 @@ import {
 	consentEmailCutoffIso,
 	deleteChannelRecords,
 	deleteUserRecords,
+	nullExpiredConsentEmails,
+	nullExpiredHandles,
 	retryGoogleRevocations,
 	retryStripeCustomerDeletions,
 	retryStripeCustomerScrubs,
-	revokeChannelGrants,
-	nullExpiredAuditLogHandles,
-	nullExpiredConsentEmails,
-	nullExpiredHandles,
-	nullExpiredModerationActionHandles
+	revokeChannelGrants
 } from './deletion';
 
-setupTestDb(['moderation_actions', 'comments', 'audit_log', 'channel_allowed_handles', 'rules', 'channels', 'sessions', 'consents', 'invites', 'memberships', 'organizations', 'users', 'credit_transactions', 'stripe_auto_topup_recoveries', 'stripe_refund_observations', 'stripe_deletion_outbox', 'google_revocation_outbox', 'stripe_scrub_outbox', 'stripe_lifetime_slots', 'stripe_lifetime_entitlements', 'feedback_digests', 'feedback_findings', 'finding_evidence', 'feedback_history_comments']);
+const TABLES = [
+	moderationActions,
+	comments,
+	auditLog,
+	channelAllowedHandles,
+	rules,
+	findingEvidence,
+	feedbackFindings,
+	feedbackDigests,
+	feedbackHistoryComments,
+	channels,
+	sessions,
+	welcomeEmails,
+	consents,
+	invites,
+	memberships,
+	creditTransactions,
+	stripeSubscriptionPeriods,
+	stripeLifetimeEntitlements,
+	stripeLifetimeSlots,
+	stripeAutoTopupRecoveries,
+	stripeRefundObservations,
+	stripeDeletionOutbox,
+	stripeScrubOutbox,
+	googleRevocationOutbox,
+	organizations,
+	users
+].map((table) => getTableName(table as Table));
+setupTestDb(TABLES);
 
-test('account deletion retains unresolved payment recovery and defers Stripe customer deletion', async () => {
-	const userId = await seedUser('gone');
-	await testDb().db.update(organizations).set({ stripeCustomerId: 'cus_gone' }).where(eq(organizations.id, 'org-gone'));
-	await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-gone', attemptAt: new Date().toISOString(), paymentIntentId: 'pi_refund_owed', refundId: 're_pending', lastError: 'refund_or_cancellation_failed' });
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-	await deleteUserRecords(userId);
-	expect(log).toHaveBeenCalledWith(expect.stringContaining('could not delete Stripe customer cus_gone: Stripe customer has unresolved automatic payment recovery'));
-	expect(await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-gone')).get()).toBeUndefined();
-	expect(await testDb().db.select().from(stripeAutoTopupRecoveries).get()).toMatchObject({ paymentIntentId: 'pi_refund_owed', refundId: 're_pending', customerId: 'cus_gone', resolvedAt: null });
-	expect(mocks.customersDel).not.toHaveBeenCalled();
-	expect(await testDb().db.select().from(stripeDeletionOutbox).get()).toMatchObject({ customerId: 'cus_gone' });
-	await testDb().db.update(stripeAutoTopupRecoveries).set({ resolvedAt: new Date().toISOString(), lastError: null });
-	expect(await retryStripeCustomerDeletions()).toBe(1);
-	expect(mocks.customersDel).toHaveBeenCalledWith('cus_gone');
-	expect(await testDb().db.select().from(stripeAutoTopupRecoveries).all()).toEqual([]);
-	} finally { log.mockRestore(); }
-});
+const db = () => testDb().db;
+const NOW = '2026-01-01T00:00:00.000Z';
+const FUTURE = '2099-01-01T00:00:00.000Z';
+const iso = (ms: number) => new Date(ms).toISOString();
 
+let logged: ReturnType<typeof vi.spyOn>;
+let informed: ReturnType<typeof vi.spyOn>;
 afterEach(() => {
-	vi.clearAllMocks();
-	mocks.subscriptionsList.mockResolvedValue({ data: [], has_more: false });
-	mocks.subscriptionsCancel.mockResolvedValue({});
+	vi.restoreAllMocks();
 });
 
-/** Seeds one comment plus its moderation action, audit row, and keyword rule for a channel. */
-async function seedModerationData(channelId: string, key: string) {
-	await testDb().db.insert(comments).values({
-		id: `comment-${key}`,
-		channelId,
-		text: 'hi',
-		publishedAt: '2026-01-01T00:00:00.000Z',
-		status: 'approved',
-		decidedBy: 'ai'
-	});
-	await testDb().db.insert(moderationActions).values({
-		commentId: `comment-${key}`,
-		channelId,
-		action: 'delete',
-		reason: 'test',
-		state: 'completed'
-	});
-	await testDb()
-		.db.insert(auditLog)
-		.values({ channelId, commentId: `comment-${key}`, action: 'delete', reason: 'test', actor: 'system' });
-	await testDb()
-		.db.insert(rules)
-		.values({ channelId, type: 'keyword', pattern: 'spam', action: 'delete' });
+/** An empty database, fresh mocks, the real clock and quiet, recorded logs. */
+async function reset() {
+	vi.restoreAllMocks();
+	await wipeTables(TABLES);
+	for (const mock of Object.values(mocks)) mock.mockReset();
+	logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+	informed = vi.spyOn(console, 'info').mockImplementation(() => {});
 }
 
-test('deleteUserRecords erases protected handles on deleted channels but keeps other channels\' handles', async () => {
-	// channel_allowed_handles rows are channel children: they die with the
-	// deleted account's channels and survive on unrelated channels.
-	const userId = await seedUser('gone');
-	await seedUser('stays');
-	await testDb().db.insert(channelAllowedHandles).values({ channelId: 'UC-gone', handle: '@friend' });
-	await testDb().db.insert(channelAllowedHandles).values({ channelId: 'UC-stays', handle: '@mod' });
+const lines = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.map((call) => call.map(String).join(' '));
+/** The error reports that name this customer or channel. */
+const reports = (id: string) => lines(logged).filter((line) => new RegExp(`\\b${id}\\b`).test(line));
 
-	await deleteUserRecords(userId);
-
-	const surviving = await testDb().db.select().from(channelAllowedHandles).all();
-	expect(surviving).toHaveLength(1);
-	expect(surviving[0]).toMatchObject({ channelId: 'UC-stays', handle: '@mod' });
-});
-
-test('deleteChannelRecords erases protected handles with the channel', async () => {
-	await seedChannel('UC1', 'user-9', 'org-1', 'ours');
-	await testDb().db.insert(channelAllowedHandles).values({ channelId: 'UC1', handle: '@friend' });
-
-	await testDb().db.transaction(async (tx) => {
-		await deleteChannelRecords(tx, ['UC1'], { expectedOrgId: 'org-1' });
-	});
-
-	expect(await testDb().db.select().from(channelAllowedHandles).all()).toHaveLength(0);
-});
-
-/** Seeds a channel row with the standard shape (placeholder enc token). */
-async function seedChannel(id: string, userId: string | null, orgId: string, title: string) {
-	await testDb().db.insert(channels).values({ id, userId, orgId, title, refreshTokenEnc: 'enc' });
+async function addOrg(id: string, values: Partial<typeof organizations.$inferInsert> = {}) {
+	await db().insert(organizations).values({ id, name: id, ...values });
+}
+async function addMember(userId: string, orgId: string, role = 'member', createdAt = NOW) {
+	await db().insert(memberships).values({ userId, orgId, role, createdAt });
+}
+async function addChannel(id: string, orgId: string, userId: string | null, refreshTokenEnc = `enc-${id}`) {
+	await db().insert(channels).values({ id, orgId, userId, title: id, refreshTokenEnc });
 }
 
-// PR #123 review (codeant): the disconnect action authorizes with a SELECT,
-// then deletes in a separate transaction — a channel reconnected under a
-// DIFFERENT org in between must not be erased across the tenancy boundary.
-test('deleteChannelRecords with an expected org aborts loudly when the channel changed tenancy mid-request', async () => {
-	await seedChannel('UC1', 'user-9', 'org-2', 'foreign channel');
-	await seedModerationData('UC1', 'race');
+/** One row of every table a channel owns, each labelled with that channel. */
+async function addChannelRows(channelId: string, key: string) {
+	await db().insert(channelAllowedHandles).values({ channelId, handle: `@${key}` });
+	await db().insert(comments).values({ id: `c-${key}`, channelId, text: 'text', publishedAt: NOW, status: 'approved', decidedBy: 'ai' });
+	await db().insert(moderationActions).values({ commentId: `c-${key}`, channelId, action: 'delete', reason: 'reason', state: 'completed' });
+	await db().insert(auditLog).values({ channelId, commentId: `c-${key}`, action: 'delete', reason: 'reason', actor: 'system' });
+	await db().insert(rules).values({ channelId, type: 'keyword', pattern: key, action: 'delete' });
+	await db().insert(feedbackHistoryComments).values({ id: `h-${key}`, channelId, text: 'text', publishedAt: NOW });
+	const [digest] = await db()
+		.insert(feedbackDigests)
+		.values({ channelId, windowStart: NOW, windowEnd: FUTURE, status: 'complete' })
+		.returning();
+	const [finding] = await db()
+		.insert(feedbackFindings)
+		.values({ digestId: digest.id, category: 'question', summary: channelId, supporterCount: 1 })
+		.returning();
+	await db().insert(findingEvidence).values({ findingId: finding.id, commentId: `c-${key}`, sanitizedExcerpt: channelId });
+}
 
-	await expect(
-		testDb().db.transaction(async (tx) => {
-			await deleteChannelRecords(tx, ['UC1'], { expectedOrgId: 'org-1' });
+/** Which channel every channel-owned row belongs to, table by table. */
+async function channelRows() {
+	const owner = async <T>(rows: Promise<T[]>, of: (row: T) => string) => (await rows).map(of).sort();
+	return {
+		channels: await owner(db().select().from(channels).all(), (row) => row.id),
+		handles: await owner(db().select().from(channelAllowedHandles).all(), (row) => row.channelId),
+		comments: await owner(db().select().from(comments).all(), (row) => row.channelId),
+		actions: await owner(db().select().from(moderationActions).all(), (row) => row.channelId),
+		audit: await owner(db().select().from(auditLog).all(), (row) => row.channelId),
+		rules: await owner(db().select().from(rules).all(), (row) => row.channelId),
+		history: await owner(db().select().from(feedbackHistoryComments).all(), (row) => row.channelId),
+		digests: await owner(db().select().from(feedbackDigests).all(), (row) => row.channelId),
+		findings: await owner(db().select().from(feedbackFindings).all(), (row) => row.summary),
+		evidence: await owner(db().select().from(findingEvidence).all(), (row) => row.sanitizedExcerpt)
+	};
+}
+
+test('deleting channels removes exactly their rows, and nothing if one has moved to another team', async () => {
+	const channelArb = fc.record({ org: fc.constantFrom('a', 'b'), picked: fc.boolean(), rows: fc.nat(2) });
+	await fc.assert(
+		fc.asyncProperty(
+			fc.array(channelArb, { minLength: 1, maxLength: 4 }),
+			fc.constantFrom(undefined, 'a', 'b'),
+			async (specs, expectedOrgId) => {
+				await reset();
+				await addOrg('a');
+				await addOrg('b');
+				for (const [i, spec] of specs.entries()) {
+					await addChannel(`UC${i}`, spec.org, null);
+					for (let row = 0; row < spec.rows; row += 1) await addChannelRows(`UC${i}`, `${i}-${row}`);
+				}
+				const picked = specs.flatMap((spec, i) => (spec.picked ? [`UC${i}`] : []));
+				const moved = expectedOrgId !== undefined && specs.some((spec) => spec.picked && spec.org !== expectedOrgId);
+				const before = await channelRows();
+
+				const run = db().transaction((tx) => deleteChannelRecords(tx, picked, expectedOrgId ? { expectedOrgId } : undefined));
+
+				if (moved) {
+					await expect(run).rejects.toThrow('tenancy changed');
+					expect(await channelRows()).toEqual(before);
+					return;
+				}
+				await run;
+				const kept = Object.fromEntries(
+					Object.entries(before).map(([table, owners]) => [table, owners.filter((id) => !picked.includes(id))])
+				);
+				expect(await channelRows()).toEqual(kept);
+			}
+		),
+		{ numRuns: 120 }
+	);
+});
+
+const teamArb = fc.record({
+	/** Channels in the team, and whether the departing person connected each. */
+	channels: fc.array(fc.boolean(), { maxLength: 2 }),
+	customer: fc.boolean(),
+	/** Which payment records exist, and whether each one's refund note already names the team. */
+	credit: fc.option(fc.boolean(), { nil: null, freq: 3 }),
+	subscription: fc.option(fc.boolean(), { nil: null, freq: 3 }),
+	lifetime: fc.option(fc.boolean(), { nil: null, freq: 3 })
+});
+
+type Team = typeof teamArb extends fc.Arbitrary<infer T> ? T : never;
+
+let lifetimeSlot = 0;
+
+async function addTeam(orgId: string, spec: Team, departing: string, other: string) {
+	await addOrg(orgId, { stripeCustomerId: spec.customer ? `cus_${orgId}` : null });
+	for (const [i, connected] of spec.channels.entries()) {
+		await addChannel(`UC-${orgId}-${i}`, orgId, connected ? departing : other);
+		await addChannelRows(`UC-${orgId}-${i}`, `${orgId}-${i}`);
+	}
+	const observe = async (source: string, named: boolean) =>
+		db()
+			.insert(stripeRefundObservations)
+			.values({ chargeId: `ch_${source}_${orgId}`, refundedAmountCents: 1, occurredAt: NOW, orgId: named ? orgId : null });
+	if (spec.credit !== null) {
+		await db().insert(creditTransactions).values({ orgId, delta: 1, reason: 'purchase', refType: 'checkout_session', refId: `cs_${orgId}`, chargeId: `ch_credit_${orgId}` });
+		await observe('credit', spec.credit);
+	}
+	if (spec.subscription !== null) {
+		await db().insert(stripeSubscriptionPeriods).values({ orgId, subscriptionId: `sub_${orgId}`, invoiceId: `in_${orgId}`, periodKey: 'key', periodStart: NOW, periodEnd: FUTURE, chargeId: `ch_subscription_${orgId}` });
+		await observe('subscription', spec.subscription);
+	}
+	if (spec.lifetime !== null) {
+		lifetimeSlot += 1;
+		const [entitlement] = await db()
+			.insert(stripeLifetimeEntitlements)
+			.values({ orgId, slot: lifetimeSlot, checkoutSessionId: `cs_life_${orgId}`, chargeId: `ch_lifetime_${orgId}` })
+			.returning();
+		await db().update(stripeLifetimeSlots).set({ activeOrgId: orgId, activeEntitlementId: entitlement.id }).where(eq(stripeLifetimeSlots.slot, lifetimeSlot));
+		await observe('lifetime', spec.lifetime);
+	}
+}
+
+const accountState = async () => ({
+	users: await db().select().from(users).orderBy(users.id).all(),
+	organizations: (await db().select().from(organizations).all()).map((row) => row.id).sort(),
+	memberships: (await db().select().from(memberships).all()).map((row) => `${row.userId} in ${row.orgId}`).sort(),
+	invites: (await db().select().from(invites).all()).map((row) => row.token).sort(),
+	sessions: (await db().select().from(sessions).all()).map((row) => row.userId).sort(),
+	welcomes: (await db().select().from(welcomeEmails).all()).map((row) => row.userId).sort(),
+	credits: (await db().select().from(creditTransactions).all()).map((row) => row.orgId).sort(),
+	subscriptions: (await db().select().from(stripeSubscriptionPeriods).all()).map((row) => row.orgId).sort(),
+	lifetimes: (await db().select().from(stripeLifetimeEntitlements).all()).map((row) => row.orgId).sort(),
+	observations: (await db().select().from(stripeRefundObservations).all()).map((row) => row.chargeId).sort(),
+	slots: (await db().select().from(stripeLifetimeSlots).all()).flatMap((row) => (row.activeOrgId || row.activeEntitlementId ? [row.activeOrgId] : [])).sort(),
+	channels: (await db().select().from(channels).orderBy(channels.id).all()).map((row) => ({ id: row.id, userId: row.userId, token: row.refreshTokenEnc }))
+});
+
+test('deleting an account erases its own teams with their money and feedback records, and leaves the rest', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			teamArb,
+			fc.option(teamArb, { nil: null }),
+			fc.option(teamArb, { nil: null }),
+			teamArb,
+			async (personal, solo, shared, bystander) => {
+				await reset();
+				lifetimeSlot = 0;
+				await seedUser('gone');
+				await seedUser('stays');
+				const teams: [string, Team, string, string[]][] = [['personal-gone', personal, 'gone', ['gone']]];
+				if (solo) teams.push(['solo', solo, 'gone', ['gone']]);
+				if (shared) teams.push(['shared', shared, 'gone', ['gone', 'stays']]);
+				teams.push(['personal-stays', bystander, 'stays', ['stays']]);
+				for (const [orgId, spec, connector, members] of teams) {
+					// Channels in the departing person's own teams have no one else to connect them.
+					await addTeam(orgId, spec, members.includes('gone') ? 'gone' : 'nobody', members.includes('stays') ? 'stays' : connector);
+					if (orgId.startsWith('personal-')) await db().update(organizations).set({ personalFor: connector }).where(eq(organizations.id, orgId));
+					for (const userId of members) {
+						await addMember(userId, orgId, 'owner');
+						await db().insert(invites).values({ token: `${userId} to ${orgId}`, orgId, role: 'member', createdBy: userId, expiresAt: FUTURE });
+					}
+				}
+				for (const userId of ['gone', 'stays']) {
+					await db().insert(sessions).values({ id: `session-${userId}`, userId, expiresAt: FUTURE });
+					await db().insert(welcomeEmails).values({ userId, campaign: 'welcome', templateVersion: 1, state: 'queued', source: 'signup', messageId: userId });
+				}
+				await db().insert(stripeRefundObservations).values({ chargeId: 'ch_unlinked', refundedAmountCents: 1, occurredAt: NOW, orgId: null });
+				await seedConsent('gone');
+				const dissolved = new Set<string>(teams.map(([orgId]) => orgId).filter((orgId) => orgId === 'personal-gone' || orgId === 'solo'));
+				const before = await accountState();
+				const rowsBefore = await channelRows();
+				const consentBefore = await db().select().from(consents).all();
+				const erasedChannel = (id: string) => [...dissolved].some((orgId) => id.startsWith(`UC-${orgId}-`));
+				const captured = before.channels.filter((channel) => erasedChannel(channel.id) || channel.userId === 'gone');
+
+				const grants = await deleteUserRecords('gone');
+
+				const outbox = await db().select().from(googleRevocationOutbox).all();
+				const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
+				expect(grants.sort(byId)).toEqual(
+					captured.map((channel) => ({ id: channel.id, refreshTokenEnc: channel.token, outboxId: outbox.find((row) => row.channelId === channel.id)?.id }))
+				);
+				expect(outbox.map((row) => [row.channelId, row.refreshTokenEnc, row.attempts]).sort()).toEqual(
+					captured.map((channel) => [channel.id, channel.token, 0]).sort()
+				);
+				const keeps = (orgId: string) => !dissolved.has(orgId);
+				const chargeOrg = (chargeId: string) => chargeId.split('_').at(-1)!;
+				expect(await accountState()).toEqual({
+					users: before.users.map((row) => (row.id === 'gone' ? { ...row, googleSub: 'deleted:gone', email: '[deleted]', displayName: '[deleted]' } : row)),
+					organizations: before.organizations.filter(keeps),
+					memberships: before.memberships.filter((row) => !row.startsWith('gone ') && keeps(row.split(' in ')[1])),
+					invites: before.invites.filter((token) => !token.startsWith('gone ') && keeps(token.split(' to ')[1])),
+					sessions: ['stays'],
+					welcomes: ['stays'],
+					credits: before.credits.filter(keeps),
+					subscriptions: before.subscriptions.filter(keeps),
+					lifetimes: before.lifetimes.filter(keeps),
+					observations: before.observations.filter((chargeId) => keeps(chargeOrg(chargeId))),
+					slots: before.slots.filter((orgId) => keeps(orgId!)),
+					channels: before.channels
+						.filter((channel) => !erasedChannel(channel.id))
+						.map((channel) => (channel.userId === 'gone' ? { id: channel.id, userId: null, token: WIPED_REFRESH_TOKEN } : channel))
+				});
+				const rowsKept = Object.fromEntries(
+					Object.entries(rowsBefore).map(([table, owners]) => [table, owners.filter((id) => !erasedChannel(id))])
+				);
+				expect(await channelRows()).toEqual(rowsKept);
+				expect(await db().select().from(consents).all()).toEqual(consentBefore);
+
+				// The Google identity is free to sign up again; the old account cannot be deleted twice.
+				await db().insert(users).values({ id: 'again', googleSub: 'sub-gone', email: 'gone@example.com', displayName: 'again' });
+				const after = await accountState();
+				for (const id of ['gone', 'never-existed']) await expect(deleteUserRecords(id)).rejects.toThrow('not found or already deleted');
+				expect(await accountState()).toEqual(after);
+			}
+		),
+		{ numRuns: 100 }
+	);
+});
+
+test('the personal team is only erased when its one member is the person leaving', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.subarray(['gone', 'other', 'third']), async (members) => {
+			await reset();
+			for (const id of ['gone', 'other', 'third']) await seedUser(id);
+			await addOrg('mine', { personalFor: 'gone' });
+			for (const userId of members) await addMember(userId, 'mine', 'owner');
+			await addChannel('UC-mine', 'mine', 'gone');
+			const before = await accountState();
+
+			const run = deleteUserRecords('gone');
+
+			if (members.length === 1 && members[0] === 'gone') {
+				await run;
+				expect((await accountState()).organizations).toEqual([]);
+				return;
+			}
+			await expect(run).rejects.toThrow('personal organization has other members');
+			expect(await accountState()).toEqual(before);
+			expect(lines(logged)).toContainEqual(expect.stringContaining(`gone's personal org membership is inconsistent (${members.length} rows)`));
+		}),
+		{ numRuns: 30 }
+	);
+});
+
+const ROLES = ['owner', 'admin', 'member'] as const;
+
+test('a shared team is never left ownerless, and a deletion that fails changes nothing', async () => {
+	const othersArb = fc.uniqueArray(
+		fc.record({
+			id: fc.constantFrom('ann', 'bob', 'cat', 'dee', 'eve'),
+			role: fc.constantFrom(...ROLES),
+			joined: fc.constantFrom('2026-01-01T00:00:00.000Z', '2026-02-01T00:00:00.000Z', '2026-03-01T00:00:00.000Z')
+		}),
+		{ minLength: 1, maxLength: 5, selector: (member) => member.id }
+	);
+	const faultArb = fc.constantFrom('none', 'none', 'none', 'vetoed', 'tombstone fails', 'promotion lost', 'grant dropped');
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(...ROLES), othersArb, faultArb, async (role, others, fault) => {
+			await reset();
+			await seedUser('gone');
+			await addOrg('team');
+			for (const other of others) {
+				await seedUser(other.id);
+				await addMember(other.id, 'team', other.role, other.joined);
+			}
+			await addMember('gone', 'team', role);
+			await addChannel('UC-team', 'team', 'gone');
+			const promotes = role === 'owner' && !others.some((other) => other.role === 'owner');
+			const ranked = [...others].sort((a, b) => a.joined.localeCompare(b.joined) || a.id.localeCompare(b.id));
+			const successor = ranked.find((other) => other.role === 'admin') ?? ranked[0];
+			const roles = async () =>
+				Object.fromEntries((await db().select().from(memberships).all()).map((row) => [row.userId, row.role]));
+			const before = { roles: await roles(), account: await accountState() };
+			const trigger = { 'tombstone fails': 'BEFORE UPDATE ON users BEGIN SELECT RAISE(ABORT, \'boom\'); END', 'promotion lost': 'BEFORE UPDATE ON memberships BEGIN SELECT RAISE(IGNORE); END', 'grant dropped': 'BEFORE INSERT ON google_revocation_outbox BEGIN SELECT RAISE(IGNORE); END' }[fault as string];
+			if (trigger) await testDb().client.execute(`CREATE TRIGGER fault ${trigger}`);
+			const assertDeletable = async () => {
+				if (fault === 'vetoed') throw new Error('not deletable');
+			};
+
+			try {
+				const run = deleteUserRecords('gone', { assertDeletable });
+				if (fault === 'vetoed' || fault === 'tombstone fails' || fault === 'grant dropped' || (fault === 'promotion lost' && promotes)) {
+					await expect(run).rejects.toThrow();
+					expect({ roles: await roles(), account: await accountState() }).toEqual(before);
+					expect(lines(informed)).toEqual([]);
+					if (fault === 'promotion lost') expect(lines(logged)).toContainEqual(expect.stringContaining(`successor ${successor.id} vanished from org team`));
+					return;
+				}
+				await run;
+			} finally {
+				if (trigger) await testDb().client.execute('DROP TRIGGER fault');
+			}
+
+			expect(await roles()).toEqual(Object.fromEntries(others.map((other) => [other.id, promotes && other.id === successor.id ? 'owner' : other.role])));
+			expect(lines(informed)).toEqual(promotes ? [expect.stringMatching(new RegExp(`user ${successor.id} to owner of org team `))] : []);
+		}),
+		{ numRuns: 250 }
+	);
+});
+
+const SUBSCRIPTION_STATUSES = ['active', 'past_due', 'trialing', 'canceled', 'incomplete_expired'];
+const DELETE_FAULTS = ['none', 'none', 'none', 'list fails', 'list: customer gone', 'list: other resource missing', 'list: customer rejected', 'list malformed', 'subscription malformed', 'more than 100', 'cancel fails', 'delete fails', 'delete: customer gone'] as const;
+
+const erasureArb = fc.record({
+	fault: fc.constantFrom(...DELETE_FAULTS),
+	subscriptions: fc.array(fc.constantFrom(...SUBSCRIPTION_STATUSES), { maxLength: 3 }),
+	recovery: fc.constantFrom('none', 'none', 'resolved', 'unresolved'),
+	malformed: fc.nat(3)
+});
+
+type Erasure = typeof erasureArb extends fc.Arbitrary<infer T> ? T : never;
+
+const liveIds = (customer: string, spec: Erasure) =>
+	spec.subscriptions.flatMap((status, i) => (status === 'canceled' || status === 'incomplete_expired' ? [] : [`${customer}_${i}`]));
+
+/** The Stripe calls erasing this customer makes with time to spare, and whether it then counts as erased. */
+function erasurePlan(customer: string, spec: Erasure) {
+	const list = `list ${customer}`;
+	const cancels = liveIds(customer, spec).map((id) => `cancel ${id}`);
+	const unresolved = spec.recovery === 'unresolved';
+	switch (spec.fault) {
+		case 'list: customer gone':
+			return { calls: [list], erased: !unresolved };
+		case 'list fails':
+		case 'list: other resource missing':
+		case 'list: customer rejected':
+		case 'list malformed':
+		case 'more than 100':
+			return { calls: [list], erased: false };
+		case 'subscription malformed':
+			return { calls: [list, ...cancels], erased: false };
+		case 'cancel fails':
+			if (cancels.length) return { calls: [list, cancels[0]], erased: false };
+	}
+	if (unresolved) return { calls: [list, ...cancels], erased: false };
+	return { calls: [list, ...cancels, `del ${customer}`], erased: spec.fault !== 'delete fails' };
+}
+
+/**
+ * A Stripe whose answers follow the given faults. Every request takes a second of the mocked clock,
+ * and `calls` records what was asked, when, and with which request options.
+ */
+function stripeWorld(erasures: Map<string, Erasure>, updates = new Map<string, string>()) {
+	const world = { clock: Date.now(), calls: [] as { call: string; at: number; options: unknown }[] };
+	vi.spyOn(Date, 'now').mockImplementation(() => world.clock);
+	const record = (call: string, options: unknown) => {
+		world.calls.push({ call, at: world.clock, options });
+		world.clock += 1000;
+	};
+	const missing = (param?: string) => Object.assign(new Error('missing'), { code: 'resource_missing', param });
+	mocks.subscriptionsList.mockImplementation(async (params: { customer: string; status: string; limit: number }, options: unknown) => {
+		record(`list ${params.customer}`, options);
+		expect(params).toMatchObject({ status: 'all', limit: 100 });
+		const spec = erasures.get(params.customer)!;
+		if (spec.fault === 'list fails') throw new Error('stripe down');
+		if (spec.fault === 'list: customer gone') throw missing('customer');
+		if (spec.fault === 'list: other resource missing') throw missing('subscription');
+		if (spec.fault === 'list: customer rejected') throw Object.assign(new Error('invalid'), { code: 'parameter_invalid', param: 'customer' });
+		if (spec.fault === 'list malformed') return [null, { data: null, has_more: false }, { data: [] }, { data: '', has_more: false }][spec.malformed];
+		const data: unknown[] = spec.subscriptions.map((status, i) => ({ id: `${params.customer}_${i}`, status }));
+		if (spec.fault === 'subscription malformed') data.push([null, { id: 7, status: 'active' }, { id: 'sub' }][spec.malformed % 3]);
+		return { data, has_more: spec.fault === 'more than 100' };
+	});
+	mocks.subscriptionsCancel.mockImplementation(async (id: string, _params: unknown, options: unknown) => {
+		record(`cancel ${id}`, options);
+		if (erasures.get(id.slice(0, id.lastIndexOf('_')))!.fault === 'cancel fails') throw new Error('stripe down');
+	});
+	mocks.customersDel.mockImplementation(async (id: string, _params: unknown, options: unknown) => {
+		record(`del ${id}`, options);
+		const { fault } = erasures.get(id)!;
+		if (fault === 'delete fails') throw new Error('stripe down');
+		if (fault === 'delete: customer gone') throw missing();
+	});
+	mocks.customersUpdate.mockImplementation(async (id: string, params: unknown, options: unknown) => {
+		record(`update ${id}`, options);
+		expect(params).toEqual({ email: '' });
+		if (updates.get(id) === 'fails') throw new Error('stripe down');
+		if (updates.get(id) === 'gone') throw missing();
+	});
+	return world;
+}
+
+/** Every request is capped to the time left, without SDK retries, and none starts once it is spent. */
+function expectBoundedCalls(calls: { at: number; options: unknown }[], deadline: number | undefined) {
+	for (const { at, options } of calls) {
+		if (deadline === undefined) expect(options).toBeUndefined();
+		else {
+			expect(at).toBeLessThan(deadline);
+			expect(options).toEqual({ timeout: deadline - at, maxNetworkRetries: 0 });
+		}
+	}
+}
+
+async function addRecovery(customer: string, resolved: boolean) {
+	await db()
+		.insert(stripeAutoTopupRecoveries)
+		.values({ orgId: `org-of-${customer}`, customerId: customer, attemptAt: NOW, resolvedAt: resolved ? NOW : null });
+}
+
+const budgetArb = fc.option(fc.integer({ min: 0, max: 12 }), { nil: undefined, freq: 2 });
+
+test('deleting an account tells Stripe to erase its customers and unname surviving ones, keeping what failed', async () => {
+	const dissolvedArb = fc.record({
+		erasure: erasureArb,
+		topUp: fc.constantFrom('none', 'none', 'claimed', 'sent', 'unstamped'),
+		scrubAlreadyQueued: fc.boolean()
+	});
+	const survivingArb = fc.record({ answer: fc.constantFrom('ok', 'ok', 'fails'), role: fc.constantFrom(...ROLES), other: fc.constantFrom('owner', 'member') });
+	await fc.assert(
+		fc.asyncProperty(
+			fc.array(dissolvedArb, { maxLength: 2 }),
+			fc.array(survivingArb, { maxLength: 2 }),
+			budgetArb,
+			async (dissolved, surviving, budget) => {
+				await reset();
+				await seedUser('gone');
+				await seedUser('stays');
+				const erasures = new Map<string, Erasure>();
+				const updates = new Map<string, string>();
+				for (const [i, spec] of dissolved.entries()) {
+					const customer = `cus_d${i}`;
+					// A top-up sent to Stripe, or one that cannot be proved unsent, leaves a payment to chase,
+					// which holds the customer back. One only claimed was never sent.
+					const chased = spec.topUp === 'sent' || spec.topUp === 'unstamped';
+					const erasure: Erasure = chased ? { ...spec.erasure, recovery: 'unresolved' } : spec.erasure;
+					erasures.set(customer, erasure);
+					await addOrg(`d${i}`, {
+						stripeCustomerId: customer,
+						autoTopupState: spec.topUp === 'none' ? null : 'in_flight',
+						autoTopupAttemptAt: spec.topUp === 'claimed' || spec.topUp === 'sent' ? NOW : null,
+						autoTopupLastAttemptAt: spec.topUp === 'none' ? null : NOW,
+						autoTopupSubmittedAt: spec.topUp === 'sent' ? NOW : null
+					});
+					await addMember('gone', `d${i}`, 'owner');
+					if (!chased && erasure.recovery !== 'none') await addRecovery(customer, erasure.recovery === 'resolved');
+					if (spec.scrubAlreadyQueued) await db().insert(stripeScrubOutbox).values({ customerId: customer, orgId: `d${i}` });
+				}
+				for (const [i, spec] of surviving.entries()) {
+					updates.set(`cus_s${i}`, spec.answer);
+					await addOrg(`s${i}`, { stripeCustomerId: `cus_s${i}` });
+					await addMember('gone', `s${i}`, spec.role);
+					await addMember('stays', `s${i}`, spec.other);
+				}
+				await addChannel('UC-kept', 'd0-none', 'gone');
+				const world = stripeWorld(erasures, updates);
+				const deadline = budget === undefined ? undefined : world.clock + budget * 1000;
+
+				const grants = await deleteUserRecords('gone', deadline === undefined ? {} : { deadline });
+
+				// Stripe trouble never costs the caller the grants it has to revoke.
+				expect(grants.map((grant) => grant.id)).toEqual(['UC-kept']);
+				expectBoundedCalls(world.calls, deadline);
+				const made = world.calls.map((entry) => entry.call);
+				const deletionRows = (await db().select().from(stripeDeletionOutbox).all()).map((row) => row.customerId);
+				const scrubRows = (await db().select().from(stripeScrubOutbox).all()).map((row) => row.customerId);
+				const needed = [...updates.keys()].length + [...erasures].reduce((sum, [customer, spec]) => sum + erasurePlan(customer, spec).calls.length, 0);
+				const enoughTime = budget === undefined || budget >= needed;
+				// Work stops only when the time does.
+				expect(made).toHaveLength(Math.min(budget ?? needed, needed));
+				for (const [customer, answer] of updates) {
+					const scrubbed = made.includes(`update ${customer}`) && answer === 'ok';
+					expect(scrubRows.includes(customer)).toBe(!scrubbed);
+					if (enoughTime) expect(made).toContain(`update ${customer}`);
+					expect(made).not.toContain(`del ${customer}`);
+					if (made.includes(`update ${customer}`) && !scrubbed) expect(reports(customer)).not.toEqual([]);
+				}
+				const deferral = lines(logged).find((line) => line.includes('stays queued in the scrub outbox for')) ?? '';
+				for (const [i] of surviving.entries()) {
+					expect(new RegExp(`\\bs${i}\\b`).test(deferral)).toBe(!made.includes(`update cus_s${i}`));
+				}
+				for (const [customer, spec] of erasures) {
+					const plan = erasurePlan(customer, spec);
+					const mine = made.filter((call) => call.split(' ')[1].startsWith(customer));
+					expect(mine).toEqual(plan.calls.slice(0, mine.length));
+					const erased = plan.erased && mine.length === plan.calls.length;
+					if (enoughTime) expect(mine).toEqual(plan.calls);
+					expect(deletionRows.includes(customer)).toBe(!erased);
+					if (erased) expect(scrubRows).not.toContain(customer);
+					const alreadyGone = (spec.fault === 'list: customer gone' && mine.length > 0) || (spec.fault === 'delete: customer gone' && made.includes(`del ${customer}`));
+					if (alreadyGone || (mine.length > 0 && !erased)) expect(reports(customer)).not.toEqual([]);
+					const recoveries = await db().select().from(stripeAutoTopupRecoveries).where(eq(stripeAutoTopupRecoveries.customerId, customer)).all();
+					expect(recoveries.some((row) => row.resolvedAt === null)).toBe(spec.recovery === 'unresolved');
+				}
+				const unscrubbed = [...updates.keys()].filter((customer) => !made.includes(`update ${customer}`)).length;
+				const unerased = [...erasures.keys()].filter((customer) => !made.includes(`list ${customer}`)).length;
+				const deferrals = lines(logged).join('\n');
+				expect(deferrals.includes(`anonymization stays queued in the scrub outbox for ${unscrubbed} org(s)`)).toBe(unscrubbed > 0);
+				expect(deferrals.includes(`${unerased} Stripe customer erasure(s) stay queued`)).toBe(unerased > 0);
+			}
+		),
+		{ numRuns: 300 }
+	);
+});
+
+const HOUR = 60 * 60 * 1000;
+/** Minutes since the last attempt: never tried, tried within the hour, or due again. */
+const lastAttemptArb = fc.oneof(fc.constant(null), fc.integer({ min: 0, max: 59 }), fc.integer({ min: 61, max: 600 }));
+const limitArb = fc.option(fc.integer({ min: 1, max: 4 }), { nil: undefined, freq: 2 });
+
+/** The rows a bounded retry picks: never tried first, then the longest waiting, skipping the last hour's. */
+function dueRows<T extends { last: number | null }>(rows: T[], limit: number | undefined): T[] {
+	return rows
+		.filter((row) => row.last === null || row.last * 60_000 > HOUR)
+		.sort((a, b) => (a.last === null ? (b.last === null ? 0 : -1) : b.last === null ? 1 : b.last - a.last))
+		.slice(0, limit ?? 10);
+}
+
+test('the customer erasure retry works through due rows within its limit and deadline', async () => {
+	const rowArb = fc.record({ last: lastAttemptArb, attempts: fc.nat(3), erasure: erasureArb, scrubQueued: fc.boolean() });
+	await fc.assert(
+		fc.asyncProperty(fc.array(rowArb, { maxLength: 12 }), limitArb, budgetArb, async (specs, limit, budget) => {
+			await reset();
+			const rows = specs.map((spec, i) => ({ ...spec, customer: `cus_${i}` }));
+			const world = stripeWorld(new Map(rows.map((row) => [row.customer, row.erasure])));
+			const start = world.clock;
+			for (const row of rows) {
+				const lastAttemptAt = row.last === null ? null : iso(start - row.last * 60_000);
+				await db().insert(stripeDeletionOutbox).values({ customerId: row.customer, attempts: row.attempts, lastAttemptAt });
+				if (row.scrubQueued) await db().insert(stripeScrubOutbox).values({ customerId: row.customer, orgId: 'org' });
+				if (row.erasure.recovery !== 'none') await addRecovery(row.customer, row.erasure.recovery === 'resolved');
+			}
+			const deadline = budget === undefined ? undefined : start + budget * 1000;
+
+			const deleted = await retryStripeCustomerDeletions(limit, deadline);
+
+			const expectedCalls: string[] = [];
+			const tried = new Map<string, boolean>();
+			for (const row of dueRows(rows, limit)) {
+				const left = budget === undefined ? Infinity : budget - expectedCalls.length;
+				if (left <= 0) break;
+				const plan = erasurePlan(row.customer, row.erasure);
+				expectedCalls.push(...plan.calls.slice(0, left));
+				tried.set(row.customer, plan.erased && plan.calls.length <= left);
+			}
+			expect(world.calls.map((entry) => entry.call)).toEqual(expectedCalls);
+			expectBoundedCalls(world.calls, deadline);
+			expect(lines(logged).some((line) => line.includes('row(s) deferred'))).toBe(tried.size < dueRows(rows, limit).length);
+			expect(deleted).toBe([...tried.values()].filter(Boolean).length);
+
+			const outbox = await db().select().from(stripeDeletionOutbox).all();
+			const scrubs = (await db().select().from(stripeScrubOutbox).all()).map((row) => row.customerId);
+			const recoveries = await db().select().from(stripeAutoTopupRecoveries).all();
+			for (const row of rows) {
+				const stored = outbox.find((candidate) => candidate.customerId === row.customer);
+				const erased = tried.get(row.customer) === true;
+				expect(stored === undefined).toBe(erased);
+				expect(scrubs.includes(row.customer)).toBe(row.scrubQueued && !erased);
+				expect(recoveries.some((recovery) => recovery.customerId === row.customer)).toBe(
+					row.erasure.recovery === 'unresolved' || (row.erasure.recovery === 'resolved' && !erased)
+				);
+				if (erased && row.erasure.fault.endsWith('customer gone')) expect(reports(row.customer)).not.toEqual([]);
+				if (!stored) continue;
+				const failed = tried.get(row.customer) === false;
+				expect(stored.attempts).toBe(row.attempts + (failed ? 1 : 0));
+				if (failed) {
+					expect(Date.parse(stored.lastAttemptAt!)).toBeGreaterThanOrEqual(start - 60_000);
+					expect(reports(row.customer)).not.toEqual([]);
+				}
+			}
+		}),
+		{ numRuns: 200 }
+	);
+});
+
+test('the unnaming retry settles each due customer once Stripe confirms or says it is gone', async () => {
+	const rowArb = fc.record({ last: lastAttemptArb, attempts: fc.nat(3), answer: fc.constantFrom('ok', 'fails', 'gone') });
+	await fc.assert(
+		fc.asyncProperty(fc.array(rowArb, { maxLength: 12 }), limitArb, budgetArb, async (specs, limit, budget) => {
+			await reset();
+			const rows = specs.map((spec, i) => ({ ...spec, customer: `cus_${i}` }));
+			const world = stripeWorld(new Map(), new Map(rows.map((row) => [row.customer, row.answer])));
+			const start = world.clock;
+			for (const row of rows) {
+				const lastAttemptAt = row.last === null ? null : iso(start - row.last * 60_000);
+				await db().insert(stripeScrubOutbox).values({ customerId: row.customer, orgId: 'org', attempts: row.attempts, lastAttemptAt });
+			}
+			const deadline = budget === undefined ? undefined : start + budget * 1000;
+
+			const scrubbed = await retryStripeCustomerScrubs(limit, deadline);
+
+			const tried = dueRows(rows, limit).slice(0, budget);
+			expect(world.calls.map((entry) => entry.call)).toEqual(tried.map((row) => `update ${row.customer}`));
+			expectBoundedCalls(world.calls, deadline);
+			expect(lines(logged).some((line) => line.includes('row(s) deferred'))).toBe(tried.length < dueRows(rows, limit).length);
+			for (const row of tried) expect(reports(row.customer).length > 0).toBe(row.answer !== 'ok');
+			expect(scrubbed).toBe(tried.filter((row) => row.answer === 'ok').length);
+			const outbox = await db().select().from(stripeScrubOutbox).all();
+			for (const row of rows) {
+				const stored = outbox.find((candidate) => candidate.customerId === row.customer);
+				expect(stored === undefined).toBe(tried.includes(row) && row.answer !== 'fails');
+				if (!stored) continue;
+				const failed = tried.includes(row);
+				expect(stored.attempts).toBe(row.attempts + (failed ? 1 : 0));
+				if (failed) expect(Date.parse(stored.lastAttemptAt!)).toBeGreaterThanOrEqual(start - 60_000);
+			}
+		}),
+		{ numRuns: 100 }
+	);
+});
+
+test('a grant leaves the revocation outbox only once Google confirms, on first try and on retry', async () => {
+	const rowArb = fc.record({ last: lastAttemptArb, attempts: fc.nat(3), fails: fc.boolean() });
+	await fc.assert(
+		fc.asyncProperty(
+			fc.constantFrom('first try', 'retry'),
+			fc.array(rowArb, { maxLength: 12 }),
+			limitArb,
+			budgetArb,
+			fc.boolean(),
+			async (path, specs, limit, budget, marksBreak) => {
+				await reset();
+				const firstTry = path === 'first try';
+				// Grants fresh from an erasure have never been attempted.
+				const rows = specs.map((spec, i) => ({ ...spec, ...(firstTry ? { last: null, attempts: 0 } : {}), channel: `UC${i}`, token: `token-${i}` }));
+				let clock = Date.now();
+				vi.spyOn(Date, 'now').mockImplementation(() => clock);
+				const start = clock;
+				const grants = [];
+				for (const row of rows) {
+					const refreshTokenEnc = encrypt(row.token);
+					const [stored] = await db()
+						.insert(googleRevocationOutbox)
+						.values({ channelId: row.channel, refreshTokenEnc, attempts: row.attempts, lastAttemptAt: row.last === null ? null : iso(start - row.last * 60_000) })
+						.returning();
+					grants.push({ id: row.channel, refreshTokenEnc, outboxId: stored.id });
+				}
+				const deadline = budget === undefined ? undefined : start + budget * 1000;
+				const revokedTokens: unknown[][] = [];
+				mocks.revokeGoogleToken.mockImplementation(async (token: string, label: string, given?: number) => {
+					revokedTokens.push([token, label, given]);
+					clock += 1000;
+					if (rows.find((row) => row.token === token)!.fails) throw new Error('google down');
+				});
+				if (marksBreak) await testDb().client.execute("CREATE TRIGGER no_marks BEFORE UPDATE ON google_revocation_outbox BEGIN SELECT RAISE(ABORT, 'broken'); END");
+
+				let confirmed: number | undefined;
+				try {
+					if (firstTry) await revokeChannelGrants(grants, 'context', deadline);
+					else confirmed = await retryGoogleRevocations(limit, deadline);
+				} finally {
+					if (marksBreak) await testDb().client.execute('DROP TRIGGER no_marks');
+				}
+
+				const tried = (firstTry ? rows : dueRows(rows, limit)).slice(0, budget);
+				expect(revokedTokens).toEqual(tried.map((row) => [row.token, expect.stringContaining(row.channel), deadline]));
+				if (!firstTry) expect(confirmed).toBe(tried.filter((row) => !row.fails).length);
+				const outbox = await db().select().from(googleRevocationOutbox).all();
+				for (const row of rows) {
+					const stored = outbox.find((candidate) => candidate.channelId === row.channel);
+					expect(stored === undefined).toBe(tried.includes(row) && !row.fails);
+					if (!stored) continue;
+					const marked = tried.includes(row) && !marksBreak;
+					expect(stored.attempts).toBe(row.attempts + (marked ? 1 : 0));
+					if (marked) expect(Date.parse(stored.lastAttemptAt!)).toBeGreaterThanOrEqual(start - 60_000);
+					if (tried.includes(row)) expect(reports(row.channel).length).toBeGreaterThanOrEqual(marksBreak ? 2 : 1);
+				}
+				const unreached = (firstTry ? rows.length : dueRows(rows, limit).length) - tried.length;
+				expect(lines(logged).some((line) => line.includes(firstTry ? `${unreached} grant revocation(s) stay queued` : `${unreached} row(s) deferred`))).toBe(unreached > 0);
+			}
+		),
+		{ numRuns: 200 }
+	);
+});
+
+const zonesArb = fc.record({
+	expired: fc.oneof(fc.nat(3), fc.integer({ min: 49, max: 110 })),
+	erased: fc.oneof(fc.nat(3), fc.integer({ min: 49, max: 60 })),
+	kept: fc.nat(3),
+	age: fc.integer({ min: 1, max: 5_000_000 })
+});
+
+/** Rows past the cutoff, already erased past it, and at or after it. */
+function zonedRows(zones: { expired: number; erased: number; kept: number; age: number }, cutoff: number) {
+	const make = (count: number, stored: boolean, createdAt: (i: number) => number) =>
+		Array.from({ length: count }, (_, i) => ({ stored, createdAt: iso(createdAt(i)) }));
+	return [
+		...make(zones.erased, false, (i) => cutoff - zones.age - i),
+		...make(zones.expired, true, (i) => cutoff - zones.age - i),
+		// The first kept row sits exactly on the cutoff.
+		...make(zones.kept, true, (i) => cutoff + i * zones.age)
+	].map((row, i) => ({ ...row, key: `row-${i}` }));
+}
+
+test('each retention sweep erases only stored identifiers past their cutoff, fifty at a time', async () => {
+	await fc.assert(
+		fc.asyncProperty(zonesArb, zonesArb, zonesArb, async (consentZones, auditZones, actionZones) => {
+			await reset();
+			const now = Date.now();
+			vi.spyOn(Date, 'now').mockReturnValue(now);
+			await seedUser('user-1');
+			const consentRows = zonedRows(consentZones, now - CONSENT_EMAIL_RETENTION_MS);
+			const auditRows = zonedRows(auditZones, now - AUDIT_HANDLE_RETENTION_MS);
+			const actionRows = zonedRows(actionZones, now - AUDIT_HANDLE_RETENTION_MS);
+			if (consentRows.length) {
+				await db().insert(consents).values(
+					consentRows.map((row) => ({ userId: 'user-1', email: row.stored ? `${row.key}@example.com` : null, docVersion: 'v', checkboxText: 't', ip: 'ip', userAgent: row.key, createdAt: row.createdAt }))
+				);
+			}
+			if (auditRows.length) {
+				await db().insert(auditLog).values(
+					auditRows.map((row) => ({ channelId: 'UC', commentId: row.key, action: 'reject', reason: 'r', actor: 'system', authorHandle: row.stored ? `@${row.key}` : null, createdAt: row.createdAt }))
+				);
+			}
+			if (actionRows.length) {
+				await db().insert(moderationActions).values(
+					actionRows.map((row) => ({ commentId: row.key, channelId: 'UC', action: 'ban', reason: 'r', state: 'completed', authorHandle: row.stored ? `@${row.key}` : null, createdAt: row.createdAt }))
+				);
+			}
+			const snapshot = async () => ({
+				consents: await db().select().from(consents).orderBy(consents.id).all(),
+				audit: await db().select().from(auditLog).orderBy(auditLog.id).all(),
+				actions: await db().select().from(moderationActions).orderBy(moderationActions.commentId).all()
+			});
+			const before = await snapshot();
+
+			const left = [consentZones.expired, auditZones.expired, actionZones.expired];
+			const batch = (count: number) => Math.min(count, 50);
+			while (true) {
+				expect(await nullExpiredConsentEmails()).toBe(batch(left[0]));
+				expect(await nullExpiredHandles()).toEqual({ auditLog: batch(left[1]), moderationActions: batch(left[2]) });
+				if (left.every((count) => count === 0)) break;
+				for (const [i, count] of left.entries()) left[i] = count - batch(count);
+			}
+
+			const expired = (rows: { key: string; createdAt: string }[], cutoff: number) =>
+				new Set(rows.filter((row) => Date.parse(row.createdAt) < cutoff).map((row) => row.key));
+			const oldConsents = expired(consentRows, now - CONSENT_EMAIL_RETENTION_MS);
+			const oldAudit = expired(auditRows, now - AUDIT_HANDLE_RETENTION_MS);
+			const oldActions = expired(actionRows, now - AUDIT_HANDLE_RETENTION_MS);
+			expect(await snapshot()).toEqual({
+				consents: before.consents.map((row) => (oldConsents.has(row.userAgent!) ? { ...row, email: null } : row)),
+				audit: before.audit.map((row) => (oldAudit.has(row.commentId) ? { ...row, authorHandle: null } : row)),
+				actions: before.actions.map((row) => (oldActions.has(row.commentId) ? { ...row, authorHandle: null } : row))
+			});
+		}),
+		{ numRuns: 40 }
+	);
+});
+
+test('each retention cutoff is its retention period before now', () => {
+	fc.assert(
+		fc.property(fc.integer({ min: 1_000_000_000_000, max: 4_000_000_000_000 }), (now) => {
+			vi.spyOn(Date, 'now').mockReturnValue(now);
+			for (const [cutoff, retention] of [
+				[consentEmailCutoffIso, CONSENT_EMAIL_RETENTION_MS],
+				[auditHandleCutoffIso, AUDIT_HANDLE_RETENTION_MS]
+			] as const) {
+				expect(Date.parse(cutoff(now + 5))).toBe(Math.trunc(now + 5 - retention));
+				expect(cutoff()).toBe(cutoff(now));
+			}
 		})
-	).rejects.toThrow('deleteChannelRecords: channel tenancy changed mid-request — aborting');
-
-	// The transaction rolled back: the channel and every row it owns survive.
-	expect(await testDb().db.select().from(channels).where(eq(channels.id, 'UC1')).all()).toHaveLength(1);
-	expect(await testDb().db.select().from(comments).where(eq(comments.channelId, 'UC1')).all()).toHaveLength(1);
-	expect(await testDb().db.select().from(rules).where(eq(rules.channelId, 'UC1')).all()).toHaveLength(1);
-});
-
-test('deleteChannelRecords erases the feedback digest chain with the channel', async () => {
-	await seedChannel('UC1', 'user-9', 'org-1', 'ours');
-	await testDb().db.insert(feedbackDigests).values({
-		channelId: 'UC1',
-		windowStart: '2026-01-01T00:00:00.000Z',
-		windowEnd: '2026-01-08T00:00:00.000Z',
-		status: 'complete'
-	});
-	const digest = await testDb().db.select().from(feedbackDigests).get();
-	await testDb().db.insert(feedbackFindings).values({
-		digestId: digest!.id,
-		category: 'question',
-		summary: '3 viewers asked: when is the next video',
-		supporterCount: 3
-	});
-	const finding = await testDb().db.select().from(feedbackFindings).get();
-	await testDb().db.insert(findingEvidence).values({
-		findingId: finding!.id,
-		commentId: 'comment-1',
-		sanitizedExcerpt: 'when is the next video coming?'
-	});
-	await testDb().db.insert(feedbackHistoryComments).values({ id: 'history-1', channelId: 'UC1', text: 'historical source', publishedAt: '2026-01-01T00:00:00.000Z' });
-	// A digest on an unrelated channel must survive.
-	await seedChannel('UC2', 'user-9', 'org-9', 'other org');
-	await testDb().db.insert(feedbackDigests).values({
-		channelId: 'UC2',
-		windowStart: '2026-01-01T00:00:00.000Z',
-		windowEnd: '2026-01-08T00:00:00.000Z',
-		status: 'complete'
-	});
-	await testDb().db.insert(feedbackHistoryComments).values({ id: 'history-2', channelId: 'UC2', text: 'other tenant source', publishedAt: '2026-01-01T00:00:00.000Z' });
-
-	await testDb().db.transaction(async (tx) => {
-		await deleteChannelRecords(tx, ['UC1'], { expectedOrgId: 'org-1' });
-	});
-
-	expect(await testDb().db.select().from(feedbackDigests).where(eq(feedbackDigests.channelId, 'UC1')).all()).toHaveLength(0);
-	expect(await testDb().db.select().from(feedbackFindings).all()).toHaveLength(0);
-	expect(await testDb().db.select().from(findingEvidence).all()).toHaveLength(0);
-	expect(await testDb().db.select().from(feedbackHistoryComments).where(eq(feedbackHistoryComments.channelId, 'UC1')).all()).toHaveLength(0);
-	expect(await testDb().db.select().from(feedbackDigests).where(eq(feedbackDigests.channelId, 'UC2')).all()).toHaveLength(1);
-	expect(await testDb().db.select().from(feedbackHistoryComments).where(eq(feedbackHistoryComments.channelId, 'UC2')).all()).toHaveLength(1);
-});
-
-test('account deletion erases historical-only feedback sources without erasing another tenant', async () => {
-	const userId = await seedUser('gone');
-	await seedChannel('UC-team', 'team-user', 'org-team', 'Team channel');
-	await testDb().db.insert(feedbackHistoryComments).values([
-		{ id: 'history-gone', channelId: 'UC-gone', text: 'private historical feedback', publishedAt: '2026-01-01T00:00:00.000Z' },
-		{ id: 'history-team', channelId: 'UC-team', text: 'team historical feedback', publishedAt: '2026-01-01T00:00:00.000Z' }
-	]);
-
-	await deleteUserRecords(userId);
-
-	expect(await testDb().db.select().from(feedbackHistoryComments).where(eq(feedbackHistoryComments.channelId, 'UC-gone')).all()).toHaveLength(0);
-	expect(await testDb().db.select().from(feedbackHistoryComments).where(eq(feedbackHistoryComments.channelId, 'UC-team')).all()).toHaveLength(1);
-});
-
-test('deleteChannelRecords with a matching expected org erases the channel and its data', async () => {
-	await seedChannel('UC1', 'user-9', 'org-1', 'ours');
-	await seedModerationData('UC1', 'match');
-
-	await testDb().db.transaction(async (tx) => {
-		await deleteChannelRecords(tx, ['UC1'], { expectedOrgId: 'org-1' });
-	});
-
-	expect(await testDb().db.select().from(channels).where(eq(channels.id, 'UC1')).all()).toHaveLength(0);
-	expect(await testDb().db.select().from(comments).where(eq(comments.channelId, 'UC1')).all()).toHaveLength(0);
-	expect(await testDb().db.select().from(rules).where(eq(rules.channelId, 'UC1')).all()).toHaveLength(0);
-});
-
-async function seedUser(id: string) {
-	await seedBareUser(id);
-	// Every real user has a personal org (0012 backfill / signup) — an org row
-	// named after them, an owner membership, and (Phase D shape) an invite.
-	await testDb()
-		.db.insert(organizations)
-		.values({ id: `org-${id}`, name: id, personalFor: id });
-	await testDb().db.insert(memberships).values({ userId: id, orgId: `org-${id}`, role: 'owner' });
-	await testDb()
-		.db.insert(invites)
-		.values({ token: `invite-${id}`, orgId: `org-${id}`, role: 'member', createdBy: id, expiresAt: new Date(Date.now() + DAY_MS).toISOString() });
-	await seedChannel(`UC-${id}`, id, `org-${id}`, `channel ${id}`);
-	await testDb()
-		.db.insert(sessions)
-		.values({ id: `token-${id}`, userId: id, expiresAt: new Date(Date.now() + DAY_MS).toISOString() });
-	await seedModerationData(`UC-${id}`, id);
-	return id;
-}
-
-async function userRow(id: string) {
-	return await testDb().db.select().from(users).where(eq(users.id, id)).get();
-}
-
-/** Asserts every moderation and tenancy table is empty (consents/users asserted separately — they are retained/tombstoned). */
-async function expectAllTablesEmpty() {
-	for (const table of [channels, sessions, comments, moderationActions, auditLog, rules, organizations, memberships, invites]) {
-		expect(await testDb().db.select().from(table).all()).toEqual([]);
-	}
-}
-
-	test('deleteUserRecords erases the dissolved orgs\' Stripe customers', async () => {
-		// The Stripe Customer holds the org's name and the saved card used for
-		// off-session auto top-up — "immediate and permanent" deletion must
-		// erase it at Stripe too, not just the local row.
-		const userId = await seedUser('gone');
-		await testDb().db.update(organizations).set({ stripeCustomerId: 'cus_gone', stripeDefaultPmId: 'pm_gone' }).where(eq(organizations.id, 'org-gone'));
-		mocks.customersDel.mockResolvedValue({ id: 'cus_gone', deleted: true });
-
-		await deleteUserRecords(userId);
-
-		expect(mocks.customersDel).toHaveBeenCalledWith('cus_gone');
-		// The outbox row existed only for the retry path — a confirmed deletion
-		// clears it, so the cron never re-deletes a gone customer.
-		expect(await testDb().db.select().from(stripeDeletionOutbox).all()).toEqual([]);
-	});
-
-
-	test('account deletion clears both lifetime slot references', async () => {
-		const userId = await seedUser('gone');
-		await testDb().db.update(stripeLifetimeSlots).set({ activeOrgId: 'org-gone', activeEntitlementId: 1 }).where(eq(stripeLifetimeSlots.slot, 1));
-		await testDb().db.insert(stripeLifetimeEntitlements).values({ id: 1, orgId: 'org-gone', slot: 1, checkoutSessionId: 'cs_gone' });
-		await deleteUserRecords(userId);
-		const slot = await testDb().db.select().from(stripeLifetimeSlots).where(eq(stripeLifetimeSlots.slot, 1)).get();
-		expect(slot?.activeOrgId).toBeNull();
-		expect(slot?.activeEntitlementId).toBeNull();
-	});
-
-	test('account deletion cancels active subscriptions before deleting the Stripe customer', async () => {
-		const userId = await seedUser('gone');
-		await testDb().db.update(organizations).set({ stripeCustomerId: 'cus_gone' }).where(eq(organizations.id, 'org-gone'));
-		mocks.subscriptionsList.mockResolvedValue({ data: [{ id: 'sub_gone', status: 'active' }, { id: 'sub_canceled', status: 'canceled' }, { id: 'sub_expired', status: 'incomplete_expired' }], has_more: false });
-		mocks.customersDel.mockResolvedValue({ id: 'cus_gone', deleted: true });
-		await deleteUserRecords(userId);
-		expect(mocks.subscriptionsList).toHaveBeenCalledWith({ customer: 'cus_gone', status: 'all', limit: 100 }, undefined);
-		expect(mocks.subscriptionsCancel).toHaveBeenCalledWith('sub_gone', undefined, undefined);
-		expect(mocks.customersDel).toHaveBeenCalledWith('cus_gone');
-		expect(mocks.subscriptionsCancel.mock.invocationCallOrder[0]).toBeLessThan(mocks.customersDel.mock.invocationCallOrder[0]);
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalledWith('sub_canceled', undefined, undefined);
-		expect(mocks.subscriptionsCancel).not.toHaveBeenCalledWith('sub_expired', undefined, undefined);
-	});
-
-	test('a Stripe customer deletion failure is loud but never blocks the account deletion', async () => {
-		const userId = await seedUser('gone');
-		await testDb().db.update(organizations).set({ stripeCustomerId: 'cus_gone' }).where(eq(organizations.id, 'org-gone'));
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		mocks.customersDel.mockRejectedValue(new Error('stripe is down'));
-
-		await expect(deleteUserRecords(userId)).resolves.toEqual([expect.objectContaining({ id: 'UC-gone', refreshTokenEnc: 'enc' })]);
-		// The deletion completed: the tombstone is written even though the
-		// Stripe erasure failed (privacy is not held hostage by Stripe uptime).
-		expect(await userRow(userId)).toMatchObject({ googleSub: `deleted:${userId}` });
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('cus_gone'));
-		errorSpy.mockRestore();
-	});
-
-test('permanently failing deletion rows rotate behind newer work — never starve later obligations', async () => {
-	// The outbox always selected the OLDEST ten rows: ten permanently failing
-	// rows (e.g. an object from the wrong Stripe mode after a credential
-	// change) would occupy the whole bounded batch forever and every later
-	// account-deletion obligation would never be attempted (codex review).
-	const now = Date.now();
-	for (let i = 1; i <= 10; i++) {
-		await testDb().db.insert(stripeDeletionOutbox).values({
-			customerId: `cus_fail_${i}`,
-			createdAt: new Date(now - (11 - i) * 1000).toISOString()
-		});
-	}
-	await testDb().db.insert(stripeDeletionOutbox).values({ customerId: 'cus_new_1', createdAt: new Date(now).toISOString() });
-	await testDb().db.insert(stripeDeletionOutbox).values({ customerId: 'cus_new_2', createdAt: new Date(now + 1000).toISOString() });
-
-	const attempted: string[] = [];
-	mocks.customersDel.mockImplementation(async (id: string) => {
-		attempted.push(id);
-		if (id.startsWith('cus_fail_')) throw new Error('stripe: no such customer (wrong mode)');
-		return { id, deleted: true };
-	});
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		await retryStripeCustomerDeletions(10);
-		await retryStripeCustomerDeletions(10);
-
-		// The two NEVER-attempted newer obligations were reached on the second
-		// run — the failing batch rotated behind them.
-		expect(attempted).toContain('cus_new_1');
-		expect(attempted).toContain('cus_new_2');
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('a recently-retried failing row waits out the backoff before its next attempt', async () => {
-	// Backoff: a row retried one minute ago is not hammered again this run —
-	// the bounded batch stays available for rows that are actually due.
-	await testDb().db.insert(stripeDeletionOutbox).values({
-		customerId: 'cus_warm',
-		attempts: 1,
-		lastAttemptAt: new Date(Date.now() - 60 * 1000).toISOString()
-	});
-	await testDb().db.insert(stripeDeletionOutbox).values({ customerId: 'cus_due', createdAt: new Date(Date.now() - 5000).toISOString() });
-	mocks.customersDel.mockResolvedValue({ id: 'x', deleted: true });
-	mocks.customersDel.mockClear();
-
-	const deleted = await retryStripeCustomerDeletions(10);
-
-	expect(deleted).toBe(1); // only the due row
-	expect(mocks.customersDel).toHaveBeenCalledWith('cus_due');
-	expect(mocks.customersDel).not.toHaveBeenCalledWith('cus_warm');
-});
-
-test('the deletion outbox retry respects a shared cron deadline', async () => {
-	// The cron budget is shared with moderation: ten sequential Stripe
-	// deletions with SDK retries can eat the whole serverless window before a
-	// channel is even claimed (codex review).
-	await testDb().db.insert(stripeDeletionOutbox).values({ customerId: 'cus_1' });
-	mocks.customersDel.mockClear();
-
-	const deleted = await retryStripeCustomerDeletions(10, Date.now() - 1000);
-
-	expect(deleted).toBe(0);
-	expect(mocks.customersDel).not.toHaveBeenCalled();
-});
-
-
-test('each Stripe request recomputes the remaining shared deadline', async () => {
-	await testDb().db.insert(stripeDeletionOutbox).values({ customerId: 'cus_recompute' });
-	let clock = Date.now();
-	mocks.subscriptionsList.mockImplementation(async () => {
-		clock += 4_000;
-		return { data: [{ id: 'sub_recompute', status: 'active' }], has_more: false };
-	});
-	mocks.subscriptionsCancel.mockImplementation(async () => {
-		clock += 2_000;
-	});
-	mocks.customersDel.mockResolvedValue({ id: 'cus_recompute', deleted: true });
-	const now = clock;
-	const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
-	try {
-		await retryStripeCustomerDeletions(10, now + 10_000);
-		expect(mocks.subscriptionsList).toHaveBeenCalledWith({ customer: 'cus_recompute', status: 'all', limit: 100 }, { timeout: 10_000, maxNetworkRetries: 0 });
-		expect(mocks.subscriptionsCancel).toHaveBeenCalledWith('sub_recompute', undefined, { timeout: 6_000, maxNetworkRetries: 0 });
-		expect(mocks.customersDel).toHaveBeenCalledWith('cus_recompute', undefined, { timeout: 4_000, maxNetworkRetries: 0 });
-	} finally {
-		nowSpy.mockRestore();
-	}
-});
-
-test('each Stripe deletion request is capped to the remaining cron deadline', async () => {
-	// The pre-request guard alone does not constrain the remote call: the
-	// shared Stripe client performs up to two network retries, so a hanging
-	// request can blow past the 20s cron budget and get killed before
-	// lastAttemptAt is recorded (human review). Each customers.del must carry
-	// a timeout derived from the remaining deadline — passed as RequestOptions
-	// (the THIRD argument, after the params slot) with network retries disabled
-	// so the timeout bounds the whole operation rather than a single attempt.
-	await testDb().db.insert(stripeDeletionOutbox).values({ customerId: 'cus_deadline' });
-	mocks.customersDel.mockClear();
-	mocks.customersDel.mockResolvedValue({ id: 'cus_deadline', deleted: true });
-
-	const now = Date.now();
-	const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
-	try {
-		await retryStripeCustomerDeletions(10, now + 10_000);
-
-		expect(mocks.customersDel).toHaveBeenCalledWith('cus_deadline', undefined, {
-			timeout: 10_000,
-			maxNetworkRetries: 0
-		});
-	} finally {
-		nowSpy.mockRestore();
-	}
-});
-
-
-test('a failed Stripe customer deletion is persisted to the outbox for cron retry', async () => {
-	// "Immediate and permanent" deletion must not lose the erasure to a
-	// transient Stripe outage: the outbox row carries the obligation and the
-	// cron retries it until Stripe confirms (coderabbit).
-	const userId = await seedUser('gone');
-	await testDb().db.update(organizations).set({ stripeCustomerId: 'cus_gone' }).where(eq(organizations.id, 'org-gone'));
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	mocks.customersDel.mockRejectedValue(new Error('stripe is down'));
-	try {
-		await deleteUserRecords(userId);
-
-		// The deletion completed locally; the erasure obligation survives.
-		expect(await userRow(userId)).toMatchObject({ googleSub: `deleted:${userId}` });
-		const outbox = await testDb().db.select().from(stripeDeletionOutbox).all();
-		expect(outbox).toHaveLength(1);
-		expect(outbox[0]).toMatchObject({ customerId: 'cus_gone', attempts: 0 });
-
-		// The cron retry succeeds and clears the row.
-		mocks.customersDel.mockResolvedValue({ id: 'cus_gone', deleted: true });
-		expect(await retryStripeCustomerDeletions()).toBe(1);
-		expect(await testDb().db.select().from(stripeDeletionOutbox).all()).toEqual([]);
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('a confirmed Stripe customer deletion clears its queued scrub obligation', async () => {
-	// A scrub row for a customer Stripe no longer has can never succeed —
-	// customers.update 404s every retry and the row would sit in the bounded
-	// queue forever (codex). Deletion is the stronger outcome: the PII is
-	// gone with the customer, so the scrub obligation is discharged.
-	await testDb().db.insert(stripeScrubOutbox).values({ customerId: 'cus_doomed', orgId: 'org-x' });
-	await testDb().db.insert(stripeDeletionOutbox).values({ customerId: 'cus_doomed' });
-	mocks.customersDel.mockResolvedValue({ id: 'cus_doomed', deleted: true });
-
-	expect(await retryStripeCustomerDeletions()).toBe(1);
-	expect(await testDb().db.select().from(stripeDeletionOutbox).all()).toEqual([]);
-	expect(await testDb().db.select().from(stripeScrubOutbox).all()).toEqual([]);
-});
-
-test('an immediate Stripe customer deletion clears its queued scrub obligation', async () => {
-	// Same discharge on the post-commit path: the org survived an earlier
-	// deletion (leaving a queued scrub), then lost its final member — the
-	// confirmed customers.del makes the scrub row unreachable (codex).
-	const userId = await seedUser('doomed');
-	await testDb().db.update(organizations).set({ stripeCustomerId: 'cus_doomed' }).where(eq(organizations.id, 'org-doomed'));
-	await testDb().db.insert(stripeScrubOutbox).values({ customerId: 'cus_doomed', orgId: 'org-doomed' });
-	mocks.customersDel.mockResolvedValue({ id: 'cus_doomed', deleted: true });
-
-	await deleteUserRecords(userId);
-
-	expect(await testDb().db.select().from(stripeDeletionOutbox).all()).toEqual([]);
-	expect(await testDb().db.select().from(stripeScrubOutbox).all()).toEqual([]);
-});
-
-test('a scrub retry against an already-deleted customer discharges the row instead of retrying forever', async () => {
-	// The customer may have been deleted through a path that predates the
-	// discharge (or directly at Stripe): resource_missing is a terminal
-	// answer — deletion is the stronger erasure outcome, so the obligation
-	// is discharged loudly, not retried until the queue clogs (codex).
-	await testDb().db.insert(stripeScrubOutbox).values({ customerId: 'cus_gone_already', orgId: 'org-x' });
-	mocks.customersUpdate.mockRejectedValue(Object.assign(new Error('No such customer'), { code: 'resource_missing' }));
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		await retryStripeCustomerScrubs(10);
-
-		expect(await testDb().db.select().from(stripeScrubOutbox).all()).toEqual([]);
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('deleteUserRecords anonymizes the Stripe customer of a surviving team org whose last owner leaves', async () => {
-	// The org survives (a co-member is promoted to owner), but its Stripe
-	// Customer was created with the DEPARTING user's e-mail and holds their
-	// saved payment method — that PII must not outlive the account
-	// (codex 6151). The customer itself stays: the org keeps billing.
-	const userId = await seedUser('departing');
-	const coMember = await seedBareUser('staying');
-	await testDb().db.insert(organizations).values({ id: 'org-shared', name: 'Shared', stripeCustomerId: 'cus_shared', stripeDefaultPmId: 'pm_shared' });
-	await testDb().db.insert(memberships).values({ userId, orgId: 'org-shared', role: 'owner' });
-	await testDb().db.insert(memberships).values({ userId: coMember, orgId: 'org-shared', role: 'member' });
-	mocks.customersUpdate.mockResolvedValue({ id: 'cus_shared' });
-
-	await deleteUserRecords(userId);
-
-	expect(mocks.customersUpdate).toHaveBeenCalledWith('cus_shared', expect.objectContaining({ email: '' }));
-	// The org and its customer survive for the promoted successor.
-	const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-shared')).get();
-	expect(org?.stripeCustomerId).toBe('cus_shared');
-	// The surviving org's customer is never deleted.
-	expect(mocks.customersDel).not.toHaveBeenCalledWith('cus_shared');
-});
-
-test('deleteUserRecords caps every post-commit Stripe request to the remaining deadline', async () => {
-	// coderabbit: the shared client retries each request twice — an unbounded
-	// surviving-org update or customer deletion can outlive the cron budget
-	// and keep the caller's grant revocations from ever running.
-	const userId = await seedUser('gone');
-	const coMember = await seedBareUser('staying');
-	await testDb().db.update(organizations).set({ stripeCustomerId: 'cus_gone' }).where(eq(organizations.id, 'org-gone'));
-	await testDb().db.insert(organizations).values({ id: 'org-shared', name: 'Shared', stripeCustomerId: 'cus_shared' });
-	await testDb().db.insert(memberships).values({ userId, orgId: 'org-shared', role: 'owner' });
-	await testDb().db.insert(memberships).values({ userId: coMember, orgId: 'org-shared', role: 'member' });
-	mocks.customersUpdate.mockClear();
-	mocks.customersDel.mockClear();
-	mocks.customersUpdate.mockResolvedValue({ id: 'cus_shared' });
-	mocks.customersDel.mockResolvedValue({ id: 'cus_gone', deleted: true });
-	mocks.subscriptionsList.mockResolvedValue({ data: [], has_more: false });
-
-	const now = Date.now();
-	const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
-	try {
-		await deleteUserRecords(userId, { deadline: now + 10_000 });
-	} finally {
-		nowSpy.mockRestore();
-	}
-	expect(mocks.customersUpdate).toHaveBeenCalledWith('cus_shared', { email: '' }, { timeout: 10_000, maxNetworkRetries: 0 });
-	expect(mocks.customersDel).toHaveBeenCalledWith('cus_gone', undefined, { timeout: 10_000, maxNetworkRetries: 0 });
-});
-
-test('a spent deadline defers post-commit Stripe work loudly', async () => {
-	// coderabbit: dissolved-customer erasure survives in the outbox, but the
-	// surviving-org anonymization has no durable retry — the deferral must
-	// name what was skipped rather than silently drop the PII scrub.
-	const userId = await seedUser('gone');
-	const coMember = await seedBareUser('staying');
-	await testDb().db.update(organizations).set({ stripeCustomerId: 'cus_gone' }).where(eq(organizations.id, 'org-gone'));
-	await testDb().db.insert(organizations).values({ id: 'org-shared', name: 'Shared', stripeCustomerId: 'cus_shared' });
-	await testDb().db.insert(memberships).values({ userId, orgId: 'org-shared', role: 'owner' });
-	await testDb().db.insert(memberships).values({ userId: coMember, orgId: 'org-shared', role: 'member' });
-	mocks.customersUpdate.mockClear();
-	mocks.customersDel.mockClear();
-
-	const now = Date.now();
-	const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		await deleteUserRecords(userId, { deadline: now }); // already spent
-		expect(mocks.customersUpdate).not.toHaveBeenCalled();
-		expect(mocks.customersDel).not.toHaveBeenCalled();
-		expect(await testDb().db.select().from(stripeDeletionOutbox).all()).toHaveLength(1);
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('anonymization stays queued in the scrub outbox for 1 org(s): org-shared'));
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('1 Stripe customer erasure(s) stay queued'));
-	} finally {
-		errorSpy.mockRestore();
-		nowSpy.mockRestore();
-	}
-});
-
-test('a spent deadline leaves the PII scrub durable — the cron retry scrubs it later', async () => {
-	// codex: the surviving-org anonymization used to be post-commit only, so
-	// a deadline-killed drain dropped the scrub forever — the deleted user's
-	// e-mail stayed at Stripe indefinitely. The obligation must persist.
-	const userId = await seedUser('gone');
-	const coMember = await seedBareUser('staying');
-	await testDb().db.insert(organizations).values({ id: 'org-shared', name: 'Shared', stripeCustomerId: 'cus_shared' });
-	await testDb().db.insert(memberships).values({ userId, orgId: 'org-shared', role: 'owner' });
-	await testDb().db.insert(memberships).values({ userId: coMember, orgId: 'org-shared', role: 'member' });
-	mocks.customersUpdate.mockClear();
-
-	const now = Date.now();
-	const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		await deleteUserRecords(userId, { deadline: now }); // already spent
-		expect(mocks.customersUpdate).not.toHaveBeenCalled();
-		// The obligation survived the deferred drain.
-		expect(await testDb().db.select().from(stripeScrubOutbox).all()).toEqual([
-			expect.objectContaining({ customerId: 'cus_shared', orgId: 'org-shared' })
-		]);
-	} finally {
-		errorSpy.mockRestore();
-		nowSpy.mockRestore();
-	}
-
-	// The cron retry drains it — the row is deleted only once Stripe confirms.
-	mocks.customersUpdate.mockResolvedValue({ id: 'cus_shared' });
-	expect(await retryStripeCustomerScrubs(10)).toBe(1);
-	expect(mocks.customersUpdate).toHaveBeenCalledWith('cus_shared', { email: '' });
-	expect(await testDb().db.select().from(stripeScrubOutbox).all()).toHaveLength(0);
-});
-
-test('a failed anonymization stays queued for the cron retry', async () => {
-	// The post-commit Stripe write failing must not lose the scrub — the
-	// outbox row written in the erase transaction is the durable obligation.
-	const userId = await seedUser('departing');
-	const coMember = await seedBareUser('staying');
-	await testDb().db.insert(organizations).values({ id: 'org-shared', name: 'Shared', stripeCustomerId: 'cus_shared' });
-	await testDb().db.insert(memberships).values({ userId, orgId: 'org-shared', role: 'owner' });
-	await testDb().db.insert(memberships).values({ userId: coMember, orgId: 'org-shared', role: 'member' });
-	mocks.customersUpdate.mockClear();
-	mocks.customersUpdate.mockRejectedValue(new Error('stripe is down'));
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		await deleteUserRecords(userId);
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('queued in the scrub outbox for cron retry'));
-		expect(await testDb().db.select().from(stripeScrubOutbox).all()).toEqual([
-			expect.objectContaining({ customerId: 'cus_shared', orgId: 'org-shared' })
-		]);
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('a confirmed scrub deletes its outbox row — the drain is idempotent on retry', async () => {
-	// Codex contract: the row is removed only after Stripe confirms, so a
-	// successful post-commit scrub leaves nothing for the cron to replay.
-	const userId = await seedUser('departing');
-	const coMember = await seedBareUser('staying');
-	await testDb().db.insert(organizations).values({ id: 'org-shared', name: 'Shared', stripeCustomerId: 'cus_shared' });
-	await testDb().db.insert(memberships).values({ userId, orgId: 'org-shared', role: 'owner' });
-	await testDb().db.insert(memberships).values({ userId: coMember, orgId: 'org-shared', role: 'member' });
-	mocks.customersUpdate.mockClear();
-	mocks.customersUpdate.mockResolvedValue({ id: 'cus_shared' });
-
-	await deleteUserRecords(userId);
-
-	expect(mocks.customersUpdate).toHaveBeenCalledWith('cus_shared', { email: '' });
-	expect(await testDb().db.select().from(stripeScrubOutbox).all()).toHaveLength(0);
-	// And nothing remains for the retry sweep to re-scrub.
-	mocks.customersUpdate.mockClear();
-	expect(await retryStripeCustomerScrubs(10)).toBe(0);
-	expect(mocks.customersUpdate).not.toHaveBeenCalled();
-});
-
-test('the deadline deferral reports the erasures still queued, not the total', async () => {
-	// coderabbit: two dissolved customers — the first erasure lands, then the
-	// clock passes the deadline; the loud deferral must count the REST.
-	const userId = await seedUser('gone');
-	await testDb().db.update(organizations).set({ stripeCustomerId: 'cus_gone' }).where(eq(organizations.id, 'org-gone'));
-	await testDb().db.insert(organizations).values({ id: 'org-gone2', name: 'G2', stripeCustomerId: 'cus_gone2' });
-	await testDb().db.insert(memberships).values({ userId, orgId: 'org-gone2', role: 'owner' });
-	mocks.customersDel.mockClear();
-	mocks.subscriptionsList.mockResolvedValue({ data: [], has_more: false });
-	const now = Date.now();
-	const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
-	// The first deletion succeeds, then the clock passes the deadline.
-	mocks.customersDel.mockImplementation(async (id: string) => {
-		nowSpy.mockReturnValue(now + 60_000);
-		return { id, deleted: true };
-	});
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		await deleteUserRecords(userId, { deadline: now + 10_000 });
-		expect(await testDb().db.select().from(stripeDeletionOutbox).all()).toHaveLength(1);
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('1 Stripe customer erasure(s) stay queued'));
-	} finally {
-		errorSpy.mockRestore();
-		nowSpy.mockRestore();
-	}
-});
-
-test('a post-commit Stripe failure cannot strand the erased channel grants', async () => {
-	// coderabbit: the surviving-org customer lookup used to run AFTER the
-	// erase committed — a failure there rejected the call before the caller
-	// received the captured grants, so live Google tokens were never
-	// revoked. The lookup now happens inside the transaction; post-commit
-	// work is Stripe calls only, each failure isolated.
-	const userId = await seedUser('departing');
-	const coMember = await seedBareUser('staying');
-	await testDb().db.insert(organizations).values({ id: 'org-shared', name: 'Shared', stripeCustomerId: 'cus_shared' });
-	await testDb().db.insert(memberships).values({ userId, orgId: 'org-shared', role: 'owner' });
-	await testDb().db.insert(memberships).values({ userId: coMember, orgId: 'org-shared', role: 'member' });
-	mocks.customersUpdate.mockRejectedValue(new Error('stripe is down'));
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		const grants = await deleteUserRecords(userId);
-		expect(grants).toEqual([expect.objectContaining({ id: `UC-${userId}`, refreshTokenEnc: 'enc' })]);
-		expect((await userRow(userId))!.googleSub).toBe(`deleted:${userId}`);
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('deleteUserRecords scrubs the Stripe email even when the departing user was NOT the last owner (no promotion)', async () => {
-	// The checkout flow lets ANY owner create the team's Stripe customer —
-	// "last owner leaves" (promotion) is an unreliable proxy for whose PII the
-	// customer holds. A departing owner whose co-owner stays must still have
-	// their e-mail scrubbed from the surviving org's customer (codex review).
-	const userId = await seedUser('departing');
-	const coOwner = await seedBareUser('staying');
-	await testDb().db.insert(organizations).values({ id: 'org-shared', name: 'Shared', stripeCustomerId: 'cus_shared', stripeDefaultPmId: 'pm_shared' });
-	await testDb().db.insert(memberships).values({ userId, orgId: 'org-shared', role: 'owner' });
-	await testDb().db.insert(memberships).values({ userId: coOwner, orgId: 'org-shared', role: 'owner' });
-	// This file has no per-test mock reset — clear so the assertion is local.
-	mocks.customersUpdate.mockClear();
-	mocks.customersDel.mockClear();
-	mocks.customersUpdate.mockResolvedValue({ id: 'cus_shared' });
-
-	await deleteUserRecords(userId);
-
-	expect(mocks.customersUpdate).toHaveBeenCalledWith('cus_shared', expect.objectContaining({ email: '' }));
-	// The org (with another owner) survives; its customer is never deleted.
-	const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-shared')).get();
-	expect(org?.stripeCustomerId).toBe('cus_shared');
-	expect(mocks.customersDel).not.toHaveBeenCalledWith('cus_shared');
-});
-test('deleteUserRecords erases the dissolved orgs\' credit ledger rows', async () => {
-	const userId = await seedUser('gone');
-	// The org bought credits (purchase + consumption rows) — the ledger is
-	// part of the org's records and must die with it: an account deletion
-	// declared "immediate and permanent" cannot leave comment/checkout/PI ids
-	// behind in orphaned credit_transactions rows.
-	await testDb().db.insert(creditTransactions).values([
-		{ orgId: 'org-gone', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' },
-		{ orgId: 'org-gone', delta: -1, reason: 'consume', refType: 'comment', refId: 'comment-1' }
-	]);
-
-	await deleteUserRecords(userId);
-
-	expect(await testDb().db.select().from(creditTransactions).all()).toEqual([]);
-});
-
-test('deleteUserRecords erases every owned record and tombstones the user fully', async () => {
-	const userId = await seedUser('gone');
-	await seedConsent(userId);
-
-	await deleteUserRecords(userId);
-
-	// The user's tenancy goes too: the personal org (its name is the user's
-	// display name — PII), all memberships, and invites they created.
-	await expectAllTablesEmpty();
-	expect(await userRow(userId)).toMatchObject({
-		googleSub: `deleted:${userId}`,
-		email: '[deleted]',
-		displayName: '[deleted]'
-	});
-	// Statutory retention: the consent log survives, WITH the e-mail (Art. 16, III).
-	const retained = await testDb().db.select().from(consents).all();
-	expect(retained).toHaveLength(1);
-	expect(retained[0]).toMatchObject({ userId, email: 'gone@example.com' });
-});
-
-test('deleteUserRecords refuses to erase a personal org that somehow has a second member', async () => {
-	// Data-bug guard: a personal org is single-member by definition, but the
-	// schema cannot enforce that. If one ever gains a second member, deleting
-	// the org would silently destroy that member's tenancy and channels —
-	// fail loudly instead (deletion aborts, everything rolls back).
-	const userId = await seedUser('gone');
-	await seedBareUser('member-2');
-	await testDb().db.insert(memberships).values({ userId: 'member-2', orgId: 'org-gone', role: 'member' });
-
-	await expect(deleteUserRecords(userId)).rejects.toThrow('personal organization has other members');
-
-	// Nothing was erased: the tombstone never happened and all rows survive.
-	expect(await userRow(userId)).toMatchObject({ googleSub: 'sub-gone' });
-	expect(await testDb().db.select().from(channels).all()).toHaveLength(1);
-	expect(await testDb().db.select().from(memberships).all()).toHaveLength(2);
-	expect(await testDb().db.select().from(organizations).all()).toHaveLength(1);
-});
-
-test('deleteUserRecords refuses when the sole personal-org member is someone else', async () => {
-	// Sharper edge of the same data bug: the count is 1 (passes a naive count
-	// guard) but the sole membership belongs to a DIFFERENT user — deleting
-	// the org would erase that user's tenancy and channels.
-	const userId = await seedUser('gone');
-	await testDb()
-		.db.delete(memberships)
-		.where(and(eq(memberships.userId, userId), eq(memberships.orgId, 'org-gone')));
-	await seedBareUser('squatter');
-	await testDb().db.insert(memberships).values({ userId: 'squatter', orgId: 'org-gone', role: 'owner' });
-
-	await expect(deleteUserRecords(userId)).rejects.toThrow('personal organization has other members');
-
-	expect(await userRow(userId)).toMatchObject({ googleSub: 'sub-gone' });
-	expect(await testDb().db.select().from(organizations).all()).toHaveLength(1);
-	expect(await testDb().db.select().from(channels).all()).toHaveLength(1);
-});
-
-test('deleteUserRecords keeps team channels the user merely connected, wiping their connector credentials', async () => {
-	// The user is the CONNECTOR (channels.userId) of a channel in a SHARED org
-	// that survives them: the channel and its moderation history belong to the
-	// team, not the departing account (C2 semantics — the dead token fails
-	// loudly in cron until a teammate reconnects).
-	const userId = await seedUser('gone');
-	await testDb().db.insert(organizations).values({ id: 'org-team', name: 'Team' });
-	await seedChannel('UC-team', userId, 'org-team', 'team channel');
-	await seedModerationData('UC-team', 'team');
-
-	const grants = await deleteUserRecords(userId);
-
-	// Both erased grants are handed back for post-commit revocation: the
-	// dissolved personal org's channel AND the connected team channel about
-	// to be wiped (codeant: the capture happens inside the transaction, so a
-	// channel connected concurrently can never be wiped un-revoked).
-	expect(grants.sort((a, b) => a.id.localeCompare(b.id))).toEqual([
-		expect.objectContaining({ id: 'UC-gone', refreshTokenEnc: 'enc' }),
-		expect.objectContaining({ id: 'UC-team', refreshTokenEnc: 'enc' })
-	]);
-
-	// The team channel survives, detached: connector nulled, token wiped with
-	// the exact sentinel so cron fails loudly instead of silently moderating
-	// with a dead grant.
-	const team = (await testDb().db.select().from(channels).all()).find((c) => c.id === 'UC-team');
-	expect(team).toBeDefined();
-	expect(team?.userId).toBeNull();
-	expect(team?.refreshTokenEnc).toBe(WIPED_REFRESH_TOKEN);
-	// Its moderation history and rules are the team's — untouched.
-	expect((await testDb().db.select().from(comments).all()).map((c) => c.id)).toEqual(['comment-team']);
-	expect(await testDb().db.select().from(rules).all()).toHaveLength(1);
-	// The personal org is still fully erased (channel, org, memberships).
-	expect((await testDb().db.select().from(channels).all()).find((c) => c.id === 'UC-gone')).toBeUndefined();
-	expect(await testDb().db.select().from(organizations).all()).toEqual([expect.objectContaining({ id: 'org-team' })]);
-});
-
-test('deleteUserRecords leaves other users and their records alone', async () => {
-	const userId = await seedUser('gone');
-	await seedUser('stays');
-	await seedConsent('stays');
-
-	await deleteUserRecords(userId);
-
-	expect(await userRow('stays')).toMatchObject({ googleSub: 'sub-stays', email: 'stays@example.com' });
-	expect((await testDb().db.select().from(channels).all()).map((ch) => ch.id)).toEqual(['UC-stays']);
-	expect(await testDb().db.select().from(sessions).all()).toHaveLength(1);
-	expect(await testDb().db.select().from(consents).all()).toHaveLength(1);
-	// ...including the survivor's tenancy.
-	expect((await testDb().db.select().from(organizations).all()).map((o) => o.id)).toEqual(['org-stays']);
-	expect(await testDb().db.select().from(memberships).all()).toHaveLength(1);
-	expect(await testDb().db.select().from(invites).all()).toHaveLength(1);
-});
-
-test('deleteUserRecords works for a user with no channels', async () => {
-	await seedBareUser('solo');
-
-	await deleteUserRecords('solo');
-
-	expect(await userRow('solo')).toMatchObject({ googleSub: 'deleted:solo', email: '[deleted]' });
-});
-
-test('the tombstone frees the Google sub for a fresh signup', async () => {
-	const userId = await seedUser('gone');
-	await deleteUserRecords(userId);
-
-	await testDb()
-		.db.insert(users)
-		.values({ id: 'new-user', googleSub: 'sub-gone', email: 'gone@example.com', displayName: 'gone again' });
-
-	expect(await userRow('new-user')).toMatchObject({ googleSub: 'sub-gone' });
-});
-
-test('deleteUserRecords rejects re-deleting an already tombstoned user', async () => {
-	const userId = await seedUser('gone');
-	await seedConsent(userId);
-
-	await deleteUserRecords(userId);
-
-	await expect(deleteUserRecords(userId)).rejects.toThrow(`deleteUserRecords: user ${userId} not found or already deleted`);
-
-	// The rejected second call must leave the tombstone and consent log untouched.
-	expect(await userRow(userId)).toMatchObject({ googleSub: `deleted:${userId}` });
-	expect(await testDb().db.select().from(users).all()).toHaveLength(1);
-	const retained = await testDb().db.select().from(consents).all();
-	expect(retained).toHaveLength(1);
-	expect(retained[0]).toMatchObject({ userId, email: 'gone@example.com' });
-});
-
-test('deleteUserRecords rejects a nonexistent user id', async () => {
-	await expect(deleteUserRecords('no-such-user')).rejects.toThrow(
-		'deleteUserRecords: user no-such-user not found or already deleted'
 	);
-	expect(await testDb().db.select().from(users).all()).toEqual([]);
-});
-
-/** Seeds a SHARED org (personalFor null) with members in an explicit join order (createdAt drives succession seniority). */
-async function seedSharedOrg(orgId: string, members: { userId: string; role: string; joinedAt: string }[]) {
-	await testDb().db.insert(organizations).values({ id: orgId, name: orgId });
-	for (const member of members) {
-		await testDb().db.insert(memberships).values({ userId: member.userId, orgId, role: member.role, createdAt: member.joinedAt });
-	}
-}
-
-async function teamMemberships(orgId: string) {
-	return await testDb().db.select().from(memberships).where(eq(memberships.orgId, orgId)).all();
-}
-
-/** Asserts the exact membership roster (userId/role pairs, order-insensitive) of an org. */
-async function expectOrgRoles(orgId: string, expected: { userId: string; role: string }[]) {
-	const rows = await teamMemberships(orgId);
-	expect(rows).toHaveLength(expected.length);
-	expect(rows).toEqual(expect.arrayContaining(expected.map((entry) => expect.objectContaining(entry))));
-}
-
-/** Runs deleteUserRecords while capturing console.info succession messages, then restores the spy. */
-async function deleteWithSuccessionLogs(userId: string) {
-	const info = vi.spyOn(console, 'info').mockImplementation(() => {});
-	try {
-		await deleteUserRecords(userId);
-		return info.mock.calls.map((call) => String(call[0]));
-	} finally {
-		info.mockRestore();
-	}
-}
-
-test('deleteUserRecords removes only the membership when a plain member of a shared org leaves', async () => {
-	// A plain member (not an owner) of a shared org with other members: the org,
-	// its channels, and everyone else's roles are completely untouched — only
-	// the departing user's membership row (and their personal tenancy) goes.
-	const userId = await seedUser('gone');
-	await seedBareUser('owner-stays');
-	await seedBareUser('member-stays');
-	await seedSharedOrg('org-team', [
-		{ userId: 'owner-stays', role: 'owner', joinedAt: '2026-01-01T00:00:00.000Z' },
-		{ userId: 'member-stays', role: 'member', joinedAt: '2026-01-02T00:00:00.000Z' },
-		{ userId, role: 'member', joinedAt: '2026-01-03T00:00:00.000Z' }
-	]);
-	await seedChannel('UC-team', 'owner-stays', 'org-team', 'team channel');
-	// A second team channel the departing user DID connect: the org survives, so
-	// it must be detached (grant wiped), never deleted with the account.
-	await seedChannel('UC-team-connected', userId, 'org-team', 'connected by leaver');
-
-	await deleteUserRecords(userId);
-
-	expect(await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-team')).all()).toHaveLength(1);
-	await expectOrgRoles('org-team', [
-		{ userId: 'owner-stays', role: 'owner' },
-		{ userId: 'member-stays', role: 'member' }
-	]);
-	// The channel the user did NOT connect is byte-for-byte the team's.
-	const team = (await testDb().db.select().from(channels).all()).find((c) => c.id === 'UC-team');
-	expect(team).toMatchObject({ userId: 'owner-stays', refreshTokenEnc: 'enc' });
-	// The channel the user DID connect stays with the team, grant wiped.
-	const connected = (await testDb().db.select().from(channels).all()).find((c) => c.id === 'UC-team-connected');
-	expect(connected).toMatchObject({ userId: null, refreshTokenEnc: WIPED_REFRESH_TOKEN });
-});
-
-test('deleteUserRecords promotes the oldest admin when the last owner of a shared org deletes their account', async () => {
-	// Succession: deleting the sole owner must never leave a shared org
-	// ownerless. The oldest ADMIN (by membership seniority) inherits ownership;
-	// the org, its channels, and all other roles survive. Logged loudly.
-	const userId = await seedUser('gone');
-	await seedBareUser('admin-old');
-	await seedBareUser('admin-new');
-	await seedBareUser('member-1');
-	await seedSharedOrg('org-team', [
-		{ userId, role: 'owner', joinedAt: '2026-01-01T00:00:00.000Z' },
-		{ userId: 'member-1', role: 'member', joinedAt: '2026-01-02T00:00:00.000Z' },
-		{ userId: 'admin-old', role: 'admin', joinedAt: '2026-01-03T00:00:00.000Z' },
-		{ userId: 'admin-new', role: 'admin', joinedAt: '2026-01-04T00:00:00.000Z' }
-	]);
-	await seedChannel('UC-team', 'admin-old', 'org-team', 'team channel');
-
-	const logs = await deleteWithSuccessionLogs(userId);
-
-	// Exactly one succession, and the log names WHO was promoted WHERE — a bare
-	// "something was logged" assertion would pass on any unrelated info line.
-	expect(logs).toHaveLength(1);
-	expect(logs[0]).toContain('admin-old');
-	expect(logs[0]).toContain('org-team');
-	const remaining = await teamMemberships('org-team');
-	expect(remaining).toHaveLength(3);
-	// The OLDER admin wins — join order, not name order, decides.
-	expect(remaining.find((m) => m.userId === 'admin-old')).toMatchObject({ role: 'owner' });
-	expect(remaining.find((m) => m.userId === 'admin-new')).toMatchObject({ role: 'admin' });
-	expect(remaining.find((m) => m.userId === 'member-1')).toMatchObject({ role: 'member' });
-	// The org and its channel survive the succession.
-	expect(await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-team')).all()).toHaveLength(1);
-	expect((await testDb().db.select().from(channels).all()).find((c) => c.id === 'UC-team')).toBeDefined();
-});
-
-test('deleteUserRecords promotes the oldest member when a shared org has no admin left', async () => {
-	// Succession fallback: no surviving admin → the oldest plain MEMBER inherits.
-	const userId = await seedUser('gone');
-	await seedBareUser('member-old');
-	await seedBareUser('member-new');
-	await seedSharedOrg('org-team', [
-		{ userId, role: 'owner', joinedAt: '2026-01-01T00:00:00.000Z' },
-		{ userId: 'member-old', role: 'member', joinedAt: '2026-01-02T00:00:00.000Z' },
-		{ userId: 'member-new', role: 'member', joinedAt: '2026-01-03T00:00:00.000Z' }
-	]);
-
-	await deleteUserRecords(userId);
-
-	const remaining = await teamMemberships('org-team');
-	expect(remaining).toHaveLength(2);
-	expect(remaining.find((m) => m.userId === 'member-old')).toMatchObject({ role: 'owner' });
-	expect(remaining.find((m) => m.userId === 'member-new')).toMatchObject({ role: 'member' });
-});
-
-test('deleteUserRecords leaves roles untouched when another owner survives in a shared org', async () => {
-	// No succession needed: a second owner remains, so nobody is promoted and
-	// every surviving role is exactly what it was.
-	const userId = await seedUser('gone');
-	await seedBareUser('owner-stays');
-	await seedBareUser('admin-stays');
-	await seedBareUser('member-stays');
-	await seedSharedOrg('org-team', [
-		{ userId, role: 'owner', joinedAt: '2026-01-01T00:00:00.000Z' },
-		{ userId: 'owner-stays', role: 'owner', joinedAt: '2026-01-02T00:00:00.000Z' },
-		{ userId: 'admin-stays', role: 'admin', joinedAt: '2026-01-03T00:00:00.000Z' },
-		{ userId: 'member-stays', role: 'member', joinedAt: '2026-01-04T00:00:00.000Z' }
-	]);
-	const logs = await deleteWithSuccessionLogs(userId);
-
-	await expectOrgRoles('org-team', [
-		{ userId: 'owner-stays', role: 'owner' },
-		{ userId: 'admin-stays', role: 'admin' },
-		{ userId: 'member-stays', role: 'member' }
-	]);
-	// No succession happened, so no succession was logged.
-	expect(logs).toEqual([]);
-});
-
-test('deleteUserRecords dissolves a sole-member shared org with its channels and data', async () => {
-	// A SHARED org whose only member is the deleting user has no one to survive
-	// to: succession is impossible, so it dissolves exactly like a personal org —
-	// channels, moderation history, rules, invites, memberships, and the org row.
-	const userId = await seedUser('gone');
-	await seedSharedOrg('org-solo', [{ userId, role: 'owner', joinedAt: '2026-01-01T00:00:00.000Z' }]);
-	await testDb()
-		.db.insert(invites)
-		.values({ token: 'invite-solo', orgId: 'org-solo', role: 'member', createdBy: userId, expiresAt: new Date(Date.now() + DAY_MS).toISOString() });
-	await seedChannel('UC-solo', userId, 'org-solo', 'solo team channel');
-	await seedModerationData('UC-solo', 'solo');
-
-	await deleteUserRecords(userId);
-
-	// Both orgs (personal + sole-member shared) are gone with everything in them.
-	await expectAllTablesEmpty();
-	expect(await userRow(userId)).toMatchObject({ googleSub: `deleted:${userId}` });
-});
-
-test('deleteUserRecords logs no succession when the transaction rolls back', async () => {
-	// Rollback boundary: succession is logged only AFTER commit. A trigger
-	// forces the final tombstone UPDATE to abort, so the promotion rolls back
-	// with everything else — if the log lived INSIDE the transaction it would
-	// still fire, and this test would catch it.
-	const userId = await seedUser('gone');
-	await seedBareUser('admin-old');
-	await seedSharedOrg('org-team', [
-		{ userId, role: 'owner', joinedAt: '2026-01-01T00:00:00.000Z' },
-		{ userId: 'admin-old', role: 'admin', joinedAt: '2026-01-02T00:00:00.000Z' }
-	]);
-	await testDb().client.execute("CREATE TRIGGER fail_tombstone BEFORE UPDATE ON users BEGIN SELECT RAISE(ABORT, 'boom'); END");
-	const info = vi.spyOn(console, 'info').mockImplementation(() => {});
-	let logCount = 0;
-	try {
-		await expect(deleteUserRecords(userId)).rejects.toThrow();
-		logCount = info.mock.calls.length;
-	} finally {
-		info.mockRestore();
-		await testDb().client.execute('DROP TRIGGER fail_tombstone');
-	}
-
-	expect(logCount).toBe(0);
-	// Everything rolled back: the promotion never persisted, no tombstone.
-	expect((await teamMemberships('org-team')).find((m) => m.userId === 'admin-old')).toMatchObject({ role: 'admin' });
-	expect(await userRow(userId)).toMatchObject({ googleSub: 'sub-gone' });
-});
-
-test('deleteUserRecords logs the inconsistent personal-org membership loudly before aborting', async () => {
-	// The guard's console.error is part of the contract (fail loudly, AGENTS.md):
-	// it must name the user and the exact inconsistent row count — an emptied
-	// message would leave operators with a bare throw and no diagnosis.
-	const userId = await seedUser('gone');
-	await seedBareUser('member-2');
-	await testDb().db.insert(memberships).values({ userId: 'member-2', orgId: 'org-gone', role: 'member' });
-	const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		await expect(deleteUserRecords(userId)).rejects.toThrow('personal organization has other members');
-		expect(error.mock.calls.map((call) => String(call[0]))).toEqual([
-			expect.stringContaining(`user ${userId}'s personal org membership is inconsistent (2 rows)`)
-		]);
-	} finally {
-		error.mockRestore();
-	}
-	// Full rollback: the org, both memberships, and the user's identity survive.
-	expect(await userRow(userId)).toMatchObject({ googleSub: 'sub-gone' });
-	expect(await testDb().db.select().from(organizations).all()).toHaveLength(1);
-	expect(await testDb().db.select().from(memberships).all()).toHaveLength(2);
-});
-
-test('deleteUserRecords breaks succession seniority ties by userId, not insertion order', async () => {
-	// Both surviving members joined in the SAME instant: createdAt ties, so the
-	// userId tie-break decides. Seeded in adversarial insertion order (zz first)
-	// so a dropped sort, a no-op comparator, or a constant comparator all crown
-	// the wrong successor.
-	const userId = await seedUser('gone');
-	await seedBareUser('zz-member');
-	await seedBareUser('aa-member');
-	await seedSharedOrg('org-team', [
-		{ userId, role: 'owner', joinedAt: '2026-01-01T00:00:00.000Z' },
-		{ userId: 'zz-member', role: 'member', joinedAt: '2026-01-02T00:00:00.000Z' },
-		{ userId: 'aa-member', role: 'member', joinedAt: '2026-01-02T00:00:00.000Z' }
-	]);
-
-	const logs = await deleteWithSuccessionLogs(userId);
-
-	expect(logs).toHaveLength(1);
-	expect(logs[0]).toContain('aa-member');
-	await expectOrgRoles('org-team', [
-		{ userId: 'aa-member', role: 'owner' },
-		{ userId: 'zz-member', role: 'member' }
-	]);
-});
-
-test('deleteUserRecords fails loudly when the succession update matches no row', async () => {
-	// The RETURNING-empty guard: the successor row was selected in this same
-	// transaction, so an empty RETURNING means the data changed underneath —
-	// simulated with a trigger that silently swallows the promotion UPDATE
-	// (RAISE(IGNORE) skips the row action without erroring).
-	const userId = await seedUser('gone');
-	await seedBareUser('admin-old');
-	await seedSharedOrg('org-team', [
-		{ userId, role: 'owner', joinedAt: '2026-01-01T00:00:00.000Z' },
-		{ userId: 'admin-old', role: 'admin', joinedAt: '2026-01-02T00:00:00.000Z' }
-	]);
-	await testDb().client.execute('CREATE TRIGGER swallow_promotion BEFORE UPDATE ON memberships BEGIN SELECT RAISE(IGNORE); END');
-	const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		await expect(deleteUserRecords(userId)).rejects.toThrow('ownership succession failed — contact support');
-		// The loud log names the vanished successor and the org.
-		expect(error.mock.calls.map((call) => String(call[0]))).toEqual([
-			expect.stringContaining('successor admin-old vanished from org org-team')
-		]);
-	} finally {
-		error.mockRestore();
-		await testDb().client.execute('DROP TRIGGER swallow_promotion');
-	}
-	// Everything rolled back: no promotion, no tombstone, org intact.
-	expect((await teamMemberships('org-team')).find((m) => m.userId === 'admin-old')).toMatchObject({ role: 'admin' });
-	expect(await userRow(userId)).toMatchObject({ googleSub: 'sub-gone' });
-});
-
-test('deleteUserRecords refuses when the personal org has no membership row at all', async () => {
-	// The COUNT half of the guard: personal_for points at an org the user has
-	// NO membership in — deleting would orphan the org. `.some()` on an EMPTY
-	// member list is vacuously false, so only the length mismatch catches this.
-	const userId = await seedUser('gone');
-	await testDb()
-		.db.delete(memberships)
-		.where(and(eq(memberships.userId, userId), eq(memberships.orgId, 'org-gone')));
-
-	await expect(deleteUserRecords(userId)).rejects.toThrow('personal organization has other members');
-
-	// Nothing was erased: no tombstone, the org and its channel survive.
-	expect(await userRow(userId)).toMatchObject({ googleSub: 'sub-gone' });
-	expect(await testDb().db.select().from(organizations).all()).toHaveLength(1);
-	expect(await testDb().db.select().from(channels).all()).toHaveLength(1);
-});
-
-test('deleteUserRecords never promotes a successor when the departing user was not an owner', async () => {
-	// Succession is owner-triggered ONLY: a plain member leaving an org that has
-	// no owner (data bug) must change nothing but their own membership — never
-	// crown a successor they had no authority to name.
-	const userId = await seedUser('gone');
-	await seedBareUser('alice');
-	await seedBareUser('bob');
-	await seedSharedOrg('org-team', [
-		{ userId: 'alice', role: 'member', joinedAt: '2026-01-01T00:00:00.000Z' },
-		{ userId: 'bob', role: 'member', joinedAt: '2026-01-02T00:00:00.000Z' },
-		{ userId, role: 'member', joinedAt: '2026-01-03T00:00:00.000Z' }
-	]);
-
-	const logs = await deleteWithSuccessionLogs(userId);
-
-	await expectOrgRoles('org-team', [
-		{ userId: 'alice', role: 'member' },
-		{ userId: 'bob', role: 'member' }
-	]);
-	expect(logs).toEqual([]);
-});
-
-test('nullExpiredConsentEmails erases only the e-mail of consents older than 10 years', async () => {
-	await seedUser('old');
-	const oldDate = new Date(Date.now() - CONSENT_EMAIL_RETENTION_MS - DAY_MS).toISOString();
-	const recentDate = new Date(Date.now() - 30 * DAY_MS).toISOString();
-	await seedConsent('old', oldDate);
-	await seedConsent('old', recentDate);
-
-	expect(await nullExpiredConsentEmails()).toBe(1);
-
-	const rows = await testDb().db.select().from(consents).all();
-	expect(rows).toHaveLength(2);
-	const old = rows.find((row) => row.createdAt === oldDate);
-	const recent = rows.find((row) => row.createdAt === recentDate);
-	// The ROW is kept as anonymized evidence; only the identifier is erased.
-	expect(old).toMatchObject({ email: null, docVersion: 'v1.2', checkboxText: 'I agree' });
-	expect(recent).toMatchObject({ email: 'old@example.com' });
-});
-
-test('nullExpiredConsentEmails is idempotent and returns 0 with nothing to do', async () => {
-	await seedUser('recent');
-	await seedConsent('recent');
-
-	expect(await nullExpiredConsentEmails()).toBe(0);
-	expect(await nullExpiredConsentEmails()).toBe(0);
-});
-
-test('nullExpiredConsentEmails skips already-erased rows instead of re-selecting them', async () => {
-	// Mutation audit: dropping the isNotNull filter stayed green because no
-	// test seeds an already-null expired row — no-op re-selections would fill
-	// the bounded batch, delaying genuinely expired rows (retention compliance).
-	const expired = new Date(Date.now() - CONSENT_EMAIL_RETENTION_MS - DAY_MS).toISOString();
-	await seedBareUser('erased');
-	await seedBareUser('pending');
-	await seedConsent('erased', expired);
-	await seedConsent('pending', expired);
-	await testDb().db.update(consents).set({ email: null }).where(eq(consents.userId, 'erased'));
-
-	expect(await nullExpiredConsentEmails()).toBe(1);
-	expect((await testDb().db.select().from(consents).all()).find((row) => row.userId === 'pending')).toMatchObject({
-		email: null
-	});
-});
-
-test('nullExpiredConsentEmails is bounded to one batch per call (I10)', async () => {
-	// Mutation audit: dropping .limit(CONSENT_SWEEP_BATCH) stayed green — an
-	// unbounded sweep would blow the 20-second cron budget on a large backlog.
-	const expired = new Date(Date.now() - CONSENT_EMAIL_RETENTION_MS - DAY_MS).toISOString();
-	for (let index = 0; index < 51; index++) {
-		await seedBareUser(`bulk-${index}`);
-		await seedConsent(`bulk-${index}`, expired);
-	}
-
-	expect(await nullExpiredConsentEmails()).toBe(50); // CONSENT_SWEEP_BATCH
-	// The remainder waits for the next cron invocation.
-	expect(await nullExpiredConsentEmails()).toBe(1);
-});
-
-test('consentEmailCutoffIso lands 10 years back', () => {
-	const now = Date.now();
-	expect(Date.parse(consentEmailCutoffIso(now))).toBe(now - CONSENT_EMAIL_RETENTION_MS);
-});
-
-/** Seeds one audit row with a stored commenter handle at `createdAt`. */
-async function seedHandledAuditRow(commentId: string, createdAt: string, authorHandle: string | null = '@some.user') {
-	await testDb().db.insert(auditLog).values({
-		channelId: 'UC1',
-		commentId,
-		action: 'reject',
-		reason: 'ai score 0.91',
-		actor: 'system',
-		authorHandle,
-		createdAt
-	});
-}
-
-test('nullExpiredAuditLogHandles erases only the handle of audit rows older than 30 days', async () => {
-	const oldDate = new Date(Date.now() - AUDIT_HANDLE_RETENTION_MS - DAY_MS).toISOString();
-	const recentDate = new Date(Date.now() - DAY_MS).toISOString();
-	await seedHandledAuditRow('old', oldDate, '@old.user');
-	await seedHandledAuditRow('recent', recentDate, '@recent.user');
-
-	expect(await nullExpiredAuditLogHandles()).toBe(1);
-
-	const rows = await testDb().db.select().from(auditLog).all();
-	expect(rows).toHaveLength(2);
-	// The ROW is kept as the moderation record; only the identifier is erased.
-	expect(rows.find((row) => row.commentId === 'old')).toMatchObject({ authorHandle: null, action: 'reject' });
-	expect(rows.find((row) => row.commentId === 'recent')).toMatchObject({ authorHandle: '@recent.user' });
-});
-
-test('nullExpiredAuditLogHandles leaves every other column byte-identical', async () => {
-	const oldDate = new Date(Date.now() - AUDIT_HANDLE_RETENTION_MS - DAY_MS).toISOString();
-	await seedHandledAuditRow('c1', oldDate, '@some.user');
-	const before = (await testDb().db.select().from(auditLog).all())[0];
-
-	await nullExpiredAuditLogHandles();
-
-	const after = (await testDb().db.select().from(auditLog).all())[0];
-	expect(after.authorHandle).toBeNull();
-	// Restoring the handle must reproduce the pre-sweep row exactly.
-	expect({ ...after, authorHandle: before.authorHandle }).toEqual(before);
-});
-
-test('nullExpiredAuditLogHandles skips rows whose handle is already erased', async () => {
-	// Mirror of the consent-sweep pin: dropping the isNotNull filter lets
-	// already-erased rows fill the bounded batch, delaying genuinely expired
-	// rows (retention compliance).
-	const expired = new Date(Date.now() - AUDIT_HANDLE_RETENTION_MS - DAY_MS).toISOString();
-	await seedHandledAuditRow('erased', expired, null);
-	await seedHandledAuditRow('pending', expired, '@pending.user');
-
-	expect(await nullExpiredAuditLogHandles()).toBe(1);
-	expect((await testDb().db.select().from(auditLog).all()).find((row) => row.commentId === 'pending')).toMatchObject({
-		authorHandle: null
-	});
-});
-
-test('nullExpiredAuditLogHandles is bounded to one batch per call (I10)', async () => {
-	// Mirror of the consent-sweep pin: an unbounded sweep would blow the
-	// 20-second cron budget on a large backlog.
-	const expired = new Date(Date.now() - AUDIT_HANDLE_RETENTION_MS - DAY_MS).toISOString();
-	for (let index = 0; index < 51; index++) {
-		await seedHandledAuditRow(`bulk-${index}`, expired, `@user${index}`);
-	}
-
-	expect(await nullExpiredAuditLogHandles()).toBe(50);
-	// The remainder waits for the next cron invocation.
-	expect(await nullExpiredAuditLogHandles()).toBe(1);
-});
-
-test('nullExpiredAuditLogHandles is idempotent: a second call after a full drain nulls nothing', async () => {
-	const expired = new Date(Date.now() - AUDIT_HANDLE_RETENTION_MS - DAY_MS).toISOString();
-	await seedHandledAuditRow('a', expired);
-	await seedHandledAuditRow('b', expired);
-
-	expect(await nullExpiredAuditLogHandles()).toBe(2);
-	expect(await nullExpiredAuditLogHandles()).toBe(0);
-});
-
-test('nullExpiredAuditLogHandles returns 0 with nothing to do', async () => {
-	await seedHandledAuditRow('recent', new Date().toISOString());
-
-	expect(await nullExpiredAuditLogHandles()).toBe(0);
-});
-
-test('auditHandleCutoffIso lands 30 days back', () => {
-	const now = Date.now();
-	expect(Date.parse(auditHandleCutoffIso(now))).toBe(now - AUDIT_HANDLE_RETENTION_MS);
-});
-
-/** Seeds one moderation action row with a stored commenter handle at `createdAt`. */
-async function seedHandledActionRow(commentId: string, createdAt: string, authorHandle: string | null = '@some.user') {
-	await testDb().db.insert(moderationActions).values({
-		commentId,
-		channelId: 'UC1',
-		action: 'ban',
-		reason: 'rule #1 (user: troll)',
-		state: 'completed',
-		authorHandle,
-		createdAt
-	});
-}
-
-test('nullExpiredModerationActionHandles erases only the handle of action rows older than 30 days', async () => {
-	const oldDate = new Date(Date.now() - AUDIT_HANDLE_RETENTION_MS - DAY_MS).toISOString();
-	const recentDate = new Date(Date.now() - DAY_MS).toISOString();
-	await seedHandledActionRow('old', oldDate, '@old.user');
-	await seedHandledActionRow('recent', recentDate, '@recent.user');
-
-	expect(await nullExpiredModerationActionHandles()).toBe(1);
-
-	const rows = await testDb().db.select().from(moderationActions).all();
-	expect(rows).toHaveLength(2);
-	// The ROW is kept as the enforcement record; only the identifier is erased.
-	expect(rows.find((row) => row.commentId === 'old')).toMatchObject({ authorHandle: null, action: 'ban' });
-	expect(rows.find((row) => row.commentId === 'recent')).toMatchObject({ authorHandle: '@recent.user' });
-});
-
-test('nullExpiredModerationActionHandles leaves every other column byte-identical', async () => {
-	const oldDate = new Date(Date.now() - AUDIT_HANDLE_RETENTION_MS - DAY_MS).toISOString();
-	await seedHandledActionRow('c1', oldDate, '@some.user');
-	const before = (await testDb().db.select().from(moderationActions).all())[0];
-
-	await nullExpiredModerationActionHandles();
-
-	const after = (await testDb().db.select().from(moderationActions).all())[0];
-	expect(after.authorHandle).toBeNull();
-	// Restoring the handle must reproduce the pre-sweep row exactly.
-	expect({ ...after, authorHandle: before.authorHandle }).toEqual(before);
-});
-
-test('nullExpiredModerationActionHandles skips rows whose handle is already erased', async () => {
-	// Mirror of the audit-log pin: dropping the isNotNull filter lets
-	// already-erased rows fill the bounded batch, delaying genuinely expired
-	// rows (retention compliance).
-	const expired = new Date(Date.now() - AUDIT_HANDLE_RETENTION_MS - DAY_MS).toISOString();
-	await seedHandledActionRow('erased', expired, null);
-	await seedHandledActionRow('pending', expired, '@pending.user');
-
-	expect(await nullExpiredModerationActionHandles()).toBe(1);
-	expect((await testDb().db.select().from(moderationActions).all()).find((row) => row.commentId === 'pending')).toMatchObject({
-		authorHandle: null
-	});
-});
-
-test('nullExpiredModerationActionHandles is bounded to one batch per call (I10)', async () => {
-	// Mirror of the audit-log pin: an unbounded sweep would blow the
-	// 20-second cron budget on a large backlog.
-	const expired = new Date(Date.now() - AUDIT_HANDLE_RETENTION_MS - DAY_MS).toISOString();
-	for (let index = 0; index < 51; index++) {
-		await seedHandledActionRow(`bulk-${index}`, expired, `@user${index}`);
-	}
-
-	expect(await nullExpiredModerationActionHandles()).toBe(50);
-	// The remainder waits for the next cron invocation.
-	expect(await nullExpiredModerationActionHandles()).toBe(1);
-});
-
-test('nullExpiredModerationActionHandles is idempotent: a second call after a full drain nulls nothing', async () => {
-	const expired = new Date(Date.now() - AUDIT_HANDLE_RETENTION_MS - DAY_MS).toISOString();
-	await seedHandledActionRow('a', expired);
-	await seedHandledActionRow('b', expired);
-
-	expect(await nullExpiredModerationActionHandles()).toBe(2);
-	expect(await nullExpiredModerationActionHandles()).toBe(0);
-});
-
-test('nullExpiredModerationActionHandles returns 0 with nothing to do', async () => {
-	await seedHandledActionRow('recent', new Date().toISOString());
-
-	expect(await nullExpiredModerationActionHandles()).toBe(0);
-});
-
-test('nullExpiredHandles sweeps both handle-bearing tables and reports each count', async () => {
-	const expired = new Date(Date.now() - AUDIT_HANDLE_RETENTION_MS - DAY_MS).toISOString();
-	await seedHandledAuditRow('audit-old', expired);
-	await seedHandledAuditRow('audit-recent', new Date().toISOString());
-	await seedHandledActionRow('action-old-1', expired);
-	await seedHandledActionRow('action-old-2', expired);
-
-	expect(await nullExpiredHandles()).toEqual({ auditLog: 1, moderationActions: 2 });
-
-	expect((await testDb().db.select().from(auditLog).all()).find((row) => row.commentId === 'audit-old')).toMatchObject({
-		authorHandle: null
-	});
-	const actions = await testDb().db.select().from(moderationActions).all();
-	expect(actions.every((row) => row.authorHandle === null)).toBe(true);
-});
-
-test('the erase persists each grant revocation obligation in the outbox before the channel dies', async () => {
-	// codex: the ciphertext is wiped by the erase, so without a durable row a
-	// post-commit crash (or a deadline-killed drain) orphans live Google
-	// grants forever — the obligation must land inside the transaction.
-	const userId = await seedUser('gone');
-
-	const grants = await deleteUserRecords(userId);
-
-	const rows = await testDb().db.select().from(googleRevocationOutbox).all();
-	expect(rows).toHaveLength(1);
-	expect(rows[0]).toMatchObject({ channelId: 'UC-gone', refreshTokenEnc: 'enc', attempts: 0, lastAttemptAt: null });
-	// The returned grant carries its obligation row so the post-commit drain
-	// closes exactly it — never another erasure's row for the same channel.
-	expect(grants).toEqual([expect.objectContaining({ id: 'UC-gone', outboxId: rows[0].id })]);
-});
-
-test('revokeChannelGrants clears the outbox row once Google confirms', async () => {
-	const userId = await seedUser('gone');
-	await testDb().db.update(channels).set({ refreshTokenEnc: encrypt('grant-token') }).where(eq(channels.id, 'UC-gone'));
-	const grants = await deleteUserRecords(userId);
-	mocks.revokeGoogleToken.mockResolvedValue(undefined);
-
-	await revokeChannelGrants(grants, 'account deletion');
-
-	expect(mocks.revokeGoogleToken).toHaveBeenCalledWith('grant-token', expect.stringContaining('UC-gone'), undefined);
-	expect(await testDb().db.select().from(googleRevocationOutbox).all()).toEqual([]);
-});
-
-test('a failed revocation keeps the obligation and records the attempt for backoff', async () => {
-	const userId = await seedUser('gone');
-	await testDb().db.update(channels).set({ refreshTokenEnc: encrypt('grant-token') }).where(eq(channels.id, 'UC-gone'));
-	const grants = await deleteUserRecords(userId);
-	mocks.revokeGoogleToken.mockRejectedValue(new Error('google is down'));
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		await revokeChannelGrants(grants, 'account deletion');
-
-		const row = (await testDb().db.select().from(googleRevocationOutbox).all())[0];
-		expect(row).toMatchObject({ channelId: 'UC-gone', attempts: 1 });
-		expect(row.lastAttemptAt).not.toBeNull();
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('token revocation failed'), 'UC-gone', expect.anything());
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('a spent deadline defers remaining revocations to the outbox — never a silent orphan', async () => {
-	// codex: the drain used to run unbounded — a function killed mid-loop
-	// left live grants with wiped ciphertexts and no way to retry. With the
-	// obligation durable, a spent budget must stop loudly and leave the
-	// rows queued for `retryGoogleRevocations`.
-	const userId = await seedUser('gone');
-	await testDb().db.insert(channels).values({ id: 'UC-gone-2', userId, orgId: 'org-gone', title: 'second', refreshTokenEnc: encrypt('tok-2') });
-	const grants = await deleteUserRecords(userId);
-	expect(grants).toHaveLength(2);
-	mocks.revokeGoogleToken.mockResolvedValue(undefined);
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		await revokeChannelGrants(grants, 'zero-credit deletion', Date.now() - 1000); // already spent
-
-		expect(mocks.revokeGoogleToken).not.toHaveBeenCalled();
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('2 grant revocation(s) stay queued'));
-		expect(await testDb().db.select().from(googleRevocationOutbox).all()).toHaveLength(2);
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('retryGoogleRevocations drains due rows and leaves backed-off rows for later', async () => {
-	await testDb().db.insert(googleRevocationOutbox).values([
-		{ channelId: 'UC-a', refreshTokenEnc: encrypt('tok-a') },
-		{ channelId: 'UC-warm', refreshTokenEnc: encrypt('tok-warm'), attempts: 1, lastAttemptAt: new Date(Date.now() - 60_000).toISOString() }
-	]);
-	mocks.revokeGoogleToken.mockResolvedValue(undefined);
-
-	const revoked = await retryGoogleRevocations(10);
-
-	expect(revoked).toBe(1);
-	expect(mocks.revokeGoogleToken).toHaveBeenCalledWith('tok-a', expect.any(String), undefined);
-	expect(mocks.revokeGoogleToken).not.toHaveBeenCalledWith('tok-warm', expect.any(String), undefined);
-	expect((await testDb().db.select().from(googleRevocationOutbox).all()).map((r) => r.channelId)).toEqual(['UC-warm']);
-});
-
-test('retryGoogleRevocations re-marks a failed row and honors the shared deadline', async () => {
-	await testDb().db.insert(googleRevocationOutbox).values([
-		{ channelId: 'UC-fail', refreshTokenEnc: encrypt('tok-fail') },
-		{ channelId: 'UC-next', refreshTokenEnc: encrypt('tok-next') }
-	]);
-	mocks.revokeGoogleToken.mockRejectedValue(new Error('google is down'));
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		expect(await retryGoogleRevocations(10)).toBe(0);
-		const rows = await testDb().db.select().from(googleRevocationOutbox).all();
-		expect(rows).toHaveLength(2);
-		expect(rows[0]).toMatchObject({ attempts: 1 });
-		expect(rows[0].lastAttemptAt).not.toBeNull();
-
-		// A spent budget never starts a revocation — the due row stays queued.
-		mocks.revokeGoogleToken.mockClear();
-		await testDb().db.insert(googleRevocationOutbox).values({ channelId: 'UC-due', refreshTokenEnc: encrypt('tok-due') });
-		expect(await retryGoogleRevocations(10, Date.now() - 1)).toBe(0);
-		expect(mocks.revokeGoogleToken).not.toHaveBeenCalled();
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('shared deadline expired'));
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('a bookkeeping failure mid-drain does not strand the rest of the outbox', async () => {
-	// cubic: markRevocationAttempt hitting a DB hiccup used to escape the
-	// catch and abort the whole sweep, stranding every later row. Each
-	// obligation is durable — the drain must continue and log loudly.
-	await testDb().db.insert(googleRevocationOutbox).values([
-		{ channelId: 'UC-fail', refreshTokenEnc: encrypt('tok-fail') },
-		{ channelId: 'UC-next', refreshTokenEnc: encrypt('tok-next') }
-	]);
-	mocks.revokeGoogleToken.mockRejectedValue(new Error('google is down'));
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	// Break only the bookkeeping write: SELECT still reads the batch, DELETE
-	// still clears successful rows — UPDATEs (markRevocationAttempt) abort.
-	await testDb().client.execute(
-		`CREATE TRIGGER break_revocation_mark BEFORE UPDATE ON google_revocation_outbox BEGIN SELECT RAISE(ABORT, 'bookkeeping broken'); END`
-	);
-	try {
-		await retryGoogleRevocations(10);
-
-		expect(mocks.revokeGoogleToken).toHaveBeenCalledWith('tok-fail', expect.any(String), undefined);
-		expect(mocks.revokeGoogleToken).toHaveBeenCalledWith('tok-next', expect.any(String), undefined);
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('could not record google revocation retry attempt'), 'UC-fail', expect.anything());
-	} finally {
-		await testDb().client.execute('DROP TRIGGER break_revocation_mark');
-		errorSpy.mockRestore();
-	}
-});
-
-test('a retry after Stripe already erased its customer clears the local outbox and completed recoveries', async () => {
-	await testDb().db.insert(stripeDeletionOutbox).values({ customerId: 'cus_erased' });
-	await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-erased', customerId: 'cus_erased', attemptAt: new Date().toISOString(), resolvedAt: new Date().toISOString() });
-	mocks.subscriptionsList.mockRejectedValueOnce({ code: 'resource_missing', param: 'customer' });
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		expect(await retryStripeCustomerDeletions()).toBe(1);
-		expect(await testDb().db.select().from(stripeDeletionOutbox)).toEqual([]);
-		expect(await testDb().db.select().from(stripeAutoTopupRecoveries)).toEqual([]);
-		expect(log).toHaveBeenCalledWith(expect.stringContaining('already deleted'), 'cus_erased');
-	} finally { log.mockRestore(); }
-});
-
-test('account deletion erases unassigned refund observations linked to its ledger only', async () => {
-	const userId = await seedUser('gone');
-	await testDb().db.insert(creditTransactions).values({ orgId: 'org-gone', delta: 100, reason: 'purchase', refType: 'checkout_session', refId: 'cs_gone', chargeId: 'ch_gone' });
-	for (const chargeId of ['ch_gone', 'ch_unknown']) await testDb().db.insert(stripeRefundObservations).values({ chargeId, refundedAmountCents: 100, occurredAt: new Date().toISOString() });
-	await deleteUserRecords(userId);
-	expect((await testDb().db.select().from(stripeRefundObservations)).map(row => row.chargeId)).toEqual(['ch_unknown']);
 });
