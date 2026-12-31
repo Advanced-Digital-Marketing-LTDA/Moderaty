@@ -61,6 +61,8 @@ test('a stored key serves only its lifetime owner, a lifetime organization never
 				expect(error.mock.calls.length > 0).toBe(reported);
 				expectInformativeLogs(error);
 				for (const [, details] of error.mock.calls) expect(details).toMatchObject({ orgId: ORG });
+				// A missing organization is not reported as a failed read.
+				if (world.org === 'missing' && !world.loud) expect(error.mock.calls.map(([, details]) => details)).toEqual([{ orgId: ORG }]);
 				if (world.org === 'none') expect(select).not.toHaveBeenCalled();
 			}
 		)
