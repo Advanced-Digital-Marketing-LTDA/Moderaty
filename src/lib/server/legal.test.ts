@@ -158,6 +158,11 @@ test('only a well-formed, unexpired entry is ever read as an identity', () => {
 				}
 			}
 			expect(readPendingConsent(cookies as never, 'a')).toEqual(expected);
+			if ('raw' in cookie) {
+				// A tampered cookie is removed rather than rewritten.
+				clearPendingConsent(cookies as never, 'a');
+				expect(cookies.get(PENDING_CONSENT_COOKIE)).toBeUndefined();
+			}
 		}),
 		{ numRuns: 5000 }
 	);

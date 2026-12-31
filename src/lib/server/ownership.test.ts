@@ -38,13 +38,16 @@ test('a channel is loaded only for its own team, whoever connected it', async ()
 				await testDb()
 					.db.insert(channels)
 					.values({ id: 'UC', userId: connectedBy, orgId: channelOrg, title: 'Ch', refreshTokenEnc: 'enc' });
-				const load = ownedChannel(asked, { user: signedIn ? { ...TEST_OWNER, orgId: activeOrg } : null });
+				const locals = { user: signedIn ? { ...TEST_OWNER, orgId: activeOrg } : null };
+				const load = ownedChannel(asked, locals);
 
 				if (signedIn && asked === 'UC' && activeOrg === channelOrg) {
 					expect(await load).toMatchObject({ id: 'UC', orgId: channelOrg, userId: connectedBy });
 				} else {
 					// Missing and somebody else's look the same, so nothing leaks.
 					await expect(load).rejects.toMatchObject({ status: signedIn ? 404 : 401 });
+					const refused = await load.catch((thrown: unknown) => thrown);
+					expect(refused).toEqual(await ownedChannel('UC-never', locals).catch((thrown: unknown) => thrown));
 				}
 			}
 		)

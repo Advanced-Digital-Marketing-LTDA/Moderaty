@@ -82,13 +82,14 @@ const securityOf = (response: Response) => Object.fromEntries(Object.keys(SECURI
 
 test('public metadata and articles answer without the database, whatever state it is in', async () => {
 	await fc.assert(
-		fc.asyncProperty(databaseFree, fc.boolean(), message, async (route, broken, body) => {
+		fc.asyncProperty(databaseFree, fc.boolean(), message, fc.constantFrom(200, 201, 404), async (route, broken, body, status) => {
 			reset();
 			if (broken) {
 				mocks.assertMigrationsCurrent.mockRejectedValue(HttpFailure(503, 'behind'));
 				mocks.getSessionUser.mockRejectedValue(new Error('database is locked'));
 			}
-			const { response } = run(makeEvent({ route }), () => new Response(body));
+			const { response } = run(makeEvent({ route }), () => new Response(body, { status }));
+			expect((await response).status).toBe(status);
 			expect(await (await response).text()).toBe(body);
 			expect(mocks.assertMigrationsCurrent).not.toHaveBeenCalled();
 			expect(mocks.getSessionUser).not.toHaveBeenCalled();
@@ -370,8 +371,10 @@ test('a page is served in the reader’s language only where it is translated, a
 					return;
 				}
 				const chosen = cookie === 'pt-BR' || cookie === 'en' ? cookie : accepted?.startsWith('pt') ? 'pt-BR' : 'en';
-				if (!streamed) expect(html).toBe((first + later).replace('lang="en"', `lang="${translated ? chosen : 'en'}"`));
-				else expect(html).toContain(later);
+				// Only the language tag may differ from what was rendered.
+				const untagged = (page: string) => page.replace(/ lang="[^"]*"/, '');
+				expect(untagged(html)).toBe(untagged(first + later));
+				if (!streamed) expect(html).toContain(`<html lang="${translated ? chosen : 'en'}">`);
 			}
 		),
 		{ numRuns: 300 }
@@ -423,6 +426,13 @@ test('only real defects are logged as errors, with a support reference and no th
 				: missing ? ['request_not_found', 'warn', 'not_found'] : ['unexpected_server_error', 'error', 'unexpected'];
 			expect(events()).toEqual([expect.objectContaining({ type, severity: level, category, route: '/(app)/channels/[id]/feedback', requestId })]);
 			expect(logs[level as 'warn' | 'error']).toHaveBeenCalledOnce();
+			if (failure.kind === 'unknown' && !gone && failure.error instanceof Error) {
+				// The defect can be told apart and grouped without its message.
+				expect(events()[0]).toMatchObject({
+					errorKind: failure.error instanceof TypeError ? 'TypeError' : 'Error',
+					errorFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/)
+				});
+			}
 			if (failure.kind === 'unknown') expect(JSON.stringify(logged())).not.toContain(failure.hidden);
 			else if (level === 'error') expect(events()[0].errorCauses).toEqual([{ kind: 'Error', code: null, httpStatus: failure.status }]);
 		}),

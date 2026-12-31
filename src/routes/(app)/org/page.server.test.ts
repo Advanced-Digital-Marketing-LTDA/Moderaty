@@ -121,7 +121,7 @@ test('the page gets the roster, invites only for admins, and never the key itsel
 						hasOpenAiKey: !orgRowGone && key !== null,
 						openAiKeyEligible: !orgRowGone && plan === 'lifetime'
 					});
-					// The roster and invite queries join the team row, so a vanished team lists members only.
+					// A vanished team row leaves the roster and the open invite as they are.
 					expect(result.members).toHaveLength(mate ? 2 : 1);
 					expect(result.invites).toHaveLength(role === 'member' ? 0 : 1);
 					expect(JSON.stringify(result)).not.toContain('cipher-');

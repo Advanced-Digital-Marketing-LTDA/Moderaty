@@ -582,6 +582,8 @@ test('deleting an account tells Stripe to erase its customers and unname survivi
 				const scrubRows = (await db().select().from(stripeScrubOutbox).all()).map((row) => row.customerId);
 				const needed = [...updates.keys()].length + [...erasures].reduce((sum, [customer, spec]) => sum + erasurePlan(customer, spec).calls.length, 0);
 				const enoughTime = budget === undefined || budget >= needed;
+				// Work stops only when the time does.
+				expect(made).toHaveLength(Math.min(budget ?? needed, needed));
 				for (const [customer, answer] of updates) {
 					const scrubbed = made.includes(`update ${customer}`) && answer === 'ok';
 					expect(scrubRows.includes(customer)).toBe(!scrubbed);
@@ -758,9 +760,10 @@ test('a grant leaves the revocation outbox only once Google confirms, on first t
 				});
 				if (marksBreak) await testDb().client.execute("CREATE TRIGGER no_marks BEFORE UPDATE ON google_revocation_outbox BEGIN SELECT RAISE(ABORT, 'broken'); END");
 
-				let confirmed: number | void;
+				let confirmed: number | undefined;
 				try {
-					confirmed = firstTry ? await revokeChannelGrants(grants, 'context', deadline) : await retryGoogleRevocations(limit, deadline);
+					if (firstTry) await revokeChannelGrants(grants, 'context', deadline);
+					else confirmed = await retryGoogleRevocations(limit, deadline);
 				} finally {
 					if (marksBreak) await testDb().client.execute('DROP TRIGGER no_marks');
 				}

@@ -125,13 +125,15 @@ test('a new session is good for the full term and sweeps out only the sessions t
 			const after = await rows();
 			expect(after.filter((row) => row.id !== made.token)).toEqual(survivors);
 			expect(after.find((row) => row.id === made.token)).toMatchObject({ userId: 'user-a', expiresAt: made.expiresAt, activeOrgId: active });
+			vi.spyOn(console, 'info').mockImplementation(() => {});
+			expect((await getSessionUser(made.token))?.user.id).toBe('user-a');
 		})
 	);
 });
 
 test('signing out ends that session and no other, and an unknown or missing token is nobody', async () => {
 	await fc.assert(
-		fc.asyncProperty(held, fc.nat(7), fc.string(), async (list, chosen, junk) => {
+		fc.asyncProperty(held, fc.nat(7), fc.string().filter((junk) => !junk.startsWith('token-')), async (list, chosen, junk) => {
 			await freshWorld();
 			await seedSessions(list);
 			const before = await rows();
@@ -167,6 +169,9 @@ test('rotating gives the same person a new token with the same expiry, and refus
 			const after = await rows();
 			expect(after.filter((row) => row.id !== next.token)).toEqual(before.filter((row) => row.id !== old.id));
 			expect(after.find((row) => row.id === next.token)).toMatchObject({ userId: 'user-a', expiresAt: old.expiresAt, activeOrgId: active });
+			vi.spyOn(console, 'info').mockImplementation(() => {});
+			const resolved = await getSessionUser(next.token);
+			expect(resolved?.user.id).toBe(Date.parse(old.expiresAt) > Date.now() ? 'user-a' : undefined);
 		})
 	);
 });

@@ -6,8 +6,8 @@ import Page from './+page.svelte';
 
 const dataArb = fc.record({
 	user: fc.record({
-		displayName: fc.stringMatching(/^[A-Za-z]{3,10} [A-Za-z]{3,10}$/),
-		email: fc.emailAddress().filter((email) => !/[&<"']/.test(email))
+		displayName: fc.stringMatching(/^[A-Za-z&<]{3,10} [A-Za-z&<]{3,10}$/),
+		email: fc.emailAddress()
 	}),
 	channelCount: fc.integer({ min: 0, max: 5000 }),
 	maintenance: fc.boolean(),
@@ -33,7 +33,9 @@ test('the page offers deletion only when up, and the button stays locked until c
 				expect(body).not.toContain('<form');
 				return;
 			}
-			for (const shown of [data.user.displayName, data.user.email, String(data.channelCount)]) expect(body).toContain(shown);
+			// Whatever a name or address holds, it is shown as text and never as markup.
+			const escaped = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+			for (const shown of [data.user.displayName, data.user.email, String(data.channelCount)]) expect(body).toContain(escaped(shown));
 			expect(body).toMatch(/<form[^>]*method="POST"[^>]*action="\/logout"/);
 			expect(body).toMatch(/<form[^>]*method="POST"[^>]*action="\?\/deleteAccount"/);
 			expect(body).toMatch(/<input[^>]*name="confirm"/);

@@ -258,6 +258,13 @@ test('consent is recorded, and an account or session made, only for a verified i
 				}
 			]);
 			const created = pending?.kind === 'new' && !existed;
+			if (pending?.kind === 'new' && !existed) {
+				// The account and its own team are made from the identity Google verified.
+				expect(person).toMatchObject({ email: pending.email, displayName: pending.displayName, plan: 'free' });
+				expect(after.organizations.find((org) => org.personalFor === person.id)).toMatchObject({ name: pending.displayName, plan: 'free' });
+				expect(after.welcomeEmails.map((row) => row.acceptedAt)).toEqual(sent.hosted ? [null] : []);
+				expect(after.signupAlerts.map((row) => [row.claim, row.sentAt])).toEqual(sent.hosted ? [[null, null]] : []);
+			}
 			expect(after.users).toHaveLength(before.users.length + (created ? 1 : 0));
 			expect(after.welcomeEmails.map((row) => [row.userId, row.campaign, row.state, row.source])).toEqual(
 				created && sent.hosted ? [[person.id, 'hosted-signup-welcome', 'queued', 'signup']] : []
@@ -321,7 +328,8 @@ test('overlapping sign-ups by one person make one account, one welcome and one a
 				);
 			};
 
-			await Promise.all(Array.from({ length: tabs }, (_, i) => submit(`tab-${i}`)));
+			const results = await Promise.all(Array.from({ length: tabs }, (_, i) => submit(`tab-${i}`)));
+			expect(results).toContainEqual(expect.objectContaining({ status: 302 }));
 			// SQLite may refuse a writer that collides; its parked identity retries.
 			await submit('retry');
 
