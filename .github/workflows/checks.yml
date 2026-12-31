@@ -64,7 +64,7 @@ jobs:
     needs: [agentshield, validate, testtrust, testtrust-probe]
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -76,11 +76,29 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx --no-install svelte-kit sync
       - name: Fail new and changed tests that detect nothing
-        uses: Advanced-Digital-Marketing-LTDA/workflows/verify-tests@b7c51ce179d3837abbc9ed3c3a5ab05f1aacd549
+        uses: Advanced-Digital-Marketing-LTDA/workflows/verify-tests@366ac6268009c8fefacaaff479bc9a4501725381
         with:
           base: origin/${{ github.base_ref }}
           tests: '{src,scripts}/**/*.test.{ts,mjs}'
           config: stryker.config.json
+          # Server code and API routes: a changed test must be proven. The ! lines reach no code to plant faults in.
+          require-proof: |
+            src/lib/server/**/*.test.ts
+            src/routes/api/**/*.test.ts
+            !src/lib/server/db/*{migration,upgrade,rollout}*.test.ts
+            !src/lib/server/testdb.uninitialized.test.ts
+            !src/lib/server/pipeline/{fake-youtube,staging.reply-shape}.test.ts
+      - name: Fail rewritten tests that check less than before
+        if: success() || failure()
+        uses: Advanced-Digital-Marketing-LTDA/workflows/test-rewrite-gate@366ac6268009c8fefacaaff479bc9a4501725381
+        with:
+          base: origin/${{ github.base_ref }}
+          tests: '{src,scripts}/**/*.test.{ts,mjs}'
+          config: stryker.config.json
+          exclude: |
+            src/lib/server/{cronTestSupport,testdb,testoauth,testuser}.ts
+            src/lib/server/pipeline/{fake-youtube,test-support}.ts
+            tests/**
 
   testtrust:
     # Trusted gate job: no candidate-authored code ever executes here, so the
