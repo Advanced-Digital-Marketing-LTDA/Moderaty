@@ -1,234 +1,258 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import fc from 'fast-check';
+import { expect, test, vi } from 'vitest';
 
-const env = vi.hoisted(() => ({ YOUTUBE_API_KEY: 'test-key' as string | undefined }));
+const env = vi.hoisted(() => ({ YOUTUBE_API_KEY: undefined as string | undefined }));
 vi.mock('$env/dynamic/private', () => ({ env }));
 const fetchWithRetry = vi.hoisted(() => vi.fn<(input: URL, init?: RequestInit, deadline?: number) => Promise<Response>>());
 vi.mock('$lib/server/http', () => ({ fetchWithRetry }));
 
 import { CommentSearchError, fetchSearchVideo, searchVideoComments, youtubeApiKey } from './commentSearch';
-import { commentItem as comment, TEST_VIDEO_ID, threadItem as thread, videoItem, youtubeError, youtubeJson as json } from './testyoutube';
+import { commentItem, youtubeJson } from './testyoutube';
+import './testarbitraries';
 
-const VIDEO = TEST_VIDEO_ID;
-const DEADLINE = Date.now() + 60_000;
+const videoIdArb = fc.stringMatching(/^[A-Za-z0-9_-]{11}$/);
+const badVideoIdArb = fc.string({ maxLength: 20 }).filter((id) => !/^[A-Za-z0-9_-]{11}$/.test(id));
+const wordArb = fc.stringMatching(/^[A-Za-z0-9]{1,20}$/);
+const tokenArb = fc.stringMatching(/^[A-Za-z0-9_=-]{1,30}$/);
 
-function requestedUrl(call = 0): URL {
-	return fetchWithRetry.mock.calls[call][0];
-}
-
-async function failureKind(promise: Promise<unknown>): Promise<string> {
-	try {
-		await promise;
-	} catch (error) {
-		if (error instanceof CommentSearchError) return error.kind;
-		throw error;
-	}
-	throw new Error('expected a CommentSearchError');
-}
-
-beforeEach(() => {
-	env.YOUTUBE_API_KEY = 'test-key';
-	vi.spyOn(console, 'error').mockImplementation(() => {});
-	vi.spyOn(console, 'warn').mockImplementation(() => {});
-});
-
-afterEach(() => {
+/** Fresh console spies and fetch for one generated case. */
+function fresh(response?: () => Response) {
 	vi.restoreAllMocks();
 	fetchWithRetry.mockReset();
+	if (response) fetchWithRetry.mockImplementation(async () => response());
+	return { error: vi.spyOn(console, 'error').mockImplementation(() => {}), warn: vi.spyOn(console, 'warn').mockImplementation(() => {}) };
+}
+
+/** 'ok' plus the value, or the kind of search failure. */
+async function outcome<T>(work: () => Promise<T> | T): Promise<{ value: T } | { kind: string }> {
+	try {
+		return { value: await work() };
+	} catch (error) {
+		if (error instanceof CommentSearchError) return { kind: error.kind };
+		throw error;
+	}
+}
+
+test('the API key is the trimmed setting, and a blank one fails loudly', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.option(fc.string(), { nil: undefined }), async (value) => {
+			const { error } = fresh();
+			env.YOUTUBE_API_KEY = value;
+
+			const result = await outcome(youtubeApiKey);
+
+			if (value?.trim()) expect(result).toEqual({ value: value.trim() });
+			else {
+				expect(result).toEqual({ kind: 'not_configured' });
+				expect(error).toHaveBeenCalled();
+			}
+		})
+	);
 });
 
-describe('youtubeApiKey', () => {
-	test('returns the configured key', () => {
-		expect(youtubeApiKey()).toBe('test-key');
-	});
+const imageArb = (host: string) =>
+	fc.oneof(
+		fc.constant(undefined),
+		fc.record({ scheme: fc.constantFrom('https', 'http'), host: fc.constantFrom(host, `evil.${host}`, 'tracker.example'), path: wordArb }).map(({ scheme, host: name, path }) => `${scheme}://${name}/${path}`),
+		wordArb
+	);
+const allowed = (host: string, url: string | undefined) => (url?.startsWith(`https://${host}/`) ? url : null);
 
-	test.each([[undefined], [''], ['   ']])('fails loudly when the key is %j', async (value) => {
-		env.YOUTUBE_API_KEY = value;
-		expect(await failureKind(Promise.resolve().then(youtubeApiKey))).toBe('not_configured');
-		expect(console.error).toHaveBeenCalledWith(expect.stringContaining('YOUTUBE_API_KEY is not configured'));
-	});
-});
+// What YouTube may send as a count: valid ones, and everything that is not a non-negative whole number.
+const countArb = fc.oneof(
+	fc.constant(undefined),
+	fc.nat(1_000_000_000),
+	fc.nat(1_000_000_000).map(String),
+	fc.constantFrom('-1', 'lots', '', '1.5'),
+	fc.constantFrom(-1, 1.5, true)
+);
+const goodCount = (count: unknown) => count === undefined || /^\d+$/.test(String(count)) && (typeof count === 'string' || typeof count === 'number');
+const counted = (count: unknown) => (count === undefined ? null : Number(count));
 
-describe('fetchSearchVideo', () => {
-	test('asks videos.list for the snippet and statistics with the API key, and reads the card fields', async () => {
-		fetchWithRetry.mockResolvedValue(json({ items: [videoItem()] }));
-		const video = await fetchSearchVideo(VIDEO, 'test-key', DEADLINE);
-		const url = requestedUrl();
-		expect(url.origin + url.pathname).toBe('https://www.googleapis.com/youtube/v3/videos');
-		expect(Object.fromEntries(url.searchParams)).toEqual({ part: 'snippet,statistics', id: VIDEO, key: 'test-key' });
-		expect(fetchWithRetry.mock.calls[0][2]).toBe(DEADLINE);
-		expect(video).toEqual({
-			id: VIDEO,
-			title: 'Me at the zoo',
-			channelTitle: 'jawed',
-			thumbnailUrl: 'https://i.ytimg.com/vi/jNQXAC9IVRw/mqdefault.jpg',
-			viewCount: 450409076,
-			commentCount: 10642830,
-			commentsDisabled: false
-		});
-	});
+test('a video is read field by field, and anything malformed fails the call', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.record({
+				id: videoIdArb,
+				answered: fc.constantFrom('same', 'same', 'same', 'other', 'none'),
+				title: fc.oneof({ arbitrary: wordArb, weight: 4 }, { arbitrary: fc.constantFrom(undefined, '', 42), weight: 1 }),
+				channelTitle: fc.option(wordArb, { nil: undefined }),
+				thumbnails: fc.record({ medium: imageArb('i.ytimg.com'), high: imageArb('i.ytimg.com'), default: imageArb('i.ytimg.com') }),
+				viewCount: countArb,
+				commentCount: countArb,
+				key: wordArb
+			}),
+			async (world) => {
+				const thumbnails = Object.fromEntries(Object.entries(world.thumbnails).map(([size, url]) => [size, { url }]));
+				const item = {
+					id: world.answered === 'other' ? `${world.id}x` : world.id,
+					snippet: { title: world.title, channelTitle: world.channelTitle, thumbnails },
+					statistics: { viewCount: world.viewCount, commentCount: world.commentCount }
+				};
+				fresh(() => youtubeJson({ items: world.answered === 'none' ? [] : [item] }));
+				const deadline = Date.now() + 60_000;
 
-	test('an empty result means the video is deleted or private', async () => {
-		fetchWithRetry.mockResolvedValue(json({ items: [] }));
-		expect(await failureKind(fetchSearchVideo(VIDEO, 'k', DEADLINE))).toBe('video_unavailable');
-	});
+				const result = await outcome(() => fetchSearchVideo(world.id, world.key, deadline));
 
-	test('a video with no comment count has its comments turned off', async () => {
-		fetchWithRetry.mockResolvedValue(json({ items: [videoItem({ statistics: { viewCount: '12' } })] }));
-		expect(await fetchSearchVideo(VIDEO, 'k', DEADLINE)).toMatchObject({ commentCount: null, commentsDisabled: true, viewCount: 12 });
-	});
-
-	test('a zero comment count is kept as zero, not as comments off', async () => {
-		fetchWithRetry.mockResolvedValue(json({ items: [videoItem({ statistics: { viewCount: '12', commentCount: '0' } })] }));
-		expect(await fetchSearchVideo(VIDEO, 'k', DEADLINE)).toMatchObject({ commentCount: 0, commentsDisabled: false });
-	});
-
-	test.each([
-		['a non-numeric view count', videoItem({ statistics: { viewCount: 'lots', commentCount: '1' } })],
-		['a negative comment count', videoItem({ statistics: { viewCount: '1', commentCount: '-1' } })],
-		['a missing title', videoItem({ snippet: { channelTitle: 'x' } })],
-		['a title that is not a string', videoItem({ snippet: { title: 42 } })],
-		['another video', videoItem({ id: 'aaaaaaaaaaa' })]
-	])('a video with %s fails the call instead of passing it through', async (_label, item) => {
-		fetchWithRetry.mockResolvedValue(json({ items: [item] }));
-		expect(await failureKind(fetchSearchVideo(VIDEO, 'k', DEADLINE))).toBe('failed');
-	});
-
-	test('only thumbnails from YouTube’s image host are used, in medium, high, default order', async () => {
-		fetchWithRetry.mockResolvedValue(
-			json({
-				items: [
-					videoItem({
-						snippet: {
-							title: 't',
-							thumbnails: { medium: { url: 'https://evil.example/x.jpg' }, high: { url: 'https://i.ytimg.com/vi/x/hq.jpg' }, default: { url: 'https://i.ytimg.com/vi/x/d.jpg' } }
+				const [url, , sent] = fetchWithRetry.mock.calls[0];
+				expect(url.origin + url.pathname).toBe('https://www.googleapis.com/youtube/v3/videos');
+				expect(Object.fromEntries(url.searchParams)).toEqual({ part: 'snippet,statistics', id: world.id, key: world.key });
+				expect(sent).toBe(deadline);
+				if (world.answered === 'none') expect(result).toEqual({ kind: 'video_unavailable' });
+				else if (world.answered === 'other' || typeof world.title !== 'string' || !world.title || !goodCount(world.viewCount) || !goodCount(world.commentCount)) {
+					expect(result).toEqual({ kind: 'failed' });
+				} else {
+					const { medium, high, default: small } = world.thumbnails;
+					expect(result).toEqual({
+						value: {
+							id: world.id,
+							title: world.title,
+							channelTitle: world.channelTitle ?? '',
+							thumbnailUrl: [medium, high, small].map((link) => allowed('i.ytimg.com', link)).find(Boolean) ?? null,
+							viewCount: counted(world.viewCount),
+							commentCount: counted(world.commentCount),
+							commentsDisabled: world.commentCount === undefined
 						}
-					})
-				]
-			})
-		);
-		expect((await fetchSearchVideo(VIDEO, 'k', DEADLINE)).thumbnailUrl).toBe('https://i.ytimg.com/vi/x/hq.jpg');
-		fetchWithRetry.mockResolvedValue(json({ items: [videoItem({ snippet: { title: 't', thumbnails: { medium: { url: 'http://i.ytimg.com/x.jpg' } } } })] }));
-		expect((await fetchSearchVideo(VIDEO, 'k', DEADLINE)).thumbnailUrl).toBeNull();
-	});
-
-	test('rejects a malformed video ID before calling YouTube', async () => {
-		expect(await failureKind(fetchSearchVideo('nope', 'k', DEADLINE))).toBe('invalid_link');
-		expect(fetchWithRetry).not.toHaveBeenCalled();
-	});
-});
-
-describe('refusals and failures', () => {
-	test.each([
-		[youtubeError(403, 'quotaExceeded'), 'quota_exhausted'],
-		[youtubeError(403, 'dailyLimitExceeded'), 'quota_exhausted'],
-		[youtubeError(403, 'commentsDisabled'), 'comments_disabled'],
-		[youtubeError(404, 'videoNotFound'), 'video_unavailable'],
-		[new Response('gone', { status: 404 }), 'video_unavailable'],
-		[youtubeError(403, 'forbidden'), 'youtube_refused'],
-		[youtubeError(400, 'processingFailure'), 'youtube_refused'],
-		[new Response('oops', { status: 503 }), 'failed'],
-		[new Response('not json', { status: 200 }), 'failed'],
-		[json({ kind: 'youtube#commentThreadListResponse' }), 'failed']
-	])('maps a %s response to %s and logs it (case %#)', async (response, kind) => {
-		fetchWithRetry.mockResolvedValue(response);
-		expect(await failureKind(searchVideoComments({ videoId: VIDEO, query: 'zoo', pageToken: null }, 'k', DEADLINE))).toBe(kind);
-		expect(console.error).toHaveBeenCalledWith(expect.stringContaining(`video ${VIDEO}`));
-	});
-
-	test('a request that never completes is a failure, logged without the key', async () => {
-		fetchWithRetry.mockRejectedValue(new Error('socket hang up'));
-		expect(await failureKind(fetchSearchVideo(VIDEO, 'secret-key', DEADLINE))).toBe('failed');
-		const logged = JSON.stringify(vi.mocked(console.error).mock.calls);
-		expect(logged).not.toContain('secret-key');
-	});
-});
-
-describe('searchVideoComments', () => {
-	test('uses YouTube’s own search: searchTerms, newest first, plain text, 20 a page', async () => {
-		fetchWithRetry.mockResolvedValue(json({ items: [] }));
-		await searchVideoComments({ videoId: VIDEO, query: '  elephants  ', pageToken: 'NEXT_token-1=' }, 'test-key', DEADLINE);
-		const url = requestedUrl();
-		expect(url.origin + url.pathname).toBe('https://www.googleapis.com/youtube/v3/commentThreads');
-		expect(Object.fromEntries(url.searchParams)).toEqual({
-			part: 'snippet,replies',
-			videoId: VIDEO,
-			searchTerms: 'elephants',
-			order: 'time',
-			textFormat: 'plainText',
-			maxResults: '20',
-			pageToken: 'NEXT_token-1=',
-			key: 'test-key'
-		});
-	});
-
-	test('returns a card per thread with its counts and a link to the comment, and the next page token', async () => {
-		fetchWithRetry.mockResolvedValue(json({ items: [thread('c1', 'Here we are in front of the elephants', [], 4)], nextPageToken: 'P2' }));
-		const page = await searchVideoComments({ videoId: VIDEO, query: 'elephants', pageToken: null }, 'k', DEADLINE);
-		expect(page).toEqual({
-			comments: [
-				{
-					id: 'c1',
-					isReply: false,
-					author: '@author-c1',
-					avatarUrl: 'https://yt3.ggpht.com/c1=s48',
-					publishedAt: '2026-12-06T10:00:00Z',
-					text: 'Here we are in front of the elephants',
-					likeCount: 3,
-					replyCount: 4,
-					url: `https://www.youtube.com/watch?v=${VIDEO}&lc=c1`
+					});
 				}
-			],
-			nextPageToken: 'P2',
-			skipped: 0
-		});
-	});
+			}
+		)
+	);
+});
 
-	test('included replies that contain the search text follow their thread as reply cards; others are left out', async () => {
-		const replies = [comment('c1.r1', 'ELEPHANTS rule'), comment('c1.r2', 'nice video')];
-		fetchWithRetry.mockResolvedValue(json({ items: [thread('c1', 'the elephants', replies)] }));
-		const page = await searchVideoComments({ videoId: VIDEO, query: 'Elephants', pageToken: null }, 'k', DEADLINE);
-		expect(page.comments.map((c) => [c.id, c.isReply, c.replyCount])).toEqual([
-			['c1', false, 2],
-			['c1.r1', true, null]
-		]);
-	});
+const reasonArb = fc.constantFrom('quotaExceeded', 'dailyLimitExceeded', 'commentsDisabled', 'videoNotFound', 'forbidden', 'processingFailure');
 
-	test('a malformed item is skipped and counted, never fatal (I1)', async () => {
-		const badDate = { id: 'bad-date', snippet: { topLevelComment: comment('bad-date', 'zoo', { publishedAt: 'yesterday' }) } };
-		const negativeReplies = { id: 'neg', snippet: { topLevelComment: comment('neg', 'zoo'), totalReplyCount: -2 } };
-		fetchWithRetry.mockResolvedValue(json({ items: [null, { id: 'x', snippet: {} }, badDate, thread('ok', 'zoo'), negativeReplies] }));
-		const page = await searchVideoComments({ videoId: VIDEO, query: 'zoo', pageToken: null }, 'k', DEADLINE);
-		expect(page.comments.map((c) => c.id)).toEqual(['ok']);
-		expect(page.skipped).toBe(4);
-		expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('skipped 4 malformed item(s)'));
-	});
+test('every refusal maps to one failure, logged with the video and never the key', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			videoIdArb,
+			fc.integer({ min: 400, max: 599 }),
+			fc.oneof(reasonArb.map((reason) => ({ reason, body: JSON.stringify({ error: { errors: [{ reason }] } }) })), fc.constantFrom('oops', '{}', 'null').map((body) => ({ reason: null, body }))),
+			async (videoId, status, { reason, body }) => {
+				const { error } = fresh(() => new Response(body, { status }));
 
-	test('missing counts stay unknown instead of showing zero', async () => {
-		const item = { id: 'c1', snippet: { topLevelComment: comment('c1', 'zoo', { likeCount: undefined }) } };
-		fetchWithRetry.mockResolvedValue(json({ items: [item] }));
-		const [card] = (await searchVideoComments({ videoId: VIDEO, query: 'zoo', pageToken: null }, 'k', DEADLINE)).comments;
-		expect(card).toMatchObject({ likeCount: null, replyCount: null });
-	});
+				const result = await outcome(() => searchVideoComments({ videoId, query: 'zoo', pageToken: null }, 'secret-key', 0));
 
-	test('avatars from other hosts are not rendered', async () => {
-		const item = { id: 'c1', snippet: { topLevelComment: comment('c1', 'zoo', { authorProfileImageUrl: 'https://tracker.example/a.png' }), totalReplyCount: 0 } };
-		fetchWithRetry.mockResolvedValue(json({ items: [item] }));
-		const [card] = (await searchVideoComments({ videoId: VIDEO, query: 'zoo', pageToken: null }, 'k', DEADLINE)).comments;
-		expect(card.avatarUrl).toBeNull();
-	});
+				const kind =
+					reason === 'quotaExceeded' || reason === 'dailyLimitExceeded' ? 'quota_exhausted'
+					: reason === 'commentsDisabled' ? 'comments_disabled'
+					: reason === 'videoNotFound' || status === 404 ? 'video_unavailable'
+					: status < 500 ? 'youtube_refused'
+					: 'failed';
+				expect(result).toEqual({ kind });
+				const logged = error.mock.calls.join();
+				expect(logged).toContain(videoId);
+				expect(logged).toContain(String(status));
+				expect(logged).not.toContain('secret-key');
+			}
+		)
+	);
+});
 
-	test('a malformed next page token fails the call', async () => {
-		fetchWithRetry.mockResolvedValue(json({ items: [], nextPageToken: 'bad token<script>' }));
-		expect(await failureKind(searchVideoComments({ videoId: VIDEO, query: 'zoo', pageToken: null }, 'k', DEADLINE))).toBe('failed');
-	});
+test('a request that fails to complete or returns no usable list is a logged failure', async () => {
+	await fc.assert(
+		fc.asyncProperty(videoIdArb, fc.constantFrom('dropped', 'not json', '{}', 'null', '{"items":{}}'), async (videoId, body) => {
+			const { error } = fresh(() => new Response(body));
+			if (body === 'dropped') fetchWithRetry.mockRejectedValue(new Error('socket hang up'));
 
-	test.each([
-		[{ videoId: 'short', query: 'zoo', pageToken: null }, 'invalid_link'],
-		[{ videoId: VIDEO, query: '   ', pageToken: null }, 'invalid_query'],
-		[{ videoId: VIDEO, query: 'x'.repeat(201), pageToken: null }, 'invalid_query'],
-		[{ videoId: VIDEO, query: 'zoo', pageToken: 'has space' }, 'invalid_query']
-	])('rejects %j before calling YouTube', async (request, kind) => {
-		expect(await failureKind(searchVideoComments(request, 'k', DEADLINE))).toBe(kind);
-		expect(fetchWithRetry).not.toHaveBeenCalled();
-	});
+			expect(await outcome(() => fetchSearchVideo(videoId, 'secret-key', 0))).toEqual({ kind: 'failed' });
+			expect(error).toHaveBeenCalled();
+			expect(error.mock.calls.join()).not.toContain('secret-key');
+		})
+	);
+});
+
+const queryArb = fc.oneof(wordArb, fc.constantFrom('', '   '), fc.integer({ min: 199, max: 202 }).map((length) => 'q'.repeat(length)));
+
+test('a search reaches YouTube only when the video, text and page token are well formed, with the text trimmed', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.oneof({ arbitrary: videoIdArb, weight: 4 }, { arbitrary: badVideoIdArb, weight: 1 }),
+			queryArb,
+			fc.constantFrom('', ' ', '  '),
+			fc.oneof(fc.constant(null), tokenArb, fc.constantFrom('has space', 'a<b', 'x'.repeat(1025))),
+			async (videoId, query, pad, pageToken) => {
+				fresh(() => youtubeJson({ items: [] }));
+
+				const result = await outcome(() => searchVideoComments({ videoId, query: `${pad}${query}${pad}`, pageToken }, 'key', 7));
+
+				const text = query.trim();
+				const badId = !/^[A-Za-z0-9_-]{11}$/.test(videoId);
+				const badRest = !text || text.length > 200 || (pageToken !== null && !/^[\w=-]{1,1024}$/.test(pageToken));
+				if (badId || badRest) {
+					expect(result).toEqual({ kind: badId ? 'invalid_link' : 'invalid_query' });
+					expect(fetchWithRetry).not.toHaveBeenCalled();
+					return;
+				}
+				const url = fetchWithRetry.mock.calls[0][0];
+				expect(url.origin + url.pathname).toBe('https://www.googleapis.com/youtube/v3/commentThreads');
+				expect(Object.fromEntries(url.searchParams)).toEqual({
+					part: 'snippet,replies', videoId, searchTerms: text, order: 'time', textFormat: 'plainText', maxResults: '20', key: 'key',
+					...(pageToken ? { pageToken } : {})
+				});
+				expect(result).toEqual({ value: { comments: [], nextPageToken: null, skipped: 0 } });
+			}
+		)
+	);
+});
+
+// A comment as YouTube may send it: each field is usually good.
+const rarely = <T>(good: fc.Arbitrary<T>, bad: fc.Arbitrary<unknown>) => fc.oneof({ arbitrary: good, weight: 6 }, { arbitrary: bad, weight: 1 });
+const commentArb = fc.record({
+	text: rarely(fc.record({ matches: fc.boolean() }), fc.constantFrom('', 42)),
+	publishedAt: rarely(fc.constant('2026-12-06T10:00:00Z'), fc.constantFrom('yesterday', 5)),
+	likeCount: rarely(fc.option(fc.nat(9999), { nil: undefined }), fc.constantFrom(-1, 'many')),
+	author: fc.option(wordArb, { nil: undefined }),
+	avatar: imageArb('yt3.ggpht.com'),
+	broken: rarely(fc.constant(false), fc.constant(true))
+});
+type CommentSpec = typeof commentArb extends fc.Arbitrary<infer T> ? T : never;
+const threadArb = fc.record({ top: commentArb, replies: fc.array(commentArb, { maxLength: 3 }), total: rarely(fc.option(fc.nat(99), { nil: undefined }), fc.constantFrom(-2, 'x')), broken: rarely(fc.constant(false), fc.constant(true)) });
+
+test('each well-formed comment becomes a card, replies only when they contain the text, and the rest are counted as skipped', async () => {
+	await fc.assert(
+		fc.asyncProperty(videoIdArb, fc.stringMatching(/^[a-z]{3,8}$/), fc.array(threadArb, { maxLength: 4 }), fc.option(rarely(tokenArb, fc.constant('bad token!')), { nil: undefined }), async (videoId, needle, threads, next) => {
+			// Digits never match the all-letter search text, so only `matches` decides.
+			const build = (spec: CommentSpec, id: string) => {
+				if (spec.broken) return null;
+				const text = typeof spec.text === 'object' && spec.text !== null ? `1 ${(spec.text as { matches: boolean }).matches ? needle.toUpperCase() : '2'} 3` : spec.text;
+				return commentItem(id, text as string, { publishedAt: spec.publishedAt, likeCount: spec.likeCount, authorDisplayName: spec.author, authorProfileImageUrl: spec.avatar });
+			};
+			const items = threads.map((thread, i) =>
+				thread.broken ? null : { id: `t${i}`, snippet: { topLevelComment: build(thread.top, `t${i}`), totalReplyCount: thread.total }, replies: { comments: thread.replies.map((reply, j) => build(reply, `t${i}.r${j}`)) } }
+			);
+			const { warn } = fresh(() => youtubeJson({ items, nextPageToken: next }));
+
+			const result = await outcome(() => searchVideoComments({ videoId, query: needle, pageToken: null }, 'key', 0));
+
+			if (next === 'bad token!') {
+				expect(result).toEqual({ kind: 'failed' });
+				return;
+			}
+			const good = (spec: CommentSpec) => !spec.broken && typeof spec.text === 'object' && spec.publishedAt === '2026-12-06T10:00:00Z' && spec.likeCount !== -1 && spec.likeCount !== 'many';
+			const card = (spec: CommentSpec, id: string, isReply: boolean, replyCount: number | null) => ({
+				id, isReply, replyCount,
+				author: spec.author ?? 'Unknown author',
+				avatarUrl: allowed('yt3.ggpht.com', spec.avatar),
+				publishedAt: spec.publishedAt,
+				text: `1 ${(spec.text as { matches: boolean }).matches ? needle.toUpperCase() : '2'} 3`,
+				likeCount: spec.likeCount ?? null,
+				url: `https://www.youtube.com/watch?v=${videoId}&lc=${id}`
+			});
+			const cards: unknown[] = [];
+			let skipped = 0;
+			threads.forEach((thread, i) => {
+				const total = thread.total;
+				if (thread.broken || total === -2 || total === 'x' || !good(thread.top)) return void skipped++;
+				cards.push(card(thread.top, `t${i}`, false, (total as number | undefined) ?? null));
+				thread.replies.forEach((reply, j) => {
+					if (!good(reply)) skipped++;
+					else if ((reply.text as { matches: boolean }).matches) cards.push(card(reply, `t${i}.r${j}`, true, null));
+				});
+			});
+			expect(result).toEqual({ value: { comments: cards, nextPageToken: next ?? null, skipped } });
+			expect(warn.mock.calls.length).toBe(skipped > 0 ? 1 : 0);
+			if (skipped > 0) expect(warn.mock.calls[0][0]).toContain(`skipped ${skipped} malformed item(s)`);
+		})
+	);
 });

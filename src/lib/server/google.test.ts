@@ -100,7 +100,7 @@ test('revoking posts the token once and fails unless Google accepts it, within t
 			fc.option(fc.integer({ min: -5_000, max: 20_000 }), { nil: undefined }),
 			async (token, account, reply, left) => {
 				const { fetch, error, timeout } = fresh(async () => {
-					if (reply === 'network') throw new TypeError('connection reset');
+					if (typeof reply === 'string') throw new TypeError('connection reset');
 					return new Response(null, { status: reply });
 				});
 				vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
