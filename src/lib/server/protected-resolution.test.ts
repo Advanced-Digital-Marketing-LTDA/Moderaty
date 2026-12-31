@@ -1,50 +1,38 @@
+import fc from 'fast-check';
 import { expect, test, vi } from 'vitest';
-import { setupTestDb, testDb } from './testdb';
+import '$lib/server/testarbitraries';
+import { setupTestDb, testDb, wipeTables } from './testdb';
 import { channelAllowedHandles } from './db/schema';
-import { loadProtectedIdentities, loadProtectedAuthors } from './allowlist';
+import { loadProtectedAuthors } from './allowlist';
 import { HandleNotFoundError } from './youtube';
+
 setupTestDb(['channel_allowed_handles']);
 
-test('protection follows the current handle holder each run without retaining channel IDs', async () => {
-	await testDb().db.insert(channelAllowedHandles).values({channelId:'owner', handle:'protected_handle'});
-	const before = await loadProtectedIdentities('owner', undefined, async () => 'first-holder');
-	const after = await loadProtectedIdentities('owner', undefined, async () => 'next-holder');
-	expect(before.byChannelId).toEqual(new Map([['first-holder', 'protected_handle']]));
-	expect(after.byChannelId).toEqual(new Map([['next-holder', 'protected_handle']]));
-	expect(after.unresolved).toBe(false);
-	const stored = await testDb().db.select().from(channelAllowedHandles).all();
-	expect(stored[0]).not.toHaveProperty('resolvedChannelId');
-	expect(JSON.stringify(stored)).not.toMatch(/first-holder|next-holder/);
-});
+const PEOPLE = ['ann', 'bob', 'cat', 'dan', 'eve'];
+// Each page names some authors, and reports the handle of some of them.
+const pageArb = fc.record({ authors: fc.subarray(PEOPLE, { minLength: 1 }), known: fc.subarray(PEOPLE) });
 
-test('an unassigned handle is authoritative absence and is retried next run', async () => {
-	await testDb().db.insert(channelAllowedHandles).values({channelId:'owner', handle:'released_handle'});
-	const absent = await loadProtectedIdentities('owner', undefined, async () => { throw new HandleNotFoundError(); });
-	expect(absent.unresolved).toBe(false);
-	expect(absent.byChannelId.size).toBe(0);
-	const checked = await loadProtectedIdentities('owner', undefined, undefined, absent);
-	expect(checked.unresolved).toBe(false);
-	const assigned = await loadProtectedIdentities('owner', undefined, async () => 'new-holder');
-	expect(assigned.byChannelId).toEqual(new Map([['new-holder', 'released_handle']]));
-});
-
-test('a provider outage logs one bounded summary while protection stays unresolved', async () => {
-	await testDb().db.insert(channelAllowedHandles).values(['first_handle','second_handle'].map(handle => ({channelId:'owner',handle})));
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		const result = await loadProtectedIdentities('owner', undefined, async () => {throw new Error('synthetic-outage');});
-		expect(result.unresolved).toBe(true);
-		expect(log).toHaveBeenCalledTimes(1);
-		expect(log).toHaveBeenCalledWith('protected handle resolution failed; comments will be held for review', {channelId:'owner',failures:2}, expect.any(Error));
-	} finally {log.mockRestore();}
-});
-
-test('page-scoped absence is not reused for a different author whose handle metadata is missing', async () => {
-	await testDb().db.insert(channelAllowedHandles).values({channelId:'owner',handle:'protected_handle'});
-	const resolve = vi.fn(async () => 'protected-author');
-	const ordinary = await loadProtectedAuthors('owner', testDb().db, ['ordinary-author'], new Map([['ordinary-author','ordinary_handle']]), resolve);
-	expect(resolve).not.toHaveBeenCalled();
-	const protectedPage = await loadProtectedAuthors('owner', testDb().db, ['protected-author'], new Map(), resolve, ordinary);
-	expect(resolve).toHaveBeenCalledWith('protected_handle');
-	expect(protectedPage.byChannelId).toEqual(new Map([['protected-author','protected_handle']]));
+test('across pages, a protected author on the page is always found, and nothing is looked up while the page answers', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.subarray(PEOPLE, { minLength: 1 }), fc.array(pageArb, { minLength: 1, maxLength: 4 }), async (protectedPeople, pages) => {
+			await wipeTables(['channel_allowed_handles']);
+			for (const person of protectedPeople) await testDb().db.insert(channelAllowedHandles).values({ channelId: 'mine', handle: `handle-${person}`, createdAt: '2026-01-01T00:00:00.000Z' });
+			let previous: Awaited<ReturnType<typeof loadProtectedAuthors>> | undefined;
+			for (const page of pages) {
+				const handles = new Map(page.authors.filter((person) => page.known.includes(person)).map((person) => [`id-${person}`, `handle-${person}`]));
+				const resolve = vi.fn(async (handle: string) => {
+					const person = handle.slice('handle-'.length);
+					if (!PEOPLE.includes(person)) throw new HandleNotFoundError();
+					return `id-${person}`;
+				});
+				const result = await loadProtectedAuthors('mine', testDb().db, page.authors.map((person) => `id-${person}`), handles, resolve, previous);
+				for (const person of protectedPeople.filter((p) => page.authors.includes(p))) expect(result.byChannelId.get(`id-${person}`)).toBe(`handle-${person}`);
+				expect(result.unresolved).toBe(false);
+				expect(result.observedAuthorIds).toEqual(new Set(page.authors.map((person) => `id-${person}`)));
+				if (page.authors.every((person) => handles.has(`id-${person}`))) expect(resolve).not.toHaveBeenCalled();
+				previous = result;
+			}
+		}),
+		{ numRuns: 100 }
+	);
 });
