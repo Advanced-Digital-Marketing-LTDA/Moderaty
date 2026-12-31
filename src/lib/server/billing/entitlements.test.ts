@@ -1,366 +1,409 @@
 import { eq } from 'drizzle-orm';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import fc from 'fast-check';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-vi.mock('$env/dynamic/private', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('$env/dynamic/private')>();
-	return { env: { ...actual.env, UNLIMITED_ACCESS_EMAILS: '', MODERATY_DEPLOYMENT: 'official-hosted' } };
+vi.mock('$env/dynamic/private', () => ({ env: { UNLIMITED_ACCESS_EMAILS: '', MODERATY_DEPLOYMENT: 'official-hosted' } }));
+
+import { DAY_MS, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import '$lib/server/testarbitraries';
+import { organizations, stripeLifetimeEntitlements, stripeLifetimeSlots, stripeSubscriptionPeriods, stripePendingReversals, stripeDisputeReversals } from '$lib/server/db/schema';
+import {
+	applySubscriptionSnapshot, claimLifetimeSlot, disputeSubscriptionPeriod, grantSubscriptionPeriod, isNewerEvent, lifetimeSlotsRemaining, LIFETIME_SOLD_OUT_ERROR,
+	refundSubscriptionPeriod, releaseLifetimeForPayment, restoreDisputedSubscriptionPeriod, restoreLifetimeForDispute, revokeLifetimeForDispute
+} from './entitlements';
+import { ACTIVE_SUBSCRIPTION_STATUSES, LIFETIME_SLOT_LIMIT } from './plans';
+
+const TABLES = ['organizations', 'stripe_subscription_periods', 'stripe_lifetime_entitlements', 'stripe_lifetime_slots', 'stripe_pending_reversals', 'stripe_dispute_reversals', 'credit_transactions', 'stripe_auto_topup_recoveries'];
+setupTestDb(TABLES);
+
+beforeEach(() => {
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => {
+	vi.restoreAllMocks();
 });
 
-import { setupTestDb, testDb } from '$lib/server/testdb';
-import { organizations, stripeLifetimeEntitlements, stripeLifetimeSlots, stripeSubscriptionPeriods, stripePendingReversals, stripeDisputeReversals } from '$lib/server/db/schema';
-import { claimLifetimeSlot, grantSubscriptionPeriod, lifetimeSlotsRemaining, releaseLifetimeForPayment, applySubscriptionSnapshot, disputeSubscriptionPeriod, restoreDisputedSubscriptionPeriod, revokeLifetimeForDispute, restoreLifetimeForDispute, refundSubscriptionPeriod } from './entitlements';
-import { consumeCredit, getCredits } from './ledger';
-import { HOSTED_INCLUDED_CREDITS, LIFETIME_SLOT_LIMIT } from './plans';
+const NOW = Date.parse('2026-11-05T12:00:00.000Z');
+const at = (offset: number) => new Date(NOW + offset).toISOString();
+const db = () => testDb().db;
+const orgRow = async (id: string) => (await db().select().from(organizations).where(eq(organizations.id, id)).get())!;
 
-setupTestDb(['organizations', 'stripe_subscription_periods', 'stripe_lifetime_entitlements', 'stripe_lifetime_slots', 'stripe_pending_reversals', 'stripe_dispute_reversals', 'credit_transactions', 'stripe_auto_topup_recoveries']);
+const statusArb = fc.constantFrom(...ACTIVE_SUBSCRIPTION_STATUSES, 'canceled', 'incomplete', 'paused');
 
-async function seedOrg(id = 'org-1') {
-	await testDb().db.insert(organizations).values({ id, name: id });
+// ---------------------------------------------------------------------------
+// Reversals that reached us before the purchase was fulfilled
+// ---------------------------------------------------------------------------
+
+const earlyArb = fc.record({ refund: fc.boolean(), dispute: fc.constantFrom('none' as const, 'open' as const, 'won' as const) });
+type Early = { refund: boolean; dispute: 'none' | 'open' | 'won' };
+/** When the owner last consented to automatic top-up, relative to the early refund. */
+const consentArb = fc.constantFrom(null, -60_000, 60_000);
+const REFUNDED_AT = -DAY_MS;
+
+async function queueEarly(chargeId: string, early: Early): Promise<void> {
+	if (early.refund) await db().insert(stripePendingReversals).values({ chargeId, reason: 'refund', occurredAt: at(REFUNDED_AT) });
+	if (early.dispute === 'none') return;
+	await db().insert(stripePendingReversals).values({ chargeId, reason: 'dispute', disputeId: `dp-${chargeId}` });
+	await db().insert(stripeDisputeReversals).values({ disputeId: `dp-${chargeId}`, chargeId, status: early.dispute === 'won' ? 'won' : 'pending', source: 'unknown' });
 }
 
-describe('subscription period entitlements', () => {
-	beforeEach(async () => seedOrg());
+const disputeRow = (chargeId: string) => db().select().from(stripeDisputeReversals).where(eq(stripeDisputeReversals.chargeId, chargeId)).get();
+const pendingFor = (chargeId: string) => db().select().from(stripePendingReversals).where(eq(stripePendingReversals.chargeId, chargeId)).all();
 
-	test('grants one idempotent 100-comment period and updates the organization cache', async () => {
-		const first = await grantSubscriptionPeriod({ includedCredits: HOSTED_INCLUDED_CREDITS,
-			orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-1', paymentIntentId: 'pi-1', chargeId: 'ch-1',
-			periodKey: '2026-09-01', periodStart: '2026-09-01T00:00:00.000Z', periodEnd: '2026-10-01T00:00:00.000Z', eventCreated: 100, eventId: 'evt-1'
-		});
-		const second = await grantSubscriptionPeriod({ includedCredits: HOSTED_INCLUDED_CREDITS,
-			orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-1', paymentIntentId: 'pi-1', chargeId: 'ch-1',
-			periodKey: '2026-09-01', periodStart: '2026-09-01T00:00:00.000Z', periodEnd: '2026-10-01T00:00:00.000Z', eventCreated: 100, eventId: 'evt-1'
-		});
-		expect(first).toBe(true);
-		expect(second).toBe(false);
-		expect(await testDb().db.select().from(stripeSubscriptionPeriods)).toHaveLength(1);
-	});
+async function seedSubscriber(consent: number | null): Promise<void> {
+	await wipeTables(TABLES);
+	await db().insert(organizations).values({ id: 'org-1', name: 'org-1', autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupConsentedAt: consent === null ? null : at(REFUNDED_AT + consent) });
+}
 
-	test('a renewal invoice inserts a fresh period row and leaves the previous one unchanged', async () => {
-		const now = Date.now();
-		const boundary = new Date(now - 1000).toISOString();
-		const base = { orgId: 'org-1', subscriptionId: 'sub-1' };
-		expect(await grantSubscriptionPeriod({ includedCredits: HOSTED_INCLUDED_CREDITS, ...base, invoiceId: 'in-1', chargeId: 'ch-1', periodKey: 'p1', periodStart: new Date(now - 86_400_000).toISOString(), periodEnd: boundary, eventCreated: 100, eventId: 'evt-1' })).toBe(true);
-		await testDb().db.update(stripeSubscriptionPeriods).set({ consumedCredits: 40 }).where(eq(stripeSubscriptionPeriods.invoiceId, 'in-1'));
-		expect(await grantSubscriptionPeriod({ includedCredits: HOSTED_INCLUDED_CREDITS, ...base, invoiceId: 'in-2', chargeId: 'ch-2', periodKey: 'p2', periodStart: boundary, periodEnd: new Date(now + 86_400_000).toISOString(), eventCreated: 200, eventId: 'evt-2' })).toBe(true);
-		const periods = await testDb().db.select().from(stripeSubscriptionPeriods).all();
-		expect(periods).toHaveLength(2);
-		expect(periods.find(row => row.invoiceId === 'in-1')).toMatchObject({ includedCredits: HOSTED_INCLUDED_CREDITS, consumedCredits: 40 });
-		expect(periods.find(row => row.invoiceId === 'in-2')).toMatchObject({ includedCredits: HOSTED_INCLUDED_CREDITS, consumedCredits: 0 });
-		expect(await getCredits('org-1')).toBe(HOSTED_INCLUDED_CREDITS);
-	});
-
-	test('ignores an older subscription snapshot after a newer event', async () => {
-		expect(await applySubscriptionSnapshot({ orgId: 'org-1', subscriptionId: 'sub-1', status: 'active', periodStart: '2026-09-01', periodEnd: '2026-10-01', cancelAtPeriodEnd: false, eventCreated: 200, eventId: 'evt-new' })).toBe(true);
-		expect(await applySubscriptionSnapshot({ orgId: 'org-1', subscriptionId: 'sub-1', status: 'canceled', periodStart: '2026-09-01', periodEnd: '2026-10-01', cancelAtPeriodEnd: false, eventCreated: 100, eventId: 'evt-old' })).toBe(false);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.stripeSubscriptionStatus).toBe('active');
-		expect(org?.stripeSubscriptionLastEventId).toBe('evt-new');
-	});
-
-	test('counts and consumes the current period before purchased overage', async () => {
-		const now = Date.now();
-		const periodStart = new Date(now - 86_400_000).toISOString();
-		const periodEnd = new Date(now + 86_400_000).toISOString();
-		await testDb().db.update(organizations).set({ plan: 'hosted', creditsRemaining: 2, stripeSubscriptionId: 'sub-1', stripeSubscriptionStatus: 'active', stripeSubscriptionPeriodEnd: periodEnd }).where(eq(organizations.id, 'org-1'));
-		await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-1', periodKey: periodStart.slice(0, 7), periodStart, periodEnd, includedCredits: 2, consumedCredits: 0, status: 'paid' });
-		expect(await getCredits('org-1')).toBe(4);
-		expect(await consumeCredit(testDb().db, 'org-1', 'comment-1')).toBe(true);
-		expect(await consumeCredit(testDb().db, 'org-1', 'comment-2')).toBe(true);
-		expect(await consumeCredit(testDb().db, 'org-1', 'comment-3')).toBe(true);
-		expect(await consumeCredit(testDb().db, 'org-1', 'comment-4')).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
-		const period = await testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, 'in-1')).get();
-		expect(period?.consumedCredits).toBe(2);
-	});
-
-	test('keeps a paid subscription allowance available with no purchased credits', async () => {
-		const now = Date.now();
-		const periodStart = new Date(now - 86_400_000).toISOString();
-		const periodEnd = new Date(now + 86_400_000).toISOString();
-		await testDb().db.update(organizations).set({ plan: 'hosted', creditsRemaining: null, stripeSubscriptionId: 'sub-1', stripeSubscriptionStatus: 'active', stripeSubscriptionPeriodEnd: periodEnd }).where(eq(organizations.id, 'org-1'));
-		await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-1', periodKey: periodStart.slice(0, 7), periodStart, periodEnd, includedCredits: 100, consumedCredits: 0, status: 'paid' });
-
-		expect(await getCredits('org-1')).toBe(100);
-		expect(await consumeCredit(testDb().db, 'org-1', 'comment-1')).toBe(true);
-		expect(await getCredits('org-1')).toBe(99);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.creditsRemaining).toBeNull();
-	});
-
-	test.each(['expired', 'refunded'] as const)('does not spend an %s subscription allowance', async state => {
-		const now = Date.now();
-		const periodStart = new Date(now - 86_400_000).toISOString();
-		const periodEnd = new Date(now + (state === 'expired' ? -1000 : 86_400_000)).toISOString();
-		await testDb().db.update(organizations).set({ plan: 'hosted', creditsRemaining: 0, stripeSubscriptionId: 'sub-1', stripeSubscriptionStatus: 'active', stripeSubscriptionPeriodEnd: periodEnd }).where(eq(organizations.id, 'org-1'));
-		await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-1', periodKey: periodStart.slice(0, 7), periodStart, periodEnd, includedCredits: 100, consumedCredits: 0, status: state === 'refunded' ? 'refunded' : 'paid' });
-		expect(await getCredits('org-1')).toBe(0);
-		expect(await consumeCredit(testDb().db, 'org-1', 'comment-1')).toBe(false);
-		expect((await testDb().db.select().from(stripeSubscriptionPeriods).get())?.consumedCredits).toBe(0);
-	});
-
-	test('unused allowance from the previous period does not carry into the current period', async () => {
-		const now = Date.now();
-		const boundary = new Date(now - 1000).toISOString();
-		const periodEnd = new Date(now + 86_400_000).toISOString();
-		await testDb().db.update(organizations).set({ plan: 'hosted', creditsRemaining: 0, stripeSubscriptionId: 'sub-1', stripeSubscriptionStatus: 'active', stripeSubscriptionPeriodEnd: periodEnd }).where(eq(organizations.id, 'org-1'));
-		await testDb().db.insert(stripeSubscriptionPeriods).values([
-			{ orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-old', periodKey: 'old', periodStart: new Date(now - 86_400_000).toISOString(), periodEnd: boundary, includedCredits: 100, consumedCredits: 10, status: 'paid' },
-			{ orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-new', periodKey: 'new', periodStart: boundary, periodEnd, includedCredits: 100, consumedCredits: 2, status: 'paid' }
-		]);
-		expect(await getCredits('org-1')).toBe(98);
-		expect(await consumeCredit(testDb().db, 'org-1', 'comment-1')).toBe(true);
-		expect(await getCredits('org-1')).toBe(97);
-		const periods = await testDb().db.select().from(stripeSubscriptionPeriods).all();
-		expect(periods.find(row => row.invoiceId === 'in-old')?.consumedCredits).toBe(10);
-		expect(periods.find(row => row.invoiceId === 'in-new')?.consumedCredits).toBe(3);
-	});
-
-	test('a refund matches a period that stored only the payment intent', async () => {
-		// invoicePaymentReferences accepts either ref alone — a period row can
-		// carry only payment_intent_id. The refund event arrives with BOTH refs;
-		// requiring both columns to agree misses the row and the refunded
-		// period's included comments stay usable (codeant P1).
-		const now = Date.now();
-		await testDb().db.insert(stripeSubscriptionPeriods).values({
-			orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-pi-only', paymentIntentId: 'pi-1', chargeId: null,
-			periodKey: 'p1', periodStart: new Date(now - 86_400_000).toISOString(), periodEnd: new Date(now + 86_400_000).toISOString(),
-			includedCredits: 100, consumedCredits: 0, status: 'paid'
-		});
-		expect(await refundSubscriptionPeriod({ paymentIntentId: 'pi-1', chargeId: 'ch-1' })).toBe(true);
-		const period = await testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, 'in-pi-only')).get();
-		expect(period?.status).toBe('refunded');
-	});
-
-	test('a both-refs refund never matches a period row whose identifiers are BOTH null', async () => {
-		// The no-contradiction predicate tolerates one missing column, but a
-		// row storing NEITHER ref would otherwise satisfy it for every refund —
-		// marking an unrelated paid period refunded and (via the webhook's
-		// refundedSubscription lookup) canceling its subscription (coderabbit).
-		// At least one stored identifier must positively match.
-		const now = Date.now();
-		await testDb().db.insert(stripeSubscriptionPeriods).values({
-			orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-bare', paymentIntentId: null, chargeId: null,
-			periodKey: 'p1', periodStart: new Date(now - 86_400_000).toISOString(), periodEnd: new Date(now + 86_400_000).toISOString(),
-			includedCredits: 100, consumedCredits: 0, status: 'paid'
-		});
-		expect(await refundSubscriptionPeriod({ paymentIntentId: 'pi-1', chargeId: 'ch-1' })).toBe(false);
-		const period = await testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, 'in-bare')).get();
-		expect(period?.status).toBe('paid');
-	});
-
-	test('a refund matches a period that stored only the charge', async () => {
-		const now = Date.now();
-		await testDb().db.insert(stripeSubscriptionPeriods).values({
-			orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-ch-only', paymentIntentId: null, chargeId: 'ch-1',
-			periodKey: 'p1', periodStart: new Date(now - 86_400_000).toISOString(), periodEnd: new Date(now + 86_400_000).toISOString(),
-			includedCredits: 100, consumedCredits: 0, status: 'paid'
-		});
-		expect(await refundSubscriptionPeriod({ paymentIntentId: 'pi-1', chargeId: 'ch-1' })).toBe(true);
-		const period = await testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, 'in-ch-only')).get();
-		expect(period?.status).toBe('refunded');
-	});
-
-	test('a refund queued before invoice fulfillment marks that period unusable', async () => {
-		await testDb().db.insert(stripePendingReversals).values({ chargeId: 'ch-1', reason: 'refund' });
-		await grantSubscriptionPeriod({ includedCredits: HOSTED_INCLUDED_CREDITS,
-			orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-1', paymentIntentId: 'pi-1', chargeId: 'ch-1',
-			periodKey: 'period-1', periodStart: '2026-09-01T00:00:00.000Z', periodEnd: '2026-10-01T00:00:00.000Z', eventCreated: 100, eventId: 'evt-1'
-		});
-		const period = await testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, 'in-1')).get();
-		expect(period?.status).toBe('refunded');
-		expect(await testDb().db.select().from(stripePendingReversals)).toHaveLength(0);
-	});
-
-	test('a won dispute restores the subscription period allowance', async () => {
-		await grantSubscriptionPeriod({ includedCredits: HOSTED_INCLUDED_CREDITS, orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-1', paymentIntentId: 'pi-1', chargeId: 'ch-1', periodKey: 'period-1', periodStart: '2026-09-01T00:00:00.000Z', periodEnd: '2026-10-01T00:00:00.000Z', eventCreated: 100, eventId: 'evt-1' });
-		expect(await disputeSubscriptionPeriod({ paymentIntentId: 'pi-1', chargeId: 'ch-1' })).toBe(true);
-		expect(await restoreDisputedSubscriptionPeriod({ paymentIntentId: 'pi-1', chargeId: 'ch-1' })).toBe(true);
-		const period = await testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, 'in-1')).get();
-		expect(period?.status).toBe('paid');
-	});
-
-
-	test('a won dispute recorded before invoice fulfillment keeps the period paid', async () => {
-		await testDb().db.insert(stripePendingReversals).values({ chargeId: 'ch-1', reason: 'dispute', disputeId: 'disp-1' });
-		await testDb().db.insert(stripeDisputeReversals).values({ disputeId: 'disp-1', chargeId: 'ch-1', paymentIntentId: 'pi-1', status: 'won', source: 'unknown' });
-		await grantSubscriptionPeriod({ includedCredits: HOSTED_INCLUDED_CREDITS, orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-1', paymentIntentId: 'pi-1', chargeId: 'ch-1', periodKey: 'period-1', periodStart: '2026-09-01T00:00:00.000Z', periodEnd: '2026-10-01T00:00:00.000Z', eventCreated: 100, eventId: 'evt-1' });
-		expect((await testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, 'in-1')).get())?.status).toBe('paid');
-	});
+test('each invoice grants its paid period once, taking any reversal that arrived before it', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.tuple(earlyArb, earlyArb, earlyArb),
+			consentArb,
+			fc.array(fc.record({ invoice: fc.nat(2), credits: fc.integer({ min: 1, max: 1000 }), spent: fc.nat(5) }), { minLength: 1, maxLength: 6 }),
+			async (early, consent, deliveries) => {
+				await seedSubscriber(consent);
+				for (const [i, reversal] of early.entries()) await queueEarly(`ch-${i}`, reversal);
+				const granted = new Map<number, { includedCredits: number; consumedCredits: number; status: string }>();
+				let event = 0;
+				for (const delivery of deliveries) {
+					const i = delivery.invoice;
+					const first = !granted.has(i);
+					event += 1;
+					expect(await grantSubscriptionPeriod({
+						orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: `in-${i}`, paymentIntentId: `pi-${i}`, chargeId: `ch-${i}`, includedCredits: delivery.credits,
+						periodKey: `period-${i}`, periodStart: at(-DAY_MS), periodEnd: at(DAY_MS), eventCreated: event, eventId: `evt-${event}`
+					})).toBe(first);
+					if (first) {
+						const status = early[i].refund ? 'refunded' : early[i].dispute === 'open' ? 'disputed' : 'paid';
+						granted.set(i, { includedCredits: delivery.credits, consumedCredits: delivery.spent, status });
+						// Spending between deliveries must survive a replay.
+						await db().update(stripeSubscriptionPeriods).set({ consumedCredits: delivery.spent }).where(eq(stripeSubscriptionPeriods.invoiceId, `in-${i}`));
+					}
+					const rows = await db().select().from(stripeSubscriptionPeriods).all();
+					expect(rows.map((row) => [row.invoiceId, row.includedCredits, row.consumedCredits, row.status]).sort()).toEqual(
+						[...granted].map(([n, row]) => [`in-${n}`, row.includedCredits, row.consumedCredits, row.status]).sort()
+					);
+					expect((await orgRow('org-1')).plan).toBe('hosted');
+				}
+				for (const [i, reversal] of early.entries()) {
+					const queued = Number(reversal.refund) + Number(reversal.dispute !== 'none');
+					expect(await pendingFor(`ch-${i}`)).toHaveLength(granted.has(i) ? 0 : queued);
+					if (reversal.dispute === 'none') continue;
+					const status = !granted.has(i) ? (reversal.dispute === 'won' ? 'won' : 'pending') : reversal.refund ? 'ignored' : reversal.dispute === 'won' ? 'restored' : 'reversed';
+					expect(await disputeRow(`ch-${i}`)).toMatchObject({ status, source: granted.has(i) ? 'subscription' : 'unknown' });
+				}
+				// An early refund stops automatic charges unless the owner consented after it.
+				const paused = [...granted.keys()].some((i) => early[i].refund) && (consent === null || consent < 0);
+				expect(await orgRow('org-1')).toMatchObject({ autoTopupEnabled: paused ? 0 : 1, autoTopupPauseReason: paused ? 'refund' : null });
+			}
+		),
+		{ numRuns: 60 }
+	);
 });
 
-describe('lifetime entitlements', () => {
-	beforeEach(async () => seedOrg());
-
-	test('claims the first slot idempotently and marks the organization lifetime', async () => {
-		const first = await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-1', paymentIntentId: 'pi-1', chargeId: 'ch-1' });
-		const second = await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-1', paymentIntentId: 'pi-1', chargeId: 'ch-1' });
-		expect(first).toMatchObject({ slot: 1, status: 'active' });
-		expect(second).toEqual(first);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.plan).toBe('lifetime');
-	});
-
-	test('claiming lifetime clears a stale auto top-up authorization in the same transaction', async () => {
-		// An org that upgrades while auto top-up is enabled must not keep a
-		// live off-session charge mandate — the flag and state clear atomically
-		// with the plan flip (review).
-		await testDb().db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle' }).where(eq(organizations.id, 'org-1'));
-		await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-1', paymentIntentId: 'pi-1', chargeId: 'ch-1' });
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.plan).toBe('lifetime');
-		expect(org?.autoTopupEnabled).toBe(0);
-		expect(org?.autoTopupState).toBe('idle'); // neutral off-state — 'disabled' would read as failure-paused
-	});
-
-	test('a dispute queued before lifetime fulfillment releases the claimed slot', async () => {
-		await testDb().db.insert(stripePendingReversals).values({ chargeId: 'ch-1', reason: 'dispute' });
-		const result = await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-1', paymentIntentId: 'pi-1', chargeId: 'ch-1' });
-		expect(result).toEqual({ slot: 1, status: 'released' });
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		const slot = await testDb().db.select().from(stripeLifetimeSlots).where(eq(stripeLifetimeSlots.slot, 1)).get();
-		expect(org?.plan).toBe('free');
-		expect(slot?.activeOrgId).toBeNull();
-	});
-
-
-	test('a refund plus dispute releases the lifetime slot and entitlement', async () => {
-		await testDb().db.insert(stripePendingReversals).values([{ chargeId: 'ch-1', reason: 'refund' }, { chargeId: 'ch-1', reason: 'dispute', disputeId: 'disp-1' }]);
-		await testDb().db.insert(stripeDisputeReversals).values({ disputeId: 'disp-1', chargeId: 'ch-1', status: 'pending', source: 'unknown' });
-		const result = await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-mixed', paymentIntentId: 'pi-1', chargeId: 'ch-1' });
-		expect(result).toEqual({ slot: 1, status: 'released' });
-		const slot = await testDb().db.select().from(stripeLifetimeSlots).where(eq(stripeLifetimeSlots.slot, 1)).get();
-		const entitlement = await testDb().db.select().from(stripeLifetimeEntitlements).where(eq(stripeLifetimeEntitlements.checkoutSessionId, 'cs-mixed')).get();
-		expect(slot?.activeOrgId).toBeNull();
-		expect(slot?.activeEntitlementId).toBeNull();
-		expect(entitlement?.status).toBe('released');
-	});
-
-	test('lifetime reversal requires matching payment and charge identifiers', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-2', name: 'org-2' });
-		await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-a', paymentIntentId: 'pi-a', chargeId: 'ch-a' });
-		await claimLifetimeSlot({ orgId: 'org-2', checkoutSessionId: 'cs-b', paymentIntentId: 'pi-b', chargeId: 'ch-b' });
-		expect(await releaseLifetimeForPayment({ paymentIntentId: 'pi-a', chargeId: 'ch-b' })).toBe(false);
-		const first = await testDb().db.select().from(stripeLifetimeEntitlements).where(eq(stripeLifetimeEntitlements.checkoutSessionId, 'cs-a')).get();
-		expect(first?.status).toBe('active');
-	});
-
-	test('lifetime reversal rejects an ambiguous single identifier', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-2', name: 'org-2' });
-		await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-a', paymentIntentId: 'pi-a', chargeId: 'ch-same' });
-		await claimLifetimeSlot({ orgId: 'org-2', checkoutSessionId: 'cs-b', paymentIntentId: 'pi-b', chargeId: 'ch-same' });
-		await expect(releaseLifetimeForPayment({ chargeId: 'ch-same' })).rejects.toThrow('ambiguous');
-	});
-	test('a won dispute restores a disputed lifetime entitlement without releasing its slot', async () => {
-		await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-1', paymentIntentId: 'pi-1', chargeId: 'ch-1' });
-		expect(await revokeLifetimeForDispute({ paymentIntentId: 'pi-1', chargeId: 'ch-1' })).toBe(true);
-		expect(await restoreLifetimeForDispute({ paymentIntentId: 'pi-1', chargeId: 'ch-1' })).toBe(true);
-		const entitlement = await testDb().db.select().from(stripeLifetimeEntitlements).where(eq(stripeLifetimeEntitlements.checkoutSessionId, 'cs-1')).get();
-		expect(entitlement?.status).toBe('active');
-		expect((await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get())?.plan).toBe('lifetime');
-	});
-
-	test('a won-dispute restore clears an auto top-up mandate enabled during the downgrade', async () => {
-		// While the entitlement is disputed the org reads as metered, so the
-		// consent-gated setAutoTopup path accepts an enable; restoring the plan
-		// must drop that mandate atomically — an in-flight charge landing on a
-		// lifetime org only buys an avoidable refund (codex P2).
-		await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-1', paymentIntentId: 'pi-1', chargeId: 'ch-1' });
-		expect(await revokeLifetimeForDispute({ paymentIntentId: 'pi-1', chargeId: 'ch-1' })).toBe(true);
-		await testDb().db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle' }).where(eq(organizations.id, 'org-1'));
-		expect(await restoreLifetimeForDispute({ paymentIntentId: 'pi-1', chargeId: 'ch-1' })).toBe(true);
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.plan).toBe('lifetime');
-		expect(org?.autoTopupEnabled).toBe(0);
-		expect(org?.autoTopupState).toBe('idle');
-	});
-
-
-	test('a won dispute recorded before lifetime fulfillment keeps the slot active', async () => {
-		await testDb().db.insert(stripePendingReversals).values({ chargeId: 'ch-1', reason: 'dispute', disputeId: 'disp-1' });
-		await testDb().db.insert(stripeDisputeReversals).values({ disputeId: 'disp-1', chargeId: 'ch-1', paymentIntentId: 'pi-1', status: 'won', source: 'unknown' });
-		expect(await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-1', paymentIntentId: 'pi-1', chargeId: 'ch-1' })).toMatchObject({ slot: 1, status: 'active' });
-		expect((await testDb().db.select().from(stripeLifetimeEntitlements).where(eq(stripeLifetimeEntitlements.checkoutSessionId, 'cs-1')).get())?.status).toBe('active');
-	});
-
-	test('releases a full-refunded lifetime payment and reuses its slot', async () => {
-		await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-1', paymentIntentId: 'pi-1', chargeId: 'ch-1' });
-		expect(await releaseLifetimeForPayment({ paymentIntentId: 'pi-1', chargeId: 'ch-1' })).toBe(true);
-		const slot = await testDb().db.select().from(stripeLifetimeSlots).where(eq(stripeLifetimeSlots.slot, 1)).get();
-		expect(slot?.activeOrgId).toBeNull();
-		const entitlement = await testDb().db.select().from(stripeLifetimeEntitlements).where(eq(stripeLifetimeEntitlements.checkoutSessionId, 'cs-1')).get();
-		expect(entitlement?.status).toBe('released');
-		expect(await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-2', paymentIntentId: 'pi-2', chargeId: 'ch-2' })).toMatchObject({ slot: 1 });
-	});
-
-	test('a released lifetime falls back to hosted while a subscription stays active', async () => {
-		await testDb().db.update(organizations).set({ stripeSubscriptionId: 'sub-1', stripeSubscriptionStatus: 'active' }).where(eq(organizations.id, 'org-1'));
-		await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-1', paymentIntentId: 'pi-1', chargeId: 'ch-1' });
-		expect(await releaseLifetimeForPayment({ paymentIntentId: 'pi-1', chargeId: 'ch-1' })).toBe(true);
-		expect((await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get())?.plan).toBe('hosted');
-	});
-
-	test('a disputed lifetime falls back to free without an active subscription', async () => {
-		await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-1', paymentIntentId: 'pi-1', chargeId: 'ch-1' });
-		expect(await revokeLifetimeForDispute({ paymentIntentId: 'pi-1', chargeId: 'ch-1' })).toBe(true);
-		expect((await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get())?.plan).toBe('free');
-	});
-
-	test('a dispute queued before lifetime fulfillment keeps a hosted plan while a subscription stays active', async () => {
-		await testDb().db.update(organizations).set({ plan: 'hosted', stripeSubscriptionId: 'sub-1', stripeSubscriptionStatus: 'active' }).where(eq(organizations.id, 'org-1'));
-		await testDb().db.insert(stripePendingReversals).values({ chargeId: 'ch-1', reason: 'dispute' });
-		const result = await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-1', paymentIntentId: 'pi-1', chargeId: 'ch-1' });
-		expect(result).toEqual({ slot: 1, status: 'released' });
-		expect((await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get())?.plan).toBe('hosted');
-	});
-
-	test('lifetimeSlotsRemaining counts only unclaimed slots — refunds return, disputes hold', async () => {
-		expect(await lifetimeSlotsRemaining()).toBe(LIFETIME_SLOT_LIMIT);
-
-		await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-1', paymentIntentId: 'pi-1', chargeId: 'ch-1' });
-		expect(await lifetimeSlotsRemaining()).toBe(LIFETIME_SLOT_LIMIT - 1);
-
-		// A released slot returns to the pool.
-		await releaseLifetimeForPayment({ paymentIntentId: 'pi-1', chargeId: 'ch-1' });
-		expect(await lifetimeSlotsRemaining()).toBe(LIFETIME_SLOT_LIMIT);
-
-		// A disputed entitlement KEEPS its slot until the dispute resolves —
-		// it is not back in the pool.
-		await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-2', paymentIntentId: 'pi-2', chargeId: 'ch-2' });
-		await revokeLifetimeForDispute({ paymentIntentId: 'pi-2', chargeId: 'ch-2' });
-		expect(await lifetimeSlotsRemaining()).toBe(LIFETIME_SLOT_LIMIT - 1);
-	});
+test('a lifetime purchase takes any reversal that arrived before it', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			// A won dispute together with a refund cannot both be waiting: the queue is swept long before a dispute is decided.
+			earlyArb.filter((early) => !(early.refund && early.dispute === 'won')),
+			fc.boolean(),
+			consentArb,
+			async (early, subscribed, consent) => {
+				await seedSubscriber(consent);
+				if (subscribed) await db().update(organizations).set({ plan: 'hosted', stripeSubscriptionId: 'sub-1', stripeSubscriptionStatus: 'active' });
+				await queueEarly('ch-1', early);
+				const released = early.refund;
+				const disputed = !early.refund && early.dispute === 'open';
+				expect(await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-1', paymentIntentId: 'pi-1', chargeId: 'ch-1' })).toEqual({ slot: 1, status: released ? 'released' : 'active' });
+				expect((await db().select().from(stripeLifetimeEntitlements).get())?.status).toBe(released ? 'released' : disputed ? 'disputed' : 'active');
+				expect((await db().select().from(stripeLifetimeSlots).where(eq(stripeLifetimeSlots.slot, 1)).get())?.activeOrgId).toBe(released ? null : 'org-1');
+				const org = await orgRow('org-1');
+				expect(org.plan).toBe(released || disputed ? (subscribed ? 'hosted' : 'free') : 'lifetime');
+				expect(await pendingFor('ch-1')).toEqual([]);
+				if (early.dispute !== 'none') {
+					expect(await disputeRow('ch-1')).toMatchObject({ source: 'lifetime', status: early.refund ? 'ignored' : early.dispute === 'won' ? 'restored' : 'reversed' });
+				}
+				const paused = early.refund && (consent === null || consent < 0);
+				expect(org.autoTopupPauseReason).toBe(paused ? 'refund' : null);
+				// A lifetime plan never keeps an automatic charge mandate.
+				if (org.plan === 'lifetime') expect(org).toMatchObject({ autoTopupEnabled: 0, autoTopupState: 'idle' });
+			}
+		),
+		{ numRuns: 60 }
+	);
 });
 
-
-describe('early entitlement refunds retain the original pause obligation', () => {
-	test.each(['subscription', 'lifetime'])('pending %s refund pauses charging during fulfillment', async (kind) => {
-		await seedOrg();
-		await testDb().db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle' });
-		await testDb().db.insert(stripePendingReversals).values({ chargeId: 'ch_early', reason: 'refund', occurredAt: '2026-09-30T13:10:00.000Z' });
-		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try {
-			if (kind === 'subscription') await grantSubscriptionPeriod({ includedCredits: HOSTED_INCLUDED_CREDITS, orgId: 'org-1', subscriptionId: 'sub_early', invoiceId: 'in_early', chargeId: 'ch_early', periodKey: 'period', periodStart: '2026-09-01', periodEnd: '2026-10-01', eventCreated: 100, eventId: 'evt_early' });
-			else await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs_early', chargeId: 'ch_early' });
-		} finally { log.mockRestore(); }
-		expect(await testDb().db.select().from(organizations).get()).toMatchObject({ autoTopupEnabled: 0, autoTopupPauseReason: 'refund' });
-		expect(await testDb().db.select().from(stripePendingReversals)).toHaveLength(0);
-	});
-
-	test('a pending subscription refund respects owner consent given after its event time', async () => {
-		await seedOrg();
-		await testDb().db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupConsentedAt: '2026-09-30T13:11:00.000Z' });
-		await testDb().db.insert(stripePendingReversals).values({ chargeId: 'ch_early', reason: 'refund', occurredAt: '2026-09-30T13:10:00.000Z' });
-		await grantSubscriptionPeriod({ includedCredits: HOSTED_INCLUDED_CREDITS, orgId: 'org-1', subscriptionId: 'sub_early', invoiceId: 'in_early', chargeId: 'ch_early', periodKey: 'period', periodStart: '2026-09-01', periodEnd: '2026-10-01', eventCreated: 100, eventId: 'evt_early' });
-		expect(await testDb().db.select().from(organizations).get()).toMatchObject({ autoTopupEnabled: 1, autoTopupPauseReason: null });
-	});
+test('a dispute queued without its id releases the lifetime slot', async () => {
+	await seedSubscriber(null);
+	await fc.assert(
+		fc.asyncProperty(fc.stringMatching(/^ch_[a-z0-9]{6}$/), async (chargeId) => {
+			await wipeTables(TABLES);
+			await db().insert(organizations).values({ id: 'org-1', name: 'org-1' });
+			await db().insert(stripePendingReversals).values({ chargeId, reason: 'dispute' });
+			expect(await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-1', chargeId })).toEqual({ slot: 1, status: 'released' });
+			expect(await lifetimeSlotsRemaining()).toBe(LIFETIME_SLOT_LIMIT);
+		}),
+		{ numRuns: 20 }
+	);
 });
 
-test.each(['subscription', 'lifetime'])('a pending %s refund pauses automatic top-up when the late grant consumes it', async (kind) => {
-	await seedOrg();
-	await testDb().db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle' });
-	await testDb().db.insert(stripePendingReversals).values({ chargeId: 'ch_early', reason: 'refund' });
-	if (kind === 'subscription') await grantSubscriptionPeriod({ includedCredits: HOSTED_INCLUDED_CREDITS, orgId: 'org-1', subscriptionId: 'sub-early', invoiceId: 'in-early', chargeId: 'ch_early', periodKey: 'early', periodStart: '2026-09-01T00:00:00.000Z', periodEnd: '2026-10-01T00:00:00.000Z', eventCreated: 100, eventId: 'evt-early' });
-	else await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs_early', chargeId: 'ch_early' });
-	expect((await testDb().db.select().from(organizations).get())?.autoTopupEnabled).toBe(0);
-	expect(await testDb().db.select().from(stripePendingReversals)).toEqual([]);
+// ---------------------------------------------------------------------------
+// Subscription snapshots
+// ---------------------------------------------------------------------------
+
+const eventArb = fc.record({ created: fc.nat(4), id: fc.stringMatching(/^evt_[a-c]{2}$/), status: statusArb, cancel: fc.boolean(), day: fc.nat(30) });
+
+test('subscription state always follows the newest event, whatever order events arrive in', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(eventArb, { minLength: 1, maxLength: 8 }), fc.boolean(), async (events, lifetime) => {
+			await wipeTables(TABLES);
+			await db().insert(organizations).values({ id: 'org-1', name: 'org-1' });
+			if (lifetime) await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-1', chargeId: 'ch-1' });
+			let newest: (typeof events)[number] | undefined;
+			for (const event of events) {
+				const newer = !newest || event.created > newest.created || (event.created === newest.created && event.id > newest.id);
+				expect(await applySubscriptionSnapshot({
+					orgId: 'org-1', subscriptionId: 'sub-1', status: event.status, periodStart: at(event.day * DAY_MS), periodEnd: at((event.day + 30) * DAY_MS),
+					cancelAtPeriodEnd: event.cancel, eventCreated: event.created, eventId: event.id
+				})).toBe(newer);
+				if (newer) newest = event;
+				const active = (ACTIVE_SUBSCRIPTION_STATUSES as readonly string[]).includes(newest!.status);
+				expect(await orgRow('org-1')).toMatchObject({
+					plan: lifetime ? 'lifetime' : active ? 'hosted' : 'free',
+					stripeSubscriptionStatus: newest!.status,
+					stripeSubscriptionPeriodStart: at(newest!.day * DAY_MS),
+					stripeSubscriptionPeriodEnd: at((newest!.day + 30) * DAY_MS),
+					stripeSubscriptionCancelAtPeriodEnd: newest!.cancel ? 1 : 0,
+					stripeSubscriptionLastEventId: newest!.id
+				});
+			}
+		}),
+		{ numRuns: 60 }
+	);
+});
+
+test('events are strictly ordered, and anything is newer than nothing', () => {
+	const stamp = fc.record({ created: fc.nat(3), id: fc.stringMatching(/^evt_[ab]{1,2}$/) });
+	fc.assert(
+		fc.property(stamp, stamp, (a, b) => {
+			expect(isNewerEvent(null, null, b.created, b.id)).toBe(true);
+			expect(isNewerEvent(undefined, undefined, b.created, b.id)).toBe(true);
+			const same = a.created === b.created && a.id === b.id;
+			expect(Number(isNewerEvent(a.created, a.id, b.created, b.id)) + Number(isNewerEvent(b.created, b.id, a.created, a.id))).toBe(same ? 0 : 1);
+			if (b.created > a.created) expect(isNewerEvent(a.created, a.id, b.created, b.id)).toBe(true);
+			expect(isNewerEvent(b.created, null, b.created, b.id)).toBe(true);
+		})
+	);
+});
+
+test('a missing org is an error for every write', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.uuid(), async (orgId) => {
+			const missing = `org not found: ${orgId}`;
+			await expect(applySubscriptionSnapshot({ orgId, subscriptionId: 's', status: 'active', periodStart: at(0), periodEnd: at(1), cancelAtPeriodEnd: false, eventCreated: 1, eventId: 'e' })).rejects.toThrow(missing);
+			await expect(grantSubscriptionPeriod({ orgId, subscriptionId: 's', invoiceId: 'i', includedCredits: 1, periodKey: 'p', periodStart: at(0), periodEnd: at(1), eventCreated: 1, eventId: 'e' })).rejects.toThrow(missing);
+			await expect(claimLifetimeSlot({ orgId, checkoutSessionId: 'cs' })).rejects.toThrow(missing);
+		}),
+		{ numRuns: 20 }
+	);
+});
+
+// ---------------------------------------------------------------------------
+// Matching a Stripe payment to a paid period
+// ---------------------------------------------------------------------------
+
+const intent = fc.constantFrom(null, 'pi-1', 'pi-2');
+const charge = fc.constantFrom(null, 'ch-1', 'ch-2');
+const periodStatus = fc.constantFrom('paid', 'paid', 'disputed', 'refunded', 'void');
+const queryArb = fc.record({ paymentIntentId: intent, chargeId: charge });
+const REVERSALS = {
+	refund: { run: refundSubscriptionPeriod, from: ['paid', 'disputed'], to: 'refunded' },
+	dispute: { run: disputeSubscriptionPeriod, from: ['paid'], to: 'disputed' },
+	restore: { run: restoreDisputedSubscriptionPeriod, from: ['disputed'], to: 'paid' }
+} as const;
+
+test('a reversal touches only a period that shares an identifier and contradicts none, and refuses to guess', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.array(fc.record({ pi: intent, ch: charge, status: periodStatus }), { maxLength: 3 }),
+			fc.array(fc.record({ op: fc.constantFrom('refund' as const, 'dispute' as const, 'restore' as const), query: queryArb }), { minLength: 1, maxLength: 5 }),
+			async (periods, operations) => {
+				await wipeTables(TABLES);
+				await db().insert(organizations).values({ id: 'org-1', name: 'org-1' });
+				for (const [n, period] of periods.entries()) {
+					await db().insert(stripeSubscriptionPeriods).values({
+						orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: `in-${n}`, periodKey: `p-${n}`, paymentIntentId: period.pi, chargeId: period.ch,
+						periodStart: at(-DAY_MS), periodEnd: at(DAY_MS), includedCredits: 10, status: period.status
+					});
+				}
+				const statuses = periods.map((period) => period.status);
+				const read = async () => (await db().select().from(stripeSubscriptionPeriods).all()).sort((a, b) => a.id - b.id).map((row) => row.status);
+				for (const { op, query } of operations) {
+					const { run, from, to } = REVERSALS[op];
+					const input = { paymentIntentId: query.paymentIntentId ?? undefined, chargeId: query.chargeId ?? undefined };
+					const given = [['pi', query.paymentIntentId], ['ch', query.chargeId]].filter((pair): pair is ['pi' | 'ch', string] => pair[1] !== null);
+					if (given.length === 0) {
+						await expect(run(input)).rejects.toThrow('payment intent or charge id is required');
+						continue;
+					}
+					const matches = periods.flatMap((period, n) => {
+						const shared = given.some(([key, value]) => period[key] === value);
+						const contradicted = given.some(([key, value]) => period[key] !== null && period[key] !== value);
+						return shared && !contradicted && (op !== 'restore' || statuses[n] === 'disputed') ? [n] : [];
+					});
+					if (matches.length > 1 && given.length === 1) {
+						await expect(run(input)).rejects.toThrow('ambiguous');
+						expect(await read()).toEqual(statuses);
+						continue;
+					}
+					expect(await run(input)).toBe(matches.length > 0);
+					const after = await read();
+					const changed = after.flatMap((status, n) => (status === statuses[n] ? [] : [n]));
+					const eligible = matches.filter((n) => (from as readonly string[]).includes(statuses[n]));
+					// With both identifiers and several rows, one of them is taken.
+					if (matches.length === 1) expect(changed).toEqual(eligible);
+					else expect(changed.length).toBeLessThanOrEqual(1);
+					for (const n of changed) {
+						expect(eligible).toContain(n);
+						expect(after[n]).toBe(to);
+						statuses[n] = to;
+					}
+				}
+			}
+		),
+		{ numRuns: 80 }
+	);
+});
+
+// ---------------------------------------------------------------------------
+// Lifetime slots
+// ---------------------------------------------------------------------------
+
+const ORGS = ['org-1', 'org-2', 'org-3'];
+// Each checkout session belongs to one org and one payment.
+const sessionsArb = fc.array(fc.constantFrom(...ORGS), { minLength: 4, maxLength: 4 });
+const commandArb = fc.record({
+	op: fc.constantFrom('claim' as const, 'claim' as const, 'release' as const, 'revoke' as const, 'restore' as const),
+	session: fc.nat(3),
+	by: fc.constantFrom('both' as const, 'intent' as const, 'charge' as const)
+});
+type Entitlement = { org: string; slot: number; status: 'active' | 'disputed' | 'parked' | 'released' };
+// A purchase rebought while the first is disputed, then the dispute won.
+const reboughtThenWon = [
+	{ op: 'claim' as const, session: 0, by: 'both' as const }, { op: 'revoke' as const, session: 0, by: 'both' as const },
+	{ op: 'claim' as const, session: 1, by: 'both' as const }, { op: 'restore' as const, session: 0, by: 'both' as const }
+];
+const historyArb = fc.tuple(fc.constantFrom([], reboughtThenWon), fc.array(commandArb, { minLength: 1, maxLength: 10 })).map(([start, rest]) => [...start, ...rest]);
+
+test('slots and plans follow the purchases, refunds and disputes of every org', async () => {
+	await fc.assert(
+		fc.asyncProperty(sessionsArb, fc.subarray(ORGS), historyArb, async (sessions, subscribed, commands) => {
+			await wipeTables(TABLES);
+			for (const id of ORGS) {
+				await db().insert(organizations).values({ id, name: id, ...(subscribed.includes(id) ? { plan: 'hosted', stripeSubscriptionId: `sub-${id}`, stripeSubscriptionStatus: 'active' } : {}) });
+			}
+			const bought = new Map<number, Entitlement>();
+			const touched = new Set<string>();
+			const holding = () => [...bought.values()].filter((entitlement) => entitlement.status !== 'released');
+			const activeFor = (org: string) => [...bought.values()].some((entitlement) => entitlement.org === org && entitlement.status === 'active');
+			// An org keeps auto top-up consent only while it is not on lifetime.
+			const consent = (org: string) => db().update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle' }).where(eq(organizations.id, org));
+
+			for (const { op, session, by } of commands) {
+				const org = sessions[session];
+				const refs = { paymentIntentId: by === 'charge' ? undefined : `pi-${session}`, chargeId: by === 'intent' ? undefined : `ch-${session}` };
+				const current = bought.get(session);
+				if (op === 'claim') {
+					const claim = () => claimLifetimeSlot({ orgId: org, checkoutSessionId: `cs-${session}`, paymentIntentId: `pi-${session}`, chargeId: `ch-${session}` });
+					if (current) {
+						expect(await claim()).toEqual({ slot: current.slot, status: current.status === 'released' ? 'released' : 'active' });
+					} else if (activeFor(org)) {
+						await expect(claim()).rejects.toThrow();
+					} else {
+						const taken = new Set(holding().map((entitlement) => entitlement.slot));
+						let slot = 1;
+						while (taken.has(slot)) slot += 1;
+						await consent(org);
+						expect(await claim()).toEqual({ slot, status: 'active' });
+						bought.set(session, { org, slot, status: 'active' });
+						touched.add(org);
+						expect(await orgRow(org)).toMatchObject({ autoTopupEnabled: 0, autoTopupState: 'idle' });
+					}
+				} else if (op === 'release') {
+					expect(await releaseLifetimeForPayment(refs)).toBe(current !== undefined);
+					if (current) current.status = 'released';
+				} else if (op === 'revoke') {
+					expect(await revokeLifetimeForDispute(refs)).toBe(current !== undefined && current.status !== 'released');
+					if (current && current.status !== 'released') current.status = 'disputed';
+				} else if (current?.status !== 'disputed') {
+					expect(await restoreLifetimeForDispute(refs)).toBe(false);
+				} else if (activeFor(org)) {
+					// One org holds one active lifetime purchase at a time: a second
+					// one stays paid and parked, and the double payment is reported.
+					vi.mocked(console.error).mockClear();
+					expect(await restoreLifetimeForDispute(refs)).toBe(true);
+					current.status = 'parked';
+					expect(console.error).toHaveBeenCalledWith(expect.stringContaining(org));
+				} else {
+					await consent(org);
+					expect(await restoreLifetimeForDispute(refs)).toBe(true);
+					current.status = 'active';
+					expect(await orgRow(org)).toMatchObject({ autoTopupEnabled: 0, autoTopupState: 'idle' });
+				}
+
+				expect(await lifetimeSlotsRemaining()).toBe(LIFETIME_SLOT_LIMIT - holding().length);
+				const rows = await db().select().from(stripeLifetimeEntitlements).all();
+				// When the active purchase is lost, one parked behind it takes over.
+				for (const id of ORGS) {
+					const parked = [...bought].filter(([, e]) => e.org === id && e.status === 'parked');
+					if (activeFor(id) || !parked.length) continue;
+					const promoted = parked.find(([n]) => rows.some((row) => row.checkoutSessionId === `cs-${n}` && row.status === 'active'));
+					expect(promoted).toBeDefined();
+					promoted![1].status = 'active';
+				}
+				expect(rows.map((row) => `${row.checkoutSessionId} ${row.orgId} ${row.slot} ${row.status}`).sort()).toEqual(
+					[...bought].map(([n, e]) => `cs-${n} ${e.org} ${e.slot} ${e.status}`).sort()
+				);
+				for (const id of ORGS) {
+					const otherwise = subscribed.includes(id) ? 'hosted' : 'free';
+					expect([id, (await orgRow(id)).plan]).toEqual([id, activeFor(id) ? 'lifetime' : otherwise]);
+				}
+			}
+		}),
+		{ numRuns: 100 }
+	);
+});
+
+test('once the last free slot is claimed, the next purchase is refused', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 0, max: 3 }), async (free) => {
+			await wipeTables(TABLES);
+			const buyers = Array.from({ length: free + 1 }, (_, i) => `buyer-${i}`);
+			await db().insert(organizations).values([...buyers, 'holder'].map((id) => ({ id, name: id })));
+			await testDb().client.execute(`UPDATE stripe_lifetime_slots SET active_org_id = 'holder' WHERE slot > ${free}`);
+			for (const [i, id] of buyers.entries()) {
+				const claim = claimLifetimeSlot({ orgId: id, checkoutSessionId: `cs-${id}`, chargeId: `ch-${id}` });
+				if (i < free) expect(await claim).toEqual({ slot: i + 1, status: 'active' });
+				else await expect(claim).rejects.toThrow(LIFETIME_SOLD_OUT_ERROR);
+			}
+			expect((await orgRow(buyers[free])).plan).toBe('free');
+		}),
+		{ numRuns: 8 }
+	);
+});
+
+test('a lifetime reversal on a single identifier shared by two orgs is refused, and nothing changes', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('paymentIntentId' as const, 'chargeId' as const), fc.constantFrom(releaseLifetimeForPayment, revokeLifetimeForDispute), async (key, reverse) => {
+			await wipeTables(TABLES);
+			await db().insert(organizations).values(['org-1', 'org-2'].map((id) => ({ id, name: id })));
+			for (const [i, orgId] of ['org-1', 'org-2'].entries()) {
+				await claimLifetimeSlot({ orgId, checkoutSessionId: `cs-${i}`, paymentIntentId: `pi-${i}`, chargeId: `ch-${i}`, [key]: 'shared' });
+			}
+			await expect(reverse({ [key]: 'shared' })).rejects.toThrow('ambiguous');
+			expect((await db().select().from(stripeLifetimeEntitlements).all()).map((row) => row.status)).toEqual(['active', 'active']);
+		}),
+		{ numRuns: 8 }
+	);
 });

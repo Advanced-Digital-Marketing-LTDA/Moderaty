@@ -1149,7 +1149,7 @@ describe('customer portal card changes', () => {
 
 	test('concurrent deliveries never move the card or cursor backwards', async () => {
 		await fc.assert(
-			fc.asyncProperty(fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 4 }), fc.constantFrom('pm_a', 'pm_b', 'pm_c'), async (first, second, liveCard) => {
+			fc.asyncProperty(fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 4 }), fc.constantFrom('pm_a', 'pm_b', 'pm_c', 'pm_1'), async (first, second, liveCard) => {
 				await fresh();
 				await seedOrg({ stripeCustomerId: 'cus_1', stripeDefaultPmId: 'pm_1' });
 				world.customers.set('cus_1', { id: 'cus_1', invoice_settings: { default_payment_method: liveCard } });
@@ -1478,7 +1478,6 @@ describe('disputes', () => {
 				for (const current of steps) {
 					const [verb, dispute] = current.split(' ');
 					if (verb === 'open') {
-						if (refunded) continue;
 						world.disputes.set(dispute, { id: dispute, charge: 'ch_1', status: won.has(dispute) ? 'won' : 'needs_response' });
 						await handleStripeEvent(stripeEvent('charge.dispute.created', { id: dispute }));
 						if (!won.has(dispute)) opened.add(dispute);
