@@ -1,534 +1,227 @@
+import fc from 'fast-check';
 import { beforeEach, expect, test, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({
-	env: { OPENAI_API_KEY: 'test-openai-key' } as Record<string, string | undefined>
-}));
-
-vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
+const env = vi.hoisted(() => ({ OPENAI_API_KEY: 'deployment-key' }) as Record<string, string | undefined>);
+vi.mock('$env/dynamic/private', () => ({ env }));
 
 import { clusterClaims, clusterClassifiedClaims } from './feedbackCluster';
-import { DeadlineExceededError } from './http';
-import * as http from './http';
 import * as feedbackGroup from './feedbackGroup';
+import { FEEDBACK_CLUSTER_PROMPT } from './feedbackPrompt.js';
+import * as http from './http';
+import { DeadlineExceededError, HttpTransportError } from './http';
+import { chatReply, expectChatRequest, readChat, stubChat } from './testopenai';
+import './testarbitraries';
 
-function stubMerge(content: string | object) {
-	const body = typeof content === 'string' ? content : JSON.stringify(content);
-	vi.stubGlobal(
-		'fetch',
-		vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: body } }] }), { status: 200 }))
-	);
-}
-
-const q = (claim: string) => ({ category: 'question' as const, claim });
-
-test('overlapping and omitted inputs retain original claims without discarding valid themes', async () => {
-	stubMerge({ themes: [
-		{ claim: 'visa procedures', members: [0, 1, 1, 2, 99, 'bad'] },
-		{ claim: 'visa routes', members: [2, 3] }
-	] });
-	const result = await clusterClaims(Array.from({ length: 5 }, (_, index) => q(`original ${index}`)), undefined, 'test-openai-key');
-	expect(result).toEqual({ degraded: true, assignments: [
-		{ claim: 'visa procedures', groupingSource: 'theme' },
-		{ claim: 'visa procedures', groupingSource: 'theme' },
-		{ claim: 'original 2', groupingSource: 'original' },
-		{ claim: 'visa routes', groupingSource: 'theme' },
-		{ claim: 'original 4', groupingSource: 'original' }
-	] });
-});
-
-test('deadline expiry is not converted into original-claim recovery', async () => {
-	vi.stubGlobal('fetch', vi.fn());
-	await expect(clusterClaims([q('one'), q('two')], Date.now() - 1, 'test-openai-key')).rejects.toBeInstanceOf(DeadlineExceededError);
-	expect(fetch).not.toHaveBeenCalled();
-});
-
-test('deadline expiry while streaming the provider body propagates instead of recovering', async () => {
-	vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(new ReadableStream({
-		start(controller) {
-			init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason), { once: true });
-		}
-	}))));
-	await expect(clusterClaims([q('one'), q('two')], Date.now() + 100, 'test-openai-key')).rejects.toBeInstanceOf(DeadlineExceededError);
-	expect(fetch).toHaveBeenCalledTimes(1);
-	expect(console.warn).not.toHaveBeenCalled();
-});
-
-test.each([new ReferenceError('internal response bug'), new TypeError('internal response type bug')])('unexpected response-helper errors propagate: %s', async (cause) => {
-	stubMerge({ themes: [{ claim: 'usable', members: [0, 1] }] });
-	vi.spyOn(http, 'jsonResponse').mockRejectedValueOnce(cause);
-	await expect(clusterClaims([q('one'), q('two')], undefined, 'test-openai-key')).rejects.toBe(cause);
-	expect(console.warn).not.toHaveBeenCalled();
-});
-
-test('a successful body arriving after the deadline cannot report successful clustering', async () => {
-	const deadline = Date.now() + 1_000;
-	stubMerge({ themes: [{ claim: 'usable', members: [0, 1] }] });
-	vi.spyOn(http, 'jsonResponse').mockImplementationOnce(async () => {
-		vi.spyOn(Date, 'now').mockReturnValue(deadline);
-		return { choices: [{ message: { content: JSON.stringify({ themes: [{ claim: 'usable', members: [0, 1] }] }) } }] };
-	});
-	await expect(clusterClaims([q('one'), q('two')], deadline, 'test-openai-key')).rejects.toBeInstanceOf(DeadlineExceededError);
-});
+const KEY = 'sk-org';
+const CATEGORIES = ['question', 'criticism', 'correction', 'request'] as const;
+type Row = { category: (typeof CATEGORIES)[number] | 'none'; claim: string };
+const themesReply = (themes: unknown) => chatReply(JSON.stringify({ themes }));
+const original = ({ claim }: Row) => ({ claim, groupingSource: 'original' });
 
 beforeEach(() => {
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	vi.spyOn(console, 'warn').mockImplementation(() => {});
+	return () => {
+		delete env.OPENAI_FEEDBACK_MODEL;
+		delete env.OPENAI_FEEDBACK_CLUSTER_MODEL;
+	};
 });
 
-test('the production memberships retain 39 assignments and recover six original claims regardless of theme order', async () => {
-	const themes = [
-		{ claim: 'Visa application and extension procedures', members: [0, 1, 3, 5, 7, 8, 9, 10, 11, 13, 14, 15, 17, 18, 27, 28, 33, 40, 41, 43, 44] },
-		{ claim: 'Visa types and routes in Thailand', members: [4, 21, 25, 29, 36, 37, 41] },
-		{ claim: 'Financial requirements and banking for visas', members: [2, 6, 12, 22, 32, 34, 35] },
-		{ claim: 'Visa eligibility and restrictions', members: [16, 23, 24, 26, 39] },
-		{ claim: 'Visa costs and agent services', members: [18] },
-		{ claim: 'Legal and health considerations', members: [20, 42] },
-		{ claim: 'Living in Thailand and local information', members: [30, 31, 38] },
-		{ claim: 'Other questions about Thailand', members: [33, 34, 35] }
-	];
-	const rows = Array.from({ length: 45 }, (_, index) => q(`original claim ${index}`));
-	const fallback = [18, 19, 33, 34, 35, 41];
-	let first: Awaited<ReturnType<typeof clusterClaims>> | undefined;
-	for (const ordered of [themes, [...themes].reverse()]) {
-		stubMerge({ themes: ordered });
-		const result = await clusterClaims(rows, undefined, 'test-openai-key');
-		expect(result.degraded).toBe(true);
-		expect(result.assignments).toHaveLength(45);
-		result.assignments.forEach((assignment, index) => {
-			expect(assignment).toEqual(fallback.includes(index)
-				? { claim: `original claim ${index}`, groupingSource: 'original' }
-				: { claim: themes.find((theme) => theme.members.includes(index))?.claim, groupingSource: 'theme' });
-		});
-		const grouped = feedbackGroup.groupFeedback(result.assignments.map((assignment, index) => ({
-			...rows[index], ...assignment, commentId: `comment-${index}`, text: `comment text ${index}`,
-			publishedAt: '2026-01-01T00:00:00.000Z', hasAbuse: false
-		})));
-		expect(grouped.findings.map((finding) => finding.supporterCount)).toEqual([18, 6, 5, 5, 3]);
-		expect(grouped.pooled).toBe(8);
-		if (first) expect(result).toEqual(first);
-		first = result;
-	}
-	expect(console.warn).toHaveBeenCalledTimes(2);
-	expect(console.warn).toHaveBeenLastCalledWith('feedback clustering recovered:', {
-		category: 'question', reasons: ['overlapping-inputs', 'unassigned-inputs'], fallbackComments: 6, inputComments: 45
+/** Claim wordings and what they say: equal meanings group together, and an empty one says nothing. */
+const MEANING: Record<string, string> = {
+	'audio too low': 'low', 'Audio too low!': 'low', 'audio too high': 'high', 'when is part 2': 'part', '...': '', '!!!': '', 'fuck this shit': '',
+	Sound: 'sound', 'sound?': 'sound', 'Release dates': 'dates', 'fucking shit': '', [`${'x'.repeat(200)}`]: 'long'
+};
+const rowArb = fc.record({ category: fc.constantFrom('question' as const, 'question' as const, 'request' as const), claim: fc.constantFrom('audio too low', 'Audio too low!', 'audio too high', 'when is part 2', '...', '!!!', 'fuck this shit') });
+const memberArb = fc.oneof({ weight: 12, arbitrary: fc.nat({ max: 5 }) }, { weight: 1, arbitrary: fc.constantFrom<unknown>(-1, 99, 0.5, null, true, '1') });
+const themeArb = fc.oneof(
+	{ weight: 8, arbitrary: fc.record({ claim: fc.constantFrom<unknown>('Sound', 'sound?', 'Release dates', '...', 'fucking shit', 'x'.repeat(200)), members: fc.array(memberArb, { minLength: 1, maxLength: 4 }) }) },
+	{ weight: 1, arbitrary: fc.constantFrom<unknown>(null, 7, [], {}, { claim: 'Sound' }, { members: [0] }, { claim: null, members: [0] }, { claim: '   ', members: [0] }, { claim: 'x'.repeat(201), members: [0] }, { claim: 'Sound', members: [] }, { claim: 'Sound', members: '01' }) }
+);
+const labelArb = fc.constantFrom('Sound', 'sound?', 'Release dates', '...', 'x'.repeat(200));
+/** A tidy reply: every claim in exactly one theme of its own category. */
+const tidyThemes = (rows: Row[]) =>
+	fc.tuple(fc.array(fc.nat({ max: 2 }), { minLength: rows.length, maxLength: rows.length }), fc.uniqueArray(labelArb, { minLength: 3, maxLength: 3 })).map(([slots, labels]) => {
+		const groups = Object.groupBy(rows.keys(), (index) => `${rows[index].category}${slots[index]}`);
+		return Object.values(groups).map((members) => ({ claim: labels[slots[members![0]]], members }));
 	});
+const replyArb = fc.array(rowArb, { minLength: 2, maxLength: 6 }).chain((rows) => fc.tuple(fc.constant(rows), fc.oneof(tidyThemes(rows), fc.array(themeArb, { maxLength: 5 }))));
+
+/** What the merge rules promise for a reply, worked out one rule at a time. */
+function promised(rows: Row[], reply: unknown[]) {
+	const problems = new Set<string>();
+	const themes = reply.map((value) => {
+		const theme = value as { claim: string; members: unknown[] } | null;
+		if (typeof theme?.claim !== 'string' || !theme.claim.trim() || theme.claim.length > 200 || !Array.isArray(theme.members) || !theme.members.length) return void problems.add('malformed');
+		const known = theme.members.filter((member): member is number => rows.keys().some((index) => index === member));
+		const members = [...new Set(known)];
+		if (known.length < theme.members.length) problems.add('unknown member');
+		if (members.length < known.length) problems.add('repeated member');
+		const mixed = new Set(members.map((member) => rows[member].category)).size > 1;
+		// A label that says nothing cannot stand for claims that do.
+		if (mixed || (MEANING[theme.claim] === '' && members.some((member) => MEANING[rows[member].claim] !== ''))) return void problems.add('unusable');
+		return { claim: theme.claim, members };
+	});
+	const themeOf = rows.map((_, index) => {
+		const owners = [...themes.keys()].filter((theme) => themes[theme]?.members.includes(index));
+		if (owners.length > 1) problems.add('two themes');
+		if (owners.length !== 1) problems.add('unassigned');
+		return owners.length === 1 ? owners[0] : null;
+	});
+	// Rows belong together when they share a theme or make the same claim, directly or through others.
+	const linked = (a: number, b: number) => themeOf[a] === themeOf[b] || (rows[a].category === rows[b].category && MEANING[rows[a].claim] !== '' && MEANING[rows[a].claim] === MEANING[rows[b].claim]);
+	const clusterOf = (start: number) => {
+		const cluster = new Set([start]);
+		for (const member of cluster) for (const other of rows.keys()) if (themeOf[other] !== null && linked(member, other)) cluster.add(other);
+		return Math.min(...cluster);
+	};
+	const labels = rows.map((row, index) => (themeOf[index] === null ? null : { row, lead: clusterOf(index) })).map((entry) => entry && { ...entry, claim: themes[themeOf[entry.lead]!]!.claim });
+	const assignments = rows.map((row, index) => {
+		const label = labels[index];
+		if (!label) return original(row);
+		// Two separate clusters with one label would read as a recurrence nobody reported.
+		const clash = MEANING[label.claim] !== '' && labels.some((other) => other && other.lead !== label.lead && other.row.category === row.category && MEANING[other.claim] === MEANING[label.claim]);
+		if (clash) problems.add('label clash');
+		return clash ? original(row) : { claim: label.claim, groupingSource: 'theme' };
+	});
+	return { assignments, problems };
+}
+
+test('usable themes relabel their claims, equal claims never split, distinct ones never merge, and the rest keep their wording', async () => {
+	await fc.assert(
+		fc.asyncProperty(replyArb, async ([rows, themes]) => {
+			const warn = vi.mocked(console.warn).mockClear();
+			stubChat(() => themesReply(themes));
+			const { assignments, problems } = promised(rows, themes);
+
+			expect(await clusterClaims(rows, undefined, KEY)).toEqual({ assignments, degraded: problems.size > 0 });
+
+			expect(warn).toHaveBeenCalledTimes(problems.size > 0 ? 1 : 0);
+			if (problems.size === 0) return;
+			const [message, details] = warn.mock.calls[0];
+			expect(message).toMatch(/\w/);
+			expect(details).toEqual({ category: rows[0].category, reasons: expect.any(Array), fallbackComments: assignments.filter(({ groupingSource }) => groupingSource === 'original').length, inputComments: rows.length });
+			expect(new Set(details.reasons).size).toBe(problems.size);
+			for (const reason of details.reasons) expect(reason).toMatch(/^[a-z]+(-[a-z]+)*$/);
+		}),
+		{ numRuns: 1500 }
+	);
 });
 
-test.each([null, [], 1, { claim: 'invalid array', members: '0,1' }, { claim: null, members: [0, 1] }])('unusable theme objects do not discard a usable sibling: %j', async (theme) => {
-	stubMerge({ themes: [theme, { claim: 'usable', members: [0, 1] }] });
-	expect(await clusterClaims([q('one'), q('two')], undefined, 'test-openai-key')).toEqual({ degraded: true, assignments: [
-		{ claim: 'usable', groupingSource: 'theme' }, { claim: 'usable', groupingSource: 'theme' }
-	] });
+const twoRows: Row[] = [{ category: 'question', claim: 'audio too low' }, { category: 'question', claim: 'when is part 2' }];
+
+test('a provider failure or unreadable reply keeps every original claim and says so', async () => {
+	const badReplyArb = fc.oneof(
+		fc.constantFrom<unknown>(null, 7, {}, { choices: null }, { choices: {} }, { choices: [] }, { choices: [null] }, { choices: [7] }, { choices: [{}] }, { choices: [{ message: null }] }, { choices: [{ message: 7 }] }, { choices: [{ message: {} }] }).map((body) => () => new Response(JSON.stringify(body))),
+		fc.constantFrom<unknown>('not json', 'null', '{}', '{"themes":{}}', 7, null).map((content) => () => chatReply(content)),
+		fc.constantFrom(400, 401, 403, 404).map((status) => () => new Response('denied', { status })),
+		fc.constant(() => new Response('<html>'))
+	);
+	await fc.assert(
+		fc.asyncProperty(badReplyArb, async (reply) => {
+			const warn = vi.mocked(console.warn).mockClear();
+			stubChat(reply);
+			expect(await clusterClaims(twoRows, undefined, KEY)).toEqual({ assignments: twoRows.map(original), degraded: true });
+			expect(warn.mock.calls).toEqual([[expect.stringMatching(/\w/), { category: 'question', reasons: [expect.stringMatching(/feedback clustering/)], fallbackComments: 2, inputComments: 2 }]]);
+		})
+	);
+	vi.spyOn(http, 'fetchWithRetry').mockRejectedValue(new HttpTransportError('connection reset'));
+	expect(await clusterClaims(twoRows, undefined, KEY)).toMatchObject({ degraded: true });
+	expect(console.warn).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ reasons: [expect.stringContaining('connection reset')] }));
 });
 
-test.each([-1, 0.5, null, true, '1'])('invalid references are excluded, not coerced: %j', async (member) => {
-	stubMerge({ themes: [{ claim: 'usable', members: [0, member] }] });
-	expect(await clusterClaims([q('one'), q('two')], undefined, 'test-openai-key')).toEqual({ degraded: true, assignments: [
-		{ claim: 'usable', groupingSource: 'theme' }, { claim: 'two', groupingSource: 'original' }
-	] });
-});
+test('running out of time, a missing key and internal faults are errors, never quiet recovery', async () => {
+	const fetch = stubChat(() => themesReply([{ claim: 'Sound', members: [0, 1] }]));
+	await expect(clusterClaims(twoRows, Date.now() - 1, KEY)).rejects.toBeInstanceOf(DeadlineExceededError);
+	for (const key of [undefined, '']) await expect(clusterClaims(twoRows, undefined, key)).rejects.toThrow('OPENAI_API_KEY is required');
+	expect(fetch).not.toHaveBeenCalled();
 
-test.each([null, {}, { choices: null }, { choices: {} }, { choices: [null] }, { choices: [{ message: {} }] }])('invalid provider envelopes recover: %j', async (response) => {
-	vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(response))));
-	expect(await clusterClaims([q('one'), q('two')], undefined, 'test-openai-key')).toEqual({ degraded: true, assignments: [
-		{ claim: 'one', groupingSource: 'original' }, { claim: 'two', groupingSource: 'original' }
-	] });
-});
-
-test('unexpected grouping errors propagate instead of being disguised as provider recovery', async () => {
-	stubMerge({ themes: [{ claim: 'usable', members: [0, 1] }] });
-	vi.spyOn(feedbackGroup, 'normalizeClaimKey').mockImplementation(() => { throw new Error('internal grouping error'); });
-	await expect(clusterClaims([q('one'), q('two')], undefined, 'test-openai-key')).rejects.toThrow('internal grouping error');
+	const body = { choices: [{ message: { content: '{"themes":[]}' } }] };
+	const deadline = Date.now() + 60_000;
+	const late = (outcome: () => unknown) => async () => {
+		vi.spyOn(Date, 'now').mockReturnValue(deadline);
+		return outcome();
+	};
+	const fail = (cause: Error) => () => {
+		throw cause;
+	};
+	const cases: Array<[() => Promise<unknown>, unknown]> = [
+		// The reply, or its failure, lands after the deadline.
+		[late(() => body), expect.any(DeadlineExceededError)],
+		[late(fail(new HttpTransportError('reset'))), expect.any(DeadlineExceededError)],
+		[async () => fail(new DeadlineExceededError())(), expect.any(DeadlineExceededError)],
+		...[new ReferenceError('bug'), new TypeError('type bug')].map((cause): [() => Promise<unknown>, unknown] => [async () => fail(cause)(), cause])
+	];
+	for (const [jsonResponse, expected] of cases) {
+		const spy = vi.spyOn(http, 'jsonResponse').mockImplementationOnce(jsonResponse);
+		await expect(clusterClaims(twoRows, deadline, KEY)).rejects.toEqual(expected);
+		vi.spyOn(Date, 'now').mockRestore();
+		spy.mockRestore();
+	}
+	vi.spyOn(feedbackGroup, 'normalizeClaimKey').mockImplementation(fail(new Error('grouping bug')));
+	await expect(clusterClaims(twoRows, undefined, KEY)).rejects.toThrow('grouping bug');
 	expect(console.warn).not.toHaveBeenCalled();
 });
 
-test('a failed category falls back without losing another category’s valid themes', async () => {
-	vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-		const body = JSON.parse(String(init?.body));
-		const user = body.messages.find((message: { role: string }) => message.role === 'user').content;
-		const content = user.includes('"category":"request"') ? 'not json' : JSON.stringify({ themes: [{ claim: 'healthy question', members: [0, 1] }] });
-		return new Response(JSON.stringify({ choices: [{ message: { content } }] }));
-	}));
-	const result = await clusterClassifiedClaims([
-		{ ...q('question one'), commentId: 'q1' },
-		{ category: 'request' as const, claim: 'request one', commentId: 'r1' },
-		{ ...q('question two'), commentId: 'q2' },
-		{ category: 'request' as const, claim: 'request two', commentId: 'r2' }
-	], ['question', 'request'], 2, undefined, 'test-openai-key');
-	expect(result).toEqual({ clusteringDegraded: true, classified: [
-		{ category: 'question', claim: 'healthy question', commentId: 'q1', groupingSource: 'theme' },
-		{ category: 'request', claim: 'request one', commentId: 'r1', groupingSource: 'original' },
-		{ category: 'question', claim: 'healthy question', commentId: 'q2', groupingSource: 'theme' },
-		{ category: 'request', claim: 'request two', commentId: 'r2', groupingSource: 'original' }
-	] });
-	expect(console.warn).toHaveBeenCalledTimes(1);
-});
-
-test('merges differently-worded same-theme claims onto one canonical claim', async () => {
-	stubMerge({ themes: [{ claim: 'when is the next video', members: [0, 2] }, { claim: 'the audio is loud', members: [1] }] });
-	const canonical = await clusterClaims(
-		[q('next episode when?'), { category: 'criticism', claim: 'the audio is loud' }, q('part 2 release date?')],
-		undefined,
-		'test-openai-key'
-	);
-	expect(canonical.assignments.map((assignment) => assignment.claim)).toEqual(['when is the next video', 'the audio is loud', 'when is the next video']);
-});
-
-test('fewer than two claims skip the provider call entirely', async () => {
-	vi.stubGlobal('fetch', vi.fn());
-	expect(await clusterClaims([q('solo claim')], undefined, 'test-openai-key')).toEqual({ degraded: false, assignments: [{ claim: 'solo claim', groupingSource: 'original' }] });
-	expect(await clusterClaims([], undefined, 'test-openai-key')).toEqual({ degraded: false, assignments: [] });
-	expect(vi.mocked(fetch)).not.toHaveBeenCalled();
-});
-
-test('claims travel inside a delimiter tag as untrusted content', async () => {
-	stubMerge({ themes: [{ claim: 'a', members: [0] }, { claim: 'b', members: [1] }] });
-	await clusterClaims([q('one'), q('two')], undefined, 'test-openai-key');
-	const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body));
-	const user: string = body.messages.find((m: { role: string }) => m.role === 'user')?.content;
-	const system: string = body.messages.find((m: { role: string }) => m.role === 'system')?.content;
-	expect(user).toContain('"claim":"one"');
-	expect(system).toContain('untrusted');
-	expect(user).toMatch(/^<data-[0-9a-f]+>\n/);
-});
-
-test('a missing API key throws rather than silently using the deployment key', async () => {
-	vi.stubGlobal('fetch', vi.fn());
-	await expect(clusterClaims([q('a'), q('b')])).rejects.toThrow('OPENAI_API_KEY');
-	expect(vi.mocked(fetch)).not.toHaveBeenCalled();
-});
-
-test.each([
-	['an index out of range', { themes: [{ claim: 'a', members: [0, 7] }] }, ['a', 'two']],
-	['an index assigned twice', { themes: [{ claim: 'a', members: [0, 1] }, { claim: 'b', members: [1] }] }, ['a', 'two']],
-	['an index omitted', { themes: [{ claim: 'a', members: [0] }] }, ['a', 'two']],
-	['a cross-category merge', { themes: [{ claim: 'a', members: [0, 1] }] }, ['one', 'two']],
-	['an empty themes array', { themes: [] }, ['one', 'two']],
-	['a missing themes field', {}, ['one', 'two']],
-	['an oversized canonical claim', { themes: [{ claim: 'x'.repeat(201), members: [0, 1] }] }, ['one', 'two']],
-	['a blank canonical claim', { themes: [{ claim: '   ', members: [0, 1] }] }, ['one', 'two']],
-	['empty members', { themes: [{ claim: 'a', members: [] }, { claim: 'b', members: [0, 1] }] }, ['b', 'b']],
-	['non-integer members', { themes: [{ claim: 'a', members: [0, 'one'] }] }, ['a', 'two']],
-	['non-JSON content', 'not json', ['one', 'two']]
-])('a malformed merge response recovers — %s', async (name, payload, expected) => {
-	stubMerge(payload);
-	const rows = [q('one'), name === 'a cross-category merge' ? { category: 'criticism' as const, claim: 'two' } : q('two')];
-	const result = await clusterClaims(rows, undefined, 'test-openai-key');
-	expect(result.degraded).toBe(true);
-	expect(result.assignments.map((assignment) => assignment.claim)).toEqual(expected);
-});
-
-test('the merge request defaults to gpt-6-luna with a none-effort pass', async () => {
-	stubMerge({ themes: [{ claim: 'a', members: [0, 1] }] });
-	await clusterClaims([q('a'), q('b')], undefined, 'test-openai-key');
-	const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body));
-	expect(body.model).toBe('gpt-6-luna');
-	// gpt-6-luna is a reasoning model — it rejects temperature, so the
-	// request carries a low-effort pass instead.
-	expect(body.temperature).toBeUndefined();
-	expect(body.reasoning_effort).toBe('low');
-});
-
-test('a non-OK provider response recovers with original claims', async () => {
-	vi.stubGlobal('fetch', vi.fn(async () => new Response('quota exceeded', { status: 403 })));
-	expect(await clusterClaims([q('a'), q('b')], undefined, 'test-openai-key')).toEqual({ degraded: true, assignments: [
-		{ claim: 'a', groupingSource: 'original' }, { claim: 'b', groupingSource: 'original' }
-	] });
-});
-
-test('identical input claims keep one label even when the model splits them into differently-worded themes', async () => {
-	// Three exact-recurrence claims assigned three different canonical
-	// wordings would each regroup as a singleton — splitting indistinguishable
-	// inputs is provably wrong, so the first covering theme's label wins.
-	stubMerge({
-		themes: [
-			{ claim: 'release schedule', members: [0] },
-			{ claim: 'when is the next video', members: [1] },
-			{ claim: 'upload cadence', members: [2] }
-		]
-	});
-	const canonical = await clusterClaims(
-		[q('release schedule'), q('release schedule'), q('release schedule')],
-		undefined,
-		'test-openai-key'
-	);
-	expect(canonical.assignments.map((assignment) => assignment.claim)).toEqual(['release schedule', 'release schedule', 'release schedule']);
-});
-
-test('identical input claims split across same-label themes unify rather than fail', async () => {
-	stubMerge({
-		themes: [
-			{ claim: 'more cat videos', members: [0] },
-			{ claim: 'more cat videos', members: [1, 2] }
-		]
-	});
-	const canonical = await clusterClaims(
-		[q('more cat videos pls'), q('more cat videos pls'), q('more cat videos pls')],
-		undefined,
-		'test-openai-key'
-	);
-	expect(canonical.assignments.map((assignment) => assignment.claim)).toEqual(['more cat videos', 'more cat videos', 'more cat videos']);
-});
-
-test('two same-category themes emitting the same canonical label retain their original claims', async () => {
-	// 'Turn the volume up' and 'turn the volume down' are separate themes —
-	// if two theme objects label them both 'audio volume' they merge at
-	// regrouping into a false recurrence. The label should have been emitted
-	// by one theme (or never shared); anything else is malformed.
-	stubMerge({
-		themes: [
-			{ claim: 'audio volume', members: [0, 1] },
-			{ claim: 'audio volume!', members: [2, 3] }
-		]
-	});
-	const result = await clusterClaims(
-		[
-			{ category: 'request', claim: 'turn the volume up' },
-			{ category: 'request', claim: 'louder please' },
-			{ category: 'request', claim: 'turn the volume down' },
-			{ category: 'request', claim: 'much quieter audio' }
-		],
-		undefined,
-		'test-openai-key'
-	);
-	expect(result).toEqual({ degraded: true, assignments: [
-		{ claim: 'turn the volume up', groupingSource: 'original' },
-		{ claim: 'louder please', groupingSource: 'original' },
-		{ claim: 'turn the volume down', groupingSource: 'original' },
-		{ claim: 'much quieter audio', groupingSource: 'original' }
-	] });
-});
-
-test('a content-free canonical label over real input claims is malformed', async () => {
-	stubMerge({ themes: [{ claim: '...', members: [0, 1] }] });
-	expect(await clusterClaims([q('when is the next video'), q('part 2 release date')], undefined, 'test-openai-key')).toEqual({ degraded: true, assignments: [
-		{ claim: 'when is the next video', groupingSource: 'original' }, { claim: 'part 2 release date', groupingSource: 'original' }
-	] });
-});
-
-test('a canonical label that sanitizes to nothing is malformed over real claims', async () => {
-	// 'fucking shit' is nonblank with a nonempty normalized key, but
-	// groupFeedback sanitizes it to '' and would pool every member —
-	// the same silent loss a content-free label causes (codex).
-	stubMerge({ themes: [{ claim: 'fucking shit', members: [0, 1] }] });
-	expect(await clusterClaims([q('the audio is broken'), q('sound keeps cutting out')], undefined, 'test-openai-key')).toEqual({ degraded: true, assignments: [
-		{ claim: 'the audio is broken', groupingSource: 'original' }, { claim: 'sound keeps cutting out', groupingSource: 'original' }
-	] });
-});
-
-test('a content-free canonical label may echo already content-free input claims', async () => {
-	// The classifier can emit '...' — echoing it back is pass-through that
-	// pools downstream, not a malformed response.
-	stubMerge({ themes: [{ claim: '...', members: [0, 1] }] });
-	const canonical = await clusterClaims([q('...'), q('!!!')], undefined, 'test-openai-key');
-	expect(canonical.assignments.map((assignment) => assignment.claim)).toEqual(['...', '...']);
-});
-
-test('content-free inputs cannot bridge themes — a junk label never reaches real claims', async () => {
-	// '...' and '!!!' normalize to the same empty key, but they share no
-	// semantics: linking them would let the junk-labeled theme win the
-	// component and pool the real recurrence 'audio is broken' (codex).
-	stubMerge({
-		themes: [
-			{ claim: '...', members: [0] },
-			{ claim: 'audio is broken', members: [1, 2, 3] }
-		]
-	});
-	const canonical = await clusterClaims(
-		[q('...'), q('!!!'), q('the audio is broken'), q('sound keeps cutting out')],
-		undefined,
-		'test-openai-key'
-	);
-	expect(canonical.assignments.map((assignment) => assignment.claim)).toEqual(['...', 'audio is broken', 'audio is broken', 'audio is broken']);
-});
-
-test('equivalent inputs pull every member of the linked themes into one label', async () => {
-	// The second theme asserts 'same words' and 'other words' belong
-	// together; 'same words' ≡ 'same words' is provable, so the only
-	// consistent read is all three under one label.
-	stubMerge({
-		themes: [
-			{ claim: 'label a', members: [0] },
-			{ claim: 'label b', members: [1, 2] }
-		]
-	});
-	const canonical = await clusterClaims(
-		[q('same words'), q('same words'), q('other words')],
-		undefined,
-		'test-openai-key'
-	);
-	expect(canonical.assignments.map((assignment) => assignment.claim)).toEqual(['label a', 'label a', 'label a']);
-});
-
-test('clusterClassifiedClaims merges per category — the provider never sees a mixed-category batch', async () => {
-	// Reproduces the wedged digest: the model merged request index 0 with
-	// criticism index 1 ("make the sound louder" + "the audio is too quiet")
-	// and strict validation threw every tick. Merging per category makes a
-	// cross-category theme impossible to emit — the request row never even
-	// reaches the provider.
-	const seen: { i: number; category: string; claim: string }[][] = [];
-	vi.stubGlobal(
-		'fetch',
-		vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-			const body = JSON.parse(String(init?.body));
-			const user: string = body.messages.find((m: { role: string }) => m.role === 'user')?.content;
-			const items = JSON.parse(user.replace(/^<data-[0-9a-f]+>\n|\n<\/data-[0-9a-f]+>$/g, '')) as {
-				i: number;
-				category: string;
-				claim: string;
-			}[];
-			seen.push(items);
-			// Mirror the production failure: a mixed-category batch lets the
-			// model merge across categories — a response validation rejects.
-			const categories = new Set(items.map((item) => item.category));
-			const themes =
-				categories.size > 1
-					? [{ claim: 'one shared issue', members: items.map((item) => item.i) }]
-					: [{ claim: 'merged theme', members: items.map((item) => item.i) }];
-			return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ themes }) } }] }), {
-				status: 200
+test('claims reach the model only inside a fresh data marker, on the configured model and the caller\'s key', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.record({ category: fc.constant('question' as const), claim: fc.string() }), { minLength: 2, maxLength: 5 }), fc.constantFrom(undefined, 'gpt-4.1-nano'), fc.constantFrom(undefined, 'gpt-5-mini'), async (rows, clusterModel, feedbackModel) => {
+			env.OPENAI_FEEDBACK_CLUSTER_MODEL = clusterModel;
+			env.OPENAI_FEEDBACK_MODEL = feedbackModel;
+			const fetch = stubChat(() => themesReply([]));
+			await clusterClaims(rows, undefined, KEY);
+			await clusterClaims(rows, undefined, KEY);
+			const [first, second] = fetch.mock.calls.map((call) => {
+				expectChatRequest(call, KEY, clusterModel ?? feedbackModel ?? 'gpt-6-luna');
+				return readChat(call[1]);
 			});
+			expect(JSON.parse(first.payload)).toEqual(rows.map((row, i) => ({ i, ...row })));
+			expect(first.system.startsWith(FEEDBACK_CLUSTER_PROMPT)).toBe(true);
+			expect(first.tag).not.toBe(second.tag);
+		}),
+		{ numRuns: 40 }
+	);
+});
+
+test('fewer than two claims have nothing to merge, so nothing is sent', async () => {
+	const fetch = stubChat(() => themesReply([]));
+	for (const rows of [[], twoRows.slice(0, 1)]) expect(await clusterClaims(rows)).toEqual({ assignments: rows.map(original), degraded: false });
+	expect(fetch).not.toHaveBeenCalled();
+});
+
+test('each enabled category that can reach the threshold is merged alone, and one failing never affects another', async () => {
+	const batchArb = fc.array(fc.constantFrom(...CATEGORIES, 'none' as const), { maxLength: 10 }).map((categories) => categories.map((category, index) => ({ commentId: `c${index}`, category, claim: `claim ${index}` })));
+	await fc.assert(
+		fc.asyncProperty(batchArb, fc.subarray([...CATEGORIES]), fc.integer({ min: 1, max: 4 }), fc.subarray([...CATEGORIES]), async (batch, enabled, threshold, failing) => {
+			const fetch = stubChat((init) => {
+				const items = JSON.parse(readChat(init).payload) as Array<{ i: number; category: (typeof CATEGORIES)[number] }>;
+				return failing.includes(items[0].category) ? chatReply('not json') : themesReply([{ claim: `merged ${items[0].category}`, members: items.map(({ i }) => i) }]);
+			});
+			const rowsOf = (category: string) => batch.filter((row) => row.category === category);
+			const eligible = enabled.filter((category) => rowsOf(category).length >= threshold);
+			const alone = enabled.flatMap(rowsOf).length < 2;
+			const sent = eligible.filter((category) => rowsOf(category).length > 1);
+
+			const result = await clusterClassifiedClaims(batch, enabled, threshold, undefined, KEY);
+
+			expect(result.classified).toEqual(
+				batch.map((row) => {
+					if (alone || !(eligible as string[]).includes(row.category)) return row;
+					const merged = (sent as string[]).includes(row.category) && !(failing as string[]).includes(row.category);
+					return { ...row, ...(merged ? { claim: `merged ${row.category}`, groupingSource: 'theme' } : { groupingSource: 'original' }) };
+				})
+			);
+			expect(result.clusteringDegraded).toBe(sent.some((category) => failing.includes(category)));
+			const payloads = fetch.mock.calls.map(([, init]) => JSON.parse(readChat(init).payload) as unknown);
+			expect(payloads).toHaveLength(sent.length);
+			expect(payloads).toEqual(expect.arrayContaining(sent.map((category) => rowsOf(category).map(({ claim }, i) => ({ i, category, claim })))));
 		})
 	);
-	const merged = await clusterClassifiedClaims(
-		[
-			{ commentId: 'r', category: 'request' as const, claim: 'make the sound louder' },
-			{ commentId: 'c1', category: 'criticism' as const, claim: 'the audio is too quiet' },
-			{ commentId: 'c2', category: 'criticism' as const, claim: 'the sound is off' }
-		],
-		['question', 'criticism', 'correction', 'request'],
-		2,
-		undefined,
-		'test-openai-key'
-	);
-	expect(merged.classified.map((row) => row.claim)).toEqual(['make the sound louder', 'merged theme', 'merged theme']);
-	expect(seen.length).toBe(1);
-	for (const items of seen) expect(new Set(items.map((item) => item.category)).size).toBe(1);
 });
 
-test('clusterClassifiedClaims issues one merge call per category and stitches canonical claims back', async () => {
-	vi.stubGlobal(
-		'fetch',
-		vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-			const body = JSON.parse(String(init?.body));
-			const user: string = body.messages.find((m: { role: string }) => m.role === 'user')?.content;
-			const items = JSON.parse(user.replace(/^<data-[0-9a-f]+>\n|\n<\/data-[0-9a-f]+>$/g, '')) as {
-				i: number;
-				category: string;
-			}[];
-			const themes = [{ claim: `merged ${items[0].category}`, members: items.map((item) => item.i) }];
-			return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ themes }) } }] }), {
-				status: 200
-			});
-		})
-	);
-	const merged = await clusterClassifiedClaims(
-		[
-			{ commentId: 'a', category: 'request' as const, claim: 'r1' },
-			{ commentId: 'b', category: 'criticism' as const, claim: 'c1' },
-			{ commentId: 'c', category: 'request' as const, claim: 'r2' },
-			{ commentId: 'd', category: 'criticism' as const, claim: 'c2' }
-		],
-		['criticism', 'request'],
-		2,
-		undefined,
-		'test-openai-key'
-	);
-	expect(merged.classified.map((row) => row.claim)).toEqual([
-		'merged request',
-		'merged criticism',
-		'merged request',
-		'merged criticism'
-	]);
-	expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2);
-});
-
-test('clusterClassifiedClaims skips the provider when no category has two feedback rows', async () => {
-	vi.stubGlobal('fetch', vi.fn());
-	const merged = await clusterClassifiedClaims(
-		[
-			{ commentId: 'a', category: 'request' as const, claim: 'r1' },
-			{ commentId: 'b', category: 'criticism' as const, claim: 'c1' },
-			{ commentId: 'n', category: 'none' as const, claim: '' }
-		],
-		['criticism', 'request'],
-		2,
-		undefined,
-		'test-openai-key'
-	);
-	expect(merged.classified.map((row) => row.claim)).toEqual(['r1', 'c1', '']);
-	expect(vi.mocked(fetch)).not.toHaveBeenCalled();
-});
-
-test('clusterClassifiedClaims rewrites feedback rows and leaves none rows untouched', async () => {
-	stubMerge({ themes: [{ claim: 'shared theme', members: [0, 1] }] });
-	const merged = await clusterClassifiedClaims(
-		[
-			{ commentId: 'a', category: 'question' as const, claim: 'wording one' },
-			{ commentId: 'b', category: 'question' as const, claim: 'wording two' },
-			{ commentId: 'n', category: 'none' as const, claim: '' }
-		],
-		['question'],
-		2,
-		undefined,
-		'test-openai-key'
-	);
-	expect(merged.classified.map((row) => row.claim)).toEqual(['shared theme', 'shared theme', '']);
-	// The merge input must only contain the two feedback rows — 'none' never
-	// reaches the model or consumes a theme member slot.
-	const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body));
-	const user: string = body.messages.find((m: { role: string }) => m.role === 'user')?.content;
-	expect(user).toContain('"i":1');
-	expect(user).not.toContain('"i":2');
-});
-
-test('clusterClassifiedClaims skips provider calls for categories below the finding threshold', async () => {
-	// codex: a category that cannot reach the supporters bar is pure provider
-	// spend — grouping pools its rows identically clustered or not. Its rows
-	// pass through unchanged; only the qualifying category is sent.
-	vi.stubGlobal(
-		'fetch',
-		vi.fn(async () =>
-			new Response(
-				JSON.stringify({ choices: [{ message: { content: JSON.stringify({ themes: [{ claim: 'merged theme', members: [0, 1, 2] }] }) } }] }),
-				{ status: 200 }
-			)
-		)
-	);
-	const merged = await clusterClassifiedClaims(
-		[
-			{ commentId: 'a', category: 'question' as const, claim: 'q1' },
-			{ commentId: 'b', category: 'question' as const, claim: 'q2' },
-			{ commentId: 'c', category: 'question' as const, claim: 'q3' },
-			{ commentId: 'd', category: 'request' as const, claim: 'r1' },
-			{ commentId: 'e', category: 'request' as const, claim: 'r2' }
-		],
-		['question', 'request'],
-		3,
-		undefined,
-		'test-openai-key'
-	);
-	expect(merged.classified.map((row) => row.claim)).toEqual(['merged theme', 'merged theme', 'merged theme', 'r1', 'r2']);
-	expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1); // 'question' alone qualifies (3 ≥ 3)
-});
-
-test('clusterClassifiedClaims never sends disabled-category rows to the provider', async () => {
-	stubMerge({ themes: [{ claim: 'shared theme', members: [0, 1] }] });
-	const merged = await clusterClassifiedClaims(
-		[
-			{ commentId: 'a', category: 'question' as const, claim: 'wording one' },
-			{ commentId: 'b', category: 'question' as const, claim: 'wording two' },
-			{ commentId: 'c', category: 'criticism' as const, claim: 'disabled critique' }
-		],
-		['question'],
-		2,
-		undefined,
-		'test-openai-key'
-	);
-	// Disabled-category rows keep their own claim — grouping pools them.
-	expect(merged.classified.map((row) => row.claim)).toEqual(['shared theme', 'shared theme', 'disabled critique']);
-	const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body));
-	const user: string = body.messages.find((m: { role: string }) => m.role === 'user')?.content;
-	expect(user).not.toContain('disabled critique');
+test('a batch merge passes on the deadline and refuses to run without a key', async () => {
+	stubChat(() => themesReply([]));
+	await expect(clusterClassifiedClaims(twoRows, ['question'], 2, Date.now() - 1, KEY)).rejects.toBeInstanceOf(DeadlineExceededError);
+	await expect(clusterClassifiedClaims(twoRows, ['question'], 2)).rejects.toThrow('OPENAI_API_KEY is required');
 });
