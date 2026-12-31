@@ -1,205 +1,203 @@
-import { beforeEach, expect, test, vi } from 'vitest';
-import { eq } from 'drizzle-orm';
 import type { InStatement } from '@libsql/client';
-import { setupTestDb, testDb } from '$lib/server/testdb';
+import { eq } from 'drizzle-orm';
+import fc from 'fast-check';
+import { beforeEach, expect, test, vi } from 'vitest';
+import '$lib/server/testarbitraries';
+
+vi.mock('$env/dynamic/private', () => ({ env: { DRY_RUN: 'false' } }));
+
 import { auditLog, channels, comments, moderationActions } from '$lib/server/db/schema';
+import { setupTestDb, statementSql, testDb, wipeTables } from '$lib/server/testdb';
+import { AT, CLAIM_CHANNEL, commentRow, seedAudit, seedClaim, seedComment, seedOwnedChannel } from './claim-fixtures';
+import { finalizeHumanIntent, humanFinalStatus, runEnforcement } from './enforcement';
+import { createFakeYoutube, modelRemote, type RemoteState } from './fake-youtube';
 
-const youtube = vi.hoisted(() => ({ setModerationStatus: vi.fn(), deleteComment: vi.fn() }));
-vi.mock('$lib/server/youtube', async (importOriginal) => ({
-	...await importOriginal<typeof import('$lib/server/youtube')>(),
-	...youtube
-}));
+const TABLES = ['audit_log', 'moderation_actions', 'comments', 'channels', 'organizations'];
+setupTestDb(TABLES);
 
-import { finalizeHumanIntent, runEnforcement } from './enforcement';
-
-setupTestDb(['channels', 'comments', 'audit_log', 'moderation_actions']);
-
-beforeEach(async () => {
-	vi.clearAllMocks();
-	await testDb().db.insert(channels).values({ id: 'channel', title: 'Test channel', refreshTokenEnc: 'enc' });
-	await testDb().db.insert(comments).values({
-		id: 'comment', channelId: 'channel', text: 'Comment', publishedAt: '2026-01-01T00:00:00.000Z', status: 'restoring', decidedBy: 'human'
-	});
+const youtube = createFakeYoutube();
+beforeEach(() => {
+	youtube.reset();
+	vi.stubGlobal('fetch', youtube.fetch);
+	vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
-async function audit(action: string, actor: string, createdAt: string, channelId = 'channel', commentId = 'comment') {
-	const [row] = await testDb().db.insert(auditLog).values({ channelId, commentId, action, actor, reason: 'Recovery fixture', createdAt }).returning({ id: auditLog.id });
-	return row.id;
+const VERBS = ['approve', 'restore', 'reject', 'delete', 'ban'] as const;
+type Verb = (typeof VERBS)[number];
+const verbArb = fc.constantFrom<Verb>(...VERBS);
+const SHOWN: Record<'approved' | 'rejected' | 'deleted', RemoteState> = { approved: 'published', rejected: 'rejected', deleted: 'deleted' };
+const idOf = (index: number) => `c${index}`;
+const reconcile = (expected?: typeof channels.$inferSelect) => runEnforcement(CLAIM_CHANNEL, 'token', undefined, null, 0, expected);
+const actionRows = async () => new Map((await testDb().db.select().from(moderationActions).all()).map((row) => [row.commentId, row]));
+
+async function reset(remoteStates: RemoteState[]) {
+	await wipeTables(TABLES);
+	youtube.reset();
+	await seedOwnedChannel();
+	return modelRemote(youtube, remoteStates.map((state, index) => [idOf(index), state]));
 }
 
-async function bind(intentId: number) {
-	await testDb().db.update(comments).set({ restoreIntentId: intentId }).where(eq(comments.id, 'comment'));
+const BROKEN = ['systemActor', 'otherComment', 'otherChannel', 'unsupported', 'missingRow', 'unbound'] as const;
+const claimArb = fc.record({
+	binding: fc.oneof({ weight: 3, arbitrary: verbArb }, { weight: 2, arbitrary: fc.constantFrom(...BROKEN) }),
+	/** Unrelated history, newer or as old as the bound intent. */
+	noise: fc.array(fc.record({ verb: verbArb, actor: fc.constantFrom('user', 'system'), later: fc.boolean() }), { maxLength: 3 }),
+	reserved: fc.oneof({ weight: 5, arbitrary: fc.constant(null) }, fc.constantFrom('token', 'state')),
+	gone: fc.boolean(),
+	staged: fc.option(fc.record({ action: fc.constantFrom('hold', 'reject', 'ban', 'delete'), state: fc.constantFrom('pending', 'dispatched', 'failed', 'completed') }), { nil: null })
+});
+type Claim = typeof claimArb extends fc.Arbitrary<infer T> ? T : never;
+const verbOf = (claim: Claim) => (claim.reserved === null && (VERBS as readonly string[]).includes(claim.binding) ? (claim.binding as Verb) : null);
+
+async function seedRestoring(id: string, claim: Claim) {
+	for (const noise of claim.noise) await seedAudit(id, noise.verb, { actor: noise.actor, createdAt: noise.later ? '2026-02-01T00:00:00.000Z' : AT });
+	await seedComment(id, { status: 'restoring', decidedBy: 'human' });
+	const bound = {
+		systemActor: () => seedAudit(id, 'reject', { actor: 'system' }),
+		otherComment: () => seedAudit('another-comment', 'reject'),
+		otherChannel: () => seedAudit(id, 'reject', { channelId: 'other' }),
+		unsupported: () => seedAudit(id, 'dry-run'),
+		missingRow: async () => 999_999,
+		unbound: async () => null
+	};
+	const intent = claim.binding in bound ? await bound[claim.binding as keyof typeof bound]() : await seedAudit(id, claim.binding);
+	await testDb().db.update(comments).set({
+		restoreIntentId: intent,
+		humanDispatchToken: claim.reserved === 'token' ? 'owner' : null,
+		humanDispatchState: claim.reserved ? 'uncertain' : null
+	}).where(eq(comments.id, id));
+	if (claim.staged) await testDb().db.insert(moderationActions).values({ commentId: id, channelId: CLAIM_CHANNEL, reason: 'staged', ...claim.staged });
 }
 
-const reconcile = () => runEnforcement('channel', 'access-token', undefined, null, 0);
-const comment = () => testDb().db.select().from(comments).where(eq(comments.id, 'comment')).get();
-
-async function expectNoReplayedIntent() {
-	await reconcile();
-	expect(youtube.setModerationStatus).not.toHaveBeenCalled();
-	expect(youtube.deleteComment).not.toHaveBeenCalled();
-	expect((await comment())?.status).toBe('restoring');
-}
-
-test.each(['approve', 'restore'])('an interrupted %s survives a newer system audit and finalizes once', async (action) => {
-	await bind(await audit(action, 'user', '2026-01-01T00:00:00.000Z'));
-	await audit('reject', 'system', '2026-01-02T00:00:00.000Z');
-	await testDb().db.insert(moderationActions).values({ channelId: 'channel', commentId: 'comment', action: 'reject', reason: 'Older dispatched rejection', state: 'dispatched' });
-
-	await reconcile();
-
-	expect(youtube.setModerationStatus).toHaveBeenCalledExactlyOnceWith(['comment'], 'published', false, 'access-token', undefined, true);
-	expect((await comment())?.status).toBe('approved');
-	expect((await testDb().db.select().from(moderationActions).get())?.state).toBe('cancelling');
-	// The stale remote rejection may still land after the human publish. The
-	// next sweep must correct it before terminalizing the outstanding row.
-	await reconcile();
-	expect(youtube.setModerationStatus).toHaveBeenCalledTimes(2);
-	expect((await testDb().db.select().from(moderationActions).get())?.state).toBe('superseded');
-	await reconcile();
-	expect(youtube.setModerationStatus).toHaveBeenCalledTimes(2);
+test('recovery replays exactly the intent each claim is bound to, and leaves every other claim for its owner', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(claimArb, { minLength: 1, maxLength: 4 }), async (claims) => {
+			const remote = await reset(claims.map((claim) => (claim.gone ? 'deleted' : 'published')));
+			for (const [index, claim] of claims.entries()) await seedRestoring(idOf(index), claim);
+			const before = { actions: await actionRows(), comments: await Promise.all(claims.map((_, index) => commentRow(idOf(index)))) };
+			let inFlight = 0;
+			remote.intercept = async () => {
+				// One recorded write settles before the next starts.
+				expect(++inFlight).toBe(1);
+				await new Promise((settle) => setImmediate(settle));
+				inFlight--;
+			};
+			await reconcile();
+			// A dispatched write that was still travelling may land after the owner's.
+			for (const [index, claim] of claims.entries()) {
+				if (verbOf(claim) && claim.staged?.state === 'dispatched' && !claim.gone && claim.binding !== 'delete') {
+					remote.comments.set(idOf(index), { state: claim.staged.action === 'hold' ? 'heldForReview' : claim.staged.action === 'delete' ? 'deleted' : 'rejected', banned: false });
+				}
+			}
+			for (let run = 0; run < 3; run++) await reconcile();
+			const after = await actionRows();
+			for (const [index, claim] of claims.entries()) {
+				const id = idOf(index);
+				const verb = verbOf(claim);
+				const stored = await commentRow(id);
+				if (!verb) {
+					expect(stored).toEqual(before.comments[index]);
+					expect(after.get(id)).toEqual(before.actions.get(id));
+					expect(remote.writes.filter((write) => write.ids.includes(id))).toEqual([]);
+					continue;
+				}
+				const status = claim.gone ? 'deleted' : humanFinalStatus(verb)!;
+				const lateDelete = claim.staged?.state === 'dispatched' && claim.staged.action === 'delete' && !claim.gone && claim.binding !== 'delete';
+				expect(stored).toMatchObject({ status: lateDelete ? 'deleted' : status, decidedBy: 'human', restoreIntentId: null, humanDispatchToken: null, humanDispatchState: null });
+				expect(remote.comments.get(id)!.state).toBe(SHOWN[lateDelete ? 'deleted' : status]);
+				if (claim.staged && claim.staged.state !== 'failed') expect(['completed', 'superseded']).toContain(after.get(id)!.state);
+				if (claim.staged?.state === 'failed') expect(after.get(id)!.state).toBe('superseded');
+			}
+		}),
+		{ numRuns: 100 }
+	);
 });
 
-test.each(['later timestamp', 'same timestamp'])('replays the bound human intent with %s even with a newer system row', async (ordering) => {
-	await audit('approve', 'user', '2026-01-01T00:00:00.000Z');
-	await bind(await audit('reject', 'user', ordering === 'same timestamp' ? '2026-01-01T00:00:00.000Z' : '2026-01-02T00:00:00.000Z'));
-	await audit('approve', 'system', '2026-01-03T00:00:00.000Z');
-
-	await reconcile();
-
-	expect(youtube.setModerationStatus).toHaveBeenCalledExactlyOnceWith(['comment'], 'rejected', false, 'access-token', undefined, true);
-	expect((await comment())?.status).toBe('rejected');
+test('a finalizer holding an older intent cannot settle a newer claim, and re-arms what had completed', async () => {
+	await fc.assert(
+		fc.asyncProperty(verbArb, verbArb, fc.constantFrom('hold', 'reject', 'ban', 'delete'), async (older, newer, staged) => {
+			await reset(['published']);
+			const stale = await seedAudit(idOf(0), older);
+			await seedClaim(idOf(0), newer);
+			await testDb().db.insert(moderationActions).values({ commentId: idOf(0), channelId: CLAIM_CHANNEL, action: staged, reason: 'staged', state: 'completed' });
+			const before = { comment: await commentRow(idOf(0)), audits: await testDb().db.select().from(auditLog).all() };
+			await expect(finalizeHumanIntent(CLAIM_CHANNEL, idOf(0), older, stale)).resolves.toBe(false);
+			expect(await commentRow(idOf(0))).toEqual(before.comment);
+			expect((await actionRows()).get(idOf(0))!.state).toBe('cancelling');
+			expect(await testDb().db.select().from(auditLog).all()).toEqual(before.audits);
+		}),
+		{ numRuns: 40 }
+	);
 });
 
-test('does not reuse a human intent from another channel', async () => {
-	await bind(await audit('approve', 'user', '2026-01-01T00:00:00.000Z', 'other-channel'));
-	await audit('reject', 'system', '2026-01-02T00:00:00.000Z');
+type Change = 'deactivate' | 'connector' | 'lease' | 'cycle' | 'checkpoint' | 'released' | 'rebound' | 'decided';
 
-	await expectNoReplayedIntent();
-});
-
-test('an unsupported bound user action never falls back to an older destructive intent', async () => {
-	await audit('delete', 'user', '2026-01-01T00:00:00.000Z');
-	await bind(await audit('dry-run', 'user', '2026-01-02T00:00:00.000Z'));
-	await audit('approve', 'system', '2026-01-03T00:00:00.000Z');
-
-	await expectNoReplayedIntent();
-});
-
-test('an unbound legacy restore never replays an unrelated historical ban', async () => {
-	await audit('ban', 'user', '2025-12-01T00:00:00.000Z');
-	const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	try {
-		await expectNoReplayedIntent();
-		expect(warning).toHaveBeenCalledWith(expect.stringContaining('owner retry required'), 'comment');
-	} finally {
-		warning.mockRestore();
-	}
-});
-
-test('recovery uses the bound restore even when a later user audit says ban', async () => {
-	await bind(await audit('restore', 'user', '2026-01-01T00:00:00.000Z'));
-	await audit('ban', 'user', '2026-01-02T00:00:00.000Z');
-	await reconcile();
-	expect(youtube.setModerationStatus).toHaveBeenCalledExactlyOnceWith(['comment'], 'published', false, 'access-token', undefined, true);
-	expect(await comment()).toMatchObject({ status: 'approved', restoreIntentId: null });
-});
-
-test.each(['missing audit', 'system actor', 'another comment'])('an invalid binding (%s) never falls back to historical ban', async (kind) => {
-	const invalidId = await audit('restore', kind === 'system actor' ? 'system' : 'user', '2026-01-01T00:00:00.000Z', 'channel', kind === 'another comment' ? 'other-comment' : 'comment');
-	await bind(kind === 'missing audit' ? 999999 : invalidId);
-	await audit('ban', 'user', '2026-01-02T00:00:00.000Z');
-	await expectNoReplayedIntent();
-});
-
-test('stale finalization cannot clear a newer restoring claim', async () => {
-	const oldId = await audit('restore', 'user', '2026-01-01T00:00:00.000Z');
-	const newId = await audit('reject', 'user', '2026-01-02T00:00:00.000Z');
-	await bind(newId);
-	await testDb().db.insert(moderationActions).values({ channelId: 'channel', commentId: 'comment', action: 'reject', reason: 'Completed replacement', state: 'completed' });
-	await finalizeHumanIntent('channel', 'comment', 'restore', oldId);
-	expect(await comment()).toMatchObject({ status: 'restoring', restoreIntentId: newId });
-	expect((await testDb().db.select().from(moderationActions).get())?.state).toBe('cancelling');
-	expect((await testDb().db.select().from(auditLog).all()).map((row) => row.id)).toEqual([oldId, newId]);
-});
-
-test.each(['released claim', 'new restoring claim', 'completed human decision'])('recovery does not dispatch a snapshot after a %s replaces it', async (kind) => {
-	const oldId = await audit('ban', 'user', '2026-01-01T00:00:00.000Z');
-	const newId = await audit('approve', 'user', '2026-01-02T00:00:00.000Z');
-	await bind(oldId);
-	const client = testDb().client;
-	const execute = client.execute.bind(client);
-	let changed = false;
-	const spy = vi.spyOn(client, 'execute').mockImplementation(async (statement: InStatement) => {
-		const result = await execute(statement);
-		const text = typeof statement === 'string' ? statement : statement.sql;
-		if (!changed && text.startsWith('select') && text.includes('from "audit_log"')) {
-			changed = true;
-			await execute({ sql: 'UPDATE comments SET status = ?, restore_intent_id = ? WHERE id = ?',
-				args: [kind === 'new restoring claim' ? 'restoring' : kind === 'released claim' ? 'pending' : 'approved', kind === 'new restoring claim' ? newId : null, 'comment'] });
-		}
-		return result;
-	});
-	try {
-		await reconcile();
-		expect(changed).toBe(true);
-		expect(youtube.setModerationStatus).not.toHaveBeenCalled();
-		expect(youtube.deleteComment).not.toHaveBeenCalled();
-		expect((await comment())?.restoreIntentId).toBe(kind === 'new restoring claim' ? newId : null);
-	} finally {
-		spy.mockRestore();
-	}
-});
-
-test('recovery does not dispatch after the channel is deactivated during intent lookup', async () => {
-	await bind(await audit('restore', 'user', '2026-01-01T00:00:00.000Z'));
-	const client = testDb().client;
-	const execute = client.execute.bind(client);
-	let changed = false;
-	const spy = vi.spyOn(client, 'execute').mockImplementation(async (statement: InStatement) => {
-		const result = await execute(statement);
-		const text = typeof statement === 'string' ? statement : statement.sql;
-		if (!changed && text.startsWith('select') && text.includes('from "audit_log"')) {
-			changed = true;
-			await execute('UPDATE channels SET active = 0 WHERE id = \'channel\'');
-		}
-		return result;
-	});
-	try {
-		await expect(reconcile()).rejects.toThrow(/deactivated/);
-		expect(changed).toBe(true);
-		expect(youtube.setModerationStatus).not.toHaveBeenCalled();
-		expect(await comment()).toMatchObject({ status: 'restoring', restoreIntentId: expect.any(Number) });
-		expect(JSON.parse((await testDb().db.select().from(channels).get())?.humanRecoveryCursor ?? 'null')).toMatchObject({ afterId: null, done: false });
-	} finally {
-		spy.mockRestore();
-	}
-});
-
-test('recovery rechecks the claim after its last connector guard yields', async () => {
-	const oldId = await audit('ban', 'user', '2026-01-01T00:00:00.000Z');
-	const newId = await audit('approve', 'user', '2026-01-02T00:00:00.000Z');
-	await bind(oldId);
-	const client = testDb().client;
-	const execute = client.execute.bind(client);
-	let lookedUpIntent = false;
-	let changed = false;
-	const spy = vi.spyOn(client, 'execute').mockImplementation(async (statement: InStatement) => {
-		const result = await execute(statement);
-		const text = typeof statement === 'string' ? statement : statement.sql;
-		if (text.startsWith('select') && text.includes('from "audit_log"')) lookedUpIntent = true;
-		if (lookedUpIntent && !changed && text.startsWith('update "channels"')) {
-			changed = true;
-			await execute({ sql: 'UPDATE comments SET restore_intent_id = ? WHERE id = ?', args: [newId, 'comment'] });
-		}
-		return result;
-	});
-	try {
-		await reconcile();
-		expect(changed).toBe(true);
-		expect(youtube.setModerationStatus).not.toHaveBeenCalled();
-		expect(await comment()).toMatchObject({ status: 'restoring', restoreIntentId: newId });
-	} finally {
-		spy.mockRestore();
-	}
+test('recovery stops or skips when its channel, lease, checkpoint or claim changes under it', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.array(verbArb, { minLength: 1, maxLength: 3 }),
+			fc.nat(2),
+			fc.constantFrom<Change>('deactivate', 'connector', 'lease', 'cycle', 'checkpoint', 'released', 'rebound', 'decided'),
+			fc.boolean(),
+			async (verbs, pick, change, afterGuard) => {
+				const target = pick % verbs.length;
+				const remote = await reset(verbs.map(() => 'published'));
+				for (const [index, verb] of verbs.entries()) await seedClaim(idOf(index), verb);
+				const replacement = await seedAudit(idOf(target), 'approve');
+				await testDb().db.update(channels).set({ leaseExpiresAt: AT });
+				const expected = (await testDb().db.select().from(channels).get())!;
+				let successor: string | null = null;
+				const successorWrites: Record<Change, () => Promise<unknown>> = {
+					deactivate: () => testDb().db.update(channels).set({ active: 0 }),
+					connector: () => testDb().db.update(channels).set({ refreshTokenEnc: 'new-grant' }),
+					lease: () => testDb().db.update(channels).set({ leaseExpiresAt: 'successor' }),
+					cycle: async () => {
+						const cursor = JSON.parse((await testDb().db.select().from(channels).get())!.humanRecoveryCursor!);
+						successor = JSON.stringify({ ...cursor, cycleId: 'successor' });
+						await testDb().db.update(channels).set({ humanRecoveryCursor: successor });
+					},
+					checkpoint: async () => {
+						const cursor = JSON.parse((await testDb().db.select().from(channels).get())!.humanRecoveryCursor!);
+						successor = JSON.stringify({ ...cursor, done: true });
+						await testDb().db.update(channels).set({ humanRecoveryCursor: successor });
+					},
+					released: () => testDb().db.update(comments).set({ status: 'pending', restoreIntentId: null }).where(eq(comments.id, idOf(target))),
+					rebound: () => testDb().db.update(comments).set({ restoreIntentId: replacement }).where(eq(comments.id, idOf(target))),
+					decided: () => testDb().db.update(comments).set({ status: 'approved', restoreIntentId: null }).where(eq(comments.id, idOf(target)))
+				};
+				const execute = testDb().client.execute.bind(testDb().client);
+				let lookups = 0;
+				let due = false;
+				// The change commits right after the target's intent is read, or after the connector check that follows.
+				const spy = vi.spyOn(testDb().client, 'execute').mockImplementation(async (statement: InStatement) => {
+					const result = await execute(statement);
+					const sql = statementSql(statement);
+					const lookup = sql.startsWith('select') && sql.includes('from "audit_log"');
+					if (lookup && lookups++ === target) due = true;
+					if (due && (afterGuard ? sql.startsWith('update "channels" set "active"') : lookup)) {
+						due = false;
+						spy.mockRestore();
+						await successorWrites[change]();
+					}
+					return result;
+				});
+				const failure = await reconcile(expected).then(() => null, (error: Error) => error.message);
+				spy.mockRestore();
+				const written = remote.writes.flatMap((write) => write.ids);
+				const all = verbs.map((_, index) => idOf(index));
+				if (change === 'deactivate' || change === 'connector') {
+					// The guard that already passed lets that one write go out.
+					expect(failure).toContain('deactivated');
+					expect(written).toEqual(all.slice(0, written.length));
+					expect(written.length).toBeLessThanOrEqual(target + (afterGuard ? 1 : 0));
+				} else {
+					expect(failure).toBeNull();
+					if (change === 'lease' || change === 'cycle' || change === 'checkpoint') expect(written).toEqual(all.slice(0, target + 1));
+					else expect(written).toEqual(all.filter((_, index) => index !== target));
+					if (successor) expect((await testDb().db.select().from(channels).get())!.humanRecoveryCursor).toBe(successor);
+				}
+			}
+		),
+		{ numRuns: 80 }
+	);
 });

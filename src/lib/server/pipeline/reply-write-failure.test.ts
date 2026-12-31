@@ -1,30 +1,57 @@
-import { describe, expect, test } from 'vitest';
+import fc from 'fast-check';
+import { expect, test } from 'vitest';
+import '$lib/server/testarbitraries';
 
 import { HttpTransportError } from '$lib/server/http';
+import { QUOTA_REASONS } from '$lib/server/quota';
 import { YoutubeWriteRefusedError } from '$lib/server/youtube';
 import { isParkableWriteFailure, writeFailureReason } from './reply-write-failure';
 
-describe('a failed reply write', () => {
-	test('a 503 on a reply hold parks the row, with the status in its reason', () => {
-		const error = new Error('setModerationStatus failed: 503 backend error');
+/** Statuses a later run can clear: an expired or throttled credential. */
+const RUN_LEVEL = [401, 429];
+const statusArb = fc.oneof(fc.constantFrom(...RUN_LEVEL), fc.integer({ min: 100, max: 599 }));
+const codeArb = fc.stringMatching(/^[A-Za-z0-9_]{1,64}$/).filter((code) => QUOTA_REASONS.every((reason) => !code.includes(reason)));
+/** Response text that must never reach the audit log. */
+const secretArb = fc.stringMatching(/^SECRET-[a-z]{4,12}$/);
+const failureArb = fc.record({
+	refused: fc.boolean(),
+	status: fc.option(statusArb, { nil: undefined }),
+	code: fc.option(codeArb, { nil: undefined }),
+	quota: fc.option(fc.constantFrom(...QUOTA_REASONS), { nil: undefined })
+});
 
-		expect(isParkableWriteFailure(error)).toBe(true);
-		expect(writeFailureReason('hold', error)).toBe('reply hold failed at YouTube: 503 no reason code');
-	});
+function errorFor({ refused, status, code, quota }: typeof failureArb extends fc.Arbitrary<infer T> ? T : never, secret: string): Error {
+	const body = `{"message":"${secret} ${quota ?? ''}"${code === undefined ? '' : `,"reason":"${code}"`}}`;
+	const message = `setModerationStatus ${status === undefined ? 'broke' : `failed: ${status}`} ${body}`;
+	return refused ? new YoutubeWriteRefusedError(message) : new Error(message);
+}
 
-	test('a transport failure parks the row, with no HTTP status in its reason', () => {
-		const error = new HttpTransportError('socket hang up');
+test('only a refusal or HTTP failure that no later run can clear parks a reply, and its reason names the outcome without the response', () => {
+	fc.assert(
+		fc.property(failureArb, fc.constantFrom('hold', 'reject', 'ban', 'delete'), secretArb, secretArb, (failure, verb, secret, other) => {
+			const error = errorFor(failure, secret);
+			const known = failure.status !== undefined || failure.refused;
+			const runLevel = failure.quota !== undefined || RUN_LEVEL.includes(failure.status ?? 0);
+			expect(isParkableWriteFailure(error)).toBe(known && !runLevel);
+			const reason = writeFailureReason(verb, error);
+			const verdict = failure.refused ? 'refused by YouTube' : 'failed at YouTube';
+			const detail = failure.status === undefined ? 'no HTTP status' : `${failure.status} ${failure.code ?? 'no reason code'}`;
+			expect(reason).toBe(`reply ${verb} ${verdict}: ${detail}`);
+			expect(writeFailureReason(verb, errorFor(failure, other))).toBe(reason);
+		}),
+		{ numRuns: 300 }
+	);
+});
 
-		expect(isParkableWriteFailure(error)).toBe(true);
-		expect(writeFailureReason('hold', error)).toBe('reply hold failed at YouTube: no HTTP status');
-	});
-
-	test('a status-less error that is not a YouTube refusal is rethrown, not parked', () => {
-		expect(isParkableWriteFailure(new Error('boom'))).toBe(false);
-	});
-
-	test('a run-level 429 is rethrown, not parked', () => {
-		// The message carries no quota reason, so only the 429 status can rule it out.
-		expect(isParkableWriteFailure(new YoutubeWriteRefusedError('setModerationStatus failed: 429 too many requests'))).toBe(false);
-	});
+test('a transport failure always parks, and anything that is not an error never does', () => {
+	fc.assert(
+		fc.property(fc.string(), fc.anything(), fc.constantFrom('hold', 'delete'), (message, thrown, verb) => {
+			fc.pre(!/failed: \d{3}\b/.test(message));
+			const transport = new HttpTransportError(message);
+			expect(isParkableWriteFailure(transport)).toBe(true);
+			expect(writeFailureReason(verb, transport)).toBe(`reply ${verb} failed at YouTube: no HTTP status`);
+			fc.pre(!(thrown instanceof Error));
+			expect(isParkableWriteFailure(thrown)).toBe(false);
+		})
+	);
 });
