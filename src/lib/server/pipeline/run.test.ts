@@ -34,6 +34,7 @@ import { runFailureAction } from '$lib/runHealth';
 import { DeadlineExceededError } from '$lib/server/http';
 import { scoresFor } from '$lib/server/pbt-support';
 import '$lib/server/testarbitraries';
+import { expectInformativeLogs, loggedFields } from '$lib/server/testlogs';
 import type { CommentPage, NewComment } from '$lib/server/youtube';
 
 import { runChannel } from './run';
@@ -207,7 +208,7 @@ test('a dry run decides every listed comment it should, writes only audit rows a
 				handlesFail: fc.boolean()
 			}),
 			async (world) => {
-				await fresh();
+				const { info } = await fresh();
 				mocks.env.DRY_RUN = world.dry.env;
 				const page = world.page.map(({ spam, padding }, index) => comment(index, { text: `${spam ? 'spam ' : ''}words ${index} ${'x'.repeat(padding)}` }));
 				const stored = page.filter((_, index) => world.page[index].stored).map(({ id }) => id);
@@ -235,6 +236,7 @@ test('a dry run decides every listed comment it should, writes only audit rows a
 					{ maxPages: world.window ? 1 : 3, pageToken: world.window ? world.window.pageToken : null, deadline: undefined }
 				]]);
 				expect(mocks.scoreComment).toHaveBeenCalledTimes(audited.length - matched);
+				expect(loggedFields(info)).toMatchObject({ fetched: String(page.length), skippedAlreadySeen: String(page.length - audited.length), rescan: String(world.history !== null), audited: String(matched) });
 				const after = await written();
 				expect(sorted(after.audit.map(({ commentId }) => commentId))).toEqual(sorted(audited.map(({ id }) => id)));
 				for (const row of after.audit) {
@@ -298,7 +300,7 @@ const PHASES = ['fetch', 'video', 'score', 'tone', 'deactivated while scoring', 
 test('a deadline or a deleted account stops the run where it is, with nothing past that point done', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom(...PHASES), fc.integer({ min: 1, max: 4 }), async (phase, size) => {
-			await fresh();
+			const { info, warn, error } = await fresh();
 			const staged = phase === 'deactivated after staging' || phase === 'write';
 			await seedChannel({ toneLevel: phase === 'video' || phase === 'tone' ? 2 : 0 });
 			await seedRule('delete');
@@ -331,6 +333,8 @@ test('a deadline or a deleted account stops the run where it is, with nothing pa
 
 			const deadline = ['fetch', 'video', 'score', 'tone', 'write'].includes(phase);
 			expect(result).toMatchObject({ partial: true, skipped: false, fetched: phase === 'fetch' ? 0 : size, stoppedReason: deadline ? 'deadline' : 'deactivated' });
+			expect((deadline ? warn : info).mock.calls.join()).toContain(CHANNEL);
+			expectInformativeLogs(info, warn, error);
 			const after = await written();
 			expect(after.comments).toHaveLength(staged ? size : 0);
 			if (!staged) expect(after.audit).toEqual([]);
@@ -352,7 +356,7 @@ test('a comment that cannot be decided fails the run by name, after the others a
 			const failure = await runChannel(CHANNEL).then(() => '', (error: Error) => error.message);
 
 			expect(failure).toContain(`moderation decision failed for ${ids(true).length} comment(s)`);
-			for (const id of ids(true)) expect(failure).toContain(`comment ${id}: scores cannot be stored`);
+			expect(failure.split('; ')).toEqual(ids(true).map((id) => expect.stringContaining(`comment ${id}: scores cannot be stored`)));
 			expect(sorted((await written()).comments.map((row) => row.id))).toEqual(sorted(ids(false)));
 			expect(await channelNow()).toMatchObject({ cursor: null, nextPageToken: null });
 		})
@@ -369,7 +373,7 @@ test('a metered organization pays one credit for each AI decision it stages and 
 				spentElsewhere: fc.boolean()
 			}),
 			async (world) => {
-				const { warn, error } = await fresh();
+				const { info, warn, error } = await fresh();
 				if (world.account === 'self-hosted') mocks.env.MODERATY_DEPLOYMENT = 'self-hosted';
 				await seedChannel({}, world.account === 'no organization' ? null : { creditsRemaining: world.balance, plan: world.account === 'lifetime' ? 'lifetime' : 'free' });
 				await seedRule('hold');
@@ -398,6 +402,7 @@ test('a metered organization pays one credit for each AI decision it stages and 
 
 				expect(result).toMatchObject({ partial: false, skipped: false });
 				expect(result.outOfCredits).toBe(deferred > 0 ? true : undefined);
+				expect(loggedFields(deferred > 0 ? warn : info)).toMatchObject({ fetched: String(page.length), skippedAlreadySeen: '0', rescan: 'false' });
 				const after = await written();
 				expect(sorted(after.comments.map((row) => row.id))).toEqual(sorted([...ruled, ...scored]));
 				expect(sorted(after.charges.map((row) => row.refId!))).toEqual(sorted(paid));
@@ -450,7 +455,7 @@ test('a history rescan decides, charges and enforces each stored comment once, h
 				crash: fc.boolean()
 			}),
 			async (world) => {
-				await fresh();
+				const { info, warn } = await fresh();
 				await seedChannel({ historyBoundary: world.boundary, historyScanId: world.scanId }, { creditsRemaining: world.balance });
 				await seedRule('hold');
 				const page = world.page.map(({ ruled }, index) => comment(index, { text: `${ruled ? 'spam' : 'words'} ${index}` }));
@@ -474,7 +479,8 @@ test('a history rescan decides, charges and enforces each stored comment once, h
 				mocks.getCommentModerationStatus.mockResolvedValue('published');
 
 				serve(listing(page, world.more ? 'page-2' : null, !world.more));
-				await runChannel(CHANNEL);
+				const first = await runChannel(CHANNEL);
+				if (!first.partial) expect(loggedFields(info, warn)).toMatchObject({ rescan: 'true' });
 				await testDb().db.update(organizations).set({ creditsRemaining: 100 }).where(eq(organizations.id, ORG));
 				serve(listing(page));
 				await runChannel(CHANNEL);

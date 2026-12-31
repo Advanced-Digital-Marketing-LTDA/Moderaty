@@ -116,6 +116,7 @@ test('a deadline already reached sends nothing, and each request is given only t
 
 			if (left <= 0) {
 				expect(single).toBeInstanceOf(RequestNotSentError);
+				expect((single as Error).name).toBe(RequestNotSentError.name);
 				expect((single as Error).cause).toBeInstanceOf(DeadlineExceededError);
 				expect(bounded).toBeInstanceOf(DeadlineExceededError);
 				expect(() => assertBeforeDeadline(deadline)).toThrow(DeadlineExceededError);

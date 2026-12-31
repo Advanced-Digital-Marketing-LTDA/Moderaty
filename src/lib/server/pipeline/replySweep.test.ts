@@ -436,6 +436,8 @@ test('a quota refusal stamps the day, keeps the pass in flight and reaches the c
 				expect.stringContaining(stampFails ? 'could not stamp quota exhaustion' : 'reply recheck stopped: quota exhausted'),
 				...(stampFails ? [expect.anything()] : [])
 			);
+			// The operator is told about actions still waiting only when there are some.
+			expect(error.mock.calls.join().includes('actions stay dispatched')).toBe(route === 'moderation');
 		})
 	);
 });

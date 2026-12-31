@@ -1,5 +1,6 @@
 import fc from 'fast-check';
 import { expect, test, vi } from 'vitest';
+import { expectInformativeLogs } from '$lib/server/testlogs';
 import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 
 const env = vi.hoisted(() => ({ YOUTUBE_API_KEY: undefined as string | undefined, ENCRYPTION_KEY: 'test-encryption-key', MODERATY_DEPLOYMENT: 'official-hosted', UNLIMITED_ACCESS_EMAILS: '' }));
@@ -138,6 +139,7 @@ test('a request that cannot be served is a failure value, logged when unexpected
 			}
 			expect(result).toEqual({ ok: false, failure: { kind: problem === 'no key' ? 'not_configured' : 'failed' } });
 			expect(error).toHaveBeenCalled();
+			expectInformativeLogs(error);
 			if (problem !== 'crash') expect(youtubeCalls()).toBe(0);
 			if (problem === 'unknown billing') expect(await videoAllowance(requester)).toEqual({ ok: false, failure: { kind: 'failed' } });
 		})

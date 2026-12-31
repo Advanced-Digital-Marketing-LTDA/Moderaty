@@ -3,6 +3,7 @@ import fc from 'fast-check';
 import { beforeEach, expect, test, vi } from 'vitest';
 import './testarbitraries';
 import { youtubeQuotaUsage } from '$lib/server/db/schema';
+import { expectInformativeLogs } from '$lib/server/testlogs';
 import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { youtubeEndpoint } from './youtube';
 import { flushYoutubeUnits, isQuotaFailure, markQuotaExhausted, pacificDay, readQuotaExhaustedToday, readYoutubeUnitsToday, recordYoutubeUnits, type YoutubeEndpoint } from './quota';
@@ -119,6 +120,7 @@ test('a quota refusal holds for the rest of its Pacific day only, is logged, and
 			await expect(readQuotaExhaustedToday(testDb().db, refused)).resolves.toBe(false);
 			await markQuotaExhausted(testDb().db, refused);
 			expect(console.error).toHaveBeenCalledTimes(1);
+			expectInformativeLogs(console.error);
 			await expect(readQuotaExhaustedToday(testDb().db, refused)).resolves.toBe(true);
 			await expect(readQuotaExhaustedToday(testDb().db, asked)).resolves.toBe(pacificDate(asked) === pacificDate(refused));
 			const row = await testDb().db.select().from(youtubeQuotaUsage).where(eq(youtubeQuotaUsage.day, pacificDate(refused))).get();

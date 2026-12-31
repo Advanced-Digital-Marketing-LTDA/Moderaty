@@ -7,6 +7,7 @@ const fetchWithRetry = vi.hoisted(() => vi.fn<(input: URL, init?: RequestInit, d
 vi.mock('$lib/server/http', () => ({ fetchWithRetry }));
 
 import { CommentSearchError, fetchSearchVideo, searchVideoComments, youtubeApiKey } from './commentSearch';
+import { expectInformativeLogs } from '$lib/server/testlogs';
 import { commentItem, youtubeJson } from './testyoutube';
 import './testarbitraries';
 
@@ -45,10 +46,13 @@ test('the API key is the trimmed setting, and a blank one fails loudly', async (
 			else {
 				expect(result).toEqual({ kind: 'not_configured' });
 				expect(error).toHaveBeenCalled();
+				expectInformativeLogs(error);
 			}
 		})
 	);
 });
+
+const rarely = <T>(good: fc.Arbitrary<T>, bad: fc.Arbitrary<unknown>) => fc.oneof({ arbitrary: good, weight: 6 }, { arbitrary: bad, weight: 1 });
 
 const imageArb = (host: string) =>
 	fc.oneof(
@@ -59,12 +63,9 @@ const imageArb = (host: string) =>
 const allowed = (host: string, url: string | undefined) => (url?.startsWith(`https://${host}/`) ? url : null);
 
 // What YouTube may send as a count: valid ones, and everything that is not a non-negative whole number.
-const countArb = fc.oneof(
-	fc.constant(undefined),
-	fc.nat(1_000_000_000),
-	fc.nat(1_000_000_000).map(String),
-	fc.constantFrom('-1', 'lots', '', '1.5'),
-	fc.constantFrom(-1, 1.5, true)
+const countArb = rarely(
+	fc.oneof(fc.constant(undefined), fc.nat(1_000_000_000), fc.nat(1_000_000_000).map(String)),
+	fc.constantFrom('-1', 'lots', '', '1.5', -1, 1.5, true)
 );
 const goodCount = (count: unknown) => count === undefined || /^\d+$/.test(String(count)) && (typeof count === 'string' || typeof count === 'number');
 const counted = (count: unknown) => (count === undefined ? null : Number(count));
@@ -74,16 +75,17 @@ test('a video is read field by field, and anything malformed fails the call', as
 		fc.asyncProperty(
 			fc.record({
 				id: videoIdArb,
-				answered: fc.constantFrom('same', 'same', 'same', 'other', 'none'),
+				answered: rarely(fc.constant('same'), fc.constantFrom('other', 'none')),
 				title: fc.oneof({ arbitrary: wordArb, weight: 4 }, { arbitrary: fc.constantFrom(undefined, '', 42), weight: 1 }),
 				channelTitle: fc.option(wordArb, { nil: undefined }),
 				thumbnails: fc.record({ medium: imageArb('i.ytimg.com'), high: imageArb('i.ytimg.com'), default: imageArb('i.ytimg.com') }),
+				emptySizes: fc.boolean(),
 				viewCount: countArb,
 				commentCount: countArb,
 				key: wordArb
 			}),
 			async (world) => {
-				const thumbnails = Object.fromEntries(Object.entries(world.thumbnails).map(([size, url]) => [size, { url }]));
+				const thumbnails = Object.fromEntries(Object.entries(world.thumbnails).map(([size, url]) => [size, url === undefined && !world.emptySizes ? undefined : { url }]));
 				const item = {
 					id: world.answered === 'other' ? `${world.id}x` : world.id,
 					snippet: { title: world.title, channelTitle: world.channelTitle, thumbnails },
@@ -157,6 +159,7 @@ test('a request that fails to complete or returns no usable list is a logged fai
 
 			expect(await outcome(() => fetchSearchVideo(videoId, 'secret-key', 0))).toEqual({ kind: 'failed' });
 			expect(error).toHaveBeenCalled();
+			expectInformativeLogs(error);
 			expect(error.mock.calls.join()).not.toContain('secret-key');
 		})
 	);
@@ -198,7 +201,6 @@ test('a search reaches YouTube only when the video, text and page token are well
 });
 
 // A comment as YouTube may send it: each field is usually good.
-const rarely = <T>(good: fc.Arbitrary<T>, bad: fc.Arbitrary<unknown>) => fc.oneof({ arbitrary: good, weight: 6 }, { arbitrary: bad, weight: 1 });
 const commentArb = fc.record({
 	text: rarely(fc.record({ matches: fc.boolean() }), fc.constantFrom('', 42)),
 	publishedAt: rarely(fc.constant('2026-12-06T10:00:00Z'), fc.constantFrom('yesterday', 5)),
@@ -208,7 +210,7 @@ const commentArb = fc.record({
 	broken: rarely(fc.constant(false), fc.constant(true))
 });
 type CommentSpec = typeof commentArb extends fc.Arbitrary<infer T> ? T : never;
-const threadArb = fc.record({ top: commentArb, replies: fc.array(commentArb, { maxLength: 3 }), total: rarely(fc.option(fc.nat(99), { nil: undefined }), fc.constantFrom(-2, 'x')), broken: rarely(fc.constant(false), fc.constant(true)) });
+const threadArb = fc.record({ noReplies: fc.constantFrom(undefined, null, {}, { comments: 'none' }, 'none'), top: commentArb, replies: fc.array(commentArb, { maxLength: 3 }), total: rarely(fc.option(fc.nat(99), { nil: undefined }), fc.constantFrom(-2, 'x')), broken: rarely(fc.constant(false), fc.constant(true)) });
 
 test('each well-formed comment becomes a card, replies only when they contain the text, and the rest are counted as skipped', async () => {
 	await fc.assert(
@@ -220,7 +222,7 @@ test('each well-formed comment becomes a card, replies only when they contain th
 				return commentItem(id, text as string, { publishedAt: spec.publishedAt, likeCount: spec.likeCount, authorDisplayName: spec.author, authorProfileImageUrl: spec.avatar });
 			};
 			const items = threads.map((thread, i) =>
-				thread.broken ? null : { id: `t${i}`, snippet: { topLevelComment: build(thread.top, `t${i}`), totalReplyCount: thread.total }, replies: { comments: thread.replies.map((reply, j) => build(reply, `t${i}.r${j}`)) } }
+				thread.broken ? null : { id: `t${i}`, snippet: { topLevelComment: build(thread.top, `t${i}`), totalReplyCount: thread.total }, replies: thread.replies.length ? { comments: thread.replies.map((reply, j) => build(reply, `t${i}.r${j}`)) } : thread.noReplies }
 			);
 			const { warn } = fresh(() => youtubeJson({ items, nextPageToken: next }));
 

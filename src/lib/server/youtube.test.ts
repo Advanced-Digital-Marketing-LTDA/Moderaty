@@ -1,6 +1,7 @@
 import fc from 'fast-check';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import '$lib/server/testarbitraries';
+import { expectInformativeLogs } from '$lib/server/testlogs';
 
 const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
 
@@ -146,6 +147,7 @@ test('a degraded comment is kept and warned about, one that cannot be moderated 
 			});
 			expect(result.comments).toEqual(expected);
 			expect(console.warn).toHaveBeenCalledTimes(warnings);
+			expectInformativeLogs(console.warn);
 		}),
 		{ numRuns: 300 }
 	);
@@ -207,6 +209,7 @@ test('video metadata is asked for in parallel batches of 50, with descriptions c
 				return [id, { title: `title ${id}`, description: typeof description === 'string' ? description.slice(0, 500) : '' }];
 			}));
 			expect(console.warn).toHaveBeenCalledTimes(ids.length - good.length);
+			expectInformativeLogs(console.warn);
 		}),
 		{ numRuns: 40 }
 	);
@@ -271,10 +274,12 @@ test('a failed write says whether YouTube refused it, cannot find the comment, o
 			if (status === 404) {
 				expect(error).toBeInstanceOf(CommentNotFoundError);
 				expect((error as CommentNotFoundError).commentIds).toEqual(chunks(ids)[failing]);
+				expect(error!.message.split(/[\s,]+/)).toEqual(expect.arrayContaining(chunks(ids)[failing]));
 				return;
 			}
 			expect(error).not.toBeInstanceOf(CommentNotFoundError);
 			expect(error instanceof YoutubeWriteRefusedError).toBe([400, 401, 403, 405, 422, 429].includes(status));
+			if (error instanceof YoutubeWriteRefusedError) expect(error.name).toBe(YoutubeWriteRefusedError.name);
 			expect(error!.message).toContain(String(status));
 			expect(error!.message).toContain(detail);
 		}),

@@ -135,7 +135,7 @@ test('what happens while the provider is asked decides whether the handle is sto
 				await expect(run).rejects.toThrow('lookup unavailable');
 				expect(await rows()).toEqual(before);
 			} else if (meanwhile === 'removed' || meanwhile === 'reconnected') {
-				await expect(run).rejects.toMatchObject({ status: meanwhile === 'reconnected' ? 409 : 400 });
+				await expect(run).rejects.toMatchObject({ status: meanwhile === 'reconnected' ? 409 : 400, message: expect.stringMatching(/\w/) });
 				expect(await rows()).toEqual(during);
 			} else {
 				await expect(run).resolves.toMatchObject({ handle: name });

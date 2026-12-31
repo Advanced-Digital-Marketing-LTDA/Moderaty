@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 
 import { memberships, organizations, users } from '$lib/server/db/schema';
+import { expectInformativeLogs } from '$lib/server/testlogs';
 import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { resolveOpenAiKey } from './openaiKey';
 import './testarbitraries';
@@ -40,6 +41,7 @@ test('a complimentary lifetime organization scores on the deployment key, and an
 					return;
 				}
 				expect(error).toHaveBeenCalled();
+				expectInformativeLogs(error);
 				// Without a stored key that can be read, a lifetime organization gets nothing.
 				if (loud && list === 'unset') expect(outcome).toMatchObject({ thrown: { message: expect.stringContaining('UNLIMITED_ACCESS_EMAILS') } });
 				else if (loud && stored !== null) expect(outcome).toHaveProperty('thrown');

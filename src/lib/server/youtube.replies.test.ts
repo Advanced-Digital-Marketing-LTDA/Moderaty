@@ -1,6 +1,7 @@
 import fc from 'fast-check';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import '$lib/server/testarbitraries';
+import { expectInformativeLogs } from '$lib/server/testlogs';
 
 vi.mock('$env/dynamic/private', () => ({ env: {} }));
 
@@ -120,6 +121,7 @@ test('every reply a thread reports is returned once, skipped as the channel’s 
 			expect(result).toMatchObject({ reachedCursor: end !== -1, nextPageToken: null });
 			// With every comment readable, a warning means replies went unchecked.
 			if (walked.every(({ thread }) => !thread.brokenParent && thread.replies.every((reply) => reply.kind !== 'malformed'))) expect(vi.mocked(console.warn).mock.calls.length > 0).toBe((result.replyShortfall ?? 0) > 0);
+			expectInformativeLogs(console.warn);
 			for (const key of ['replyShortfall', 'ownRepliesSkipped'] as const) if (key in result) expect(result[key]).toBeGreaterThan(0);
 		}),
 		{ numRuns: 300 }
@@ -130,18 +132,26 @@ test('with no usable total or reply list nothing is looked up, and what cannot b
 	const totalArb = fc.oneof(fc.constant(undefined), fc.constantFrom(-1, 2.5, '3', null, 'many'), fc.nat(50));
 	const containerArb = fc.oneof(fc.constant('list' as const), fc.constantFrom('garbage', 5, null, {}, { comments: 'nope' }));
 	await fc.assert(
-		fc.asyncProperty(totalArb, containerArb, fc.array(replyArb, { minLength: 1, maxLength: 5 }), async (total, container, replies) => {
+		fc.asyncProperty(totalArb, containerArb, fc.array(replyArb, { minLength: 1, maxLength: 5 }), fc.boolean(), async (total, container, replies, brokenParent) => {
 			const known = typeof total === 'number' && Number.isInteger(total) && total >= 0;
 			const usable = container === 'list';
 			// A readable list is only looked past when its total is unusable.
-			fc.pre(!usable || !known);
+			fc.pre(brokenParent || !usable || !known);
 			const listed = replies.map((reply, r) => raw(0, r, reply));
-			const calls = stubApi([item(0, CURSOR, false, total, usable ? { comments: listed } : container)]);
+			const calls = stubApi([item(0, CURSOR, brokenParent, total, usable ? { comments: listed } : container)]);
 			vi.mocked(console.warn).mockClear();
 			const result = await fetchNewComments(CHANNEL, 'token', null, { includeReplies: true });
+			expect(calls).toHaveLength(1);
+			expectInformativeLogs(console.warn);
+			if (brokenParent) {
+				// Only the reported total says how many replies went with it; one more warning says so, or says that it is unknown.
+				expect(result.comments).toEqual([]);
+				expect(result.replyShortfall ?? 0).toBe(known ? (total as number) : 0);
+				expect(console.warn).toHaveBeenCalledTimes(2);
+				return;
+			}
 			const kept = usable ? replies.flatMap((reply, r) => (reply.kind === 'other' ? [replyId(0, r)] : [])) : [];
 			const unchecked = usable ? replies.filter((reply) => reply.kind === 'malformed').length : known ? (total as number) : 1;
-			expect(calls).toHaveLength(1);
 			expect(result.comments.map((comment) => comment.id)).toEqual([parentId(0), ...kept]);
 			expect(result.replyShortfall ?? 0).toBe(unchecked);
 			expect(result.overflow).toBeUndefined();

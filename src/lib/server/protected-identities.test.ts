@@ -1,6 +1,7 @@
 import fc from 'fast-check';
 import { beforeEach, expect, test, vi } from 'vitest';
 import '$lib/server/testarbitraries';
+import { expectInformativeLogs } from '$lib/server/testlogs';
 import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { channelAllowedHandles } from '$lib/server/db/schema';
 import { MAX_HANDLES_PER_CHANNEL, loadProtectedIdentities } from './allowlist';
@@ -43,7 +44,9 @@ test('each configured handle protects whoever holds it now, the newest handle na
 			expect(result.byChannelId).toEqual(expected);
 			expect(result.configured).toBe(entries.length > 0);
 			expect(result.unresolved).toBe(entries.some(([, answer]) => failed(answer)));
-			expect(vi.mocked(console.error)).toHaveBeenCalledTimes(result.unresolved ? 1 : 0);
+			const failures = entries.filter(([, answer]) => failed(answer)).length;
+			expect(vi.mocked(console.error).mock.calls.map(([, ...details]) => details)).toEqual(failures ? [[{ channelId: 'mine', failures }, expect.any(Error)]] : []);
+			expectInformativeLogs(console.error);
 			expect(resolve.mock.calls.map(([handle]) => handle).sort()).toEqual(entries.map(([handle]) => handle).sort());
 			const stored = await testDb().db.select().from(channelAllowedHandles).all();
 			expect(JSON.stringify(stored)).not.toMatch(/id-(ann|bob|cat)/);

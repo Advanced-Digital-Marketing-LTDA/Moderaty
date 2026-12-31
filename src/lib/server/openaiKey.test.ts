@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 
+import { expectInformativeLogs } from '$lib/server/testlogs';
 import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { organizations } from '$lib/server/db/schema';
 import { encrypt } from '$lib/server/crypto';
@@ -58,6 +59,8 @@ test('a stored key serves only its lifetime owner, a lifetime organization never
 				const ignored = world.org === 'present' && world.plan !== 'lifetime' && world.stored !== null;
 				const reported = unknown || ignored || (lifetime && (world.stored === null || corrupt));
 				expect(error.mock.calls.length > 0).toBe(reported);
+				expectInformativeLogs(error);
+				for (const [, details] of error.mock.calls) expect(details).toMatchObject({ orgId: ORG });
 				if (world.org === 'none') expect(select).not.toHaveBeenCalled();
 			}
 		)
