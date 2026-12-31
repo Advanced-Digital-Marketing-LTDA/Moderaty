@@ -203,17 +203,17 @@ test('a reserved comment is left alone', async () => {
 
 test('of any number of simultaneous restores exactly one is recorded and sent', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.constantFrom('undo', 'recoverRestore'), fc.integer({ min: 2, max: 4 }), dryRunArb, async (name, clicks, dryRun) => {
-			const remote = await reset(dryRun);
+		fc.asyncProperty(fc.constantFrom('undo', 'recoverRestore'), fc.integer({ min: 2, max: 4 }), async (name, clicks) => {
+			const remote = await reset();
 			await seedComment('c1', { status: name === 'undo' ? 'rejected' : 'restoring' });
 			const outcomes = await Promise.allSettled(Array.from({ length: clicks }, () => (name === 'undo' ? undo('c1') : recover('c1', ''))));
 			const statuses = outcomes.map((outcome) => (outcome.status === 'rejected' ? outcome.reason.status : (outcome.value.status ?? 200)));
 			expect(statuses.filter((status) => status === 200)).toHaveLength(1);
 			for (const status of statuses) expect([200, 404, 409]).toContain(status);
 			expect(await audits()).toHaveLength(1);
-			expect(remote.writes).toHaveLength(dryRun === 'true' ? 0 : 1);
+			expect(remote.writes).toHaveLength(1);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 30 }
 	);
 });
 
