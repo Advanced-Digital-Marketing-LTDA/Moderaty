@@ -295,9 +295,9 @@ describe('event inbox', () => {
 				expect(await receipt('evt_same')).toMatchObject({ processingAttempts: failures + 1, processedAt: expect.any(String) });
 				const reads = mocks.sessionsRetrieve.mock.calls.length;
 				for (let i = 0; i < redeliveries; i += 1) expect(await handleStripeEvent(event)).toBe(true);
-				expect(mocks.sessionsRetrieve.mock.calls.length).toBe(reads);
+				expect(mocks.sessionsRetrieve.mock.calls).toHaveLength(reads);
 				expect(await handleStripeEvent(stripeEvent('checkout.session.completed', { id: 'cs_1' }))).toBe(true);
-				expect(mocks.sessionsRetrieve.mock.calls.length).toBe(reads + 1);
+				expect(mocks.sessionsRetrieve.mock.calls).toHaveLength(reads + 1);
 				expect(await getCredits('org-1')).toBe(500);
 				expect((await orgRow()).stripeDefaultPmId).toBe('pm_1');
 			}),
@@ -521,7 +521,7 @@ describe('checkout fulfillment', () => {
 						expect(first[1]).toEqual({ idempotencyKey: 'refund:ungrantable:cs_1' });
 					}
 					expect(await ledger()).toEqual([]);
-					expect((await entitlements()).length).toBe(c.why === 'duplicate lifetime' ? 1 : 0);
+					expect(await entitlements()).toHaveLength(c.why === 'duplicate lifetime' ? 1 : 0);
 				}
 			),
 			{ numRuns: 120 }
@@ -1434,7 +1434,7 @@ describe('refunds', () => {
 						expect(await testDb().db.select().from(stripePendingReversals)).toEqual([]);
 					} else {
 						expect(await testDb().db.select().from(stripeRefundObservations)).toMatchObject([{ chargeId: 'ch_1' }]);
-						expect((await testDb().db.select().from(stripePendingReversals)).length).toBe(c.full ? 1 : 0);
+						expect(await testDb().db.select().from(stripePendingReversals)).toHaveLength(c.full ? 1 : 0);
 					}
 					expect(mocks.subscriptionsCancel).toHaveBeenCalledTimes(!gone && c.full && (c.link === 'invoice' || c.link === 'tracked subscription') ? 1 : 0);
 				}

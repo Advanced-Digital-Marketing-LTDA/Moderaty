@@ -6279,7 +6279,7 @@
 				"name": "claimVideo > the allowance resets at midnight Pacific and past days are swept"
 			},
 			"to": null,
-			"reason": "Covered by \"a claim sweeps every row of a past day, and nothing of the day it claims in\" in the same file."
+			"reason": "Covered by \"each claim sweeps a bounded batch of past rows until none is left, and none of the day it claims in\" in the same file."
 		},
 		{
 			"from": {

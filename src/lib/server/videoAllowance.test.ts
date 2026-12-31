@@ -88,16 +88,27 @@ test('each requester gets its tier of different videos per Pacific day, counted 
 	);
 });
 
-test('a claim sweeps every row of a past day, and nothing of the day it claims in', async () => {
+test('each claim sweeps a bounded batch of past rows until none is left, and none of the day it claims in', async () => {
+	const backlog = fc.oneof(fc.integer({ min: 1, max: 100 }), fc.integer({ min: 101, max: 130 }));
 	await fc.assert(
-		fc.asyncProperty(instant, fc.integer({ min: 25, max: 100 }), fc.uniqueArray(video, { minLength: 1, maxLength: 3 }), requesterArb, async (now, days, videos, who) => {
+		fc.asyncProperty(instant, fc.integer({ min: 25, max: 100 }), backlog, requesterArb, async (now, hours, past, who) => {
 			await wipeTables(['public_tool_video_uses']);
 			const db = testDb().db;
-			for (const id of videos) await claimVideo(db, who, id, now);
-			const later = now + days * HOUR;
-			await claimVideo(db, who, 'video999999', later);
-			const stored = await db.select().from(publicToolVideoUses).all();
-			expect(stored.map((row) => [row.day, row.videoId])).toEqual([[pacificDay(later), 'video999999']]);
+			const later = now + hours * HOUR;
+			await db.insert(publicToolVideoUses).values(Array.from({ length: past }, (_, n) => ({ scope: 'comment-search-visitor', subjectHash: `past-${n}`, day: pacificDay(now), videoId: 'video000000' })));
+			let left = past;
+			let batch = 0;
+			for (let claim = 0; left > 0; claim++) {
+				await claimVideo(db, who, `video99999${claim}`, later);
+				const stored = await db.select().from(publicToolVideoUses).all();
+				const remaining = stored.filter((row) => row.day !== pacificDay(later)).length;
+				batch ||= past - remaining;
+				expect(batch).toBeGreaterThan(0);
+				expect(batch).toBeLessThanOrEqual(100);
+				expect(remaining).toBe(Math.max(0, left - batch));
+				expect(stored).toHaveLength(remaining + Math.min(claim + 1, countOf(who).limit));
+				left = remaining;
+			}
 		}),
 		{ numRuns: 30 }
 	);

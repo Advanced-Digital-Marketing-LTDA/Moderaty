@@ -283,7 +283,7 @@ test('only card failures count against the card; an unknown outcome retries the 
 				errors.mockClear();
 				expect(await maybeTriggerAutoTopUp('org-1')).toBe(due && outcome === 'succeeds');
 				expect(logged()).not.toContain('test-secret');
-				expect(create.mock.calls.length).toBe(sent + (due ? 1 : 0));
+				expect(create.mock.calls).toHaveLength(sent + (due ? 1 : 0));
 				if (!due) continue;
 				const call = create.mock.calls.at(-1)!;
 				const reused: boolean = pending !== null && now - pending.at <= 72 * HOUR;

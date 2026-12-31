@@ -177,7 +177,7 @@ test('the webhook and the page agree on a test checkout whichever org plan it la
 			// An unmetered org is refunded rather than granted.
 			if (plan === 'lifetime') mocks.sessionsRetrieve.mockResolvedValue({ ...session, payment_intent: { ...session.payment_intent, latest_charge: chargeFor('refunded') } });
 			expect(outcomeOf(await loadPage(sessionId))).toBe(plan === 'lifetime' ? 'refunded' : 'granted');
-			expect((await testDb().db.select().from(creditTransactions)).length).toBe(plan === 'lifetime' ? 0 : 1);
+			expect(await testDb().db.select().from(creditTransactions)).toHaveLength(plan === 'lifetime' ? 0 : 1);
 		}),
 		{ numRuns: 20 }
 	);
