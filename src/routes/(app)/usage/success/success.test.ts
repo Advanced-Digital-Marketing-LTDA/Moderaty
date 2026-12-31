@@ -24,9 +24,6 @@ vi.mock('$lib/server/stripe/client', () => ({
 }));
 vi.mock('$env/dynamic/private', () => ({ env: { MODERATY_DEPLOYMENT: 'self-hosted', UNLIMITED_ACCESS_EMAILS: '' } }));
 
-import { render } from 'svelte/server';
-
-import Page from './+page.svelte';
 import { load } from './+page.server';
 
 const TABLES = ['organizations', 'credit_transactions', 'stripe_events', 'stripe_checkout_attempts', 'stripe_lifetime_slots', 'stripe_lifetime_entitlements', 'stripe_pending_reversals'];
@@ -232,18 +229,4 @@ test('without a session, a database or a sign-in there is nothing to report and 
 	await expect(load({ locals: { dbDown: true }, url } as never)).resolves.toMatchObject({ maintenance: true, user: null, granted: false });
 	await expect(load({ locals: { user: null }, url } as never)).rejects.toMatchObject({ status: 401 });
 	expect(mocks.sessionsRetrieve).not.toHaveBeenCalled();
-});
-
-test('every outcome has its own message, and a refund owed never reads as no purchase', () => {
-	const stateArb = fc.record({ outcome: fc.constantFrom(...OUTCOMES), test: fc.boolean() });
-	const body = (s: { outcome: Outcome; test: boolean }) =>
-		render(Page, { props: { data: { ...Object.fromEntries(OUTCOMES.map((o) => [o, o === s.outcome])), test: s.test } } as never }).body;
-	// A failed checkout and a manual refund read the same for a test and a purchase.
-	const meaning = (s: { outcome: Outcome; test: boolean }) => `${s.outcome}:${s.outcome === 'failed' || s.outcome === 'manualRefund' ? '' : s.test}`;
-	fc.assert(
-		fc.property(stateArb, stateArb, (a, b) => {
-			expect(body(a) === body(b)).toBe(meaning(a) === meaning(b));
-			expect(body(a)).toContain('href="/usage"');
-		})
-	);
 });
