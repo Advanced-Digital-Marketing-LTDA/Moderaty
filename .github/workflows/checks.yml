@@ -90,7 +90,7 @@ jobs:
             !src/lib/server/pipeline/{fake-youtube,staging.reply-shape}.test.ts
       - name: Fail rewritten tests that check less than before
         if: success() || failure()
-        uses: Advanced-Digital-Marketing-LTDA/workflows/test-rewrite-gate@366ac6268009c8fefacaaff479bc9a4501725381
+        uses: Advanced-Digital-Marketing-LTDA/workflows/test-rewrite-gate@ce05d2133cfc2e3a57c3b4496088f11e4aaae580
         with:
           base: origin/${{ github.base_ref }}
           tests: '{src,scripts}/**/*.test.{ts,mjs}'
