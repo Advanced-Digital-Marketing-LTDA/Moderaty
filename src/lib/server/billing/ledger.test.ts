@@ -1,5 +1,6 @@
 import { asc, eq } from 'drizzle-orm';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import fc from 'fast-check';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
 	env: { UNLIMITED_ACCESS_EMAILS: '', MODERATY_DEPLOYMENT: 'official-hosted' } as Record<string, string | undefined>
@@ -7,777 +8,588 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 
-import { countDbStatements, setupTestDb, testDb } from '$lib/server/testdb';
+import { countDbStatements, DAY_MS, setupTestDb, statementSql, testDb, wipeTables } from '$lib/server/testdb';
+import '$lib/server/testarbitraries';
 import { db } from '$lib/server/db';
-import { creditTransactions, memberships, organizations, stripePendingReversals, stripeSubscriptionPeriods, stripeAutoTopupRecoveries, stripeRefundObservations, users } from '$lib/server/db/schema';
+import { creditTransactions, memberships, organizations, stripePendingReversals, stripeSubscriptionPeriods, stripeAutoTopupRecoveries, stripeRefundObservations, stripeDisputeReversals, users } from '$lib/server/db/schema';
 import {
-	applyLedgerDelta,
-	assertCreditsPurchasable,
-	consumeCredit,
-	consumeCreditsBulk,
-	drainPendingReversals,
-	findGrantForStripe,
-	getCredits,
-	listCreditTransactions,
-	monthStartIso,
-	orgIsMetered,
-	pauseForObservedStripeRefund,
-	queuePendingReversal,
-	usageSummary
+	applyLedgerDelta, assertCreditsPurchasable, commentChargeRef, consumeCredit, consumeCreditsBulk, drainPendingReversals, findGrantForStripe, getCredits, hasChargeAnchor,
+	listCreditTransactions, monthStartIso, orgIsMetered, pauseForObservedStripeRefund, queuePendingReversal, sweepStalePendingReversals, usageSummary,
+	UNMETERED_CREDIT_GRANT_ERROR, UNMETERED_CREDIT_PURCHASE_ERROR
 } from './ledger';
 
-setupTestDb(['organizations', 'credit_transactions', 'stripe_events', 'stripe_pending_reversals', 'stripe_subscription_periods', 'stripe_auto_topup_recoveries', 'stripe_refund_observations', 'memberships', 'users']);
+const TABLES = ['organizations', 'credit_transactions', 'stripe_pending_reversals', 'stripe_subscription_periods', 'stripe_auto_topup_recoveries', 'stripe_refund_observations', 'memberships', 'users'];
+setupTestDb(TABLES);
 
-async function seedOrg(orgId = 'org-1', credits: number | null = null, stripeCustomerId: string | null = null): Promise<void> {
-	await testDb().db
-		.insert(organizations)
-		.values({ id: orgId, name: 'Test org', creditsRemaining: credits, stripeCustomerId });
+const NOW = Date.parse('2026-11-15T12:00:00.000Z');
+const at = (offset: number) => new Date(NOW + offset).toISOString();
+
+beforeEach(() => {
+	vi.useFakeTimers({ toFake: ['Date'], now: NOW });
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+	mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
+	mocks.env.UNLIMITED_ACCESS_EMAILS = '';
+});
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+});
+
+const orgRow = async (id = 'org-1') => (await db.select().from(organizations).where(eq(organizations.id, id)).get())!;
+const rows = () => db.select().from(creditTransactions).orderBy(asc(creditTransactions.id)).all();
+const periodRows = () => db.select().from(stripeSubscriptionPeriods).orderBy(asc(stripeSubscriptionPeriods.id)).all();
+const recoveries = () => db.select().from(stripeAutoTopupRecoveries).all();
+
+async function seedOrg(values: Partial<typeof organizations.$inferInsert> = {}): Promise<void> {
+	await wipeTables(TABLES);
+	await db.insert(organizations).values({ id: 'org-1', name: 'Org', ...values });
 }
 
-/** Seeds a credit grant for a Stripe charge so findGrantForStripe matches it. */
-async function seedChargeGrant(chargeId: string, orgId = 'org-1', credits = 100): Promise<void> {
-	await testDb().db.insert(creditTransactions).values({
-		orgId,
-		delta: credits,
-		reason: 'purchase',
-		refType: 'charge',
-		refId: chargeId,
-		chargeId,
-		balanceAfter: credits
-	});
-}
+// ---------------------------------------------------------------------------
+// Balances and charges
+// ---------------------------------------------------------------------------
 
-/** Seeds a paid period: live by default, or with its whole window in the past. */
-async function seedHostedPeriod(includedCredits: number, consumedCredits = 0, orgId = 'org-1', expired = false): Promise<void> {
-	const now = Date.now();
-	const [start, end] = expired ? [now - 2 * 86_400_000, now - 86_400_000] : [now - 60_000, now + 60_000];
-	const key = expired ? `expired-${orgId}` : orgId;
-	await testDb().db.insert(stripeSubscriptionPeriods).values({
-		orgId,
-		subscriptionId: `sub-${orgId}`,
-		invoiceId: `in-${key}`,
-		periodKey: `period-${key}`,
-		periodStart: new Date(start).toISOString(),
-		periodEnd: new Date(end).toISOString(),
-		includedCredits,
-		consumedCredits,
-		status: 'paid'
-	});
-}
+const periodArb = fc
+	.record({
+		status: fc.constantFrom('paid', 'paid', 'paid', 'refunded', 'disputed', 'void'),
+		start: fc.constantFrom(-2 * DAY_MS, -DAY_MS, 0, 1),
+		end: fc.constantFrom(-1, 0, 1, DAY_MS, 2 * DAY_MS),
+		included: fc.nat(6),
+		spent: fc.nat(6)
+	})
+	.map((period) => ({ ...period, consumed: Math.min(period.spent, period.included) }));
+const accountArb = fc
+	.record({
+		plan: fc.constantFrom('free', 'hosted', 'lifetime'),
+		subscribed: fc.boolean(),
+		credits: fc.oneof(fc.constant(null), fc.nat(8)),
+		periods: fc.array(periodArb, { maxLength: 3 }),
+		listed: fc.boolean()
+	})
+	// A paid period always comes with its subscription.
+	.map((account) => ({ ...account, subscribed: account.subscribed || account.periods.length > 0 }));
+type Account = typeof accountArb extends fc.Arbitrary<infer T> ? T : never;
 
-const seedExpiredPeriod = (includedCredits: number, consumedCredits: number) => seedHostedPeriod(includedCredits, consumedCredits, 'org-1', true);
-
-describe('complimentary owners are never metered or charged', () => {
-	beforeEach(() => {
-		mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
-			mocks.env.UNLIMITED_ACCESS_EMAILS = '';
-	});
-
-	async function seedOwner(orgId: string, email: string): Promise<void> {
-		const userId = `user-${orgId}`;
-		await db.insert(users).values({ id: userId, googleSub: `sub-${userId}`, email, displayName: userId });
-		await db.insert(memberships).values({ userId, orgId, role: 'owner' });
+async function seedAccount(account: Account): Promise<void> {
+	await seedOrg({ plan: account.plan, creditsRemaining: account.credits, stripeSubscriptionId: account.subscribed ? 'sub-1' : null });
+	for (const [n, period] of account.periods.entries()) {
+		await db.insert(stripeSubscriptionPeriods).values({
+			orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: `in-${n}`, periodKey: `p-${n}`, periodStart: at(period.start), periodEnd: at(period.end),
+			includedCredits: period.included, consumedCredits: period.consumed, status: period.status
+		});
 	}
-	const refIds = (count: number) => Array.from({ length: count }, (_, index) => `comment-${index}`);
+	await db.insert(users).values({ id: 'user-1', googleSub: 'sub-1', email: 'owner@example.test', displayName: 'Owner' });
+	await db.insert(memberships).values({ userId: 'user-1', orgId: 'org-1', role: 'owner' });
+	mocks.env.UNLIMITED_ACCESS_EMAILS = account.listed ? 'owner@example.test' : '';
+}
 
-	test('an exempt org with a balance stages comments uncharged and reports unmetered', async () => {
-		mocks.env.UNLIMITED_ACCESS_EMAILS = 'owner@example.test';
-		await seedOrg('org-1', 5);
-		await seedOwner('org-1', 'owner@example.test');
-		const result = await consumeCreditsBulk(db, 'org-1', 'comment', refIds(10));
-		expect(result).toMatchObject({ charged: [], metered: false });
-		expect(await getCredits('org-1')).toBe(5);
-		expect(await orgIsMetered('org-1')).toBe(false);
-	});
+const spendable = (period: Account['periods'][number]) => period.status === 'paid' && period.start <= 0 && period.end > 0;
+/** Lifetime, complimentary, and accounts that never bought anything are never counted. */
+const isMetered = (account: Account) => account.plan !== 'lifetime' && !account.listed && (account.plan === 'hosted' || account.subscribed || account.credits !== null);
+const balanceOf = (account: Account) => (account.credits ?? 0) + account.periods.filter(spendable).reduce((sum, period) => sum + period.included - period.consumed, 0);
 
-	test('the same org, unlisted, is metered and charged as usual', async () => {
-		mocks.env.UNLIMITED_ACCESS_EMAILS = 'someone-else@example.test';
-		await seedOrg('org-1', 5);
-		await seedOwner('org-1', 'owner@example.test');
-		const result = await consumeCreditsBulk(db, 'org-1', 'comment', refIds(10));
-		expect(result).toMatchObject({ metered: true });
-		expect(result.charged).toHaveLength(5);
-		expect(await getCredits('org-1')).toBe(0);
-		expect(await orgIsMetered('org-1')).toBe(true);
-	});
+test('the balance is the purchased credits plus what is left of every live paid period', async () => {
+	await fc.assert(
+		fc.asyncProperty(accountArb, async (account) => {
+			await seedAccount(account);
+			expect(await getCredits('org-1')).toBe(balanceOf(account));
+			expect(await orgIsMetered('org-1')).toBe(isMetered(account));
+		})
+	);
 });
 
-describe('rollover contract', () => {
-	test('an expired paid period contributes nothing to the balance', async () => {
-		await seedOrg('org-1', 7);
-		await seedExpiredPeriod(100, 40);
-		expect(await getCredits('org-1')).toBe(7);
-	});
+const refArb = fc.constantFrom('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j');
 
-	test('renewal never carries the previous period remainder forward', async () => {
-		await seedOrg('org-1', 5);
-		await seedExpiredPeriod(100, 40);
-		await seedHostedPeriod(100, 30);
-		expect(await getCredits('org-1')).toBe(5 + 70);
-	});
-
-	test('expiry leaves the purchased balance untouched', async () => {
-		await seedOrg('org-1', 250);
-		await seedExpiredPeriod(100, 0);
-		expect(await getCredits('org-1')).toBe(250);
-		expect((await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get())?.creditsRemaining).toBe(250);
-	});
-});
-
-describe('drainPendingReversals crash-consistency', () => {
-	test('a delayed grant drains an earlier refund without overriding newer consent', async () => {
-		await seedOrg('org-1', 100);
-		await queuePendingReversal('ch_1', 'refund', undefined, '2026-09-30T13:10:00.000Z');
-		await testDb().db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupConsentedAt: '2026-09-30T13:11:00.000Z' }).where(eq(organizations.id, 'org-1'));
-		await seedChargeGrant('ch_1');
-		expect(await drainPendingReversals('ch_1')).toBe(1);
-		expect(await getCredits('org-1')).toBe(0);
-		expect(await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get()).toMatchObject({ autoTopupEnabled: 1, autoTopupState: 'idle' });
-	});
-
-	test('a delayed refund disables auto top-up in the transaction that removes its credits', async () => {
-		await seedOrg('org-1', 100);
-		await testDb().db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle' }).where(eq(organizations.id, 'org-1'));
-		await seedChargeGrant('ch_1');
-		await queuePendingReversal('ch_1', 'refund');
-		expect(await drainPendingReversals('ch_1')).toBe(1);
-		expect(await getCredits('org-1')).toBe(0);
-		expect(await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get()).toMatchObject({ autoTopupEnabled: 0, autoTopupState: 'disabled', autoTopupPauseReason: 'refund' });
-	});
-
-	test('a stop between the first and second reversal keeps the second obligation durable for a retry', async () => {
-		// Both a refund AND a dispute can be pending for one charge (delayed
-		// grant). The old code deleted EVERY pending row for the charge right
-		// after the FIRST row's ledger mutation — a crash before the second
-		// mutation erased its obligation. Each row must be deleted by its own
-		// id inside the SAME transaction as its ledger mutation.
-		//
-		// Row order is NOT guaranteed (SQLite serves WHERE charge_id from the
-		// UNIQUE(charge_id, reason) index — 'dispute' sorts before 'refund'),
-		// so the assertions are order-independent: exactly one reversal is
-		// applied, exactly one obligation survives, and they are different
-		// reasons — nothing is lost.
-		await seedOrg('org-1', 100);
-		await seedChargeGrant('ch_1');
-		await queuePendingReversal('ch_1', 'refund');
-		await queuePendingReversal('ch_1', 'dispute');
-
-		const realTx = testDb().db.transaction.bind(testDb().db);
-		let calls = 0;
-		const txSpy = vi.spyOn(testDb().db, 'transaction').mockImplementation(async (cb) => {
-			calls += 1;
-			if (calls === 1) return realTx(cb); // first row commits normally
-			throw new Error('simulated process stop before row 2');
-		});
-
-		try {
-			await expect(drainPendingReversals('ch_1')).rejects.toThrow('simulated process stop');
-		} finally {
-			txSpy.mockRestore();
-		}
-
-		const remaining = await testDb().db.select().from(stripePendingReversals).all();
-		expect(remaining).toHaveLength(1); // the unprocessed obligation survives for a retry
-
-		// Exactly ONE reversal was applied; the surviving obligation is the
-		// OTHER reason — the crash lost nothing.
-		const applied = await testDb()
-			.db.select({ refType: creditTransactions.refType })
-			.from(creditTransactions)
-			.where(eq(creditTransactions.chargeId, 'ch_1'))
-			.all();
-		const appliedReasons = applied.filter((r) => r.refType === 'refund' || r.refType === 'dispute').map((r) => r.refType);
-		expect(appliedReasons).toHaveLength(1);
-		expect(appliedReasons[0]).not.toBe(remaining[0].reason);
-		expect(await getCredits('org-1')).toBe(0);
-	});
-
-
-	test('preserves a later dispute ID when the pending row already exists', async () => {
-		await queuePendingReversal('ch_1', 'dispute');
-		await queuePendingReversal('ch_1', 'dispute', 'disp_1');
-		expect((await testDb().db.select().from(stripePendingReversals).get())?.disputeId).toBe('disp_1');
-		await queuePendingReversal('ch_1', 'dispute', 'disp_2');
-		expect((await testDb().db.select().from(stripePendingReversals).get())?.disputeId).toBe('disp_1');
-	});
-
-	test('deletes each applied row by its own id inside a transaction — never a bare db.delete of the whole charge', async () => {
-		await seedOrg('org-1', 100);
-		await seedChargeGrant('ch_1');
-		await queuePendingReversal('ch_1', 'refund');
-		await queuePendingReversal('ch_1', 'dispute');
-
-		const deleteSpy = vi.spyOn(testDb().db, 'delete');
-		try {
-			await drainPendingReversals('ch_1');
-		} finally {
-			deleteSpy.mockRestore();
-		}
-
-		// All deletes must go through the per-row transactions (crash-safe);
-		// a bare db.delete would have wiped both rows before both mutations.
-		expect(deleteSpy).not.toHaveBeenCalled();
-		expect(await testDb().db.select().from(stripePendingReversals).all()).toHaveLength(0);
-		// 'dispute' sorts before 'refund' on the UNIQUE index: the dispute takes
-		// 100 → 0, then the refund reversal floors at 0 — a refunded grant never
-		// leaves a negative debt balance (disputes stay unbounded for won-restore).
-		expect(await getCredits('org-1')).toBe(0);
-	});
-});
-
-describe('orgIsMetered', () => {
-	test('an org with neither balance nor customer is unmetered (self-hosted / pre-billing)', async () => {
-		await seedOrg('org-1', null, null);
-		expect(await orgIsMetered('org-1')).toBe(false);
-	});
-
-	test('an org with a balance is metered even with no customer', async () => {
-		await seedOrg('org-1', 500, null);
-		expect(await orgIsMetered('org-1')).toBe(true);
-	});
-
-	test('an org with only a Stripe customer is unmetered (checkout opened, never purchased)', async () => {
-		// A customer is created when Checkout OPENS — before any purchase.
-		// Metering must be based on a successful credit purchase (a non-null
-		// balance), never on customer existence: a cancelled/failed checkout
-		// must not flip an unlimited org into the credit gate.
-		await seedOrg('org-1', null, 'cus_1');
-		expect(await orgIsMetered('org-1')).toBe(false);
-	});
-
-	test('a LIFETIME org is unmetered even after a credit purchase', async () => {
-		// The lifetime hosted plan promises unlimited moderated comments (Terms
-		// §6.1(c)). The Usage page lets any owner buy credit bundles, and the
-		// first grant flips creditsRemaining from null to a number — metering
-		// must consult the plan, or a lifetime org silently becomes a finite
-		// balance that pauses AI scoring (codex review).
-		await testDb().db.insert(organizations).values({
-			id: 'org-1',
-			name: 'Test org',
-			plan: 'lifetime',
-			creditsRemaining: 500,
-			stripeCustomerId: 'cus_1'
-		});
-		expect(await orgIsMetered('org-1')).toBe(false);
-	});
-
-	test('fails loudly for an unknown org', async () => {
-		await expect(orgIsMetered('missing')).rejects.toThrow('org not found');
-	});
-});
-
-describe('assertCreditsPurchasable', () => {
-	test('passes for metered orgs, throws for the unmetered lifetime plan', async () => {
-		// Credit checkout creation must reject an
-		// unlimited plan before planting an attempt — a lifetime org buying
-		// credits pays real money for a balance it can never need (MOD-35).
-		await seedOrg('org-1', null, null);
-		await expect(assertCreditsPurchasable('org-1')).resolves.toBeUndefined();
-		await seedOrg('org-2', 500, 'cus_1');
-		await expect(assertCreditsPurchasable('org-2')).resolves.toBeUndefined();
-
-		await testDb().db.update(organizations).set({ plan: 'lifetime' }).where(eq(organizations.id, 'org-1'));
-		await expect(assertCreditsPurchasable('org-1')).rejects.toThrow(/lifetime/);
-	});
-
-	test('fails loudly for an unknown org', async () => {
-		await expect(assertCreditsPurchasable('missing')).rejects.toThrow('org not found');
-	});
-});
-
-
-describe('consumeCredit', () => {
-	test('an unmetered (lifetime) org never consumes a credit, even holding a balance', async () => {
-		// Unlimited scoring must not burn a stranded pre-upgrade balance 1 per
-		// AI comment — no decrement, no ledger row. The MOD-36 decision: the
-		// balance freezes until the org is metered again.
-		await seedOrg('org-1', 500, 'cus_1');
-		await testDb().db.update(organizations).set({ plan: 'lifetime' }).where(eq(organizations.id, 'org-1'));
-		expect(await consumeCredit(db, 'org-1', 'comment-1')).toBe(false);
-		const org = await testDb().db.select({ creditsRemaining: organizations.creditsRemaining }).from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(org?.creditsRemaining).toBe(500);
-		expect(await testDb().db.select().from(creditTransactions)).toHaveLength(0);
-	});
-
-	test('charges one credit and records the row with the new balance', async () => {
-		await seedOrg('org-1', 5);
-		const charged = await consumeCredit(db, 'org-1', 'comment-1');
-		expect(charged).toBe(true);
-		expect(await getCredits('org-1')).toBe(4);
-		const rows = await listCreditTransactions('org-1');
-		expect(rows).toHaveLength(1);
-		expect(rows[0]).toMatchObject({ orgId: 'org-1', delta: -1, reason: 'consume', refType: 'comment', refId: 'comment-1' });
-		expect(rows[0].balanceAfter).toBe(4);
-	});
-
-	test('is idempotent: the same comment is charged exactly once', async () => {
-		await seedOrg('org-1', 5);
-		expect(await consumeCredit(db, 'org-1', 'comment-1')).toBe(true);
-		expect(await consumeCredit(db, 'org-1', 'comment-1')).toBe(false);
-		expect(await getCredits('org-1')).toBe(4);
-	});
-
-	test('at balance 0 the comment is not charged and no ledger row survives', async () => {
-		await seedOrg('org-1', 0);
-		expect(await consumeCredit(db, 'org-1', 'comment-1')).toBe(false);
-		expect(await getCredits('org-1')).toBe(0);
-		expect(await listCreditTransactions('org-1')).toHaveLength(0);
-	});
-
-	test('an org with a null balance behaves as zero', async () => {
-		await seedOrg('org-1', null);
-		expect(await consumeCredit(db, 'org-1', 'comment-1')).toBe(false);
-	});
-
-	test('fails loudly for an unknown org', async () => {
-		await expect(consumeCredit(db, 'missing', 'comment-1')).rejects.toThrow('org not found');
-	});
-});
-
-describe('consumeCreditsBulk', () => {
-	test('allocates subscription allowance before purchased credits and keeps retries covered', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Hosted', plan: 'hosted', creditsRemaining: 5 });
-		await seedHostedPeriod(2);
-		const refIds = ['a', 'b', 'c'];
-
-		const first = await consumeCreditsBulk(db, 'org-1', 'comment', refIds);
-
-		expect(first).toEqual({ charged: refIds, covered: [], uncharged: [], metered: true });
-		const period = await testDb().db.select().from(stripeSubscriptionPeriods).get();
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		const rows = await testDb().db.select().from(creditTransactions).orderBy(asc(creditTransactions.id)).all();
-		expect(period?.consumedCredits).toBe(2);
-		expect(org?.creditsRemaining).toBe(4);
-		expect(rows.map((row) => [row.refId, row.balanceAfter])).toEqual([['a', 5], ['b', 5], ['c', 4]]);
-
-		const retry = await consumeCreditsBulk(db, 'org-1', 'comment', refIds);
-
-		expect(retry).toEqual({ charged: [], covered: refIds, uncharged: [], metered: true });
-		expect((await testDb().db.select().from(stripeSubscriptionPeriods).get())?.consumedCredits).toBe(2);
-		expect((await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get())?.creditsRemaining).toBe(4);
-		expect(await testDb().db.select().from(creditTransactions)).toHaveLength(3);
-	});
-
-	test('consumes the earliest-EXPIRING period first, not the newest-starting one', async () => {
-		// codex: ordering by period_start DESC spent the newest period's
-		// allowance first — the older period's included credits could expire
-		// unused while the org burned fresh allowance it would have had anyway.
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Hosted', plan: 'hosted', creditsRemaining: null });
-		const now = Date.now();
-		// A started earlier AND expires earlier (the renewal tail of an old
-		// subscription); B started later and outlives A.
-		await testDb().db.insert(stripeSubscriptionPeriods).values([
-			{
-				orgId: 'org-1',
-				subscriptionId: 'sub-old',
-				invoiceId: 'in-old',
-				periodKey: 'period-old',
-				periodStart: new Date(now - 30 * 86_400_000).toISOString(),
-				periodEnd: new Date(now + 3_600_000).toISOString(),
-				includedCredits: 10,
-				consumedCredits: 0,
-				status: 'paid'
-			},
-			{
-				orgId: 'org-1',
-				subscriptionId: 'sub-new',
-				invoiceId: 'in-new',
-				periodKey: 'period-new',
-				periodStart: new Date(now - 86_400_000).toISOString(),
-				periodEnd: new Date(now + 30 * 86_400_000).toISOString(),
-				includedCredits: 10,
-				consumedCredits: 0,
-				status: 'paid'
+test('each ref is charged at most once, from the period that expires first and then from purchased credits', async () => {
+	await fc.assert(
+		fc.asyncProperty(accountArb, fc.array(fc.array(refArb, { maxLength: 8 }), { minLength: 1, maxLength: 3 }), fc.constantFrom('comment' as const, 'feedback' as const), async (account, batches, refType) => {
+			await seedAccount(account);
+			const anchored = new Set<string>();
+			const consumed = account.periods.map((period) => period.consumed);
+			let credits = account.credits;
+			let written = 0;
+			// Periods in the order they must be spent: earliest end first.
+			const order = account.periods.map((_, n) => n).filter((n) => spendable(account.periods[n])).sort((a, b) => account.periods[a].end - account.periods[b].end || a - b);
+			for (const batch of batches) {
+				const unique = [...new Set(batch)];
+				const result = await consumeCreditsBulk(db, 'org-1', refType, batch);
+				if (unique.length === 0) {
+					expect(result).toEqual({ charged: [], covered: [], uncharged: [] });
+				} else if (!isMetered(account)) {
+					expect(result).toEqual({ charged: [], covered: [], uncharged: unique, metered: false });
+				} else {
+					const covered = unique.filter((ref) => anchored.has(ref));
+					const wanted = unique.filter((ref) => !anchored.has(ref));
+					const fromPeriods = account.plan === 'hosted' || account.subscribed ? order.reduce((sum, n) => sum + account.periods[n].included - consumed[n], 0) : 0;
+					const periodFunded = Math.min(wanted.length, fromPeriods);
+					const charged = wanted.slice(0, periodFunded + Math.min(wanted.length - periodFunded, Math.max(0, credits ?? 0)));
+					expect(result).toEqual({ charged, covered, uncharged: wanted.slice(charged.length), metered: true });
+					let owed = periodFunded;
+					for (const n of order) {
+						const take = Math.min(owed, account.periods[n].included - consumed[n]);
+						consumed[n] += take;
+						owed -= take;
+					}
+					const added = (await rows()).slice(written);
+					expect(added.map((row) => [row.refId, row.refType, row.delta, row.reason, row.balanceAfter])).toEqual(
+						charged.map((ref, i) => [ref, refType, -1, 'consume', i < periodFunded ? credits : (credits ?? 0) - (i - periodFunded + 1)])
+					);
+					if (charged.length > periodFunded) credits = (credits ?? 0) - (charged.length - periodFunded);
+					written += added.length;
+					for (const ref of charged) anchored.add(ref);
+				}
+				expect((await orgRow()).creditsRemaining).toBe(credits);
+				expect((await periodRows()).map((row) => row.consumedCredits)).toEqual(consumed);
+				expect(await rows()).toHaveLength(written);
+				for (const ref of unique) expect(await hasChargeAnchor(db, 'org-1', refType, ref)).toBe(anchored.has(ref));
 			}
-		]);
-
-		const result = await consumeCreditsBulk(db, 'org-1', 'comment', ['a', 'b', 'c']);
-
-		expect(result).toEqual({ charged: ['a', 'b', 'c'], covered: [], uncharged: [], metered: true });
-		const periods = await testDb().db.select().from(stripeSubscriptionPeriods).orderBy(asc(stripeSubscriptionPeriods.id)).all();
-		expect(periods.map((period) => [period.periodKey, period.consumedCredits])).toEqual([
-			['period-old', 3], // expires first — consumed first
-			['period-new', 0]
-		]);
-	});
-
-	test('returns the ordered shortfall after using the available allowance and purchased credits', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Hosted', plan: 'hosted', creditsRemaining: 2 });
-		await seedHostedPeriod(3, 2);
-		const refIds = ['a', 'b', 'c', 'd'];
-
-		const result = await consumeCreditsBulk(db, 'org-1', 'feedback', refIds);
-
-		expect(result).toEqual({ charged: ['a', 'b', 'c'], covered: [], uncharged: ['d'], metered: true });
-		expect((await testDb().db.select().from(stripeSubscriptionPeriods).get())?.consumedCredits).toBe(3);
-		expect((await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get())?.creditsRemaining).toBe(0);
-		expect(await testDb().db.select().from(creditTransactions)).toHaveLength(3);
-	});
-
-	test('deduplicates ref ids without changing their input order', async () => {
-		await seedOrg('org-1', 5);
-
-		const result = await consumeCreditsBulk(db, 'org-1', 'comment', ['first', 'second', 'first', 'third', 'second']);
-
-		expect(result).toEqual({ charged: ['first', 'second', 'third'], covered: [], uncharged: [], metered: true });
-		expect((await testDb().db.select().from(creditTransactions).orderBy(asc(creditTransactions.id)).all()).map((row) => row.refId)).toEqual([
-			'first', 'second', 'third'
-		]);
-	});
-
-	test('an unmetered org leaves all refs uncharged and writes no ledger rows', async () => {
-		await seedOrg('org-1', 500);
-		await testDb().db.update(organizations).set({ plan: 'lifetime' }).where(eq(organizations.id, 'org-1'));
-		const refIds = ['a', 'b', 'c'];
-
-		const result = await consumeCreditsBulk(db, 'org-1', 'comment', refIds);
-
-		expect(result).toEqual({ charged: [], covered: [], uncharged: refIds, metered: false });
-		expect((await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get())?.creditsRemaining).toBe(500);
-		expect(await testDb().db.select().from(creditTransactions)).toHaveLength(0);
-	});
-
-	test('fails loudly when the organization is missing', async () => {
-		await expect(consumeCreditsBulk(db, 'missing', 'comment', ['a'])).rejects.toThrow('org not found: missing');
-	});
-
-	test('an empty request returns empty groups without issuing statements', async () => {
-		const { value, count } = await countDbStatements(testDb().db, () => consumeCreditsBulk(db, 'missing', 'comment', []));
-
-		expect(value).toEqual({ charged: [], covered: [], uncharged: [] });
-		expect(count).toBe(0);
-	});
-
-	test('statement count is independent of batch size from 3 to 300 refs', async () => {
-		await testDb().db.insert(organizations).values({ id: 'org-3', name: 'Hosted', plan: 'hosted', creditsRemaining: 1000 });
-		await testDb().db.insert(organizations).values({ id: 'org-300', name: 'Hosted', plan: 'hosted', creditsRemaining: 1000 });
-		await seedHostedPeriod(1000, 0, 'org-3');
-		await seedHostedPeriod(1000, 0, 'org-300');
-		const smallRefs = ['small-a', 'small-b', 'small-c'];
-		const largeRefs = Array.from({ length: 300 }, (_, index) => `large-${index}`);
-
-		const small = await countDbStatements(testDb().db, () => consumeCreditsBulk(db, 'org-3', 'comment', smallRefs));
-		const large = await countDbStatements(testDb().db, () => consumeCreditsBulk(db, 'org-300', 'comment', largeRefs));
-
-		expect(small.value.charged).toEqual(smallRefs);
-		expect(large.value.charged).toEqual(largeRefs);
-		// Six as before, plus one complimentary-owner membership query for a metered org.
-		expect(small.count).toBe(7);
-		expect(large.count).toBe(small.count);
-	});
+		}),
+		{ numRuns: 150 }
+	);
 });
 
-describe('applyLedgerDelta', () => {
-	test('grants credits and records the purchase row keyed by checkout session', async () => {
-		await seedOrg('org-1', 0);
-		const applied = await applyLedgerDelta(db, {
-			orgId: 'org-1',
-			delta: 500,
-			reason: 'purchase',
-			refType: 'checkout_session',
-			refId: 'cs_123',
-			paymentIntentId: 'pi_123',
-			chargeId: 'ch_123'
-		});
-		expect(applied).toBe(true);
-		expect(await getCredits('org-1')).toBe(500);
-		const rows = await listCreditTransactions('org-1');
-		expect(rows).toHaveLength(1);
-		expect(rows[0].balanceAfter).toBe(500);
-	});
-
-	test('is idempotent: the same session never grants twice', async () => {
-		await seedOrg('org-1', 0);
-		expect(await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_123' })).toBe(true);
-		expect(await applyLedgerDelta(db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_123' })).toBe(false);
-		expect(await getCredits('org-1')).toBe(500);
-	});
-
-	test('reverses credits (negative delta) idempotently', async () => {
-		await seedOrg('org-1', 500);
-		const applied = await applyLedgerDelta(db, { orgId: 'org-1', delta: -500, reason: 'refund', refType: 'charge', refId: 'ch_123' });
-		expect(applied).toBe(true);
-		expect(await getCredits('org-1')).toBe(0);
-		expect(await applyLedgerDelta(db, { orgId: 'org-1', delta: -500, reason: 'refund', refType: 'charge', refId: 'ch_123' })).toBe(false);
-		expect(await getCredits('org-1')).toBe(0);
-	});
-
-	test('fails loudly for an unknown org', async () => {
-		await expect(applyLedgerDelta(db, { orgId: 'missing', delta: 100, reason: 'purchase', refType: 'checkout_session', refId: 'cs_x' })).rejects.toThrow('org not found');
-	});
+test('a single comment charge says whether this call took the credit', async () => {
+	await fc.assert(
+		fc.asyncProperty(accountArb, refArb, fc.option(fc.uuid()), async (account, comment, scan) => {
+			await seedAccount(account);
+			const ref = commentChargeRef(comment, scan);
+			expect(ref === comment).toBe(scan === null);
+			expect(ref.startsWith(comment)).toBe(true);
+			const affordable = isMetered(account) && (account.plan === 'hosted' || account.subscribed ? balanceOf(account) : (account.credits ?? 0)) > 0;
+			expect(await consumeCredit(db, 'org-1', ref)).toBe(affordable);
+			expect(await consumeCredit(db, 'org-1', ref)).toBe(false);
+		})
+	);
 });
 
-describe('findGrantForStripe', () => {
-	test('finds a grant by payment intent id', async () => {
-		await seedOrg('org-1', 0);
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 2000, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1' });
-		const match = await findGrantForStripe(db, { paymentIntentId: 'pi_1' });
-		expect(match).toEqual({ orgId: 'org-1', credits: 2000 });
-	});
-
-	test('finds a grant by charge id', async () => {
-		await seedOrg('org-1', 0);
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 100, reason: 'auto_topup', refType: 'payment_intent', refId: 'pi_2', paymentIntentId: 'pi_2', chargeId: 'ch_2' });
-		const match = await findGrantForStripe(db, { chargeId: 'ch_2' });
-		expect(match).toEqual({ orgId: 'org-1', credits: 100 });
-	});
-
-	test('never counts won-dispute restores (adjust) as part of the charge grant', async () => {
-		// A refund must reverse what the charge ORIGINALLY granted — a restore
-		// row (money that came back after a won dispute) is not part of it.
-		await seedOrg('org-1', 0);
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 2000, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', paymentIntentId: 'pi_1', chargeId: 'ch_1' });
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 2000, reason: 'adjust', refType: 'dispute', refId: 'du_1', chargeId: 'ch_1' });
-		const match = await findGrantForStripe(db, { chargeId: 'ch_1' });
-		expect(match).toEqual({ orgId: 'org-1', credits: 2000 });
-	});
-
-	test('returns null when nothing matches', async () => {
-		expect(await findGrantForStripe(db, { chargeId: 'ch_none' })).toBeNull();
-	});
-
-	test('never matches consumption rows', async () => {
-		await seedOrg('org-1', 5);
-		await consumeCredit(db, 'org-1', 'comment-1');
-		expect(await findGrantForStripe(db, { paymentIntentId: 'pi_x', chargeId: 'ch_x' })).toBeNull();
-	});
+test('the number of statements does not grow with the batch', async () => {
+	const statements = async (size: number) => {
+		await seedOrg({ plan: 'hosted', creditsRemaining: 1000, stripeSubscriptionId: 'sub-1' });
+		await db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-1', periodKey: 'p', periodStart: at(-1), periodEnd: at(1), includedCredits: 1000 });
+		const run = await countDbStatements(testDb().db, () => consumeCreditsBulk(db, 'org-1', 'comment', Array.from({ length: size }, (_, i) => `ref-${i}`)));
+		expect(run.value.charged).toHaveLength(size);
+		return run.count;
+	};
+	const one = await statements(1);
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 2, max: 300 }), async (size) => {
+			expect(await statements(size)).toBe(one);
+		}),
+		{ numRuns: 10 }
+	);
+	await expect(countDbStatements(testDb().db, () => consumeCreditsBulk(db, 'no-org', 'comment', []))).resolves.toMatchObject({ count: 0 });
 });
 
-describe('usageSummary', () => {
-	test('reports remaining, lifetime and this-month usage', async () => {
-		await seedOrg('org-1', 3);
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 100, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1' });
-		await consumeCredit(db, 'org-1', 'c1');
-		await consumeCredit(db, 'org-1', 'c2');
-		// A consumption from last month must not count into this month.
-		await testDb().db.insert(creditTransactions).values({
-			orgId: 'org-1',
-			delta: -1,
-			reason: 'consume',
-			refType: 'comment',
-			refId: 'c-old',
-			createdAt: '2000-01-15T12:00:00.000Z'
-		});
-		await testDb().db
-			.update(organizations)
-			.set({ creditsRemaining: 2 })
-			.where(eq(organizations.id, 'org-1'));
-		const summary = await usageSummary('org-1');
-		expect(summary.remaining).toBe(2);
-		expect(summary.usedLifetime).toBe(3);
-		expect(summary.usedThisMonth).toBe(2);
-	});
-
-	test('aggregates in SQL — never fetches every consume row into memory', async () => {
-		// The usage page must stay bounded as the ledger grows: SUM over the
-		// (org_id, created_at) index, not a lifetime row fetch + JS reduce.
-		await seedOrg('org-1', 100);
-		await consumeCredit(db, 'org-1', 'c1');
-		await testDb().db.insert(creditTransactions).values({
-			orgId: 'org-1',
-			delta: -7,
-			reason: 'consume',
-			refType: 'comment',
-			refId: 'c-old',
-			createdAt: '2000-01-15T12:00:00.000Z'
-		});
-		const statements: string[] = [];
-		const client = testDb().client;
-		const originalExecute = client.execute.bind(client);
-		client.execute = ((stmt: unknown) => {
-			const sqlText = String((stmt as { sql?: string }).sql ?? stmt);
-			statements.push(sqlText);
-			return originalExecute(stmt as never);
-		}) as never;
-		let summary: { remaining: number; usedLifetime: number; usedThisMonth: number };
-		try {
-			summary = await usageSummary('org-1');
-		} finally {
-			client.execute = originalExecute;
-		}
-
-		expect(summary).toEqual({ remaining: 99, usedLifetime: 8, usedThisMonth: 1 });
-		// The consumption totals must come from SUM() queries, and NO query may
-		// fetch the full consume rows just to add them up.
-		expect(statements.some((s) => s.includes('SUM('))).toBe(true);
-		expect(statements.some((s) => s.includes('from `credit_transactions`') && !s.includes('SUM('))).toBe(false);
-	});
-
-	test('a refund/dispute reversal never inflates used credits', async () => {
-		await seedOrg('org-1', 0);
-		// 100 purchased, 2 consumed, then fully refunded (the -100 reversal).
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: 100, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1' });
-		await consumeCredit(db, 'org-1', 'c1');
-		await consumeCredit(db, 'org-1', 'c2');
-		await applyLedgerDelta(db, { orgId: 'org-1', delta: -100, reason: 'refund', refType: 'charge', refId: 'ch_1' });
-
-		const summary = await usageSummary('org-1');
-		// Only the two consumption rows count as "used" — the -100 refund
-		// reversal is money leaving the ledger, not moderation usage.
-		expect(summary.usedLifetime).toBe(2);
-		expect(summary.usedThisMonth).toBe(2);
-	});
-
-
-	test('hosted consumption atomically uses the paid period before purchased overage', async () => {
-		const periodStart = new Date(Date.now() - 60_000).toISOString();
-		const periodEnd = new Date(Date.now() + 60_000).toISOString();
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Hosted', plan: 'hosted', creditsRemaining: 2 });
-		await testDb().db.insert(stripeSubscriptionPeriods).values({
-			orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-1', periodKey: 'period-1',
-			periodStart, periodEnd, includedCredits: 100, consumedCredits: 0, status: 'paid'
-		});
-		expect(await consumeCredit(testDb().db as never, 'org-1', 'comment-1')).toBe(true);
-		const period = await testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, 'in-1')).get();
-		const org = await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get();
-		expect(period?.consumedCredits).toBe(1);
-		expect(org?.creditsRemaining).toBe(2);
-		expect(await getCredits('org-1')).toBe(101);
-	});
-
-	test('an exhausted hosted period falls back to purchased overage', async () => {
-		const periodStart = new Date(Date.now() - 60_000).toISOString();
-		const periodEnd = new Date(Date.now() + 60_000).toISOString();
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Hosted', plan: 'hosted', creditsRemaining: 1 });
-		await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-1', periodKey: 'period-1', periodStart, periodEnd, includedCredits: 1, consumedCredits: 1, status: 'paid' });
-		expect(await consumeCredit(testDb().db, 'org-1', 'comment-1')).toBe(true);
-		const period = await testDb().db.select().from(stripeSubscriptionPeriods).where(eq(stripeSubscriptionPeriods.invoiceId, 'in-1')).get();
-		expect(period?.consumedCredits).toBe(1);
-		expect((await testDb().db.select().from(organizations).where(eq(organizations.id, 'org-1')).get())?.creditsRemaining).toBe(0);
-		expect(await consumeCredit(testDb().db, 'org-1', 'comment-2')).toBe(false);
-	});
-	test('a lifetime org still counts its live paid subscription period — the comments were paid for, not refunded', async () => {
-		// Cancel→lifetime during the wind-down: the hosted period row stays
-		// 'paid' and inside its window, so its unconsumed included comments
-		// belong in the balance — upgrading the plan must not hide them.
-		const periodStart = new Date(Date.now() - 60_000).toISOString();
-		const periodEnd = new Date(Date.now() + 60_000).toISOString();
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'LT', plan: 'lifetime', creditsRemaining: 100 });
-		await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-1', periodKey: 'period-1', periodStart, periodEnd, includedCredits: 100, consumedCredits: 0, status: 'paid' });
-		expect(await getCredits('org-1')).toBe(200);
-	});
-
-	test('a canceled hosted subscription remains metered instead of becoming free unlimited access', async () => {
-		const periodStart = new Date(Date.now() - 60_000).toISOString();
-		const periodEnd = new Date(Date.now() + 60_000).toISOString();
-		await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Canceled', plan: 'free', stripeSubscriptionId: 'sub-1', stripeSubscriptionStatus: 'canceled' });
-		await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub-1', invoiceId: 'in-1', periodKey: 'period-1', periodStart, periodEnd, includedCredits: 100, consumedCredits: 0, status: 'paid' });
-		expect(await orgIsMetered('org-1')).toBe(true);
-		expect(await consumeCredit(testDb().db as never, 'org-1', 'comment-1')).toBe(true);
-		expect(await getCredits('org-1')).toBe(99);
-	});
-
-	test('monthStartIso is the first of the current UTC month', () => {
-		expect(monthStartIso()).toMatch(/^\d{4}-\d{2}-01T00:00:00\.000Z$/);
-	});
-
-	test('zero usage for a fresh org', async () => {
-		await seedOrg('org-1', 0);
-		const summary = await usageSummary('org-1');
-		expect(summary).toEqual({ remaining: 0, usedLifetime: 0, usedThisMonth: 0 });
-	});
+test('every ledger operation on a missing org is an error', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.uuid(), async (orgId) => {
+			const missing = `org not found: ${orgId}`;
+			await expect(getCredits(orgId)).rejects.toThrow(missing);
+			await expect(orgIsMetered(orgId)).rejects.toThrow(missing);
+			await expect(assertCreditsPurchasable(orgId)).rejects.toThrow(missing);
+			await expect(consumeCredit(db, orgId, 'c')).rejects.toThrow(missing);
+			await expect(applyLedgerDelta(db, { orgId, delta: 1, reason: 'purchase', refType: 'charge', refId: 'ch' })).rejects.toThrow(missing);
+		}),
+		{ numRuns: 20 }
+	);
 });
 
-test('a legacy queued refund uses its first observation time to preserve newer consent', async () => {
-	await seedOrg();
-	await queuePendingReversal('ch_legacy', 'refund');
-	await db.update(stripePendingReversals).set({ createdAt: '2026-09-30T12:00:00.000Z', occurredAt: null });
-	await db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupConsentedAt: '2026-09-30T12:10:00.000Z' });
-	await applyLedgerDelta(db, { orgId: 'org-1', delta: 100, reason: 'purchase', refType: 'checkout_session', refId: 'cs_legacy', chargeId: 'ch_legacy' });
-	await drainPendingReversals('ch_legacy');
-	expect(await getCredits('org-1')).toBe(0);
-	expect((await db.select().from(organizations).get())?.autoTopupEnabled).toBe(1);
+test('only an unlimited plan is refused a credit purchase', async () => {
+	await fc.assert(
+		fc.asyncProperty(accountArb, async (account) => {
+			await seedAccount(account);
+			const purchase = assertCreditsPurchasable('org-1');
+			if (account.plan === 'lifetime') await expect(purchase).rejects.toThrow(UNMETERED_CREDIT_PURCHASE_ERROR);
+			else await expect(purchase).resolves.toBeUndefined();
+		}),
+		{ numRuns: 30 }
+	);
 });
 
-test('a failed refund mutation rolls back the credit ledger and automatic top-up pause together', async () => {
-	await seedOrg('org-1', 500);
-	await db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle' });
-	await testDb().client.execute("CREATE TRIGGER fail_refund_balance BEFORE UPDATE OF credits_remaining ON organizations BEGIN SELECT RAISE(ABORT, 'refund write failed'); END");
-	try {
-		await expect(applyLedgerDelta(db, { orgId: 'org-1', delta: -500, reason: 'refund', refType: 'refund', refId: 'ch_rollback' })).rejects.toThrow('Failed query');
-		expect(await getCredits('org-1')).toBe(500);
-		expect(await db.select().from(creditTransactions)).toEqual([]);
-		expect((await db.select().from(organizations).get())?.autoTopupEnabled).toBe(1);
-	} finally { await testDb().client.execute('DROP TRIGGER fail_refund_balance'); }
+// ---------------------------------------------------------------------------
+// Grants and reversals
+// ---------------------------------------------------------------------------
+
+const deltaArb = fc.record({
+	delta: fc.integer({ min: -50, max: 50 }).filter((value) => value !== 0),
+	reason: fc.constantFrom('purchase' as const, 'auto_topup' as const, 'refund' as const, 'dispute' as const, 'adjust' as const),
+	refType: fc.constantFrom('charge' as const, 'checkout_session' as const, 'refund' as const),
+	refId: fc.constantFrom('r1', 'r2', 'r3', 'r4'),
+	floorAtZero: fc.boolean(),
+	upgrade: fc.boolean()
 });
 
-
-test.each([false, true])('an older observed refund retains completed-payment recovery and newer consent (resumed: %s)', async (resumed) => {
-	await seedOrg('org-1', 100, 'cus_1');
-	await db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle' });
-	await db.insert(creditTransactions).values({ orgId: 'org-1', delta: 100, reason: 'auto_topup', refType: 'payment_intent', refId: 'pi_replacement', paymentIntentId: 'pi_replacement', chargeId: 'ch_replacement', createdAt: '2026-09-30T13:10:30.000Z' });
-	await pauseForObservedStripeRefund(db, 'org-1', 'ch_purchase', 200, '2026-09-30T13:11:00.000Z');
-	if (resumed) await db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupConsentedAt: '2026-09-30T13:12:00.000Z' });
-	await pauseForObservedStripeRefund(db, 'org-1', 'ch_purchase', 100, '2026-09-30T13:10:00.000Z');
-	expect((await db.select().from(stripeAutoTopupRecoveries)).map(row => row.paymentIntentId)).toEqual(['pi_replacement']);
-	expect((await db.select().from(organizations).get())?.autoTopupEnabled).toBe(resumed ? 1 : 0);
+test('each anchor is applied exactly once; refunds floor at zero and an unlimited plan takes no grant', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.oneof(fc.constant(null), fc.nat(30)), fc.array(deltaArb, { minLength: 1, maxLength: 8 }), async (start, deltas) => {
+			await seedOrg({ creditsRemaining: start });
+			let balance = start;
+			let lifetime = false;
+			const seen = new Set<string>();
+			const applied: [number, number][] = [];
+			for (const { upgrade, ...input } of deltas) {
+				if (upgrade) {
+					lifetime = true;
+					await db.update(organizations).set({ plan: 'lifetime' });
+				}
+				const anchor = `${input.refType} ${input.refId}`;
+				const call = applyLedgerDelta(db, { orgId: 'org-1', ...input });
+				if (seen.has(anchor)) {
+					expect(await call).toBe(false);
+				} else if (input.delta > 0 && lifetime) {
+					await expect(call).rejects.toThrow(UNMETERED_CREDIT_GRANT_ERROR);
+				} else {
+					expect(await call).toBe(true);
+					seen.add(anchor);
+					const floored = input.delta < 0 && (input.reason === 'refund' || input.floorAtZero);
+					balance = floored ? Math.max(0, (balance ?? 0) + input.delta) : (balance ?? 0) + input.delta;
+					applied.push([input.delta, balance]);
+				}
+				expect((await orgRow()).creditsRemaining).toBe(balance);
+				expect((await rows()).map((row) => [row.delta, row.balanceAfter])).toEqual(applied);
+			}
+		})
+	);
 });
 
-test('later consent preserves charging while recovering replacements completed before consent', async () => {
-	await seedOrg('org-1', 200, 'cus_1');
-	await db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupConsentedAt: '2026-09-30T13:12:00.000Z' });
-	for (const [id, at] of [['before', '2026-09-30T13:11:00.000Z'], ['after', '2026-09-30T13:13:00.000Z']]) {
-		await db.insert(creditTransactions).values({ orgId: 'org-1', delta: 100, reason: 'auto_topup', refType: 'payment_intent', refId: id, paymentIntentId: id, createdAt: at });
+test('a refund that fails half way changes neither the ledger, the balance nor automatic top-up', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 500 }), async (credits) => {
+			await seedOrg({ creditsRemaining: credits, autoTopupEnabled: 1, autoTopupState: 'idle' });
+			await testDb().client.execute("CREATE TRIGGER fail_refund_balance BEFORE UPDATE OF credits_remaining ON organizations BEGIN SELECT RAISE(ABORT, 'refund write failed'); END");
+			try {
+				await expect(applyLedgerDelta(db, { orgId: 'org-1', delta: -credits, reason: 'refund', refType: 'refund', refId: 'ch' })).rejects.toThrow('Failed query');
+			} finally {
+				await testDb().client.execute('DROP TRIGGER fail_refund_balance');
+			}
+			expect(await rows()).toEqual([]);
+			expect(await orgRow()).toMatchObject({ creditsRemaining: credits, autoTopupEnabled: 1 });
+		}),
+		{ numRuns: 10 }
+	);
+});
+
+const grantRow = fc.record({
+	reason: fc.constantFrom('purchase' as const, 'auto_topup' as const, 'adjust' as const, 'consume' as const),
+	delta: fc.integer({ min: -20, max: 20 }),
+	paymentIntentId: fc.constantFrom(null, 'pi-1', 'pi-2'),
+	chargeId: fc.constantFrom(null, 'ch-1', 'ch-2')
+});
+
+test('what a payment granted is the sum of its positive rows, never a restore', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(grantRow, { maxLength: 6 }), fc.constantFrom(undefined, 'pi-1', 'pi-2'), fc.constantFrom(undefined, 'ch-1', 'ch-2'), async (ledger, paymentIntentId, chargeId) => {
+			await seedOrg();
+			for (const [n, row] of ledger.entries()) await db.insert(creditTransactions).values({ orgId: 'org-1', refType: 'admin', refId: `r-${n}`, ...row });
+			const granted = ledger.filter((row) => row.delta > 0 && row.reason !== 'adjust' && ((paymentIntentId && row.paymentIntentId === paymentIntentId) || (chargeId && row.chargeId === chargeId)));
+			expect(await findGrantForStripe(db, { paymentIntentId, chargeId })).toEqual(
+				granted.length ? { orgId: 'org-1', credits: granted.reduce((sum, row) => sum + row.delta, 0) } : null
+			);
+		})
+	);
+});
+
+// ---------------------------------------------------------------------------
+// Usage
+// ---------------------------------------------------------------------------
+
+const usageRow = fc.record({
+	reason: fc.constantFrom('consume' as const, 'consume' as const, 'refund' as const, 'dispute' as const, 'purchase' as const),
+	delta: fc.integer({ min: -9, max: 9 }),
+	// The month starts 14.5 days before NOW.
+	age: fc.constantFrom(0, DAY_MS, 14 * DAY_MS, 15 * DAY_MS, 400 * DAY_MS)
+});
+
+test('usage counts only consumption, this month and ever, without fetching the rows', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(usageRow, { maxLength: 10 }), fc.nat(50), async (ledger, credits) => {
+			await seedOrg({ creditsRemaining: credits });
+			await db.insert(organizations).values({ id: 'org-2', name: 'Other' });
+			for (const [n, { age, ...row }] of ledger.entries()) await db.insert(creditTransactions).values({ orgId: 'org-1', refType: 'comment', refId: `r-${n}`, createdAt: at(-age), ...row });
+			await db.insert(creditTransactions).values({ orgId: 'org-2', refType: 'comment', refId: 'other', delta: -3, reason: 'consume' });
+			const spent = ledger.filter((row) => row.reason === 'consume' && row.delta < 0);
+			const client = testDb().client;
+			const execute = client.execute.bind(client);
+			const executed: string[] = [];
+			const spy = vi.spyOn(client, 'execute').mockImplementation((statement) => {
+				executed.push(statementSql(statement));
+				return execute(statement);
+			});
+			try {
+				expect(await usageSummary('org-1')).toEqual({
+					remaining: credits,
+					usedLifetime: spent.reduce((sum, row) => sum - row.delta, 0),
+					usedThisMonth: spent.filter((row) => row.age <= 14 * DAY_MS).reduce((sum, row) => sum - row.delta, 0)
+				});
+			} finally {
+				spy.mockRestore();
+			}
+			for (const statement of executed.filter((text) => /from [`"]credit_transactions[`"]/.test(text))) expect(statement).toContain('SUM(');
+		}),
+		{ numRuns: 40 }
+	);
+});
+
+test('a month starts at midnight UTC on its first day', () => {
+	fc.assert(
+		fc.property(fc.date({ min: new Date('2000-01-01'), max: new Date('2099-12-31'), noInvalidDate: true }), (date) => {
+			vi.setSystemTime(date);
+			const start = new Date(monthStartIso());
+			expect(monthStartIso().slice(0, 7)).toBe(date.toISOString().slice(0, 7));
+			expect([start.getUTCDate(), start.getUTCHours(), start.getUTCMinutes(), start.getUTCSeconds(), start.getUTCMilliseconds()]).toEqual([1, 0, 0, 0, 0]);
+		})
+	);
+});
+
+test('history is the newest rows first, capped at the limit', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.nat(3), { maxLength: 8 }), fc.integer({ min: 1, max: 6 }), async (ages, limit) => {
+			await seedOrg();
+			for (const [n, age] of ages.entries()) await db.insert(creditTransactions).values({ orgId: 'org-1', refType: 'comment', refId: `r-${n}`, delta: -1, reason: 'consume', createdAt: at(-age * DAY_MS) });
+			const newest = ages.map((age, n) => ({ age, n })).sort((a, b) => a.age - b.age || b.n - a.n).map(({ n }) => `r-${n}`);
+			expect((await listCreditTransactions('org-1', limit)).map((row) => row.refId)).toEqual(newest.slice(0, limit));
+		}),
+		{ numRuns: 40 }
+	);
+});
+
+// ---------------------------------------------------------------------------
+// Reversals that arrived before their grant
+// ---------------------------------------------------------------------------
+
+test('a queued reversal is one per charge and reason, and keeps the first facts it learned', async () => {
+	const facts = fc.record({ reason: fc.constantFrom('refund' as const, 'dispute' as const), disputeId: fc.option(fc.constantFrom('d1', 'd2'), { nil: undefined }), occurredAt: fc.option(fc.constantFrom(at(-1), at(-2)), { nil: undefined }) });
+	await fc.assert(
+		fc.asyncProperty(fc.array(facts, { minLength: 1, maxLength: 6 }), async (calls) => {
+			await wipeTables(TABLES);
+			for (const call of calls) await queuePendingReversal('ch', call.reason, call.disputeId, call.occurredAt);
+			const queued = await db.select().from(stripePendingReversals).all();
+			expect(queued.map((row) => row.reason).sort()).toEqual([...new Set(calls.map((call) => call.reason))].sort());
+			for (const row of queued) {
+				const same = calls.filter((call) => call.reason === row.reason);
+				expect(row.disputeId).toBe(same.find((call) => call.disputeId)?.disputeId ?? null);
+				expect(row.occurredAt).toBe(same.find((call) => call.occurredAt)?.occurredAt ?? null);
+			}
+		}),
+		{ numRuns: 50 }
+	);
+});
+
+const REFUNDED_AT = -DAY_MS;
+const owedArb = fc.record({
+	refund: fc.boolean(),
+	dispute: fc.constantFrom('none' as const, 'open' as const, 'won' as const),
+	granted: fc.integer({ min: 1, max: 100 }),
+	spent: fc.nat(100),
+	consent: fc.constantFrom(null, -60_000, 60_000),
+	dated: fc.boolean()
+});
+type Owed = typeof owedArb extends fc.Arbitrary<infer T> ? T : never;
+
+async function seedOwed(owed: Owed, grantLanded = true): Promise<void> {
+	await seedOrg({ creditsRemaining: owed.granted - Math.min(owed.spent, owed.granted), autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupConsentedAt: owed.consent === null ? null : at(REFUNDED_AT + owed.consent) });
+	if (grantLanded) await db.insert(creditTransactions).values({ orgId: 'org-1', delta: owed.granted, reason: 'purchase', refType: 'charge', refId: 'ch', chargeId: 'ch' });
+	await wipeTables(['stripe_dispute_reversals']);
+	if (owed.refund) {
+		await queuePendingReversal('ch', 'refund', undefined, owed.dated ? at(REFUNDED_AT) : undefined);
+		// An undated reversal is dated by when it was first queued.
+		await db.update(stripePendingReversals).set({ createdAt: at(REFUNDED_AT) });
 	}
-	await pauseForObservedStripeRefund(db, 'org-1', 'ch_original', 100, '2026-09-30T13:10:00.000Z');
-	// 'after' is queued too: its ledger row was written post-consent, but the
-	// PaymentIntent's own created time decides at recovery whether consent
-	// covered the charge — grant-processing time cannot answer that.
-	expect((await db.select().from(stripeAutoTopupRecoveries)).map(row => row.paymentIntentId).sort()).toEqual(['after', 'before']);
-	expect((await db.select().from(organizations).get())?.autoTopupEnabled).toBe(1);
+	if (owed.dispute !== 'none') {
+		await queuePendingReversal('ch', 'dispute', 'dp');
+		await db.insert(stripeDisputeReversals).values({ disputeId: 'dp', chargeId: 'ch', status: owed.dispute === 'won' ? 'won' : 'pending', source: 'unknown' });
+	}
+}
+
+/** A lost dispute takes the whole grant, even into debt; a refund then floors at zero. */
+function settled(owed: Owed) {
+	let balance = owed.granted - Math.min(owed.spent, owed.granted);
+	if (owed.dispute === 'open') balance -= owed.granted;
+	if (owed.refund) balance = Math.max(0, balance - owed.granted);
+	const paused = owed.refund && (owed.consent === null || owed.consent < 0);
+	return { creditsRemaining: balance, autoTopupEnabled: owed.dispute === 'open' || paused ? 0 : 1 };
+}
+
+test('once the grant lands, every queued reversal applies exactly once', async () => {
+	await fc.assert(
+		fc.asyncProperty(owedArb, async (owed) => {
+			const queued = Number(owed.refund) + Number(owed.dispute !== 'none');
+			await seedOwed(owed, false);
+			expect(await drainPendingReversals('ch')).toBe(0);
+			expect(await db.select().from(stripePendingReversals)).toHaveLength(queued);
+
+			await seedOwed(owed);
+			expect(await drainPendingReversals('ch')).toBe(queued);
+			expect(await orgRow()).toMatchObject(settled(owed));
+			expect(await db.select().from(stripePendingReversals)).toEqual([]);
+			expect(await drainPendingReversals('ch')).toBe(0);
+			expect(await orgRow()).toMatchObject(settled(owed));
+			if (owed.dispute !== 'none') {
+				expect(await db.select().from(stripeDisputeReversals).get()).toMatchObject({ source: 'credits', status: owed.dispute === 'won' ? 'restored' : 'reversed' });
+			}
+		}),
+		{ numRuns: 60 }
+	);
 });
 
-test('consent later in the same second protects charging while post-consent deliveries are arbitrated', async () => {
-	await seedOrg('org-1', 100, 'cus_1');
-	await db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupConsentedAt: '2026-09-30T13:10:00.500Z' });
-	await db.insert(creditTransactions).values({ orgId: 'org-1', delta: 100, reason: 'auto_topup', refType: 'payment_intent', refId: 'pi_after', paymentIntentId: 'pi_after', createdAt: '2026-09-30T13:10:00.750Z' });
-	await pauseForObservedStripeRefund(db, 'org-1', 'ch_original', 100, '2026-09-30T13:10:00.000Z');
-	expect((await db.select().from(organizations).get())?.autoTopupEnabled).toBe(1);
-	expect(await db.select().from(stripeAutoTopupRecoveries)).toEqual([expect.objectContaining({ paymentIntentId: 'pi_after' })]);
+test('a stop part way through keeps what is still owed, and a retry ends in the same state', async () => {
+	await fc.assert(
+		fc.asyncProperty(owedArb.filter((owed) => owed.refund && owed.dispute !== 'none'), fc.constantFrom(1, 2), async (owed, stopAt) => {
+			await seedOwed(owed);
+			const transaction = testDb().db.transaction.bind(testDb().db);
+			let calls = 0;
+			const spy = vi.spyOn(testDb().db, 'transaction').mockImplementation(async (callback) => {
+				calls += 1;
+				if (calls === stopAt) throw new Error('process stopped');
+				return transaction(callback);
+			});
+			try {
+				await expect(drainPendingReversals('ch')).rejects.toThrow('process stopped');
+			} finally {
+				spy.mockRestore();
+			}
+			expect(await db.select().from(stripePendingReversals)).toHaveLength(3 - stopAt);
+			await drainPendingReversals('ch');
+			expect(await db.select().from(stripePendingReversals)).toEqual([]);
+			expect(await orgRow()).toMatchObject(settled(owed));
+		}),
+		{ numRuns: 20 }
+	);
 });
 
-test('a grant delivered after consent still queues so the provider timestamp arbitrates consent', async () => {
-	await seedOrg('org-1', 200, 'cus_1');
-	await db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupConsentedAt: '2026-09-30T13:12:00.000Z' });
-	// This webhook arrived after consent, but the PaymentIntent could have been
-	// created before it — only Stripe's own created time can tell.
-	await db.insert(creditTransactions).values({ orgId: 'org-1', delta: 100, reason: 'auto_topup', refType: 'payment_intent', refId: 'pi_delayed', paymentIntentId: 'pi_delayed', createdAt: '2026-09-30T13:14:00.000Z' });
-	await pauseForObservedStripeRefund(db, 'org-1', 'ch_original', 100, '2026-09-30T13:10:00.000Z');
-	expect((await db.select().from(organizations).get())?.autoTopupEnabled).toBe(1);
-	expect((await db.select().from(stripeAutoTopupRecoveries)).map(row => row.paymentIntentId)).toEqual(['pi_delayed']);
+test('the sweep drops only reversals older than two weeks, at most one batch at a time', async () => {
+	const TWO_WEEKS = 14 * DAY_MS;
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.constantFrom(0, TWO_WEEKS - 1, TWO_WEEKS + 1, 3 * TWO_WEEKS), { maxLength: 8 }), fc.integer({ min: 1, max: 5 }), async (ages, limit) => {
+			await wipeTables(TABLES);
+			for (const [n, age] of ages.entries()) await db.insert(stripePendingReversals).values({ chargeId: `ch-${n}`, reason: 'refund', createdAt: at(-age) });
+			vi.mocked(console.error).mockClear();
+			const stale = ages.filter((age) => age > TWO_WEEKS).length;
+			const dropped = await sweepStalePendingReversals(limit);
+			expect(dropped).toBe(Math.min(stale, limit));
+			const left = await db.select().from(stripePendingReversals).all();
+			expect(left).toHaveLength(ages.length - dropped);
+			expect(left.filter((row) => row.createdAt <= at(-TWO_WEEKS - 1))).toHaveLength(stale - dropped);
+			expect(vi.mocked(console.error).mock.calls.length > 0).toBe(dropped > 0);
+		}),
+		{ numRuns: 40 }
+	);
 });
 
-test('each distinct refund changes the pause version but a duplicate preserves it', async () => {
-	await seedOrg('org-1', 100, 'cus_1');
-	await pauseForObservedStripeRefund(db, 'org-1', 'ch_first', 100, '2026-09-30T10:00:00.000Z');
-	const first = (await db.select().from(organizations).get())!.autoTopupPausedAt;
-	await pauseForObservedStripeRefund(db, 'org-1', 'ch_second', 100, '2026-09-30T11:00:00.000Z');
-	const second = (await db.select().from(organizations).get())!.autoTopupPausedAt;
-	expect(second).not.toBe(first);
-	await pauseForObservedStripeRefund(db, 'org-1', 'ch_second', 100, '2026-09-30T11:00:00.000Z');
-	expect((await db.select().from(organizations).get())!.autoTopupPausedAt).toBe(second);
+// ---------------------------------------------------------------------------
+// Refunds seen on Stripe pause automatic top-up
+// ---------------------------------------------------------------------------
+
+const minutes = (n: number) => at(-DAY_MS + n * 60_000);
+const enabledOrg = (consentMinute: number | null) =>
+	seedOrg({ creditsRemaining: 100, stripeCustomerId: 'cus_1', autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupConsentedAt: consentMinute === null ? null : minutes(consentMinute) });
+
+// Stripe reports a running total, which can only grow with time.
+const refundsArb = fc
+	.tuple(fc.uniqueArray(fc.integer({ min: 1, max: 20 }), { minLength: 4, maxLength: 4 }), fc.array(fc.integer({ min: 1, max: 4 }), { minLength: 4, maxLength: 4 }))
+	.map(([times, totals]) => {
+		const sortedTimes = [...times].sort((a, b) => a - b);
+		const sortedTotals = [...totals].sort((a, b) => a - b);
+		return sortedTimes.map((time, i) => ({ time, amount: sortedTotals[i] * 100 }));
+	});
+
+test('whatever order refund events arrive in, the newest refund decides and replays change nothing', async () => {
+	await fc.assert(
+		fc.asyncProperty(refundsArb, fc.array(fc.nat(3), { minLength: 1, maxLength: 6 }), fc.option(fc.integer({ min: 0, max: 21 })), async (refunds, deliveries, consent) => {
+			await enabledOrg(consent);
+			let latest = 0;
+			let total = 0;
+			for (const index of deliveries) {
+				const refund = refunds[index];
+				await pauseForObservedStripeRefund(db, 'org-1', 'ch', refund.amount, minutes(refund.time));
+				latest = Math.max(latest, refund.time);
+				total = Math.max(total, refund.amount);
+				expect(await db.select().from(stripeRefundObservations).get()).toMatchObject({ refundedAmountCents: total, occurredAt: minutes(latest), orgId: 'org-1' });
+				// Only consent given after every refund keeps charging on.
+				expect((await orgRow()).autoTopupEnabled).toBe(consent !== null && consent > latest ? 1 : 0);
+			}
+			const version = (await orgRow()).autoTopupPausedAt;
+			await pauseForObservedStripeRefund(db, 'org-1', 'ch', total, minutes(latest));
+			await pauseForObservedStripeRefund(db, 'org-1', 'ch', total);
+			expect((await orgRow()).autoTopupPausedAt).toBe(version);
+		}),
+		{ numRuns: 60 }
+	);
 });
 
-test('a later refund event at the same cumulative amount still moves the pause boundary past consent', async () => {
-	await seedOrg('org-1', 100, 'cus_1');
-	await db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupConsentedAt: '2026-09-30T13:12:00.000Z' });
-	// Both partial refunds posted before either event was processed, so the
-	// earlier event already reports the final cumulative amount.
-	await pauseForObservedStripeRefund(db, 'org-1', 'ch_split', 200, '2026-09-30T13:11:00.000Z');
-	expect((await db.select().from(organizations).get())?.autoTopupEnabled).toBe(1);
-	await pauseForObservedStripeRefund(db, 'org-1', 'ch_split', 200, '2026-09-30T13:13:00.000Z');
-	expect((await db.select().from(organizations).get())?.autoTopupEnabled).toBe(0);
-	expect((await db.select().from(stripeRefundObservations).get())).toMatchObject({ refundedAmountCents: 200, occurredAt: '2026-09-30T13:13:00.000Z' });
-	// Replays — the same event again or a delivery with no provider time — are no-ops.
-	await pauseForObservedStripeRefund(db, 'org-1', 'ch_split', 200, '2026-09-30T13:13:00.000Z');
-	await pauseForObservedStripeRefund(db, 'org-1', 'ch_split', 200);
-	expect((await db.select().from(stripeRefundObservations).get())?.occurredAt).toBe('2026-09-30T13:13:00.000Z');
+test('each new refund moves the pause version forward, and a repeated one keeps it', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.integer({ min: 1, max: 4 }), { minLength: 1, maxLength: 6 }), async (charges) => {
+			await enabledOrg(null);
+			const seen = new Set<number>();
+			let version = '';
+			for (const charge of charges) {
+				await pauseForObservedStripeRefund(db, 'org-1', `ch-${charge}`, 100, minutes(charge));
+				const next = (await orgRow()).autoTopupPausedAt!;
+				if (seen.has(charge)) expect(next).toBe(version);
+				else expect(next > version).toBe(true);
+				version = next;
+				seen.add(charge);
+			}
+		}),
+		{ numRuns: 40 }
+	);
 });
 
-test('late recovery refunds do not recreate observations for a deleted organization', async () => {
-	await seedOrg();
-	await db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt: 'completed:pi_deleted', paymentIntentId: 'pi_deleted', resolvedAt: new Date().toISOString() });
-	await db.delete(organizations).where(eq(organizations.id, 'org-1'));
-	await pauseForObservedStripeRefund(db, undefined, 'ch_deleted', 100, new Date().toISOString(), { id: 'pi_deleted', metadata: null });
-	expect(await db.select().from(stripeRefundObservations)).toEqual([]);
+const topupArb = fc.uniqueArray(fc.record({ minute: fc.integer({ min: 0, max: 20 }), refunded: fc.boolean() }), { maxLength: 5, selector: (topup) => topup.minute });
+
+test('every other top-up granted since the refund is queued for recovery once, whatever consent says', async () => {
+	await fc.assert(
+		fc.asyncProperty(topupArb, fc.integer({ min: 1, max: 20 }), fc.integer({ min: 0, max: 20 }), fc.option(fc.integer({ min: 0, max: 21 })), async (topups, refundedAt, earlier, consent) => {
+			await enabledOrg(consent);
+			for (const [n, topup] of topups.entries()) {
+				await db.insert(creditTransactions).values({ orgId: 'org-1', delta: 100, reason: 'auto_topup', refType: 'payment_intent', refId: `pi-${n}`, paymentIntentId: `pi-${n}`, chargeId: topup.refunded ? 'ch' : `ch-${n}`, createdAt: minutes(topup.minute) });
+			}
+			const owed = (since: number) => topups.flatMap((topup, n) => (!topup.refunded && topup.minute >= since ? [`pi-${n}`] : [])).sort();
+			const queued = async () => (await recoveries()).map((row) => row.paymentIntentId).sort();
+			await pauseForObservedStripeRefund(db, 'org-1', 'ch', 100, minutes(refundedAt));
+			await pauseForObservedStripeRefund(db, 'org-1', 'ch', 100, minutes(refundedAt));
+			expect(await queued()).toEqual(owed(refundedAt));
+			// An earlier event for the same charge reveals the replacements before it.
+			const first = Math.min(refundedAt, earlier);
+			await pauseForObservedStripeRefund(db, 'org-1', 'ch', 50, minutes(first));
+			expect(await queued()).toEqual(owed(first));
+			for (const row of await recoveries()) expect(row.refundOccurredAt).toBe(minutes(first));
+		}),
+		{ numRuns: 60 }
+	);
+});
+
+test('a pause while a charge is being made records it for recovery, closed only if it was never sent', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.boolean(), fc.boolean(), fc.boolean(), async (inFlight, claimed, submitted) => {
+			await enabledOrg(null);
+			await db.update(organizations).set({
+				autoTopupState: inFlight ? 'in_flight' : 'idle',
+				autoTopupAttemptAt: claimed ? minutes(2) : null,
+				autoTopupLastAttemptAt: minutes(1),
+				autoTopupSubmittedAt: submitted ? minutes(3) : null
+			});
+			await pauseForObservedStripeRefund(db, 'org-1', 'ch', 100, minutes(5));
+			const open = await recoveries();
+			expect(await orgRow()).toMatchObject({ autoTopupEnabled: 0, autoTopupState: 'disabled', autoTopupPauseReason: 'refund', autoTopupAttemptAt: null, autoTopupSubmittedAt: null });
+			expect(open.map((row) => [row.attemptAt, row.customerId, row.resolvedAt !== null])).toEqual(
+				inFlight || claimed ? [[minutes(claimed ? 2 : 1), 'cus_1', claimed && !submitted]] : []
+			);
+		}),
+		{ numRuns: 20 }
+	);
+});
+
+test('a refund that reaches us after its organization was erased writes nothing', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.stringMatching(/^pi_[a-z0-9]{6}$/), fc.boolean(), async (paymentIntent, erased) => {
+			await enabledOrg(null);
+			await db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-1', attemptAt: `completed:${paymentIntent}`, paymentIntentId: paymentIntent, resolvedAt: at(0) });
+			if (erased) await db.delete(organizations);
+			await pauseForObservedStripeRefund(db, undefined, 'ch', 100, at(0), { id: paymentIntent, metadata: null });
+			expect(await db.select().from(stripeRefundObservations)).toHaveLength(erased ? 0 : 1);
+		}),
+		{ numRuns: 20 }
+	);
 });
