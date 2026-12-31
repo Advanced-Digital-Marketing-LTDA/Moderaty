@@ -235,6 +235,7 @@ test('claims started together for one unpaid org: exactly one wins', async () =>
 			await seedClaimants('unpaid', [fresh, fresh, fresh]);
 			const results = await Promise.all(claims.map((claim) => claimDryRunForOrg(claim.channel, 'org-1', claim.feature)));
 			expect(results.filter((result) => 'lease' in result)).toHaveLength(1);
+			for (const loser of results.filter((result) => !('lease' in result))) expect([402, 409]).toContain((loser as { status?: number }).status);
 		}),
 		{ numRuns: 30 }
 	);

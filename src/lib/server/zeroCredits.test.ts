@@ -479,7 +479,7 @@ test('funding, a new checkout or a lost membership landing at any step is seen b
 					expect(after).toEqual(event === 'checkout' ? before : NO_STAMPS);
 				}
 				if (point !== 'warningClaim') expect(logged('info') + logged('error')).toContain('user u ');
-				if (event === 'orphaned') expect(logged(point === 'eraseLock' ? 'info' : 'error')).toContain('u');
+				if (event === 'orphaned') expect(logged(point === 'eraseLock' ? 'info' : 'error')).toContain('user u ');
 			}
 		)
 	);

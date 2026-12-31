@@ -88,6 +88,31 @@ test('each requester gets its tier of different videos per Pacific day, counted 
 	);
 });
 
+test('what is stored for a requester depends on the deployment key', async () => {
+	const secretKey = fc.stringMatching(/^[A-Za-z0-9]{16,40}$/);
+	const storedUnder = async (key: string, who: AllowanceRequester, now: number) => {
+		await wipeTables(['public_tool_video_uses']);
+		env.ENCRYPTION_KEY = key;
+		await claimVideo(testDb().db, who, 'video000001', now);
+		return (await testDb().db.select().from(publicToolVideoUses).all()).map((row) => row.subjectHash);
+	};
+	const original = env.ENCRYPTION_KEY;
+	try {
+		await fc.assert(
+			fc.asyncProperty(secretKey, secretKey, requesterArb, instant, async (first, second, who, now) => {
+				fc.pre(first !== second);
+				const hashes = await storedUnder(first, who, now);
+				expect(hashes).toHaveLength(1);
+				expect(await storedUnder(first, who, now)).toEqual(hashes);
+				expect(await storedUnder(second, who, now)).not.toEqual(hashes);
+			}),
+			{ numRuns: 20 }
+		);
+	} finally {
+		env.ENCRYPTION_KEY = original;
+	}
+});
+
 test('each claim sweeps a bounded batch of past rows until none is left, and none of the day it claims in', async () => {
 	const backlog = fc.oneof(fc.integer({ min: 1, max: 100 }), fc.integer({ min: 101, max: 130 }));
 	await fc.assert(

@@ -58,7 +58,9 @@ test('a malformed entry is reported by its position and never by its value', () 
 		fc.stringMatching(/^zz[0-9]{4}@@a\.test$/)
 	);
 	fc.assert(
-		fc.property(fc.array(email, { maxLength: 3 }), malformed, fc.array(email, { minLength: 1, maxLength: 3 }), (before, bad, after) => {
+		fc.property(fc.array(email, { maxLength: 3 }), malformed, fc.array(email, { maxLength: 3 }), (before, bad, after) => {
+			// An empty value on its own means an empty list, not a bad entry.
+			fc.pre(bad !== '' || before.length + after.length > 0);
 			mocks.env.UNLIMITED_ACCESS_EMAILS = [...before, bad, ...after].join(',');
 			let message = '';
 			try {
