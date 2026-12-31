@@ -10,7 +10,7 @@ import { auditLog, channels, comments, moderationActions } from '$lib/server/db/
 import { setupTestDb, statementSql, testDb, wipeTables } from '$lib/server/testdb';
 import { AT, CLAIM_CHANNEL, commentRow, seedAudit, seedClaim, seedComment, seedOwnedChannel } from './claim-fixtures';
 import { finalizeHumanIntent, humanFinalStatus, runEnforcement } from './enforcement';
-import { createFakeYoutube, modelRemote, type RemoteState } from './fake-youtube';
+import { createFakeYoutube, modelRemote, refusal, type RemoteState } from './fake-youtube';
 
 const TABLES = ['audit_log', 'moderation_actions', 'comments', 'channels', 'organizations'];
 setupTestDb(TABLES);
@@ -26,6 +26,8 @@ const VERBS = ['approve', 'restore', 'reject', 'delete', 'ban'] as const;
 type Verb = (typeof VERBS)[number];
 const verbArb = fc.constantFrom<Verb>(...VERBS);
 const SHOWN: Record<'approved' | 'rejected' | 'deleted', RemoteState> = { approved: 'published', rejected: 'rejected', deleted: 'deleted' };
+const stagedVerbArb = fc.constantFrom('hold', 'reject', 'ban', 'delete');
+const STAGED_OUTCOME: Record<string, string> = { hold: 'held', reject: 'rejected', ban: 'rejected', delete: 'deleted' };
 const idOf = (index: number) => `c${index}`;
 const reconcile = (expected?: typeof channels.$inferSelect) => runEnforcement(CLAIM_CHANNEL, 'token', undefined, null, 0, expected);
 const actionRows = async () => new Map((await testDb().db.select().from(moderationActions).all()).map((row) => [row.commentId, row]));
@@ -44,7 +46,7 @@ const claimArb = fc.record({
 	noise: fc.array(fc.record({ verb: verbArb, actor: fc.constantFrom('user', 'system'), later: fc.boolean() }), { maxLength: 3 }),
 	reserved: fc.oneof({ weight: 5, arbitrary: fc.constant(null) }, fc.constantFrom('token', 'state')),
 	gone: fc.boolean(),
-	staged: fc.option(fc.record({ action: fc.constantFrom('hold', 'reject', 'ban', 'delete'), state: fc.constantFrom('pending', 'dispatched', 'failed', 'completed') }), { nil: null })
+	staged: fc.option(fc.record({ action: stagedVerbArb, state: fc.constantFrom('pending', 'dispatched', 'cancelling', 'failed', 'completed') }), { nil: null })
 });
 type Claim = typeof claimArb extends fc.Arbitrary<infer T> ? T : never;
 const verbOf = (claim: Claim) => (claim.reserved === null && (VERBS as readonly string[]).includes(claim.binding) ? (claim.binding as Verb) : null);
@@ -66,7 +68,7 @@ async function seedRestoring(id: string, claim: Claim) {
 		humanDispatchToken: claim.reserved === 'token' ? 'owner' : null,
 		humanDispatchState: claim.reserved ? 'uncertain' : null
 	}).where(eq(comments.id, id));
-	if (claim.staged) await testDb().db.insert(moderationActions).values({ commentId: id, channelId: CLAIM_CHANNEL, reason: 'staged', ...claim.staged });
+	if (claim.staged) await testDb().db.insert(moderationActions).values({ commentId: id, channelId: CLAIM_CHANNEL, reason: 'staged', authorHandle: 'a.handle', ...claim.staged });
 }
 
 test('recovery replays exactly the intent each claim is bound to, and leaves every other claim for its owner', async () => {
@@ -83,6 +85,17 @@ test('recovery replays exactly the intent each claim is bound to, and leaves eve
 				inFlight--;
 			};
 			await reconcile();
+			const settled = await actionRows();
+			const audits = await testDb().db.select().from(auditLog).where(eq(auditLog.reason, 'staged')).all();
+			for (const [index, claim] of claims.entries()) {
+				if (!verbOf(claim) || !claim.staged) continue;
+				const { action, state } = claim.staged;
+				const agrees = STAGED_OUTCOME[action] === (claim.gone ? 'deleted' : humanFinalStatus(verbOf(claim)!));
+				// Only a sent write that agrees with the owner is done; a sent one that disagrees waits for a correction.
+				const next = { pending: 'superseded', failed: 'superseded', completed: 'completed', dispatched: agrees ? 'completed' : 'cancelling', cancelling: agrees ? 'superseded' : 'cancelling' }[state];
+				expect(settled.get(idOf(index))!.state).toBe(next);
+				expect(audits.filter((row) => row.commentId === idOf(index))).toEqual(state === 'dispatched' && agrees ? [expect.objectContaining({ channelId: CLAIM_CHANNEL, action, actor: 'system', authorHandle: 'a.handle' })] : []);
+			}
 			// A dispatched write that was still travelling may land after the owner's.
 			for (const [index, claim] of claims.entries()) {
 				if (verbOf(claim) && claim.staged?.state === 'dispatched' && !claim.gone && claim.binding !== 'delete') {
@@ -113,20 +126,82 @@ test('recovery replays exactly the intent each claim is bound to, and leaves eve
 	);
 });
 
-test('a finalizer holding an older intent cannot settle a newer claim, and re-arms what had completed', async () => {
+test('a finalizer holding an older intent changes no claim, and re-arms a completed action only when no other write owns the comment', async () => {
+	const ownerArb = fc.constantFrom(
+		{ token: null, state: null },
+		{ token: 'mine', state: 'in_flight' },
+		{ token: 'mine', state: 'uncertain' },
+		{ token: 'theirs', state: 'in_flight' },
+		{ token: null, state: 'uncertain' }
+	);
+	const statusArb = fc.constantFrom('restoring', 'approved', 'rejected', 'deleted', 'pending', 'held');
 	await fc.assert(
-		fc.asyncProperty(verbArb, verbArb, fc.constantFrom('hold', 'reject', 'ban', 'delete'), async (older, newer, staged) => {
+		fc.asyncProperty(verbArb, verbArb, stagedVerbArb, statusArb, ownerArb, async (older, newer, staged, status, owner) => {
 			await reset(['published']);
 			const stale = await seedAudit(idOf(0), older);
 			await seedClaim(idOf(0), newer);
+			await testDb().db.update(comments).set({ status, humanDispatchToken: owner.token, humanDispatchState: owner.state });
 			await testDb().db.insert(moderationActions).values({ commentId: idOf(0), channelId: CLAIM_CHANNEL, action: staged, reason: 'staged', state: 'completed' });
 			const before = { comment: await commentRow(idOf(0)), audits: await testDb().db.select().from(auditLog).all() };
-			await expect(finalizeHumanIntent(CLAIM_CHANNEL, idOf(0), older, stale)).resolves.toBe(false);
+
+			await expect(finalizeHumanIntent(CLAIM_CHANNEL, idOf(0), older, stale, undefined, owner.state ? 'mine' : undefined)).resolves.toBe(false);
+
 			expect(await commentRow(idOf(0))).toEqual(before.comment);
-			expect((await actionRows()).get(idOf(0))!.state).toBe('cancelling');
 			expect(await testDb().db.select().from(auditLog).all()).toEqual(before.audits);
+			const othersWrite = owner.state !== null && !(owner.token === 'mine' && owner.state === 'in_flight');
+			const kept = othersWrite || status === humanFinalStatus(older);
+			expect((await actionRows()).get(idOf(0))!.state).toBe(kept ? 'completed' : status === 'pending' || status === 'held' ? 'pending' : 'cancelling');
+		}),
+		{ numRuns: 150 }
+	);
+});
+
+test('a claim whose write is refused is reported and retried by a later tick, while the others settle', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.record({ verb: verbArb, refused: fc.boolean() }), { minLength: 1, maxLength: 5 }), async (claims) => {
+			const remote = await reset(claims.map(() => 'published'));
+			for (const [index, { verb }] of claims.entries()) await seedClaim(idOf(index), verb);
+			remote.intercept = async ({ ids: [id] }) => (claims[Number(id.slice(1))].refused ? refusal(400, 'processingFailure') : undefined);
+			const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+			error.mockClear();
+
+			await reconcile();
+
+			const reported = error.mock.calls.join();
+			for (const [index, { verb, refused }] of claims.entries()) {
+				expect((await commentRow(idOf(index))).status).toBe(refused ? 'restoring' : humanFinalStatus(verb));
+				expect(reported.includes(`comment ${idOf(index)}`)).toBe(refused);
+			}
+			remote.intercept = async () => {};
+			await reconcile();
+			for (const [index, { verb }] of claims.entries()) expect((await commentRow(idOf(index))).status).toBe(humanFinalStatus(verb));
 		}),
 		{ numRuns: 40 }
+	);
+});
+
+test('a malformed recovery checkpoint stops recovery before anything is written', async () => {
+	const valid = { cycleId: 'cycle', afterId: null, endId: 'c9', done: false };
+	const nonText = fc.constantFrom<unknown>(undefined, null, 7, '', {});
+	const brokenArb = fc.oneof(
+		fc.constant(null),
+		nonText.map((cycleId) => ({ ...valid, cycleId })),
+		nonText.map((endId) => ({ ...valid, endId })),
+		fc.constantFrom<unknown>(undefined, 7, {}).map((afterId) => ({ ...valid, afterId })),
+		fc.constantFrom<unknown>(undefined, null, 'no', 0).map((done) => ({ ...valid, done }))
+	);
+	await fc.assert(
+		fc.asyncProperty(brokenArb, verbArb, async (checkpoint, verb) => {
+			const remote = await reset(['published']);
+			await seedClaim(idOf(0), verb);
+			await testDb().db.update(channels).set({ humanRecoveryCursor: JSON.stringify(checkpoint) });
+
+			await expect(reconcile()).rejects.toThrow('invalid human recovery checkpoint');
+
+			expect(remote.writes).toEqual([]);
+			expect((await commentRow(idOf(0))).status).toBe('restoring');
+		}),
+		{ numRuns: 100 }
 	);
 });
 

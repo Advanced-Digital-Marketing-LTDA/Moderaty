@@ -3,9 +3,12 @@ import fc from 'fast-check';
 import { beforeEach, expect, test, vi } from 'vitest';
 import '$lib/server/testarbitraries';
 
+const topUp = vi.hoisted(() => vi.fn());
 vi.mock('$env/dynamic/private', () => ({ env: { DRY_RUN: 'false' } }));
+vi.mock('$lib/server/billing/autotopup', () => ({ maybeTriggerAutoTopUp: topUp }));
 
 import { auditLog, channels, comments, moderationActions, organizations } from '$lib/server/db/schema';
+import { DeadlineExceededError } from '$lib/server/http';
 import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { createFakeYoutube, modelRemote, refusal, type RemoteState } from './fake-youtube';
 import { ChannelDeactivatedError, runEnforcement } from './enforcement';
@@ -75,8 +78,15 @@ test('a run applies every outstanding action once, in batches YouTube accepts, a
 		fc.asyncProperty(fc.array(fc.oneof({ weight: 4, arbitrary: stagedRowArb }, settledRowArb), { minLength: 1, maxLength: 120, size: 'max' }), async (rows) => {
 			const remote = await seed(rows);
 			const live = rows.map((row, index) => ({ row, index })).filter(({ row }) => !TERMINAL.includes(row.state));
+			const unrecorded: string[] = [];
+			remote.intercept = async (write) => {
+				const { actions } = await stored();
+				unrecorded.push(...write.ids.filter((id) => actions.get(id)!.state !== 'dispatched' || !actions.get(id)!.lastAttemptAt));
+			};
 			await expect(enforce()).resolves.toEqual({ acted: live.length, outOfCredits: false, replyActionFailures: 0 });
 			expect(remote.writes.every((write) => write.ids.length <= 50)).toBe(true);
+			// The attempt is on record before each request leaves.
+			expect(unrecorded).toEqual([]);
 			expect(remote.writes.flatMap((write) => write.ids).sort()).toEqual(live.map(({ index }) => idOf(index)));
 			for (const [index, row] of rows.entries()) {
 				const isLive = !TERMINAL.includes(row.state);
@@ -156,14 +166,16 @@ test('whatever was decided while an action was outstanding, or lands during its 
 });
 
 test('a comment already gone from YouTube never blocks the rest, and is recorded as deleted when a decision expected it to exist', async () => {
+	const cancelledArb = fc.oneof({ weight: 3, arbitrary: fc.constant(null) }, fc.constantFrom<Status>('approved', 'rejected', 'restoring'));
 	const rowArb = fc
-		.record({ row: stagedRowArb, gone: fc.boolean(), cancelledOnto: fc.option(fc.constantFrom<Status>('approved', 'rejected', 'restoring'), { nil: null }) })
+		.record({ row: stagedRowArb, gone: fc.boolean(), cancelledOnto: cancelledArb })
 		.map(({ row, gone, cancelledOnto }): Row & { gone: boolean } => ({ ...row, ...(cancelledOnto ? { state: 'cancelling' as const, status: cancelledOnto } : {}), gone, remote: gone ? 'deleted' : 'published' }));
 	await fc.assert(
 		fc.asyncProperty(fc.array(rowArb, { minLength: 2, maxLength: 8 }), async (rows) => {
 			const remote = await seed(rows);
+			vi.mocked(console.warn).mockClear();
 			const result = await enforce();
-			await enforce();
+			const reported = vi.mocked(console.warn).mock.calls.join();
 			const after = await stored();
 			for (const [index, row] of rows.entries()) {
 				const id = idOf(index);
@@ -171,18 +183,97 @@ test('a comment already gone from YouTube never blocks the rest, and is recorded
 				const status = after.comments.get(id)!.status;
 				if (row.status === 'restoring') {
 					expect([action.state, status]).toEqual(['cancelling', 'restoring']);
-				} else if (row.state === 'cancelling') {
+					continue;
+				}
+				// A delete finds what it wanted; anything else reports the comment it could not find.
+				if (row.gone && (row.state === 'cancelling' || row.verb !== 'delete')) expect(reported).toContain(id);
+				if (row.state === 'cancelling') {
 					expect(action.state).toBe('superseded');
 					expect(status).toBe(row.gone ? 'deleted' : row.status);
 				} else {
-					expect(TERMINAL).toContain(action.state);
+					expect(action.state).toBe('completed');
 					if (!row.gone) expect(remote.comments.get(id)!.state).toBe(OUTCOME[row.verb]);
 				}
 			}
-			expect(result.acted).toBeLessThanOrEqual(rows.filter((row) => !row.gone || row.verb === 'delete').length);
-			expect(result.acted).toBeGreaterThanOrEqual(rows.filter((row) => !row.gone && row.state !== 'cancelling').length);
+			expect(result.acted).toBe(rows.filter((row) => row.state !== 'cancelling' && (!row.gone || row.verb === 'delete')).length);
+			const writes = remote.writes.length;
+			await enforce();
+			expect(remote.writes).toHaveLength(writes);
 		}),
 		{ numRuns: 80 }
+	);
+});
+
+test('a decision that lands during a write keeps its action open, and a raced hold is corrected at once', async () => {
+	const laterArb = fc.oneof({ weight: 2, arbitrary: fc.constant(null) }, fc.constantFrom<Status>('approved', 'restoring'));
+	await fc.assert(
+		// With a missing comment in the batch, YouTube refuses it whole and each comment is written alone.
+		fc.asyncProperty(fc.constantFrom<Verb>('hold', 'reject'), fc.array(laterArb, { minLength: 1, maxLength: 5 }), fc.boolean(), async (verb, laters, oneMissing) => {
+			const row: Row = { verb, status: STAGED[verb][0], state: 'pending', claimed: false, remote: 'published' };
+			const remote = await seed([...laters.map(() => row), ...(oneMissing ? [{ ...row, remote: 'deleted' as const }] : [])]);
+			const due = new Map(laters.map((later, index) => [idOf(index), later]));
+			remote.intercept = async (write) => {
+				if (oneMissing && write.ids.length > 1) return;
+				for (const id of write.ids) {
+					const later = due.get(id);
+					due.delete(id);
+					if (later) await testDb().db.update(comments).set({ status: later }).where(eq(comments.id, id));
+				}
+			};
+
+			const result = await enforce();
+
+			expect(result.acted).toBe(laters.filter((later) => later === null).length);
+			const after = await stored();
+			for (const [index, later] of laters.entries()) {
+				const id = idOf(index);
+				const state = after.actions.get(id)!.state;
+				if (later === null) expect(state).toBe('completed');
+				else if (verb === 'hold') {
+					expect(state).toBe(later === 'approved' ? 'cancelling' : 'dispatched');
+					if (later === 'approved') expect(remote.comments.get(id)!.state).toBe('published');
+				} else expect(state).toBe('cancelling');
+			}
+		}),
+		{ numRuns: 60 }
+	);
+});
+
+test('a correction that fails, or that the owner overtakes, stays open without stopping the others; running out of time stops the run', async () => {
+	const faultArb = fc.constantFrom('none', 'refused', 'overtaken');
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.record({ fault: faultArb, status: fc.constantFrom<Status>('approved', 'rejected') }), { minLength: 1, maxLength: 5 }), fc.array(stagedRowArb, { maxLength: 3 }), fc.integer({ min: 1, max: 4_000 }), async (corrections, staged, tooLittle) => {
+			const rows = [...corrections.map(({ fault, status }): Row => ({ verb: 'hold', status, state: 'cancelling', claimed: false, remote: fault === 'overtaken' ? 'deleted' : 'heldForReview' })), ...staged];
+			const remote = await seed(rows);
+			// A corrective write needs 5 seconds; with less left the run ends before any request.
+			await expect(runEnforcement('UC1', 'token', Date.now() + tooLittle, null, 0, EXPECTED)).rejects.toBeInstanceOf(DeadlineExceededError);
+			expect(remote.writes).toEqual([]);
+			const faultOf = (id: string) => corrections[Number(id.slice(1))]?.fault;
+			remote.intercept = async ({ ids: [id] }) => {
+				if (faultOf(id) === 'refused') return refusal(400, 'processingFailure');
+				if (faultOf(id) === 'overtaken') await testDb().db.update(comments).set({ status: 'restoring' }).where(eq(comments.id, id));
+			};
+			vi.mocked(console.warn).mockClear();
+
+			await expect(enforce().then(acted)).resolves.toBe(staged.length);
+
+			const after = await stored();
+			const reported = vi.mocked(console.warn).mock.calls.filter(([message]) => String(message).startsWith('remote convergence failed')).map(([, id]) => id);
+			expect(reported).toEqual(rows.flatMap((_, index) => (faultOf(idOf(index)) === 'refused' ? [idOf(index)] : [])));
+			for (const [index, { fault, status }] of corrections.entries()) {
+				expect(after.actions.get(idOf(index))!.state).toBe(fault === 'none' ? 'superseded' : 'cancelling');
+				expect(after.comments.get(idOf(index))!.status).toBe(fault === 'overtaken' ? 'restoring' : status);
+			}
+			remote.intercept = async () => {};
+			await enforce();
+			const settled = await stored();
+			for (const [index, { fault, status }] of corrections.entries()) {
+				if (fault === 'overtaken') continue;
+				expect(settled.actions.get(idOf(index))!.state).toBe('superseded');
+				expect(remote.comments.get(idOf(index))!.state).toBe(DECIDED[status]);
+			}
+		}),
+		{ numRuns: 50 }
 	);
 });
 
@@ -308,5 +399,19 @@ test('an unknown stored action stops the run by name before anything is written'
 			expect(remote.writes).toEqual([]);
 		}),
 		{ numRuns: 15 }
+	);
+});
+
+test('each run for an organization offers it one automatic top-up, whose failure never fails the run', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(null, 'org'), fc.nat(3), fc.boolean(), fc.array(stagedRowArb, { maxLength: 3 }), async (org, deferred, fails, rows) => {
+			await seed(rows);
+			topUp.mockReset().mockImplementation(async () => {
+				if (fails) throw new Error('card declined');
+			});
+			await expect(runEnforcement('UC1', 'token', undefined, org, deferred, EXPECTED)).resolves.toEqual({ acted: rows.length, outOfCredits: deferred > 0, replyActionFailures: 0 });
+			expect(topUp.mock.calls).toEqual(org ? [[org]] : []);
+		}),
+		{ numRuns: 30 }
 	);
 });

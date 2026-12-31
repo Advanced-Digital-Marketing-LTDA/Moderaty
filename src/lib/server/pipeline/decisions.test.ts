@@ -134,7 +134,7 @@ test('any AI failure holds the comment for a person without leaking the error, a
 			const decision = await run;
 			expect(outcome(decision)).toEqual(['pending', 'queue', 'hold']);
 			expect(decision).toMatchObject({ decidedBy: 'none', matchedRuleId: null, aiScore: null, billable: true });
-			expect(decision.reason).toBeTruthy();
+			expect(decision.reason).toMatch(/^ai unavailable: (?!undefined)\w/);
 			expect(JSON.stringify(decision)).not.toContain(secret);
 			const reached = { key: 0, jailbreak: 1, safety: 2, tone: 3 }[stage];
 			expect([mocks.detectJailbreak, mocks.scoreComment, mocks.scoreTone].map((mock) => mock.mock.calls.length)).toEqual([1, 2, 3].map((step) => (step <= reached ? 1 : 0)));

@@ -143,7 +143,13 @@ test('protection added after staging stops every removal of that author, and und
 				remote.comments.set(idOf(index), { state: OUTCOME[entry.verb], banned: false });
 			}
 			await protect(entries);
-			for (let run = 0; run < 2; run++) await enforce();
+			await enforce();
+			const first = await stored();
+			for (const [index, entry] of entries.entries()) {
+				// A removal that never left is dropped at once; one that may be live waits for its undo.
+				if (entry.protection === 'verified' && entry.verb !== 'hold') expect(first.actions.get(idOf(index))!.state).toBe(entry.sent && entry.verb !== 'delete' ? 'cancelling' : 'superseded');
+			}
+			await enforce();
 			const after = await stored();
 			for (const [index, entry] of entries.entries()) {
 				const id = idOf(index);
@@ -156,7 +162,7 @@ test('protection added after staging stops every removal of that author, and und
 				expect(after.actions.get(id)!.state).toBe('superseded');
 				expect(after.comments.get(id)).toMatchObject({ status: 'approved', decidedBy: 'allowlist' });
 				expect(remote.comments.get(id)!.state).toBe('published');
-				expect(writes.filter((write) => write.ban || write.state !== 'published')).toEqual([]);
+				expect(writes.map((write) => write.state)).toEqual(entry.sent && entry.verb !== 'delete' ? ['published'] : []);
 			}
 		}),
 		{ numRuns: 50 }

@@ -14,6 +14,7 @@ import * as youtubeClient from '$lib/server/youtube';
 import { AT, CLAIM_CHANNEL, commentRow, seedAudit, seedClaim, seedComment, seedOwnedChannel } from './claim-fixtures';
 import { applyHumanIntent, finalizeHumanIntent, humanFinalStatus, runEnforcement } from './enforcement';
 import { createFakeYoutube, modelRemote, refusal, type RemoteState } from './fake-youtube';
+import { HumanDispatchChangedError, HumanDispatchUncertainError, HumanFinalizeError, executeHumanDispatch, reserveHumanDispatch } from './human-dispatch';
 import { stageDecisions } from './staging';
 
 const TABLES = ['audit_log', 'moderation_actions', 'comments', 'channels', 'organizations', 'channel_allowed_handles'];
@@ -306,5 +307,35 @@ test('an unconfirmed write keeps its claim and is never repeated, and one that c
 			}
 		}),
 		{ numRuns: 80 }
+	);
+});
+
+test('a reserved write is not sent once its claim changed, and a change or a lost reply during it is reported with its cause', async () => {
+	const changeArb = fc.constantFrom<Partial<typeof comments.$inferInsert>>({ status: 'approved' }, { restoreIntentId: null }, { humanDispatchToken: 'other' }, { humanDispatchState: 'uncertain' });
+	await fc.assert(
+		fc.asyncProperty(verbArb, fc.constantFrom('before', 'during', 'lost'), changeArb, async (verb, when, change) => {
+			const remote = await reset([[idAt(0), 'published']]);
+			const dispatch = (await reserveHumanDispatch(CLAIM_CHANNEL, idAt(0), await seedClaim(idAt(0), verb)))!;
+			const alter = () => testDb().db.update(comments).set(change);
+			const lost = new TypeError('connection lost');
+			if (when === 'before') await alter();
+			remote.intercept = async () => {
+				if (when === 'lost') throw lost;
+				await alter();
+			};
+
+			const failure = await executeHumanDispatch(dispatch, verb, 'token').catch((error: unknown) => error);
+
+			expect(remote.writes).toHaveLength(when === 'before' ? 0 : 1);
+			if (when === 'before') expect(failure).toBeInstanceOf(HumanDispatchChangedError);
+			else if (when === 'during') {
+				expect(failure).toBeInstanceOf(HumanFinalizeError);
+				expect((failure as Error).cause).toBeInstanceOf(HumanDispatchChangedError);
+			} else {
+				expect(failure).toBeInstanceOf(HumanDispatchUncertainError);
+				expect((failure as Error).cause).toBeInstanceOf(Error);
+			}
+		}),
+		{ numRuns: 60 }
 	);
 });
