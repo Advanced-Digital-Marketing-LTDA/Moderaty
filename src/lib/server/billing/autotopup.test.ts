@@ -265,7 +265,9 @@ test('only card failures count against the card; an unknown outcome retries the 
 				createFailure = outcome === 'succeeds' ? undefined : FAILURES[outcome][variant % FAILURES[outcome].length];
 				const due = !disabled && now >= cooldownUntil;
 				const sent = create.mock.calls.length;
+				errors.mockClear();
 				expect(await maybeTriggerAutoTopUp('org-1')).toBe(due && outcome === 'succeeds');
+				expect(logged()).not.toContain('test-secret');
 				expect(create.mock.calls.length).toBe(sent + (due ? 1 : 0));
 				if (!due) continue;
 				const call = create.mock.calls.at(-1)!;
@@ -291,7 +293,10 @@ test('only card failures count against the card; an unknown outcome retries the 
 				}
 				const row = await orgRow();
 				expect(row).toMatchObject({ autoTopupState: disabled ? 'disabled' : 'idle', autoTopupFailures: failures, autoTopupAttemptAt: pending ? iso(pending.at) : null });
-				if (outcome === 'outage' || outcome === 'rejected') expect(row.autoTopupLastAttemptAt).toBeNull();
+				if (outcome === 'outage' || outcome === 'rejected') {
+					expect(row.autoTopupLastAttemptAt).toBeNull();
+					expect(errors).toHaveBeenCalledWith(expect.stringContaining('auto top-up infra failure'));
+				}
 			}
 			expect(logged()).not.toContain('test-secret');
 		})
