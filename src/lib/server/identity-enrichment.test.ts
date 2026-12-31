@@ -1,35 +1,28 @@
-import { afterEach, expect, test, vi } from 'vitest';
+import fc from 'fast-check';
+import { beforeEach, expect, test, vi } from 'vitest';
+import '$lib/server/testarbitraries';
 import { setupTestDb } from './testdb';
 import { prepareDecisionBatch } from './pipeline/scoring';
 import type { NewComment } from './youtube';
 
 setupTestDb(['comments', 'rules', 'channel_allowed_handles']);
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+beforeEach(() => vi.spyOn(console, 'warn').mockImplementation(() => {}));
 
-const comment = (id: string): NewComment => ({
-	id, threadId: id, videoId: null, authorChannelId: id, authorName: 'Synthetic',
-	text: 'Synthetic comment', publishedAt: '2026-10-09T00:00:00Z'
-});
-const options = { accessToken: 'synthetic-token', toneLevel: 0, protections: {}, rescore: false, consumeCredits: false, orgId: null };
+const options = { accessToken: 'token', toneLevel: 0, protections: { protectLgbtqia: 0, protectWomen: 0 }, rescore: false, consumeCredits: false, orgId: null };
 
-test('enrichment copies frozen provider comments and leaves the fetched page unchanged', async () => {
-	const original = Object.freeze(comment('author'));
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ items: [{ id: 'author', snippet: { customUrl: '@valid_handle' } }] })));
-	const batch = await prepareDecisionBatch('owner', { comments: [original], nextPageToken: null, reachedCursor: true }, options);
-	expect(batch.newComments).toEqual([{ ...original, authorHandle: 'valid_handle' }]);
-	expect(batch.newComments[0]).not.toBe(original);
-	expect(original).not.toHaveProperty('authorHandle');
-	expect(batch.handleLookupError).toBe(false);
-});
-
-test('malformed identity items trigger run health while retaining valid audit handles', async () => {
-	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ items: [
-		{ id: 'valid', snippet: { customUrl: '@valid_handle' } },
-		{ id: 'invalid', snippet: null }
-	] })));
-	const batch = await prepareDecisionBatch('owner', { comments: [comment('valid'), comment('invalid')], nextPageToken: null, reachedCursor: true }, options);
-	expect(batch.handleLookupError).toBe(true);
-	expect(batch.newComments.map(item => item.authorHandle)).toEqual(['valid_handle', null]);
-	expect(warn).toHaveBeenCalled();
+test('every fetched comment is copied with its author’s handle, and unreadable identities are reported', async () => {
+	const authorArb = fc.record({ id: fc.stringMatching(/^[a-z]{3,10}$/), answer: fc.constantFrom('handle', 'none', 'broken') });
+	await fc.assert(
+		fc.asyncProperty(fc.uniqueArray(authorArb, { minLength: 1, maxLength: 8, selector: (author) => author.id }), async (authors) => {
+			const page = authors.map(({ id }): NewComment => Object.freeze({ id: `c-${id}`, threadId: `c-${id}`, videoId: null, authorChannelId: id, authorName: 'Name', text: 'words', publishedAt: '2026-01-01T00:00:00Z' }));
+			vi.stubGlobal('fetch', async () =>
+				Response.json({ items: authors.flatMap(({ id, answer }) => (answer === 'none' ? [] : [{ id, snippet: answer === 'broken' ? null : { customUrl: `@${id}` } }])) })
+			);
+			const batch = await prepareDecisionBatch('owner', { comments: page, nextPageToken: null, reachedCursor: true }, options);
+			// Frozen inputs: writing to them would have thrown.
+			expect(batch.newComments).toEqual(page.map((comment, i) => ({ ...comment, authorHandle: authors[i].answer === 'handle' ? authors[i].id : null })));
+			expect(batch.handleLookupError).toBe(authors.some((author) => author.answer === 'broken'));
+		}),
+		{ numRuns: 100 }
+	);
 });
