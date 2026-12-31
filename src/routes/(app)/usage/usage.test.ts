@@ -531,7 +531,7 @@ test('the card manager opens only for a usable APP_URL and https portal, reusing
 
 			const result = await submit('manageCards', {});
 
-			const usableApp = /^https?:\/\//.test(appUrl ?? '');
+			const usableApp = /^https?:\/{2}/.test(appUrl ?? '');
 			if (!usableApp) {
 				expect(result.status).toBe(500);
 				expect(mocks.customersCreate).not.toHaveBeenCalled();
