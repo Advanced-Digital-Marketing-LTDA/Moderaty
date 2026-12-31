@@ -716,7 +716,8 @@ async function pauseRefundedCharge(charge: Stripe.Charge, paymentIntentId: strin
  * (refId = charge id) — so the full lifecycle applies exactly once per step:
  * a dispute reversal, a won-dispute restore (refType 'dispute', refId =
  * dispute id), and a later legitimate full refund each clear their own anchor
- * and can never block or double-apply one another. The reason field
+ * and can never double-apply one another, except that a dispute on a charge
+ * already fully refunded takes nothing. The reason field
  * ('refund' vs 'dispute') keeps the ledger legible.
  *
  * @param chargeId - The Stripe charge identifier
@@ -1164,23 +1165,18 @@ async function handleCustomerUpdated(customer: Stripe.Customer, eventCreated: nu
 			lt(organizations.stripeCustomerLastEventCreated, eventCreated),
 			...(allowTie ? [eq(organizations.stripeCustomerLastEventCreated, eventCreated)] : [])
 		);
-		const set: OrgSet =
-			pmId === org.stripeDefaultPmId
-				? // No card change, but the cursor must still advance — otherwise a
-					// stale snapshot arriving later could resurrect the previous card.
-					{ stripeCustomerLastEventCreated: eventCreated, stripeCustomerLastEventId: eventId }
-				: ({
-						stripeDefaultPmId: pmId,
-						stripeCustomerLastEventCreated: eventCreated,
-						stripeCustomerLastEventId: eventId,
-						// Atomic consent reset (codex P1): the CASE decides at row-lock
-						// time, so an enable landing INSIDE the read-write window is
-						// still disabled — the consent never covered the new card.
-						// An org with top-up off keeps its state (no spurious
-						// failure-paused 'disabled').
-						autoTopupEnabled: sql`CASE WHEN ${organizations.autoTopupEnabled} = 1 THEN 0 ELSE ${organizations.autoTopupEnabled} END`,
-						autoTopupState: sql`CASE WHEN ${organizations.autoTopupEnabled} = 1 THEN 'disabled' ELSE ${organizations.autoTopupState} END`
-					});
+		// Atomic consent reset (codex P1): the CASE decides at row-lock time,
+		// against the card saved THEN, not the one read above — so a concurrent
+		// write is seen, and an enable landing inside the read-write window is
+		// still disabled. An org with top-up off keeps its state.
+		const unconsented = sql`${organizations.stripeDefaultPmId} IS NOT ${pmId} AND ${organizations.autoTopupEnabled} = 1`;
+		const set: OrgSet = {
+			stripeDefaultPmId: pmId,
+			stripeCustomerLastEventCreated: eventCreated,
+			stripeCustomerLastEventId: eventId,
+			autoTopupEnabled: sql`CASE WHEN ${unconsented} THEN 0 ELSE ${organizations.autoTopupEnabled} END`,
+			autoTopupState: sql`CASE WHEN ${unconsented} THEN 'disabled' ELSE ${organizations.autoTopupState} END`
+		};
 		const res = await db.update(organizations).set(set).where(and(eq(organizations.id, org.id), cursorAppliable));
 		return res.rowsAffected > 0;
 	};

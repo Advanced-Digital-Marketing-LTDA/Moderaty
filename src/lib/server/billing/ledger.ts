@@ -5,7 +5,7 @@
 // idempotent (a comment is consumed once, a checkout session granted once —
 // webhooks and retries can never double-apply).
 
-import { and, asc, eq, gt, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { db } from '$lib/server/db';
 import { topupAttemptCorrelation, type TopupPayment } from './topupCorrelation';
 import { orgHasUnlimitedAccess } from './unlimitedAccess';
@@ -323,6 +323,13 @@ export async function applyLedgerDelta(
 			.where(and(eq(creditTransactions.orgId, orgId), eq(creditTransactions.refType, refType), eq(creditTransactions.refId, refId)))
 			.get();
 		if (existing) return false;
+		// A full refund already took this charge's credits; a dispute on it takes
+		// no more. Checked here so it shares the write's transaction.
+		if (reason === 'dispute' && chargeId && await tx
+			.select({ id: creditTransactions.id })
+			.from(creditTransactions)
+			.where(and(eq(creditTransactions.orgId, orgId), eq(creditTransactions.refType, 'refund'), eq(creditTransactions.refId, chargeId)))
+			.get()) return false;
 		// The atomic counterpart of assertCreditsPurchasable: checkout creation
 		// is gated at the form, but a checkout in flight when the org went
 		// lifetime must still not grant — paid-but-unusable credits get
@@ -721,18 +728,14 @@ export async function queuePendingReversal(chargeId: string, reason: 'refund' | 
  * @returns The number of reversals applied
  */
 export async function drainPendingReversals(chargeId: string): Promise<number> {
-	// Order matters when a charge carries both obligations: the dispute
-	// reversal is unbounded (a later won-dispute restore re-adds the full
-	// grant) while the refund reversal floors at zero, so the dispute must
-	// apply FIRST and the refund LAST — draining the other way could leave a
-	// negative balance the refund was supposed to prevent. 'dispute' sorts
-	// before 'refund' alphabetically; ORDER BY makes the contract explicit
-	// instead of trusting SQLite's index scan order (cubic review).
+	// Order matters when a charge carries both obligations: the refund applies
+	// FIRST, so the dispute that follows finds it and takes nothing. 'refund'
+	// sorts after 'dispute', hence the descending ORDER BY.
 	const pending = await db
 		.select()
 		.from(stripePendingReversals)
 		.where(eq(stripePendingReversals.chargeId, chargeId))
-		.orderBy(asc(stripePendingReversals.reason))
+		.orderBy(desc(stripePendingReversals.reason))
 		.all();
 	let drained = 0;
 	for (const row of pending) {

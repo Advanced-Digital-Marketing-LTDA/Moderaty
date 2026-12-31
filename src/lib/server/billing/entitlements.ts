@@ -186,11 +186,13 @@ export interface LifetimeClaimResult {
 
 /**
  * After a lifetime entitlement is lost (released or disputed), the org's
- * cached plan falls back to 'hosted' when an active subscription remains
- * and 'free' otherwise. Runs inside the caller's transaction so the plan
+ * cached plan stays 'lifetime' while another entitlement is active, else
+ * falls back to 'hosted' when an active subscription remains and 'free'
+ * otherwise. Runs inside the caller's transaction so the plan
  * never commits an entitlement state that rolled back.
  */
 async function downgradeOrgPlanAfterLifetimeLoss(tx: Tx, orgId: string): Promise<void> {
+	if (await hasActiveLifetime(tx, orgId)) return;
 	const subscription = await tx.select({ id: organizations.stripeSubscriptionId, status: organizations.stripeSubscriptionStatus }).from(organizations).where(eq(organizations.id, orgId)).get();
 	const nextPlan = subscription?.id && subscription.status && isActiveSubscriptionStatus(subscription.status) ? 'hosted' : 'free';
 	await tx.update(organizations).set({ plan: nextPlan }).where(eq(organizations.id, orgId));
