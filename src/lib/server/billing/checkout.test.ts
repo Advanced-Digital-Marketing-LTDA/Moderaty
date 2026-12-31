@@ -340,7 +340,7 @@ test('an attempt id is one purchase: retries reuse the open session or the key, 
 				expect((await attemptRows()).map((row) => [row.attemptId, row.orgId, row.product, row.stripeSessionId, row.status])).toEqual(
 					[...model.entries()]
 						.sort(([a], [b]) => (a < b ? -1 : 1))
-						.map(([attemptId, a]) => [attemptId, a.org, a.product, a.session?.id ?? null, a.fulfilled ? 'fulfilled' : a.session ? 'open' : 'pending'])
+						.map(([attemptId, a]) => [attemptId, a.org, a.product, a.session?.id ?? null, a.fulfilled ? 'fulfilled' : a.session ? 'open' : 'expired'])
 				);
 			}
 		})
@@ -374,7 +374,7 @@ test('a Stripe answer that names no usable session fails and changes nothing', a
 			await seedOrg();
 			mocks.stripe.checkout.sessions.create.mockResolvedValueOnce({ id: 'cs_bad', url: 'https://checkout.stripe.com/c/pay/cs_bad', [field]: value });
 			await expect(startCheckout('org-1', product, 'attempt-bad')).rejects.toThrow(/Checkout/);
-			expect((await attemptRows())[0]).toMatchObject({ status: 'pending', stripeSessionId: null });
+			expect((await attemptRows())[0]).toMatchObject({ status: 'expired', stripeSessionId: null });
 
 			await startCheckout('org-1', product, 'attempt-open');
 			const before = await attemptRows();

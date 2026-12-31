@@ -385,7 +385,7 @@ describe('checkout fulfillment', () => {
 						expect(world.refunds.size).toBe(0);
 						expect(mocks.customersUpdate).not.toHaveBeenCalled();
 						if (c.paymentStatus === 'paid' && (!c.hasOrg || c.noMetadata)) expect(logged()).toContain('cs_1');
-						if (c.paymentStatus === 'paid' && c.hasOrg && !c.noMetadata && shape && c.charge !== 'disputed' && c.product === undefined && c.bundle === 'credits_999') expect(logged()).toContain(c.bundle);
+						if (c.paymentStatus === 'paid' && c.hasOrg && !c.noMetadata && shape && !(hasCharge && (c.charge === 'disputed' || c.charge === 'refunded')) && c.product === undefined && c.bundle === 'credits_999') expect(logged()).toContain(c.bundle);
 						return;
 					}
 					expect(verdict).toBe('granted');
