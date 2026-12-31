@@ -592,6 +592,37 @@ test('the sweep stops at its deadline and leaves the remaining orgs for the next
 	);
 });
 
+test('a failure for one org never stops the sweep from charging the others', async () => {
+	const outcome = fc.constantFrom('works' as const, 'reconciliation fails' as const, 'card declines' as const, 'charge fails' as const);
+	await fc.assert(
+		fc.asyncProperty(fc.array(outcome, { minLength: 2, maxLength: 4 }), async (orgs) => {
+			await reset();
+			const attemptAt = iso(Date.now() - 25 * HOUR);
+			for (const i of orgs.keys()) await seedOrg({ id: `org-${i}`, autoTopupLastAttemptAt: attemptAt });
+			const kindOf = (customer: string) => orgs[Number(customer.slice('cus_org-'.length))];
+			const { paymentIntents } = mocks.stripe;
+			const list = paymentIntents.list.getMockImplementation()!;
+			paymentIntents.list.mockImplementation(async (query) => {
+				if (kindOf(query.customer) === 'reconciliation fails') throw new Error('test-secret');
+				return list(query);
+			});
+			const create = paymentIntents.create.getMockImplementation()!;
+			paymentIntents.create.mockImplementation(async (params, options) => {
+				if (kindOf(params.customer) === 'card declines') throw Object.assign(new Error('test-secret'), { type: 'StripeCardError', code: 'card_declined' });
+				if (kindOf(params.customer) === 'charge fails') throw Object.assign(new Error('test-secret'), { type: 'StripeAPIError', statusCode: 500 });
+				return create(params, options);
+			});
+			const diagnostics = new CronDiagnostics();
+
+			expect(await sweepAutoTopUp(10, Date.now() + 20_000, diagnostics)).toBe(orgs.filter((kind) => kind === 'works').length);
+			expect(paymentIntents.create.mock.calls.map(([params]) => params.customer).sort()).toEqual([...orgs.keys()].filter((i) => orgs[i] !== 'reconciliation fails').map((i) => `cus_org-${i}`));
+			for (const [i, kind] of orgs.entries()) expect((await orgRow(`org-${i}`)).autoTopupFailures).toBe(kind === 'card declines' ? 1 : 0);
+			expect(diagnostics.failures).toHaveLength(orgs.filter((kind) => kind !== 'works').length);
+			expect(logged()).not.toContain('test-secret');
+		})
+	);
+});
+
 /** One org due after an earlier attempt, one lifetime leftover, one retired bundle and one paused recovery. */
 async function seedBusySweep(): Promise<void> {
 	const attemptAt = iso(Date.now() - 25 * HOUR);
