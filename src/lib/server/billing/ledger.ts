@@ -289,23 +289,29 @@ export async function pauseForObservedStripeRefund(handle: LedgerHandle, orgId: 
 	});
 }
 
-function adjustedCreditBalance(delta: number, reason: CreditReason, floorAtZero?: boolean) {
+function adjustedCreditBalance(delta: number, reason: CreditReason, floorAtZero?: boolean, owed = 0) {
 	// Keep the comparison reversed for Codacy's TypeScript parser.
-	if (reason === 'refund' || (0 > delta && floorAtZero)) return sql`MAX(0, COALESCE(${organizations.creditsRemaining}, 0) + ${delta})`;
+	// A refund may leave a balance below zero only by what other disputes hold.
+	if (reason === 'refund' || (0 > delta && floorAtZero)) return sql`MAX(${0 - owed}, COALESCE(${organizations.creditsRemaining}, 0) + ${delta})`;
 	return sql`COALESCE(${organizations.creditsRemaining}, 0) + ${delta}`;
 }
 
-/** Applies a credit adjustment exactly once; duplicate anchors return false. */
-/** True while a dispute's reversal of this charge stands: no won dispute gave it back. */
-async function disputeHoldsCredits(tx: LedgerHandle, orgId: string, chargeId: string): Promise<boolean> {
+/** Credits each standing dispute holds, by charge: not given back by a win, not since refunded. */
+async function standingDisputes(tx: LedgerHandle, orgId: string): Promise<Map<string, number>> {
 	const rows = await tx
-		.select({ reason: creditTransactions.reason, refType: creditTransactions.refType })
+		.select({ chargeId: creditTransactions.chargeId, delta: creditTransactions.delta, reason: creditTransactions.reason, refType: creditTransactions.refType })
 		.from(creditTransactions)
-		.where(and(eq(creditTransactions.orgId, orgId), eq(creditTransactions.chargeId, chargeId)))
+		.where(and(eq(creditTransactions.orgId, orgId), inArray(creditTransactions.reason, ['dispute', 'refund', 'adjust'])))
 		.all();
-	return rows.some((row) => row.reason === 'dispute') && !rows.some((row) => row.reason === 'adjust' && row.refType === 'dispute');
+	const settled = new Set(rows.filter((row) => row.reason === 'refund' || (row.reason === 'adjust' && row.refType === 'dispute')).map((row) => row.chargeId));
+	const held = new Map<string, number>();
+	for (const row of rows) {
+		if (row.reason === 'dispute' && row.chargeId && !settled.has(row.chargeId)) held.set(row.chargeId, -row.delta);
+	}
+	return held;
 }
 
+/** Applies a credit adjustment exactly once; duplicate anchors return false. */
 export async function applyLedgerDelta(
 	handle: LedgerHandle,
 	{ orgId, delta, reason, refType, refId, paymentIntentId, chargeId, refundOccurredAt, refundRecovery, floorAtZero }: LedgerDelta
@@ -348,8 +354,11 @@ export async function applyLedgerDelta(
 		if (delta > 0 && isUnmeteredPlan(org.plan)) throw new Error(UNMETERED_CREDIT_GRANT_ERROR);
 		// The mirror case: a dispute that still holds this charge's credits leaves
 		// nothing for a refund to take. The row is still written, at zero, and the
-		// refund's floor still clears any debt the dispute left.
-		const amount = reason === 'refund' && chargeId && await disputeHoldsCredits(tx, orgId, chargeId) ? 0 : delta;
+		// refund's floor still clears any debt this charge's dispute left. Debt
+		// other disputes hold stays, so winning one cannot pay it out again.
+		const held = reason === 'refund' ? await standingDisputes(tx, orgId) : new Map<string, number>();
+		const amount = chargeId && held.has(chargeId) ? 0 : delta;
+		const owed = [...held].reduce((sum, [charge, credits]) => (charge === chargeId ? sum : sum + credits), 0);
 		const inserted = await tx
 			.insert(creditTransactions)
 			.values({
@@ -379,7 +388,7 @@ export async function applyLedgerDelta(
 			// only math that restores correctly.
 			.set({
 				creditsRemaining:
-					adjustedCreditBalance(amount, reason, floorAtZero)
+					adjustedCreditBalance(amount, reason, floorAtZero, owed)
 			})
 			.where(eq(organizations.id, orgId))
 			.returning({ balance: organizations.creditsRemaining });

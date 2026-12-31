@@ -152,6 +152,39 @@ test('a full refund leaves no debt however much of the pack was spent, disputed 
 	);
 });
 
+test('refunding one pack forgives none of the debt that other disputes hold', async () => {
+	const size = fc.integer({ min: 1, max: 1000 });
+	await fc.assert(
+		fc.asyncProperty(size, size, fc.option(size, { nil: 0 }), fc.nat(3000), fc.boolean(), fc.boolean(), async (refunded, won, lost, wanted, refundedDisputed, winFirst) => {
+			await freshOrg();
+			const { db } = testDb();
+			const packs = { a: refunded, b: won, c: lost };
+			const bought = Object.entries(packs).filter(([, size]) => size > 0);
+			for (const [id, delta] of bought) await applyLedgerDelta(db, { orgId: 'org-1', delta, reason: 'purchase', refType: 'checkout_session', refId: `cs_${id}`, chargeId: `ch_${id}`, paymentIntentId: `pi_${id}` });
+			const spent = wanted % (refunded + won + lost + 1);
+			if (spent) await applyLedgerDelta(db, { orgId: 'org-1', delta: -spent, reason: 'consume', refType: 'comment', refId: 'c_1' });
+			mocks.charge.mockImplementation(async (id: string) => ({ id, payment_intent: id.replace('ch', 'pi'), amount: 500, amount_refunded: id === 'ch_a' ? 500 : 0 }));
+			let status = 'needs_response';
+			mocks.dispute.mockImplementation(async (id: string) => ({ id, charge: id.replace('du', 'ch'), status }));
+			const disputed = bought.map(([id]) => id).filter((id) => id !== 'a' || refundedDisputed);
+			for (const id of disputed) {
+				mocks.charge.mockResolvedValueOnce({ id: `ch_${id}`, payment_intent: `pi_${id}`, amount: 500, amount_refunded: 0 });
+				await reverseCharge(`ch_${id}`, 'dispute', `du_${id}`);
+			}
+			const win = async () => {
+				status = 'won';
+				await restoreWonDispute('du_b');
+			};
+			if (winFirst) await win();
+			await reverseCharge('ch_a', 'refund');
+			if (!winFirst) await win();
+			// The won pack counts as if never disputed; the other stays owed.
+			expect(await getCredits('org-1')).toBe(Math.max(0, won + lost - spent) - lost);
+		}),
+		{ numRuns: 150 }
+	);
+});
+
 test('a dispute holds the purchase until it closes: a win or a closed inquiry gives it back, a loss keeps it, redeliveries change nothing', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom('credits', 'subscription', 'lifetime'), fc.integer({ min: 0, max: 2000 }), fc.boolean(), fc.integer({ min: 1, max: 3 }), fc.constantFrom('warning_closed', 'won', 'lost'), async (bought, other, granted, redeliveries, outcome) => {
