@@ -28955,6 +28955,2382 @@
 			},
 			"to": null,
 			"reason": "Covered by \"actions already staged or done are kept as they were and name nobody\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > --once keeps alert exit and health-ping behavior for fixture {\"ok\":true,\"results\":{}}"
+			},
+			"to": null,
+			"reason": "Covered by \"--once exits 1 on anything for the operator, and pings the monitor whenever the app answered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > --once keeps alert exit and health-ping behavior for fixture {\"ok\":true,\"results\":{},\"cronRunId\":\"11111111-1111-4111-8111-111111111111\",\"failureDiagnostics\":[{\"sweep\":\"autoTopupSweepError\",\"operation\":\"auto_topup.paused_recovery\",\"category\":\"http\",\"httpStatus\":500,\"provider\":\"stripe\",\"service\":\"payments\",\"message\":\"test-secret\"}]}"
+			},
+			"to": null,
+			"reason": "Covered by \"--once exits 1 on anything for the operator, and pings the monitor whenever the app answered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > --once keeps alert exit and health-ping behavior for fixture {\"ok\":false,\"results\":{\"private-customer\":{\"error\":\"credits\"}},\"cronRunId\":\"11111111-1111-4111-8111-111111111111\",\"failureDiagnostics\":[{\"sweep\":\"autoTopupSweepError\",\"operation\":\"auto_topup.paused_recovery\",\"category\":\"http\",\"httpStatus\":500,\"provider\":\"stripe\",\"service\":\"payments\",\"message\":\"test-secret\"}]}"
+			},
+			"to": null,
+			"reason": "Covered by \"--once exits 1 on anything for the operator, and pings the monitor whenever the app answered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > --once keeps alert exit and health-ping behavior for fixture {\"ok\":false,\"results\":{\"channel\":{\"error\":\"credits\"}}}"
+			},
+			"to": null,
+			"reason": "Covered by \"--once exits 1 on anything for the operator, and pings the monitor whenever the app answered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > --once keeps alert exit and health-ping behavior for fixture {\"ok\":false,\"results\":{},\"autoTopupSweepError\":\"test-secret\"}"
+			},
+			"to": null,
+			"reason": "Covered by \"--once exits 1 on anything for the operator, and pings the monitor whenever the app answered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > --once keeps alert exit and health-ping behavior for fixture {\"ok\":false,\"results\":{\"channel\":{\"error\":\"token\"}},\"autoTopupSweepError\":\"test-secret\"}"
+			},
+			"to": null,
+			"reason": "Covered by \"--once exits 1 on anything for the operator, and pings the monitor whenever the app answered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > --once keeps alert exit and health-ping behavior for fixture {\"ok\":false,\"results\":{},\"welcomeEmailAmbiguous\":1}"
+			},
+			"to": null,
+			"reason": "Covered by \"--once exits 1 on anything for the operator, and pings the monitor whenever the app answered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > --once keeps alert exit and health-ping behavior for fixture {\"ok\":true}"
+			},
+			"to": null,
+			"reason": "Covered by \"--once exits 1 on anything for the operator, and pings the monitor whenever the app answered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > --once keeps alert exit and health-ping behavior for fixture null"
+			},
+			"to": null,
+			"reason": "Covered by \"--once exits 1 on anything for the operator, and pings the monitor whenever the app answered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > logs healthy recovery diagnostics in both wrappers while retaining the alert verdict"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > logs suppressed recovery diagnostics in both wrappers while retaining the alert verdict"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > rejects executable fixture status data before loading the driver"
+			},
+			"to": null,
+			"reason": "Covered by \"the fixture takes only a real status, so a reply can never run as code\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > bodyless HTTP 204 fixtures reach the driver and fail once without a health ping"
+			},
+			"to": null,
+			"reason": "Covered by \"--once exits 1 on anything for the operator, and pings the monitor whenever the app answered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > bodyless HTTP 205 fixtures reach the driver and fail once without a health ping"
+			},
+			"to": null,
+			"reason": "Covered by \"--once exits 1 on anything for the operator, and pings the monitor whenever the app answered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > bodyless HTTP 304 fixtures reach the driver and fail once without a health ping"
+			},
+			"to": null,
+			"reason": "Covered by \"--once exits 1 on anything for the operator, and pings the monitor whenever the app answered\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > keeps hostile payload strings as fixture data and preserves one failed tick"
+			},
+			"to": null,
+			"reason": "Covered by \"the fixture takes only a real status, so a reply can never run as code\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > flattens line separators at the failure formatter boundary"
+			},
+			"to": null,
+			"reason": "Covered by \"a summary of any length stays bounded, on one line, with the run and the failed lease release first\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > correlates failures without individual diagnostics in both schedulers: {\"ok\":true,\"budgetExhausted\":true,\"results\":{}}"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > correlates failures without individual diagnostics in both schedulers: {\"ok\":true,\"results\":{\"private-customer\":{\"partial\":true,\"stoppedReason\":\"deadline\"}}}"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > correlates failures without individual diagnostics in both schedulers: {\"ok\":false,\"results\":{}}"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > bounds and sanitizes top-level run IDs without inventing a healthy failure"
+			},
+			"to": null,
+			"reason": "Covered by \"a summary of any length stays bounded, on one line, with the run and the failed lease release first\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > keeps the terminal lease-release cause in a capped summary after 19 long diagnostics"
+			},
+			"to": null,
+			"reason": "Covered by \"a summary of any length stays bounded, on one line, with the run and the failed lease release first\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > moves only the lease-release diagnostic ahead and keeps the others in order"
+			},
+			"to": null,
+			"reason": "Covered by \"a summary of any length stays bounded, on one line, with the run and the failed lease release first\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > distinguishes a failed HTTP 200 body read from an unanswered endpoint"
+			},
+			"to": null,
+			"reason": "Covered by \"an unreachable app and a reply that breaks off are told apart, each with its network cause, and neither is tried again\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > distinguishes a failed HTTP 503 body read from an unanswered endpoint"
+			},
+			"to": null,
+			"reason": "Covered by \"an unreachable app and a reply that breaks off are told apart, each with its network cause, and neither is tried again\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > retains provider HTTP status through both wrappers on HTTP 200"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > retains provider HTTP status through both wrappers on HTTP 500"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > loads in the Docker runtime layout without source files or runtime credentials"
+			},
+			"to": null,
+			"reason": "Covered by \"the driver loads where the container has only scripts/ and package.json, and asks nothing of the network\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > keeps root diagnostics in bounded, sanitized scheduler output on HTTP 200"
+			},
+			"to": null,
+			"reason": "Covered by \"a summary of any length stays bounded, on one line, with the run and the failed lease release first\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > keeps root diagnostics in bounded, sanitized scheduler output on HTTP 500"
+			},
+			"to": null,
+			"reason": "Covered by \"a summary of any length stays bounded, on one line, with the run and the failed lease release first\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > sanitizes nested transport failures without replaying the cron request"
+			},
+			"to": null,
+			"reason": "Covered by \"an unreachable app and a reply that breaks off are told apart, each with its network cause, and neither is tried again\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails loudly when CRON_SECRET is missing"
+			},
+			"to": null,
+			"reason": "Covered by \"the secret travels in a header to the configured app, or to the local one, and never in the address\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > calls the app cron endpoint with the secret in a bearer header and returns the payload"
+			},
+			"to": null,
+			"reason": "Covered by \"the secret travels in a header to the configured app, or to the local one, and never in the address\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > throws on a non-OK response instead of swallowing the failure"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > throws on a 200 that is not JSON"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > throws on a 200 carrying a JSON array — a healthy read would hide a proxy failure"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > throws on a 200 carrying a JSON scalar — a healthy read would hide a proxy failure"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > throws on a 200 carrying a JSON string — a healthy read would hide a proxy failure"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > throws on a 200 carrying a boolean — a healthy read would hide a proxy failure"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > throws on a 200 carrying an object without the cron shape — a healthy read would hide a proxy failure"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > throws on a 200 carrying a non-boolean ok — a healthy read would hide a proxy failure"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > throws on a 200 carrying an array results — a healthy read would hide a proxy failure"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > strips CR/LF from sweep error text before it reaches the thrown Error"
+			},
+			"to": null,
+			"reason": "Covered by \"a summary of any length stays bounded, on one line, with the run and the failed lease release first\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > does not fail the tick when every channel failure is owner-actionable"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > suppresses the owner-actionable category credits on a 500"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > suppresses the owner-actionable category token on a 500"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails on owner category plus operator quota error"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails on operator scoring error"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails on partial run at deadline"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails on retention sweep failure"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails on zero-credit sweep failure alongside own…"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails on named zero-credit sweep failure"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails on digest failure alongside owner error"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails on sweeps spent the run budget"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails on lost run-health bookkeeping"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails on failed preview lease release"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails on per-account zero-credit errors on an ot…"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails on per-account zero-credit errors alongsid…"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails on preview cleanup failure alongside token…"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails on preview cleanup failure alongside credi…"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails on Stripe scrub failure alongside token er…"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails on Stripe scrub failure alongside credits …"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > names the complimentary access list failure instead of the generic ok:false problem"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > an out-of-credits channel result on a 200 is a healthy tick"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > does not fail the tick for a channel paused mid-run — deactivation is owner-actionable"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails the tick when the dryRunWindow job reports an error on a 200"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails the tick when the digest job reports an error on a 200"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > fails the tick when the feedbackPreview job reports an error on a 200"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "dev cron tick > treats successful aux-job results as healthy"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "driver args > rejects a zero or negative interval — setInterval(0) would hot-loop the endpoint"
+			},
+			"to": null,
+			"reason": "Covered by \"only a whole number of milliseconds that a timer can hold is accepted, in any order with --once\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "driver args > rejects an interval past the signed 32-bit timer limit — setTimeout clamps it to 1 ms"
+			},
+			"to": null,
+			"reason": "Covered by \"only a whole number of milliseconds that a timer can hold is accepted, in any order with --once\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "driver args > rejects a non-numeric or missing interval value"
+			},
+			"to": null,
+			"reason": "Covered by \"only a whole number of milliseconds that a timer can hold is accepted, in any order with --once\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "driver args > parses valid flag combinations"
+			},
+			"to": null,
+			"reason": "Covered by \"only a whole number of milliseconds that a timer can hold is accepted, in any order with --once\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "tick scheduling > never overlaps ticks — the next run arms only after the current tick settles"
+			},
+			"to": null,
+			"reason": "Covered by \"ticks never overlap: the next one is armed, at the same interval, only when the current one has ended\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "healthcheck ping > does nothing when HEALTHCHECK_PING_URL is unset"
+			},
+			"to": null,
+			"reason": "Covered by \"the monitor is pinged only when configured, gets a problem report as the body, and never fails a tick\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "healthcheck ping > GETs the configured URL"
+			},
+			"to": null,
+			"reason": "Covered by \"the monitor is pinged only when configured, gets a problem report as the body, and never fails a tick\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "healthcheck ping > POSTs the error report as the ping body when an answered tick had problems"
+			},
+			"to": null,
+			"reason": "Covered by \"the monitor is pinged only when configured, gets a problem report as the body, and never fails a tick\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "healthcheck ping > marks answered ticks with problems apart from unanswered ones, so only the former ping"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "healthcheck ping > logs but never throws when the monitor is down — a ping failure must not fail a healthy tick"
+			},
+			"to": null,
+			"reason": "Covered by \"the monitor is pinged only when configured, gets a problem report as the body, and never fails a tick\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "contact delivery health > alerts operators on contact failures even alongside an owner-actionable channel failure ({\"contactNotificationErrors\":1})"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "contact delivery health > alerts operators on contact failures even alongside an owner-actionable channel failure ({\"contactNotificationSweepError\":\"database unavailable\"})"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "driver welcome delivery health > names the actionable welcome problem in a 200 response ({\"welcomeEmailSweepError\":\"database unavailable\"})"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "driver welcome delivery health > names the actionable welcome problem in a 200 response ({\"welcomeEmailErrors\":1})"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "driver welcome delivery health > names the actionable welcome problem in a 200 response ({\"welcomeEmailEnrollmentErrors\":1})"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "driver welcome delivery health > names the actionable welcome problem in a 200 response ({\"welcomeEmailAmbiguous\":1})"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "driver welcome delivery health > does not suppress welcome failures behind an owner-actionable channel error"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "driver welcome delivery health > zero welcome counters remain healthy"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "netlify welcome delivery health > names the actionable welcome problem in a 200 response ({\"welcomeEmailSweepError\":\"database unavailable\"})"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in netlify/cron.test.mjs."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "netlify welcome delivery health > names the actionable welcome problem in a 200 response ({\"welcomeEmailErrors\":1})"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in netlify/cron.test.mjs."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "netlify welcome delivery health > names the actionable welcome problem in a 200 response ({\"welcomeEmailEnrollmentErrors\":1})"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in netlify/cron.test.mjs."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "netlify welcome delivery health > names the actionable welcome problem in a 200 response ({\"welcomeEmailAmbiguous\":1})"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in netlify/cron.test.mjs."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "netlify welcome delivery health > does not suppress welcome failures behind an owner-actionable channel error"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in netlify/cron.test.mjs."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "netlify welcome delivery health > zero welcome counters remain healthy"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in netlify/cron.test.mjs."
+		},
+		{
+			"from": {
+				"file": "scripts/dev-cron.test.mjs",
+				"name": "reply recheck failure > is listed in the tick output and pages the operator, as a failed sweep does"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "reads the first multiline Docker RUN with \"\\n\" line endings"
+			},
+			"to": null,
+			"reason": "Covered by \"the install step of a Dockerfile is found however its lines are split, and a missing or cut one is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "reads the first multiline Docker RUN with \"\\r\\n\" line endings"
+			},
+			"to": null,
+			"reason": "Covered by \"the install step of a Dockerfile is found however its lines are split, and a missing or cut one is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "fails loudly when a Docker install RUN is missing or unfinished"
+			},
+			"to": null,
+			"reason": "Covered by \"the install step of a Dockerfile is found however its lines are split, and a missing or cut one is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "uses the bundled npm CLI on linux without PATH lookup"
+			},
+			"to": null,
+			"reason": "Covered by \"the npm beside the running Node is used, wherever Node is installed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "uses the bundled npm CLI on darwin without PATH lookup"
+			},
+			"to": null,
+			"reason": "Covered by \"the npm beside the running Node is used, wherever Node is installed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "uses the bundled npm CLI on win32 without PATH lookup"
+			},
+			"to": null,
+			"reason": "Covered by \"the npm beside the running Node is used, wherever Node is installed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "retries ECONNRESET with bounded backoff"
+			},
+			"to": null,
+			"reason": "Covered by \"an install is tried again only after a network failure, up to three times and waiting longer each time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "retries ETIMEDOUT with bounded backoff"
+			},
+			"to": null,
+			"reason": "Covered by \"an install is tried again only after a network failure, up to three times and waiting longer each time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "retries EAI_AGAIN with bounded backoff"
+			},
+			"to": null,
+			"reason": "Covered by \"an install is tried again only after a network failure, up to three times and waiting longer each time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "does not retry a permanent, unknown, signaled, or spawn failure: { code: 1, errorCode: 'EUSAGE' }"
+			},
+			"to": null,
+			"reason": "Covered by \"an install is tried again only after a network failure, up to three times and waiting longer each time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "does not retry a permanent, unknown, signaled, or spawn failure: { code: 1, errorCode: 'EINTEGRITY' }"
+			},
+			"to": null,
+			"reason": "Covered by \"an install is tried again only after a network failure, up to three times and waiting longer each time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "does not retry a permanent, unknown, signaled, or spawn failure: { code: 1, errorCode: 'E401' }"
+			},
+			"to": null,
+			"reason": "Covered by \"an install is tried again only after a network failure, up to three times and waiting longer each time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "does not retry a permanent, unknown, signaled, or spawn failure: { code: 1, errorCode: 'ENOSPC' }"
+			},
+			"to": null,
+			"reason": "Covered by \"an install is tried again only after a network failure, up to three times and waiting longer each time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "does not retry a permanent, unknown, signaled, or spawn failure: { code: 1 }"
+			},
+			"to": null,
+			"reason": "Covered by \"an install is tried again only after a network failure, up to three times and waiting longer each time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "does not retry a permanent, unknown, signaled, or spawn failure: { code: null, signal: 'SIGTERM', …(1) }"
+			},
+			"to": null,
+			"reason": "Covered by \"an install is tried again only after a network failure, up to three times and waiting longer each time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "does not retry a permanent, unknown, signaled, or spawn failure: { code: null, …(2) }"
+			},
+			"to": null,
+			"reason": "Covered by \"an install is tried again only after a network failure, up to three times and waiting longer each time\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/install-dependencies.test.mjs",
+				"name": "drains split stderr lines after exit and uses the final npm code without a trailing newline"
+			},
+			"to": null,
+			"reason": "Covered by \"the last npm error code is read from output cut anywhere, even after npm has exited\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-tenancy.test.mjs",
+				"name": "verify-tenancy > passes every check against a contract database with healthy tenancy"
+			},
+			"to": null,
+			"reason": "Covered by \"a database whose tenancy rules hold passes every check\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-tenancy.test.mjs",
+				"name": "verify-tenancy > fails loudly on a pre-contract database (no CHECK, violating INSERT allowed but cleaned up)"
+			},
+			"to": null,
+			"reason": "Covered by \"a database without the channel rule fails both checks, and the probe row is removed again\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-tenancy.test.mjs",
+				"name": "verify-tenancy > never false-passes when the probe fails for a non-contract reason (no channels table)"
+			},
+			"to": null,
+			"reason": "Covered by \"a probe row refused for any other reason is no proof of the channel rule\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-tenancy.test.mjs",
+				"name": "verify-tenancy > never deletes a pre-existing row that happens to use the legacy probe id"
+			},
+			"to": null,
+			"reason": "Covered by \"a database without the channel rule fails both checks, and the probe row is removed again\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-tenancy.test.mjs",
+				"name": "verify-tenancy > probe result does not depend on pre-existing rows (contract DB with legacy probe id)"
+			},
+			"to": null,
+			"reason": "Covered by \"a database whose tenancy rules hold passes every check\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-tenancy.test.mjs",
+				"name": "verify-tenancy > never counts a different CHECK constraint as the tenancy contract"
+			},
+			"to": null,
+			"reason": "Covered by \"a probe row refused for any other reason is no proof of the channel rule\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-tenancy.test.mjs",
+				"name": "verify-tenancy > fails loudly when an org has no owner"
+			},
+			"to": null,
+			"reason": "Covered by \"each broken rule is named with the offending row, and the other rules are still checked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-tenancy.test.mjs",
+				"name": "verify-tenancy > passes the cross-tenant checks on healthy sessions and channel-scoped rows"
+			},
+			"to": null,
+			"reason": "Covered by \"a database whose tenancy rules hold passes every check\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-tenancy.test.mjs",
+				"name": "verify-tenancy > fails loudly when a session acts in an org the user is not a member of"
+			},
+			"to": null,
+			"reason": "Covered by \"each broken rule is named with the offending row, and the other rules are still checked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-tenancy.test.mjs",
+				"name": "verify-tenancy > fails loudly when channel-scoped rows are orphaned from their channel"
+			},
+			"to": null,
+			"reason": "Covered by \"each broken rule is named with the offending row, and the other rules are still checked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-tenancy.test.mjs",
+				"name": "verify-tenancy > fails loudly when a channel sits in an org with no memberships"
+			},
+			"to": null,
+			"reason": "Covered by \"each broken rule is named with the offending row, and the other rules are still checked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/browser-process.test.mjs",
+				"name": "browser timeout terminates the child server as well as its parent"
+			},
+			"to": null,
+			"reason": "Covered by \"on a timeout every process of the family stops, asked first and forced when it refuses\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/browser-process.test.mjs",
+				"name": "returns normal browser process output and exit status"
+			},
+			"to": null,
+			"reason": "Covered by \"everything a process prints and the way it ends are reported\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/db-migrate.test.mjs",
+				"name": "db:migrate > reports the database error when migration SQL fails after a successful write preflight"
+			},
+			"to": null,
+			"reason": "Covered by \"a migration that fails takes the earlier ones of the run back, and the deploy stops with the cause\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/db-migrate.test.mjs",
+				"name": "db:migrate > applies and verifies the real journal hashes and does not repeat migrations"
+			},
+			"to": null,
+			"reason": "Covered by \"npm run db:migrate applies every pending migration once, and the check after it agrees\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/db-migrate.test.mjs",
+				"name": "db:migrate > surfaces the SQL error through the real deploy gate and stops before verification"
+			},
+			"to": null,
+			"reason": "Covered by \"a migration that fails takes the earlier ones of the run back, and the deploy stops with the cause\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/db-migrate.test.mjs",
+				"name": "db:migrate > redacts configured credentials from database error messages"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure never shows the credentials, wherever they were configured\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/db-migrate.test.mjs",
+				"name": "db:migrate > redacts URL credentials when the driver normalizes libsql to https"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure never shows the credentials, wherever they were configured\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/db-migrate.test.mjs",
+				"name": "db:migrate > redacts the URL authToken that overrides the separate configured token"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure never shows the credentials, wherever they were configured\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/db-migrate.test.mjs",
+				"name": "db:migrate > rejects a different metadata directory before making database writes"
+			},
+			"to": null,
+			"reason": "Covered by \"a folder that is not a migration folder is refused before the database is touched\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report CLI contract > fails loudly when TURSO_DATABASE_URL is unset"
+			},
+			"to": null,
+			"reason": "Covered by \"the command prints that same report, changes nothing, and tells a wrong argument from a broken database\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report CLI contract > rejects unknown arguments and malformed dates with usage errors"
+			},
+			"to": null,
+			"reason": "Covered by \"arguments that leave the window in doubt are refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report CLI contract > honors year-0 leap days (Date.UTC would map 0000 to 1900)"
+			},
+			"to": null,
+			"reason": "Covered by \"a day is accepted exactly when the calendar has it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report CLI contract > rejects an empty or inverted window"
+			},
+			"to": null,
+			"reason": "Covered by \"arguments that leave the window in doubt are refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report CLI contract > defaults to the trailing 30 days when no window is passed"
+			},
+			"to": null,
+			"reason": "Covered by \"a moment in any zone names the same window, and an open end is filled with 30 days\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report CLI contract > anchors a missing --since to the explicit --until, not to now"
+			},
+			"to": null,
+			"reason": "Covered by \"a moment in any zone names the same window, and an open end is filled with 30 days\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report CLI contract > fails loudly naming the missing tables on a pre-migration database"
+			},
+			"to": null,
+			"reason": "Covered by \"a database without all the tables is refused before any count, naming exactly the missing ones\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report content > reports zero counts on an empty database and echoes the window"
+			},
+			"to": null,
+			"reason": "Covered by \"every number matches the stored rows, all read from one snapshot, and nothing private is in the report\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report content > distinguishes surviving users, tombstones, and exact window boundaries"
+			},
+			"to": null,
+			"reason": "Covered by \"every number matches the stored rows, all read from one snapshot, and nothing private is in the report\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report content > counts orgs and channels at their own grains without join multiplication"
+			},
+			"to": null,
+			"reason": "Covered by \"every number matches the stored rows, all read from one snapshot, and nothing private is in the report\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report content > separates a preview attempt from a completed live run"
+			},
+			"to": null,
+			"reason": "Covered by \"every number matches the stored rows, all read from one snapshot, and nothing private is in the report\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report content > reports moderation activity and billing truth without counting redirects as grants"
+			},
+			"to": null,
+			"reason": "Covered by \"every number matches the stored rows, all read from one snapshot, and nothing private is in the report\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report content > surfaces the persisted failure states that need attention"
+			},
+			"to": null,
+			"reason": "Covered by \"every number matches the stored rows, all read from one snapshot, and nothing private is in the report\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report content > emits only aggregate-safe values — no raw user content, identifiers, or prose"
+			},
+			"to": null,
+			"reason": "Covered by \"every number matches the stored rows, all read from one snapshot, and nothing private is in the report\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report content > writes nothing: schema, journal and fixture rows are untouched"
+			},
+			"to": null,
+			"reason": "Covered by \"the command prints that same report, changes nothing, and tells a wrong argument from a broken database\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report content > is idempotent: two runs differ only in observedAt"
+			},
+			"to": null,
+			"reason": "Covered by \"every number matches the stored rows, all read from one snapshot, and nothing private is in the report\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report content > runs every read inside one read transaction so the report is a single snapshot"
+			},
+			"to": null,
+			"reason": "Covered by \"every number matches the stored rows, all read from one snapshot, and nothing private is in the report\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report content > rolls the snapshot transaction back when a read fails"
+			},
+			"to": null,
+			"reason": "Covered by \"a read that fails, or gives no usable number, stops the report and releases the snapshot\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report content > reports a failed rollback loudly while rethrowing the original error"
+			},
+			"to": null,
+			"reason": "Covered by \"a read that fails, or gives no usable number, stops the report and releases the snapshot\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/launch-report.test.mjs",
+				"name": "launch-report content > rejects a malformed aggregate row instead of emitting NaN or a silent zero"
+			},
+			"to": null,
+			"reason": "Covered by \"a read that fails, or gives no usable number, stops the report and releases the snapshot\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/reconcile-migrations.test.mjs",
+				"name": "reconcile-migrations > rewrites drifted hashes to the journal when the operator attests the predecessors, and leaves matched ones alone"
+			},
+			"to": null,
+			"reason": "Covered by \"vouched-for drift is repaired on every row, and a second run finds nothing to do\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/reconcile-migrations.test.mjs",
+				"name": "reconcile-migrations > refuses to run when the applied count differs from the journal"
+			},
+			"to": null,
+			"reason": "Covered by \"a database with more or fewer migrations than the build is never repaired\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/reconcile-migrations.test.mjs",
+				"name": "reconcile-migrations > refuses same-count drift with no attestation: unrelated hashes must not be overwritten"
+			},
+			"to": null,
+			"reason": "Covered by \"a row nobody vouched for stops the whole repair, naming the row\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/reconcile-migrations.test.mjs",
+				"name": "reconcile-migrations > rolls back earlier updates when a later update fails"
+			},
+			"to": null,
+			"reason": "Covered by \"a write that fails on any row takes the earlier rows back\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/reconcile-migrations.test.mjs",
+				"name": "reconcile-migrations > refuses when a row does not match its attested predecessor — nothing is changed"
+			},
+			"to": null,
+			"reason": "Covered by \"a row nobody vouched for stops the whole repair, naming the row\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/seed-dev.test.mjs",
+				"name": "seed-dev comment author PII (PR #40 review) > migrates from a directory whose path contains spaces"
+			},
+			"to": null,
+			"reason": "It checked a migration helper inside the old test file, which is gone."
+		},
+		{
+			"from": {
+				"file": "scripts/seed-dev.test.mjs",
+				"name": "seed-dev comment author PII (PR #40 review) > the comments INSERT never names the author columns"
+			},
+			"to": null,
+			"reason": "Covered by \"the demo channels are complete, inactive and nobody's, and a reset takes exactly them away\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/seed-dev.test.mjs",
+				"name": "seed-dev comment author PII (PR #40 review) > runs clean against the fully migrated schema and seeds NULL author identifiers"
+			},
+			"to": null,
+			"reason": "Covered by \"the demo channels are complete, inactive and nobody's, and a reset takes exactly them away\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/seed-dev.test.mjs",
+				"name": "seed-dev multi-channel demo data > seeds two orphan channels, each with its own rules, comments, and audit rows"
+			},
+			"to": null,
+			"reason": "Covered by \"the demo channels are complete, inactive and nobody's, and a reset takes exactly them away\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/seed-dev.test.mjs",
+				"name": "seed-dev multi-channel demo data > --reset removes every seeded row for BOTH channels and leaves other rows untouched"
+			},
+			"to": null,
+			"reason": "Covered by \"the demo channels are complete, inactive and nobody's, and a reset takes exactly them away\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/seed-dev.test.mjs",
+				"name": "seed-dev multi-channel demo data > refuses to reseed over existing demo rows (run --reset first)"
+			},
+			"to": null,
+			"reason": "Covered by \"a seed that meets existing demo data, or fails halfway, changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/seed-dev.test.mjs",
+				"name": "seed-dev multi-channel demo data > rejects unknown arguments loudly instead of seeding"
+			},
+			"to": null,
+			"reason": "Covered by \"anything but a local, migrated database and a known argument is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/seed-dev.test.mjs",
+				"name": "seed-dev multi-channel demo data > rolls back the whole seed when a later channel fails mid-write"
+			},
+			"to": null,
+			"reason": "Covered by \"a seed that meets existing demo data, or fails halfway, changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-migrations.test.mjs",
+				"name": "verify-migrations > passes when every journal entry is applied, and names the full range"
+			},
+			"to": null,
+			"reason": "Covered by \"a database that records every migration of the build passes, in any order\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-migrations.test.mjs",
+				"name": "verify-migrations > fails loudly and names the missing migration when one journal entry is unapplied"
+			},
+			"to": null,
+			"reason": "Covered by \"every migration that is missing, or was edited after it ran, is named, and nothing else is\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-migrations.test.mjs",
+				"name": "verify-migrations > fails loudly on a fresh database with no __drizzle_migrations table"
+			},
+			"to": null,
+			"reason": "Covered by \"a check that cannot read its inputs never passes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-migrations.test.mjs",
+				"name": "verify-migrations > fails loudly when the database drifted: an applied hash with no journal entry"
+			},
+			"to": null,
+			"reason": "Covered by \"a recorded migration that the build does not have stops the deploy\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-migrations.test.mjs",
+				"name": "verify-migrations > fails loudly when a migration file was edited after being applied (hash drift)"
+			},
+			"to": null,
+			"reason": "Covered by \"every migration that is missing, or was edited after it ran, is named, and nothing else is\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-migrations.test.mjs",
+				"name": "verify-migrations > passes trivially on an empty journal (nothing to verify)"
+			},
+			"to": null,
+			"reason": "Covered by \"a database that records every migration of the build passes, in any order\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-migrations.test.mjs",
+				"name": "verify-migrations > fails loudly and early when TURSO_DATABASE_URL is missing"
+			},
+			"to": null,
+			"reason": "Covered by \"a check that cannot read its inputs never passes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-migrations.test.mjs",
+				"name": "verify-migrations > fails loudly and early when the journal file is missing"
+			},
+			"to": null,
+			"reason": "Covered by \"a check that cannot read its inputs never passes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-migrations.test.mjs",
+				"name": "verify-migrations > fails loudly and early when a journal tag has no SQL file"
+			},
+			"to": null,
+			"reason": "Covered by \"a check that cannot read its inputs never passes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/verify-migrations.test.mjs",
+				"name": "verify-migrations > aborts loudly when the database cannot be reached at all (no false PASS)"
+			},
+			"to": null,
+			"reason": "Covered by \"a check that cannot read its inputs never passes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/netlify-migrate.test.mjs",
+				"name": "netlify-migrate > skips migration on deploy-preview builds and never invokes a command"
+			},
+			"to": null,
+			"reason": "Covered by \"a preview build never touches a database and still passes, with or without credentials\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/netlify-migrate.test.mjs",
+				"name": "netlify-migrate > runs db:migrate then db:verify on production builds and proceeds"
+			},
+			"to": null,
+			"reason": "Covered by \"every build except a preview checks the database, migrates it and verifies it, in that order\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/netlify-migrate.test.mjs",
+				"name": "netlify-migrate > runs migrations on branch-deploy builds (dev branch deploys migrate dev-2)"
+			},
+			"to": null,
+			"reason": "Covered by \"every build except a preview checks the database, migrates it and verifies it, in that order\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/netlify-migrate.test.mjs",
+				"name": "netlify-migrate > runs migrations when CONTEXT is unset (conservative default, never a silent skip)"
+			},
+			"to": null,
+			"reason": "Covered by \"every build except a preview checks the database, migrates it and verifies it, in that order\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/netlify-migrate.test.mjs",
+				"name": "netlify-migrate > blocks the build loudly when db:preflight fails, surfacing the real error and never invoking migration"
+			},
+			"to": null,
+			"reason": "Covered by \"a failing step stops the build there, with its own exit code and reason\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/netlify-migrate.test.mjs",
+				"name": "netlify-migrate > blocks the build loudly when db:migrate fails"
+			},
+			"to": null,
+			"reason": "Covered by \"a failing step stops the build there, with its own exit code and reason\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/netlify-migrate.test.mjs",
+				"name": "netlify-migrate > blocks the build loudly when db:migrate passes but db:verify fails"
+			},
+			"to": null,
+			"reason": "Covered by \"a failing step stops the build there, with its own exit code and reason\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/netlify-migrate.test.mjs",
+				"name": "netlify-migrate > never runs db:verify before db:migrate — order is preflight, migrate, then verify"
+			},
+			"to": null,
+			"reason": "Covered by \"every build except a preview checks the database, migrates it and verifies it, in that order\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/netlify-migrate.test.mjs",
+				"name": "netlify-migrate > blocks the build with an actionable message when TURSO_DATABASE_URL never reached the build"
+			},
+			"to": null,
+			"reason": "Covered by \"missing credentials stop the build before any step and name what is missing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/netlify-migrate.test.mjs",
+				"name": "netlify-migrate > blocks the build when TURSO_AUTH_TOKEN is missing for a remote database"
+			},
+			"to": null,
+			"reason": "Covered by \"missing credentials stop the build before any step and name what is missing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/netlify-migrate.test.mjs",
+				"name": "netlify-migrate > allows file: database URLs without a token (local development)"
+			},
+			"to": null,
+			"reason": "Covered by \"every build except a preview checks the database, migrates it and verifies it, in that order\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/netlify-migrate.test.mjs",
+				"name": "netlify-migrate > ignores MODERATY_*_BIN overrides without MODERATY_MIGRATE_TEST_HOOKS=1"
+			},
+			"to": null,
+			"reason": "Covered by \"outside the test suite the steps cannot be replaced: the real ones run and say so\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/netlify-migrate.test.mjs",
+				"name": "netlify-migrate > never applies the env preflight to deploy-preview builds (they skip SQL entirely)"
+			},
+			"to": null,
+			"reason": "Covered by \"a preview build never touches a database and still passes, with or without credentials\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/db-preflight.test.mjs",
+				"name": "db-preflight > exits 0 against a reachable database (file: URL)"
+			},
+			"to": null,
+			"reason": "Covered by \"a writable database passes and keeps exactly what it held\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/db-preflight.test.mjs",
+				"name": "db-preflight > exits non-zero and prints the real driver error when the URL is malformed"
+			},
+			"to": null,
+			"reason": "Covered by \"an address that is no database, or that nobody answers, stops the deploy with the real error\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/db-preflight.test.mjs",
+				"name": "db-preflight > exits non-zero when reads work but writes are denied"
+			},
+			"to": null,
+			"reason": "Covered by \"a database that can be read but not written stops the deploy\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/write-commit-marker.test.mjs",
+				"name": "resolveCommit > prefers a custom SOURCE_COMMIT_SHA over everything (legacy/custom setups)"
+			},
+			"to": null,
+			"reason": "Covered by \"the deploy platform names the commit, in a fixed order, and the repository only when none does\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/write-commit-marker.test.mjs",
+				"name": "resolveCommit > uses Coolify's real build-time variable SOURCE_COMMIT"
+			},
+			"to": null,
+			"reason": "Covered by \"the deploy platform names the commit, in a fixed order, and the repository only when none does\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/write-commit-marker.test.mjs",
+				"name": "resolveCommit > falls back to the Netlify COMMIT_REF"
+			},
+			"to": null,
+			"reason": "Covered by \"the deploy platform names the commit, in a fixed order, and the repository only when none does\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/write-commit-marker.test.mjs",
+				"name": "resolveCommit > falls back to git rev-parse HEAD (full sha) when no provider variable is set"
+			},
+			"to": null,
+			"reason": "Covered by \"the checked-out commit is found in a plain repository and in a worktree, loose, packed or detached\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/write-commit-marker.test.mjs",
+				"name": "resolveCommit > never falls back silently to a truncated or empty value"
+			},
+			"to": null,
+			"reason": "Covered by \"an unreadable repository gives \"unknown\", never a part of a commit or another branch\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/write-commit-marker.test.mjs",
+				"name": "resolveCommit without a git subprocess (S4036) > reads HEAD from a plain repo .git (branch ref)"
+			},
+			"to": null,
+			"reason": "Covered by \"the checked-out commit is found in a plain repository and in a worktree, loose, packed or detached\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/write-commit-marker.test.mjs",
+				"name": "resolveCommit without a git subprocess (S4036) > reads HEAD through a worktree .git gitdir file"
+			},
+			"to": null,
+			"reason": "Covered by \"the checked-out commit is found in a plain repository and in a worktree, loose, packed or detached\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/write-commit-marker.test.mjs",
+				"name": "resolveCommit without a git subprocess (S4036) > reads a detached HEAD SHA"
+			},
+			"to": null,
+			"reason": "Covered by \"the checked-out commit is found in a plain repository and in a worktree, loose, packed or detached\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/write-commit-marker.test.mjs",
+				"name": "resolveCommit without a git subprocess (S4036) > reads a packed ref when the loose ref file is absent"
+			},
+			"to": null,
+			"reason": "Covered by \"the checked-out commit is found in a plain repository and in a worktree, loose, packed or detached\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/write-commit-marker.test.mjs",
+				"name": "resolveCommit without a git subprocess (S4036) > returns 'unknown' when the root has no .git instead of resolving git from PATH"
+			},
+			"to": null,
+			"reason": "Covered by \"an unreadable repository gives \"unknown\", never a part of a commit or another branch\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/write-commit-marker.test.mjs",
+				"name": "writeCommitMarker > writes the marker file with the full commit"
+			},
+			"to": null,
+			"reason": "Covered by \"the marker holds exactly the commit, whatever was there before\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/write-commit-marker.test.mjs",
+				"name": "writeCommitMarker > creates the directory when missing"
+			},
+			"to": null,
+			"reason": "Covered by \"the marker holds exactly the commit, whatever was there before\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/e2e/isolated-child.test.mjs",
+				"name": "the browser fixture child cannot inherit Node preloads from its parent"
+			},
+			"to": null,
+			"reason": "Covered by \"a fixture process gets its own environment and none of the hooks its parent was started with\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/public-launch-preflight.test.mjs",
+				"name": "passes only after healthy database response and the exact expected commit"
+			},
+			"to": null,
+			"reason": "Covered by \"a release passes only when its database is healthy and it serves the expected commit, and nothing it says is repeated\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/public-launch-preflight.test.mjs",
+				"name": "reports database failure but still verifies the release without leaking the body"
+			},
+			"to": null,
+			"reason": "Covered by \"a release passes only when its database is healthy and it serves the expected commit, and nothing it says is repeated\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/public-launch-preflight.test.mjs",
+				"name": "rejects a false-positive health body: <html>proxy error</html>"
+			},
+			"to": null,
+			"reason": "Covered by \"a release passes only when its database is healthy and it serves the expected commit, and nothing it says is repeated\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/public-launch-preflight.test.mjs",
+				"name": "rejects a false-positive health body: {}"
+			},
+			"to": null,
+			"reason": "Covered by \"a release passes only when its database is healthy and it serves the expected commit, and nothing it says is repeated\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/public-launch-preflight.test.mjs",
+				"name": "rejects a false-positive health body: []"
+			},
+			"to": null,
+			"reason": "Covered by \"a release passes only when its database is healthy and it serves the expected commit, and nothing it says is repeated\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/public-launch-preflight.test.mjs",
+				"name": "rejects a false-positive health body: {\"status\":\"degraded\"}"
+			},
+			"to": null,
+			"reason": "Covered by \"a release passes only when its database is healthy and it serves the expected commit, and nothing it says is repeated\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/public-launch-preflight.test.mjs",
+				"name": "rejects an unknown, stale or non-release commit marker: unknown"
+			},
+			"to": null,
+			"reason": "Covered by \"a release passes only when its database is healthy and it serves the expected commit, and nothing it says is repeated\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/public-launch-preflight.test.mjs",
+				"name": "rejects an unknown, stale or non-release commit marker: bbbbbbbbbb"
+			},
+			"to": null,
+			"reason": "Covered by \"a release passes only when its database is healthy and it serves the expected commit, and nothing it says is repeated\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/public-launch-preflight.test.mjs",
+				"name": "rejects an unknown, stale or non-release commit marker: <html>logi"
+			},
+			"to": null,
+			"reason": "Covered by \"a release passes only when its database is healthy and it serves the expected commit, and nothing it says is repeated\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/public-launch-preflight.test.mjs",
+				"name": "does not print a failed fetch exception that might contain a secret"
+			},
+			"to": null,
+			"reason": "Covered by \"a release passes only when its database is healthy and it serves the expected commit, and nothing it says is repeated\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/public-launch-preflight.test.mjs",
+				"name": "rejects credentialed URLs, query strings, HTTP and non-root paths before any request"
+			},
+			"to": null,
+			"reason": "Covered by \"an address that is not a plain https origin and an incomplete commit are refused before anything is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/public-launch-preflight.test.mjs",
+				"name": "requires a complete expected SHA before any request"
+			},
+			"to": null,
+			"reason": "Covered by \"an address that is not a plain https origin and an incomplete commit are refused before anything is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/public-launch-preflight.test.mjs",
+				"name": "rejects oversized response bodies without printing them"
+			},
+			"to": null,
+			"reason": "Covered by \"an endless reply is cut off and its stream closed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/public-launch-preflight.test.mjs",
+				"name": "stops and cancels an oversized response stream before buffering the rest"
+			},
+			"to": null,
+			"reason": "Covered by \"an endless reply is cut off and its stream closed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/public-launch-preflight.test.mjs",
+				"name": "enforces the response limit in bytes rather than UTF-16 characters"
+			},
+			"to": null,
+			"reason": "Covered by \"an endless reply is cut off and its stream closed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/public-launch-preflight.test.mjs",
+				"name": "accepts valid JSON at the exact 4 KiB limit across streamed chunks"
+			},
+			"to": null,
+			"reason": "Covered by \"a release passes only when its database is healthy and it serves the expected commit, and nothing it says is repeated\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/welcome-email.test.mjs",
+				"name": "welcome operator command defaults to read-only count preview"
+			},
+			"to": null,
+			"reason": "Covered by \"sign-ups are queued only for a confirmed batch of 1 to 25, wherever it starts\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/welcome-email.test.mjs",
+				"name": "backfill requires explicit confirmation and a bounded batch"
+			},
+			"to": null,
+			"reason": "Covered by \"sign-ups are queued only for a confirmed batch of 1 to 25, wherever it starts\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/welcome-email.test.mjs",
+				"name": "operator diagnostics identify safe causes without echoing SQL, credentials or customer data"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed operation names what to fix, however deep the driver buried it, and never repeats the query or its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/welcome-email.test.mjs",
+				"name": "real Drizzle wrappers retain actionable diagnostics without exposing query parameters"
+			},
+			"to": null,
+			"reason": "Covered by \"a failed operation names what to fix, however deep the driver buried it, and never repeats the query or its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/welcome-email.test.mjs",
+				"name": "diagnostic cause traversal is bounded even with cyclic error causes"
+			},
+			"to": null,
+			"reason": "Covered by \"causes that refer back to each other still end in an answer\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/tone-eval.test.mjs",
+				"name": "a missing .env is not an error when the key comes from the environment"
+			},
+			"to": null,
+			"reason": "Covered by \"without an .env file the environment stays as it is\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/tone-eval.test.mjs",
+				"name": ".env values strip unquoted inline comments, keep quoted #, and trim whitespace"
+			},
+			"to": null,
+			"reason": "Covered by \"an .env file adds exactly the values written in it and never replaces one already set\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/migration-config.test.mjs",
+				"name": "loadMigrationConfig (shared by the migration CLI scripts) > resolves the default meta dir and journal path for a remote DB"
+			},
+			"to": null,
+			"reason": "Covered by \"usable settings are passed on unchanged, and the journal is always inside the migration folder\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/migration-config.test.mjs",
+				"name": "loadMigrationConfig (shared by the migration CLI scripts) > accepts an explicit meta dir and skips the token requirement for file: URLs"
+			},
+			"to": null,
+			"reason": "Covered by \"only a local database needs no token\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/migration-config.test.mjs",
+				"name": "loadMigrationConfig (shared by the migration CLI scripts) > the CLI exits 1 with a loud message when TURSO_DATABASE_URL is missing"
+			},
+			"to": null,
+			"reason": "Covered by \"a missing database address and extra arguments stop the script and say which\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/migration-config.test.mjs",
+				"name": "loadMigrationConfig (shared by the migration CLI scripts) > the CLI exits 1 with a loud message when the journal is missing"
+			},
+			"to": null,
+			"reason": "Covered by \"a journal is read as written; a missing or damaged one stops the script and names the file\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/migration-config.test.mjs",
+				"name": "loadMigrationConfig (shared by the migration CLI scripts) > the CLI exits 1 with a loud message when the journal is malformed"
+			},
+			"to": null,
+			"reason": "Covered by \"a journal is read as written; a missing or damaged one stops the script and names the file\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/migration-config.test.mjs",
+				"name": "loadMigrationConfig (shared by the migration CLI scripts) > the CLI exits 1 when more than one argv is supplied"
+			},
+			"to": null,
+			"reason": "Covered by \"a missing database address and extra arguments stop the script and say which\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "the corpus covers every category in both languages, clean and abusive"
+			},
+			"to": null,
+			"reason": "Covered by \"the labeled comments differ from each other and hold every kind of feedback in every language\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "every corpus case is well-formed — valid category, language, note, unique text"
+			},
+			"to": null,
+			"reason": "Covered by \"the labeled comments differ from each other and hold every kind of feedback in every language\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "the sanitizer leaks nothing for any corpus case, given its labeled flag"
+			},
+			"to": null,
+			"reason": "Covered by \"no labeled comment shows an insult once it is concealed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "parseVerdict accepts a well-formed verdict and trims the claim"
+			},
+			"to": null,
+			"reason": "Covered by \"a verdict is read as sent, with its claim trimmed and dropped when there is no feedback\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "parseVerdict rejects not json loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"a verdict with one broken part is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "parseVerdict rejects missing category loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"a verdict with one broken part is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "parseVerdict rejects bad category loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"a verdict with one broken part is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "parseVerdict rejects non-bool hasAbuse loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"a verdict with one broken part is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "parseVerdict rejects non-string claim loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"a verdict with one broken part is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "parseVerdict rejects overlong claim loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"a verdict with one broken part is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "parseVerdict rejects category with empty claim loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"a verdict with one broken part is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "parseVerdict normalizes a stray claim on a none verdict to empty"
+			},
+			"to": null,
+			"reason": "Covered by \"a verdict is read as sent, with its claim trimmed and dropped when there is no feedback\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "abuseLeaks flags an abuse term the model left in the claim"
+			},
+			"to": null,
+			"reason": "Covered by \"a leak is reported for an insult left in the claim, and for a claim that masking empties\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "abuseLeaks accepts an abusive-text verdict whose mask leaves the claim readable"
+			},
+			"to": null,
+			"reason": "Covered by \"a leak is reported for an insult left in the claim, and for a claim that masking empties\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "abuseLeaks flags a claim that sanitizes to nothing"
+			},
+			"to": null,
+			"reason": "Covered by \"a leak is reported for an insult left in the claim, and for a claim that masking empties\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "abuseLeaks accepts a fully-clean verdict"
+			},
+			"to": null,
+			"reason": "Covered by \"a leak is reported for an insult left in the claim, and for a claim that masking empties\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "categoryMetrics computes per-category precision and recall from the confusion counts"
+			},
+			"to": null,
+			"reason": "Covered by \"precision and recall follow the counts of each category, and are unknown without any\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "categoryMetrics reports n/a (null), not 0 or 1, when a category has no predictions or labels"
+			},
+			"to": null,
+			"reason": "Covered by \"precision and recall follow the counts of each category, and are unknown without any\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/reconcile-transaction.test.mjs",
+				"name": "applyReconciliationTransaction > reports an unknown state when rollback fails"
+			},
+			"to": null,
+			"reason": "Covered by \"any fault on any row, or at the commit, stores nothing and is passed on with its cause\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > runs every minute during early operation (raise to */15 when user volume grows)"
+			},
+			"to": null,
+			"reason": "Covered by \"the schedule asks for a run every minute, or at a fixed step of minutes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > sends the secret as a bearer header, never in the URL"
+			},
+			"to": null,
+			"reason": "Covered by \"the secret travels in a header to the app's own address, and never in the address\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > rejects when the endpoint does not answer within the timeout"
+			},
+			"to": null,
+			"reason": "Covered by \"a run ends before Netlify stops it, wherever the app stalls, and not while the app may still be working\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > keeps the original timeout while reading a stalled response body"
+			},
+			"to": null,
+			"reason": "Covered by \"a run ends before Netlify stops it, wherever the app stalls, and not while the app may still be working\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > bounds response bodies written to logs and errors"
+			},
+			"to": null,
+			"reason": "Covered by \"a summary of any length stays bounded, on one line, with the run and the failed lease release first\" in scripts/dev-cron.test.mjs."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > throws when CRON_SECRET is not configured"
+			},
+			"to": null,
+			"reason": "Covered by \"a missing or unusable setting is named, and nothing is called\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > throws when APP_URL is not configured"
+			},
+			"to": null,
+			"reason": "Covered by \"a missing or unusable setting is named, and nothing is called\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > surfaces the network cause when the endpoint is unreachable"
+			},
+			"to": null,
+			"reason": "Covered by \"an unreachable app and a reply that breaks off are told apart, each with its network cause\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > throws loudly when the cron endpoint fails"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > fails the invocation when a 200 payload reports a sweep failure"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > fails the invocation when a 200 reports an exhausted run budget"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > fails the invocation on ok:false with no sweep error detail"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > fails the invocation on a non-JSON success body"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > fails the invocation on a 200 answering a JSON scalar"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > fails the invocation on a 200 answering a JSON string"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > fails the invocation on a 200 answering a JSON boolean"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > fails the invocation on a 200 answering a JSON array"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > fails the invocation on a 200 answering an object missing the cron fields"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > suppresses a non-OK whose only failure is the owner category token"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > suppresses a non-OK whose only failure is the owner category credits"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > does not suppress a stale-preview cleanup failure behind token errors"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in the same file."
+		},
+		{
+			"from": {
+				"file": "netlify/cron.test.mjs",
+				"name": "scheduled cron trigger > does not suppress a stale-preview cleanup failure behind credits errors"
+			},
+			"to": null,
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/comment-settings-guide.pw.ts",
+				"name": "comment settings guide is navigable and readable on desktop"
+			},
+			"to": null,
+			"reason": "Covered by \"the settings guide can be found, navigated and read at any width\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/comment-settings-guide.pw.ts",
+				"name": "comment settings guide is navigable and readable on mobile"
+			},
+			"to": null,
+			"reason": "Covered by \"the settings guide can be found, navigated and read at any width\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/commentshark-comparison.pw.ts",
+				"name": "the CommentShark comparison opens its sources safely and fits the screen on desktop"
+			},
+			"to": null,
+			"reason": "Covered by \"the CommentShark comparison opens its sources safely and can be read at any width\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/commentshark-comparison.pw.ts",
+				"name": "the CommentShark comparison opens its sources safely and fits the screen on mobile"
+			},
+			"to": null,
+			"reason": "Covered by \"the CommentShark comparison opens its sources safely and can be read at any width\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/document-title.pw.ts",
+				"name": "every sitemap route serves exactly one <title> in its raw HTML"
+			},
+			"to": null,
+			"reason": "Covered by \"every public page is served with one title of its own\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/document-title.pw.ts",
+				"name": "a 404 response serves exactly one <title>"
+			},
+			"to": null,
+			"reason": "Covered by \"an address that does not exist is a 404 with one title\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/document-title.pw.ts",
+				"name": "client-side navigation leaves exactly one <title> in the document"
+			},
+			"to": null,
+			"reason": "Covered by \"moving between pages by link always leaves the one title the next page is served with\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/final-cta.pw.ts",
+				"name": "the final CTA copy is centered under its headline"
+			},
+			"to": null,
+			"reason": "Covered by \"the last call to action stays centered under its headline at any desktop width\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/moderation-guide.pw.ts",
+				"name": "moderation guide contents and homepage links work on desktop"
+			},
+			"to": null,
+			"reason": "Covered by \"the moderation guide can be read at any width, and its links into the homepage land on their section\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/moderation-guide.pw.ts",
+				"name": "moderation guide contents and homepage links work on mobile"
+			},
+			"to": null,
+			"reason": "Covered by \"the moderation guide can be read at any width, and its links into the homepage land on their section\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/nav-tools-menu.pw.ts",
+				"name": "the Tools menu opens on desktop, reaches the calculator, and closes on Escape"
+			},
+			"to": null,
+			"reason": "Covered by \"every tool can be reached from the menu at any width\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/nav-tools-menu.pw.ts",
+				"name": "the Tools menu closes on Escape and on an outside click"
+			},
+			"to": null,
+			"reason": "Covered by \"the open tools menu closes on Escape, on its button and on a click elsewhere, and never otherwise\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/nav-tools-menu.pw.ts",
+				"name": "the mobile menu lists Tools and reaches the calculator"
+			},
+			"to": null,
+			"reason": "Covered by \"every tool can be reached from the menu at any width\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/nav-tools-menu.pw.ts",
+				"name": "the desktop bar keeps every item on one row at 1152px, with the Tools item"
+			},
+			"to": null,
+			"reason": "Covered by \"the full bar fits on one row with room between its groups from the width where it appears\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/nav-tools-menu.pw.ts",
+				"name": "the Tools toggle matches the typography of the links beside it, desktop and mobile"
+			},
+			"to": null,
+			"reason": "Covered by \"the tools button looks like the links beside it at any width\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/overview-focus-order.pw.ts",
+				"name": "Tab follows the layout of the channel overview and pause works on desktop"
+			},
+			"to": null,
+			"reason": "Covered by \"Tab follows the layout of the channel overview at any width, and pausing can be undone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/overview-focus-order.pw.ts",
+				"name": "Tab follows the layout of the channel overview and pause works on phone"
+			},
+			"to": null,
+			"reason": "Covered by \"Tab follows the layout of the channel overview at any width, and pausing can be undone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/youtube-money-calculator.pw.ts",
+				"name": "submitting shows the earnings for the entered views and RPM"
+			},
+			"to": null,
+			"reason": "Covered by \"the earnings shown are the views times the RPM of the chosen types, and any edit clears them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/youtube-money-calculator.pw.ts",
+				"name": "editing an input after a result clears it rather than leaving stale numbers"
+			},
+			"to": null,
+			"reason": "Covered by \"the earnings shown are the views times the RPM of the chosen types, and any edit clears them\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/youtube-money-calculator.pw.ts",
+				"name": "a blank RPM shows its message and moves focus to the results"
+			},
+			"to": null,
+			"reason": "Covered by \"a missing or wrong number gives a message about that field instead of earnings\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/youtube-money-calculator.pw.ts",
+				"name": "choosing a content type hides the fields for the other type"
+			},
+			"to": null,
+			"reason": "Covered by \"only the fields of the chosen type are shown, and what was typed survives a change of type\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/youtube-money-calculator.pw.ts",
+				"name": "the calculator fits a 390px phone without horizontal scrolling"
+			},
+			"to": null,
+			"reason": "Covered by \"the result sits beside the form on a wide screen and under it on a narrow one, and always fits\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/youtube-money-calculator.pw.ts",
+				"name": "on a desktop screen the result panel sits beside the form"
+			},
+			"to": null,
+			"reason": "Covered by \"the result sits beside the form on a wide screen and under it on a narrow one, and always fits\" in the same file."
+		},
+		{
+			"from": {
+				"file": "e2e/youtube-money-calculator.pw.ts",
+				"name": "on a phone the result panel sits under the form"
+			},
+			"to": null,
+			"reason": "Covered by \"the result sits beside the form on a wide screen and under it on a narrow one, and always fits\" in the same file."
 		}
 	]
 }
