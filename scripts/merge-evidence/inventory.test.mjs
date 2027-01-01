@@ -106,8 +106,9 @@ describe('approvedChanges', () => {
 	});
 
 	test('a new target for an already listed test is a new approval', () => {
-		fc.assert(fc.property(entry, identity, (old, target) => {
-			fc.pre(!old.to || identityKey(old.to) !== identityKey(target));
+		fc.assert(fc.property(entry, identity, (old, drawn) => {
+			// A draw of the listed target itself is renamed, so the target is always a new one.
+			const target = old.to && identityKey(old.to) === identityKey(drawn) ? { ...drawn, name: `${drawn.name} again` } : drawn;
 			const retargeted = { ...old, to: target };
 			expect(approvedChanges(map([retargeted]), map([old]))).toEqual([retargeted]);
 		}));

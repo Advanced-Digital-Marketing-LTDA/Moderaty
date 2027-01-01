@@ -9,7 +9,7 @@ import { everyRow, migratedDatabases, store } from './test-fixtures/migrated-dat
 const migrated = migratedDatabases('seed-dev');
 const unmigrated = temporaryDatabases('seed-dev-empty');
 const TABLES = ['channels', 'rules', 'comments', 'moderation_actions', 'audit_log'];
-const seed = (url, ...args) => runScript('seed-dev', { args, env: { TURSO_DATABASE_URL: url } });
+const runSeed = (url, ...args) => runScript('seed-dev', { args, env: { TURSO_DATABASE_URL: url } });
 
 /** A developer's own channels, each with a comment and a rule. */
 const ownRowsArb = fc.uniqueArray(fc.tuple(channelIdArb, commentTextArb), { maxLength: 3, selector: ([id]) => id }).map((channels) => ({
@@ -27,7 +27,7 @@ async function databaseWith(rows) {
 /** Fails unless the script refused loudly and changed no row. */
 async function expectRefused(url, args, reason) {
 	const before = await everyRow(url);
-	const run = await seed(url, ...args);
+	const run = await runSeed(url, ...args);
 	expect(run.code).toBe(1);
 	expect(run.stderr).toMatch(reason);
 	expect(run.stdout).toBe('');
@@ -39,7 +39,7 @@ test('the demo channels are complete, inactive and nobody\'s, and a reset takes 
 		fc.asyncProperty(ownRowsArb, async (own) => {
 			const url = await databaseWith(own);
 			const before = await everyRow(url);
-			const run = await seed(url);
+			const run = await runSeed(url);
 			expect(run, run.output).toMatchObject({ code: 0, stderr: '' });
 			const after = await everyRow(url);
 			const added = Object.fromEntries(Object.entries(after).map(([table, rows]) => [table, rows.filter((row) => !before[table].some((old) => JSON.stringify(old) === JSON.stringify(row)))]));
@@ -71,7 +71,7 @@ test('the demo channels are complete, inactive and nobody\'s, and a reset takes 
 			const sizes = added.channels.map((channel) => TABLES.slice(1).map((table) => added[table].filter((row) => row.channel_id === channel.id).length));
 			for (const size of sizes) expect(size).toEqual(sizes[0]);
 
-			expect(await seed(url, '--reset')).toMatchObject({ code: 0, stderr: '' });
+			expect(await runSeed(url, '--reset')).toMatchObject({ code: 0, stderr: '' });
 			expect(await everyRow(url)).toEqual(before);
 		}),
 		{ numRuns: 100 }
@@ -80,7 +80,7 @@ test('the demo channels are complete, inactive and nobody\'s, and a reset takes 
 
 test('a seed that meets existing demo data, or fails halfway, changes nothing', async () => {
 	const full = await migrated();
-	await seed(full);
+	await runSeed(full);
 	const { channels, comments } = await everyRow(full);
 	await expectRefused(full, [], /--reset/);
 	await fc.assert(
@@ -94,7 +94,7 @@ test('a seed that meets existing demo data, or fails halfway, changes nothing', 
 
 test('a reset that fails on any table deletes nothing', async () => {
 	const url = await migrated();
-	await seed(url);
+	await runSeed(url);
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom(...TABLES), async (table) => {
 			await withDatabase(url, (client) => client.executeMultiple(`CREATE TRIGGER stop_${table} BEFORE DELETE ON ${table} BEGIN SELECT RAISE(ABORT, 'kept ${table}'); END;`));
@@ -112,7 +112,7 @@ test('anything but a local, migrated database and a known argument is refused', 
 			await expectRefused(url, [word], /usage/i);
 			await expectRefused(url, ['--reset', word], /usage/i);
 			for (const [address, reason] of [[`${scheme}://${word}.example`, /non-local/], ['', /TURSO_DATABASE_URL is not set/], [unmigrated(), /missing.*migrat/]]) {
-				expect(await seed(address)).toMatchObject({ code: 1, stdout: '', stderr: expect.stringMatching(reason) });
+				expect(await runSeed(address)).toMatchObject({ code: 1, stdout: '', stderr: expect.stringMatching(reason) });
 			}
 			await withDatabase(url, (client) => client.execute(`DROP TABLE ${table}`));
 			await expectRefused(url, [], new RegExp(`${table}.*missing`));

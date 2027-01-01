@@ -61,8 +61,8 @@ test('the checked-out commit is found in a plain repository and in a worktree, l
 
 test('an unreadable repository gives "unknown", never a part of a commit or another branch', () => {
 	fc.assert(
-		fc.property(worktreeArb, branchArb, branchArb, shaArb, fc.integer({ min: 0, max: 39 }), fc.stringMatching(/^[g-z ]{1,8}$/), (worktree, branch, other, sha, length, junk) => {
-			fc.pre(branch !== other);
+		fc.property(worktreeArb, branchArb, branchArb, shaArb, fc.integer({ min: 0, max: 39 }), fc.stringMatching(/^[g-z ]{1,8}$/), (worktree, branch, drawn, sha, length, junk) => {
+			const other = drawn === branch ? `${drawn}-other` : drawn;
 			const broken = [
 				repository({ worktree, branch }),
 				repository({ worktree, branch, packed: [[other, sha], [`${branch}x`, sha]] }),

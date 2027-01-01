@@ -84,7 +84,7 @@ function rowsOf(world) {
 /** Stores a world in a migrated database, with a private text in every text column it leaves open. */
 async function databaseOf(world) {
 	const url = await migrated();
-	const seed = await withDatabase(url, async (client) => {
+	const filledRows = await withDatabase(url, async (client) => {
 		await client.execute('PRAGMA foreign_keys = OFF');
 		for (const slot of world.slots) await client.execute({ sql: 'UPDATE stripe_lifetime_slots SET active_org_id = ? WHERE slot = ?', args: [org(slot), slot] });
 		const filled = {};
@@ -94,7 +94,7 @@ async function databaseOf(world) {
 		}
 		return filled;
 	});
-	await store(url, seed);
+	await store(url, filledRows);
 	return url;
 }
 

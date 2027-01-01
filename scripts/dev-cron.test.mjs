@@ -122,25 +122,24 @@ test('a summary of any length stays bounded, on one line, with the run and the f
 			expect(summary.length).toBeLessThanOrEqual(5_500);
 			// A reply with nothing wrong in it has no summary.
 			for (const quiet of [null, {}, { cronRunId, failureDiagnostics: [] }]) expect(formatTickFailure(quiet, [])).toBe('');
-			if (failureDiagnostics.length + problems.length === 0) {
-				expect(summary).toBe('');
-				return;
-			}
-			const details = summary.split('; ');
-			expect(details[0] === `run=${RUN_ID}`).toBe(cronRunId === RUN_ID);
-			if (cronRunId === RUN_ID) details.shift();
-			const wanted = [...(release === null ? [] : ['leaseRelease']), ...others.map(({ sweep }) => sweep)];
-			const truncated = details.at(-1) === 'details truncated';
-			const shown = details.filter((detail) => /^\w+: /.test(detail)).map((detail) => detail.split(':')[0]);
-			expect(shown).toEqual(truncated ? wanted.slice(0, shown.length) : wanted);
-			if (truncated) expect(summary.length).toBeGreaterThan(5_400);
+			if (failureDiagnostics.length + problems.length === 0) expect(summary).toBe('');
 			else {
-				expect(details).toHaveLength(wanted.length + problems.length);
-				// A line break becomes a space, so words stay apart.
-				expect(details.slice(wanted.length)).toEqual(problems.map((problem) => problem.replace(/[\r\n\u2028\u2029]/g, ' ').slice(0, 500)));
+				const details = summary.split('; ');
+				expect(details[0] === `run=${RUN_ID}`).toBe(cronRunId === RUN_ID);
+				if (cronRunId === RUN_ID) details.shift();
+				const wanted = [...(release === null ? [] : ['leaseRelease']), ...others.map(({ sweep }) => sweep)];
+				const truncated = details.at(-1) === 'details truncated';
+				const shown = details.filter((detail) => /^\w+: /.test(detail)).map((detail) => detail.split(':')[0]);
+				expect(shown).toEqual(truncated ? wanted.slice(0, shown.length) : wanted);
+				if (truncated) expect(summary.length).toBeGreaterThan(5_400);
+				else {
+					expect(details).toHaveLength(wanted.length + problems.length);
+					// A line break becomes a space, so words stay apart.
+					expect(details.slice(wanted.length)).toEqual(problems.map((problem) => problem.replace(/[\r\n\u2028\u2029]/g, ' ').slice(0, 500)));
+				}
+				// The cut may fall inside the separator that follows a full-length detail.
+				for (const detail of details) expect((truncated ? detail.replace(/;$/, '') : detail).length).toBeLessThanOrEqual(500);
 			}
-			// The cut may fall inside the separator that follows a full-length detail.
-			for (const detail of details) expect((truncated ? detail.replace(/;$/, '') : detail).length).toBeLessThanOrEqual(500);
 		}),
 		{ numRuns: 200 }
 	);
