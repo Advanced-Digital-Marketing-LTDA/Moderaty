@@ -308,18 +308,20 @@ test('a refused or failed write stops the run, keeps what succeeded and leaves t
 });
 
 test('a channel paused, reconnected, taken over or removed takes no further YouTube write', async () => {
-	const changeArb = fc.constantFrom<Partial<typeof channels.$inferInsert> | null>({ active: 0 }, { userId: 'someone-else' }, { refreshTokenEnc: 'new-grant' }, null);
+	// A deleted channel takes its rows with it, so only the other changes can be seen after a write: removal comes first.
+	const changeArb = fc.oneof(
+		{ weight: 3, arbitrary: fc.tuple(fc.constantFrom<Partial<typeof channels.$inferInsert>>({ active: 0 }, { userId: 'someone-else' }, { refreshTokenEnc: 'new-grant' }), fc.integer({ min: -1, max: 3 })) },
+		{ weight: 1, arbitrary: fc.constant([null, -1] as const) }
+	);
 	const rowArb = fc.record({ row: stagedRowArb, cancelled: fc.boolean() }).map(({ row, cancelled }): Row => (cancelled ? { ...row, state: 'cancelling', status: 'approved' } : row));
 	await fc.assert(
-		fc.asyncProperty(fc.array(rowArb, { minLength: 1, maxLength: 6 }), changeArb, fc.integer({ min: -1, max: 3 }), async (rows, change, at) => {
+		fc.asyncProperty(fc.array(rowArb, { minLength: 1, maxLength: 6 }), changeArb, async (rows, [change, at]) => {
 			const remote = await arrange(rows);
 			const apply = async () => {
 				const where = eq(channels.id, 'UC1');
 				if (change) await testDb().db.update(channels).set(change).where(where);
 				else await testDb().db.delete(channels).where(where);
 			};
-			// A deleted channel takes its rows with it, so only the other changes can be seen afterwards.
-			fc.pre(change !== null || at === -1);
 			if (at === -1) await apply();
 			remote.intercept = async (_, index) => {
 				if (index === at) await apply();

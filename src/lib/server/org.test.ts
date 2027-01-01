@@ -172,8 +172,7 @@ test('roles change, members leave and are removed only as the rules allow, and a
 
 test('a role change that cannot sign the member out does not happen at all', async () => {
 	await fc.assert(
-		fc.asyncProperty(roleArb, roleArb, async (from, to) => {
-			fc.pre(from !== to);
+		fc.asyncProperty(fc.uniqueArray(roleArb, { minLength: 2, maxLength: 2 }), async ([from, to]) => {
 			const rows = [
 				{ userId: 'u0', orgId: 'A', role: 'owner', createdAt: FUTURE },
 				{ userId: 'u1', orgId: 'A', role: from, createdAt: FUTURE },

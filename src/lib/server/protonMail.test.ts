@@ -268,10 +268,13 @@ test('a send ends at ten seconds or the caller\'s deadline, whichever is first, 
 			fc.record({
 				budget: fc.option(fc.integer({ min: -5, max: 15_000 }), { nil: undefined, freq: 5 }),
 				setup: fc.oneof(fc.constant(0), fc.integer({ min: 0, max: 8_000 })),
-				answers: fc.integer({ min: 0, max: 15_000 }),
+				reply: fc.integer({ min: 0, max: 15_000 }),
 				closeFails: fc.boolean()
 			}),
-			async (message, { budget, setup, answers, closeFails }) => {
+			async (message, { budget, setup, reply, closeFails }) => {
+				// An answer on the same millisecond as the end has no winner, so it arrives just after.
+				const left = Math.min(LIMIT, (budget ?? Infinity) - setup);
+				const answers = reply === left ? left + 1 : reply;
 				vi.useFakeTimers();
 				const start = Date.now();
 				resetTransport();
@@ -301,8 +304,6 @@ test('a send ends at ten seconds or the caller\'s deadline, whichever is first, 
 					const [options] = mocks.createTransport.mock.calls[0];
 					const phase = Math.min(LIMIT, budget ?? LIMIT);
 					expect(options).toMatchObject({ connectionTimeout: phase, greetingTimeout: phase, socketTimeout: phase, dnsTimeout: phase });
-					const left = Math.min(LIMIT, (budget ?? Infinity) - setup);
-					fc.pre(answers !== left);
 					const end = Math.min(left, answers);
 					if (closeFails && answers > left) mocks.close.mockImplementationOnce(() => {
 						throw new Error('already closed');

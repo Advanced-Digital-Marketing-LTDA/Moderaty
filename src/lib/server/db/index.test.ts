@@ -26,6 +26,8 @@ async function freshDb(url: string | undefined, token: string | undefined) {
 	return await import('./index');
 }
 
+const DONE = 'done';
+
 test('a missing setting stops the first query, never the build, and is named', async () => {
 	await fc.assert(
 		fc.asyncProperty(
@@ -74,13 +76,13 @@ test('only a locked database is tried again, up to the limit, a little later eac
 					times.push(Date.now());
 					const failure = failures[times.length - 1];
 					if (failure) throw failure;
-					return 'done';
+					return DONE;
 				});
 				const running = withBusyRetry(work, limit).catch((error: unknown) => error);
 				await vi.runAllTimersAsync();
 				const allowed = limit ?? 3;
 				const tries = Math.min(allowed, locks.length + 1);
-				expect(await running).toBe(failures[tries - 1] ?? 'done');
+				expect(await running).toBe(failures[tries - 1] ?? DONE);
 				expect(times).toHaveLength(tries);
 				const waits = times.slice(1).map((time, i) => time - times[i]);
 				for (const [i, wait] of waits.entries()) expect(wait).toBeGreaterThan(waits[i - 1] ?? 0);

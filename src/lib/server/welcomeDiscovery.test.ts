@@ -249,8 +249,11 @@ test('a worker that lost its turn while an enrollment failed leaves its successo
 
 test('an account that is deleted, welcomed or suppressed just before its turn is not queued', async () => {
 	await fc.assert(
-		fc.asyncProperty(openKindArb, fc.constantFrom('delete', 'accept', 'suppress'), fc.boolean(), async (kind, change, byOperator) => {
-			fc.pre(change === 'delete' || kind !== 'no record');
+		fc.asyncProperty(
+			// Only an account with a welcome record can be welcomed or suppressed.
+			fc.constantFrom('delete', 'accept', 'suppress').chain((change) => fc.tuple(change === 'delete' ? openKindArb : openKindArb.filter((kind) => kind !== 'no record'), fc.constant(change))),
+			fc.boolean(),
+			async ([kind, change], byOperator) => {
 			await wipeTables(WELCOME_TABLES);
 			await seedAccounts([{ id: 'user', kind }]);
 			const transaction = testDb().db.transaction.bind(testDb().db);
@@ -361,12 +364,12 @@ test('the operator preview counts exactly what batches of any size then queue, a
 
 test('the preview counts past its own page size', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.integer({ min: 249, max: 520 }), async (count) => {
+		fc.asyncProperty(fc.oneof(fc.integer({ min: 249, max: 520 }), fc.constantFrom(250, 500)), async (count) => {
 			await wipeTables(WELCOME_TABLES);
 			await seedAccounts(named(Array<string>(count).fill('no record')));
 			expect(await previewWelcomeBackfill()).toEqual({ total: count, eligible: count, excluded: 0, historicalUnknown: count });
 		}),
-		{ numRuns: 100, examples: [[250], [500]] }
+		{ numRuns: 100 }
 	);
 });
 

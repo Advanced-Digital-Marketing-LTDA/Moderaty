@@ -171,8 +171,10 @@ test('a live run fetches from the stored position and moves the checkpoint past 
 
 test('a run that started before a new history request cannot overwrite that request', async () => {
 	await fc.assert(
-		fc.asyncProperty(historyArb, historyArb, fc.integer({ min: 0, max: 3 }), listingArb, async (before, after, size, next) => {
-			fc.pre(before.historyBoundary !== after.historyBoundary || before.historyScanId !== after.historyScanId);
+		fc.asyncProperty(historyArb, historyArb, tokenArb, fc.integer({ min: 0, max: 3 }), listingArb, async (before, drawn, fresher, size, next) => {
+			// A new request differs from the old one in its boundary or its scan id.
+			const same = before.historyBoundary === drawn.historyBoundary && before.historyScanId === drawn.historyScanId;
+			const after = same ? { ...drawn, historyScanId: `${before.historyScanId ?? ''}${fresher}` } : drawn;
 			await fresh();
 			await seedChannel(before);
 			mocks.fetchNewComments.mockImplementation(async () => {

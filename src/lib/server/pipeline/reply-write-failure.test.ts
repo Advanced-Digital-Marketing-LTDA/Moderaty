@@ -45,12 +45,11 @@ test('only a refusal or HTTP failure that no later run can clear parks a reply, 
 
 test('a transport failure always parks, and anything that is not an error never does', () => {
 	fc.assert(
-		fc.property(fc.string(), fc.anything(), fc.constantFrom('hold', 'delete'), (message, thrown, verb) => {
-			fc.pre(!/failed: \d{3}\b/.test(message));
+		fc.property(fc.string().map((text) => text.replaceAll('failed: ', 'failed ')), fc.anything(), fc.constantFrom('hold', 'delete'), (message, thrown, verb) => {
 			const transport = new HttpTransportError(message);
 			expect(isParkableWriteFailure(transport)).toBe(true);
 			expect(writeFailureReason(verb, transport)).toBe(`reply ${verb} failed at YouTube: no HTTP status`);
-			fc.pre(!(thrown instanceof Error));
+			expect(thrown).not.toBeInstanceOf(Error);
 			expect(isParkableWriteFailure(thrown)).toBe(false);
 		})
 	);

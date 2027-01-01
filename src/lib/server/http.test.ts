@@ -83,8 +83,8 @@ test('each retry waits as long as Retry-After asks, else doubles from a second, 
 
 			const waits: number[] = [];
 			let elapsed = 0;
-			for (const [retry, header] of headers.entries()) {
-				const asked = header.kind === 'seconds' || header.kind === 'date' ? Math.max(0, header.value * 1000) : Math.min(1000 * 2 ** retry, 10_000);
+			for (const [attempt, header] of headers.entries()) {
+				const asked = header.kind === 'seconds' || header.kind === 'date' ? Math.max(0, header.value * 1000) : Math.min(1000 * 2 ** attempt, 10_000);
 				const wait = budget === null ? asked : Math.min(asked, budget - elapsed);
 				waits.push(wait);
 				elapsed += wait;

@@ -242,8 +242,10 @@ test('while one write is travelling, nothing else writes or settles that comment
 test('an unconfirmed write keeps its claim and is never repeated, and one that certainly did not land can be retried', async () => {
 	const faultArb = fc.constantFrom('lost', 'expired', 'serverError', 'refused', 'notSent', 'tokenRefused', 'busy');
 	await fc.assert(
-		fc.asyncProperty(originArb, faultArb, async (origin, fault) => {
-			fc.pre(fault !== 'tokenRefused' || origin !== 'correction');
+		fc.asyncProperty(
+			// A correction asks for no token of its own, so its token cannot be refused.
+			originArb.chain((origin) => fc.tuple(fc.constant(origin), origin === 'correction' ? faultArb.filter((fault) => fault !== 'tokenRefused') : faultArb)),
+			async ([origin, fault]) => {
 			const remote = await prepare(origin, false);
 			const audits = (await testDb().db.select().from(auditLog).all()).length;
 			remote.intercept = async () => {

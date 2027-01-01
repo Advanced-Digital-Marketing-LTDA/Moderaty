@@ -43,6 +43,8 @@ const STATUS: Record<Verb, 'pending' | 'rejected' | 'deleted'> = { hold: 'pendin
 const verbArb = fc.constantFrom<Verb>('hold', 'reject', 'ban', 'delete');
 const rowArb: fc.Arbitrary<Row> = fc.record({ verb: verbArb, reply: fc.boolean(), state: fc.constantFrom<State>('pending', 'dispatched') });
 const rowsArb = fc.array(rowArb, { minLength: 1, maxLength: 8 });
+/** The same rows with the first a reply. */
+const withReply = (rows: Row[]) => rows.map((row, index) => (index === 0 ? { ...row, reply: true } : row));
 const idOf = (index: number) => `c${String(index).padStart(2, '0')}`;
 const enforce = () => runEnforcement('UC1', 'token', undefined, null, 0);
 
@@ -111,8 +113,7 @@ test('a refused reply write parks just the replies for the owner, who keeps any 
 
 test('a failure a later run can clear stops the run and parks nothing', async () => {
 	await fc.assert(
-		fc.asyncProperty(rowsArb, runLevelArb, async (rows, fault) => {
-			fc.pre(rows.some((row) => row.reply));
+		fc.asyncProperty(rowsArb.map(withReply), runLevelArb, async (rows, fault) => {
 			const remote = await arrange(rows);
 			remote.intercept = async (write) => {
 				if (isReply(rows)(write.ids)) {
@@ -138,8 +139,7 @@ test('a failure a later run can clear stops the run and parks nothing', async ()
 
 test('a refused top-level write stops the run before any reply is written', async () => {
 	await fc.assert(
-		fc.asyncProperty(rowsArb, parkableArb, async (rows, fault) => {
-			fc.pre(rows.some((row) => row.reply) && rows.some((row) => !row.reply));
+		fc.asyncProperty(fc.tuple(rowsArb.map(withReply), rowArb).map(([rows, top]) => [...rows, { ...top, reply: false }]), parkableArb, async (rows, fault) => {
 			const remote = await arrange(rows);
 			remote.intercept = async (write) => (isReply(rows)(write.ids) ? undefined : refusal(...fault));
 			await expect(enforce()).rejects.toThrow(`failed: ${fault[0]}`);

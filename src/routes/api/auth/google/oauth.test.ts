@@ -64,10 +64,10 @@ test('starting a connection asks Google for offline YouTube access, with a state
 					expect(Object.fromEntries(target.searchParams)).toEqual({
 						client_id: clientId,
 						redirect_uri: `${appUrl}/api/auth/google/callback`,
-						response_type: 'code',
-						scope: 'https://www.googleapis.com/auth/youtube.force-ssl',
 						access_type: 'offline',
+						response_type: 'code',
 						prompt: 'consent select_account',
+						scope: 'https://www.googleapis.com/auth/youtube.force-ssl',
 						state
 					});
 					expect(decodeChannelState(state)).toEqual(userId ? { userId } : null);

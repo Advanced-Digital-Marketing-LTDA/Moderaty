@@ -719,7 +719,7 @@ test('a Stripe failure is reported under its phase with the provider status only
 });
 
 const raceArb = fc.record({
-	retry: fc.boolean(),
+	resent: fc.boolean(),
 	pauseAt: fc.constantFrom('after the claim' as const, 'during the charge' as const, 'after the charge' as const),
 	create: fc.constantFrom('succeeds' as const, 'requires action' as const, 'response lost' as const, 'never arrived' as const, 'declines' as const, 'rejected' as const),
 	webhook: fc.boolean(),
@@ -731,7 +731,7 @@ test('whenever a refund pause overlaps a charge, the money goes back or never mo
 		fc.asyncProperty(raceArb, async (race) => {
 			await reset();
 			await seedOrg();
-			if (race.retry) {
+			if (race.resent) {
 				createFailure = new Error('timeout');
 				await maybeTriggerAutoTopUp('org-1');
 				createFailure = undefined;
@@ -773,7 +773,7 @@ test('whenever a refund pause overlaps a charge, the money goes back or never mo
 			}
 			const unresolved = (await recoveries()).filter((row) => row.resolvedAt === null);
 			// Only a payment Stripe may still be holding, and cannot yet show, stays open.
-			const unknowable = intents.length === 0 && (sent ? race.create === 'never arrived' || race.pauseAt === 'during the charge' : race.retry);
+			const unknowable = intents.length === 0 && (sent ? race.create === 'never arrived' || race.pauseAt === 'during the charge' : race.resent);
 			expect(unresolved).toHaveLength(unknowable ? 1 : 0);
 			for (const [params, options] of mocks.stripe.refunds.create.mock.calls) {
 				expect(options.idempotencyKey).toBe(`refund:autotopup-paused:${params.payment_intent}`);

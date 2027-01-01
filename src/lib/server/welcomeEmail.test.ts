@@ -151,11 +151,11 @@ test('an account that may no longer be welcomed is passed over at the last momen
 // ---------------------------------------------------------------------------
 
 const OUTAGES = ['authentication', 'tls', 'dns', 'sender_rejected'];
-type Result = { kind: 'accepted' | 'retry' | 'rejected' | 'unknown' | 'outage' | 'too late'; category: string; error?: () => Error };
+type Result = { kind: 'accepted' | 'transient' | 'rejected' | 'unknown' | 'outage' | 'too late'; category: string; error?: () => Error };
 const submission = (kind: Result['kind'], outcome: 'retryable' | 'permanent' | 'unknown', category: string): Result => ({ kind, category, error: () => new ProtonMailSubmissionError(outcome, category, SECRET) });
 const resultArb = fc.oneof(
 	fc.constant<Result>({ kind: 'accepted', category: '' }),
-	{ weight: 3, arbitrary: fc.constantFrom('throttled', 'recipient_rejected', 'smtp').map((category) => submission('retry', 'retryable', category)) },
+	{ weight: 3, arbitrary: fc.constantFrom('throttled', 'recipient_rejected', 'smtp').map((category) => submission('transient', 'retryable', category)) },
 	// Only a failure that is sure not to have sent anything pauses the campaign; the same fault in doubt does not.
 	{ weight: 2, arbitrary: fc.constantFrom(...OUTAGES).map((category) => submission('outage', 'retryable', category)) },
 	fc.constant<Result>({ kind: 'outage', category: 'configuration', error: () => new ProtonMailConfigurationError(SECRET) }),
@@ -204,7 +204,7 @@ test('each account gets one welcome: sure failures are retried with growing paus
 				const delivery = deliverWelcome(who, now + budget);
 				const lost = ready && interrupted;
 				if (lost && result.kind === 'accepted') await expect(delivery).rejects.toThrow(/could not be persisted/);
-				else expect(await delivery).toBe(!ready || lost || result.kind === 'too late' ? 'deferred' : { accepted: 'accepted', unknown: 'ambiguous', retry: 'failed', rejected: 'failed', outage: 'failed' }[result.kind]);
+				else expect(await delivery).toBe(!ready || lost || result.kind === 'too late' ? 'deferred' : { accepted: 'accepted', unknown: 'ambiguous', transient: 'failed', rejected: 'failed', outage: 'failed' }[result.kind]);
 
 				expect(mails).toEqual(ready ? [[buildWelcomeEmail({ email: `${who}@example.com`, displayName: who, messageId: row.messageId, appUrl: 'https://moderaty.com', teams: [] }), now + budget]] : []);
 				if (ready) {
@@ -215,7 +215,7 @@ test('each account gets one welcome: sure failures are retried with growing paus
 					else if (result.kind === 'accepted') Object.assign(row, tried, { state: 'accepted', acceptedAt: iso(now), providerMessageId: ACCEPTED, nextRetryAt: null });
 					else if (result.kind === 'unknown') Object.assign(row, tried, { state: 'ambiguous', lastError: result.category, nextRetryAt: null });
 					else if (result.kind === 'rejected') Object.assign(row, tried, { state: 'permanent_failure', lastError: result.category, nextRetryAt: null });
-					else if (result.kind === 'retry') {
+					else if (result.kind === 'transient') {
 						const last = tried.attempts === 5;
 						Object.assign(row, tried, { state: last ? 'permanent_failure' : 'retryable_failure', lastError: last ? 'retry_exhausted' : result.category, nextRetryAt: last ? null : iso(now + [1, 2, 4, 8][row.attempts] * MINUTE) });
 					} else Object.assign(row, { state: 'queued', lastError: result.category, nextRetryAt: iso(now + (result.kind === 'outage' ? 15 : 1) * MINUTE) });

@@ -98,10 +98,14 @@ test('protection added after scoring replaces the stale verdict before anything 
 	);
 });
 
+/** The same entries, with the first changed when none already has what the test needs. */
+const including = <T>(entries: T[], has: (entry: T) => boolean, make: (entry: T) => T) =>
+	entries.some(has) ? entries : [make(entries[0]), ...entries.slice(1)];
+
 test('a protection that cannot be resolved, or is removed, after scoring leaves the comment to a person', async () => {
 	await fc.assert(
-		fc.asyncProperty(entriesArb, fc.boolean(), async (entries, removed) => {
-			fc.pre(entries.some((entry) => entry.protection === 'verified'));
+		fc.asyncProperty(entriesArb, fc.boolean(), async (drawn, removed) => {
+			const entries = including(drawn, (entry) => entry.protection === 'verified', (entry) => ({ ...entry, protection: 'verified' }));
 			await arrange(entries);
 			if (removed) await protect(entries);
 			const resolve = async (handle: string) => authorOf(handle.slice('person-'.length));
@@ -132,8 +136,8 @@ test('a protection that cannot be resolved, or is removed, after scoring leaves 
 
 test('protection added after staging stops every removal of that author, and undoes one already sent', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.array(fc.record({ verb: fc.constantFrom<Verb>(...VERBS), protection: fc.constantFrom<Protection>('none', 'verified'), sent: fc.boolean() }), { minLength: 1, maxLength: 5 }), async (entries) => {
-			fc.pre(entries.some((entry) => entry.protection === 'verified'));
+		fc.asyncProperty(fc.array(fc.record({ verb: fc.constantFrom<Verb>(...VERBS), protection: fc.constantFrom<Protection>('none', 'verified'), sent: fc.boolean() }), { minLength: 1, maxLength: 5 }), async (drawn) => {
+			const entries = including(drawn, (entry) => entry.protection === 'verified', (entry) => ({ ...entry, protection: 'verified' }));
 			const remote = await arrange(entries);
 			await stage(await scored(entries));
 			for (const [index, entry] of entries.entries()) {
@@ -171,8 +175,8 @@ test('protection added after staging stops every removal of that author, and und
 
 test('when authors cannot be looked up, holds still go out and every removal waits', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.array(entryArb.map((entry) => ({ ...entry, protection: 'none' as const })), { minLength: 1, maxLength: 6 }), async (entries) => {
-			fc.pre(entries.some((entry) => entry.verb !== 'hold'));
+		fc.asyncProperty(fc.array(entryArb.map((entry) => ({ ...entry, protection: 'none' as const })), { minLength: 1, maxLength: 6 }), fc.constantFrom<Verb>(...VERBS.filter((verb) => verb !== 'hold')), async (drawn, removal) => {
+			const entries = including(drawn, (entry) => entry.verb !== 'hold', (entry) => ({ ...entry, verb: removal }));
 			const remote = await arrange(entries);
 			await stage(await scored(entries));
 			await protect([{ verb: 'hold', protection: 'verified' }]);

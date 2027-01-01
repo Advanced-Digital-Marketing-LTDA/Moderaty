@@ -133,11 +133,11 @@ test('with no usable total or reply list nothing is looked up, and what cannot b
 	const totalArb = fc.oneof(fc.constant(undefined), fc.constantFrom(-1, 2.5, '3', null, 'many'), fc.nat(50));
 	const containerArb = fc.oneof(fc.constant('list' as const), fc.constantFrom('garbage', 5, null, {}, { comments: 'nope' }));
 	await fc.assert(
-		fc.asyncProperty(totalArb, containerArb, fc.array(replyArb, { minLength: 1, maxLength: 5 }), fc.boolean(), async (total, container, replies, brokenParent) => {
+		fc.asyncProperty(totalArb, containerArb, fc.array(replyArb, { minLength: 1, maxLength: 5 }), fc.boolean(), async (total, container, replies, broken) => {
 			const known = typeof total === 'number' && Number.isInteger(total) && total >= 0;
 			const usable = container === 'list';
-			// A readable list is only looked past when its total is unusable.
-			fc.pre(brokenParent || !usable || !known);
+			// A readable list is only looked past when its total is unusable, or its parent is broken.
+			const brokenParent = broken || (usable && known);
 			const listed = replies.map((reply, r) => raw(0, r, reply));
 			const calls = stubApi([item(0, CURSOR, brokenParent, total, usable ? { comments: listed } : container)]);
 			vi.mocked(console.warn).mockClear();

@@ -154,7 +154,7 @@ test('overLimitTextArb always exceeds the 500-char cap', () => {
 });
 
 test('hostileTextArb generates strings, including blank and over-limit samples', () => {
-	const samples = fc.sample(hostileTextArb, { numRuns: 300, seed: 42 });
+	const samples = fc.sample(hostileTextArb, { numRuns: 300 });
 	expect(samples.every((sample) => typeof sample === 'string')).toBe(true);
 	expect(samples.some((sample) => sample.length === 0)).toBe(true);
 	expect(samples.some((sample) => sample.length > 500)).toBe(true);
@@ -194,7 +194,7 @@ test('channelRowArb always honors the channels_org_requires_owner CHECK', () => 
 });
 
 test('channelRowArb generates all three ownership variants', () => {
-	const samples = fc.sample(channelRowArb, { numRuns: 100, seed: 42 });
+	const samples = fc.sample(channelRowArb, { numRuns: 100 });
 	expect(samples.some((row) => row.userId !== null && row.orgId !== null)).toBe(true);
 	expect(samples.some((row) => row.userId === null && row.orgId !== null)).toBe(true);
 	expect(samples.some((row) => row.userId === null && row.orgId === null)).toBe(true);
@@ -289,7 +289,7 @@ test('valid commentThreads responses: every generated item is processed by the r
 });
 
 test('malformItem breaks exactly the field each malformation names', () => {
-	const [base] = fc.sample(commentThreadItemArb, { numRuns: 100, seed: 42 });
+	const [base] = fc.sample(commentThreadItemArb, { numRuns: 100 });
 	const broken: Record<Malformation, (item: CommentThreadItem) => boolean> = {
 		id: (item) => item.snippet.topLevelComment.id === undefined,
 		threadId: (item) => item.id === undefined,
@@ -333,7 +333,7 @@ test('mixed responses: the parser never aborts and outputs are well-formed (I1)'
 
 test('mixed mode can actually produce parser-skipped items (not a disguised valid mode)', async () => {
 	let sawSkipped = false;
-	for (const response of fc.sample(commentThreadsResponseArb('mixed'), { numRuns: 100, seed: 42 })) {
+	for (const response of fc.sample(commentThreadsResponseArb('mixed'), { numRuns: 100 })) {
 		const body = { ...(response as { items: unknown[] }), nextPageToken: undefined };
 		stubYouTube(body);
 		const page = await fetchNewComments('UCchan', 'token', null, { maxPages: 1 });

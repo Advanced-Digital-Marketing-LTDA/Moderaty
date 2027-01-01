@@ -82,9 +82,11 @@ test('a dry run writes only audit rows, one per decision, with the text cut to 5
 
 test('a balance that runs out during the run stages nothing at all', async () => {
 	await fc.assert(
-		fc.asyncProperty(decisionSetArb, fc.nat(7), async (decisions, balance) => {
+		fc.asyncProperty(decisionSetArb, fc.nat(), fc.nat(), async (drawn, pick, short) => {
+			// At least one comment costs a credit, and the balance covers fewer than all that do.
+			const decisions = drawn.map((d, i) => (i === pick % drawn.length ? { ...d, billable: true } : d));
 			const billable = decisions.filter((d) => d.billable);
-			fc.pre(billable.length > balance);
+			const balance = short % billable.length;
 			await arrange(balance);
 			const failure = await stageOrAuditDecisions('UC1', decisions, false, { orgId: 'org', expected: IDENTITY }).catch((error: Error) => error.message);
 			// The first comment left uncharged is named.

@@ -96,8 +96,7 @@ test('each requester gets their own daily videos, only well-formed requests coun
 
 test('a visitor past the request limit is told to wait and nothing is fetched, while others are served', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.ipV4(), fc.ipV4(), fc.integer({ min: 1, max: 5 }), async (address, other, extra) => {
-			fc.pre(address !== other);
+		fc.asyncProperty(fc.uniqueArray(fc.ipV4(), { minLength: 2, maxLength: 2 }), fc.integer({ min: 1, max: 5 }), async ([address, other], extra) => {
 			await fresh();
 			const ask = (clientAddress: string) => loadVideo({ clientAddress, userId: null }, 'jNQXAC9IVRw');
 			for (let i = 0; i < COMMENT_SEARCH_LIMIT.requests; i++) expect((await ask(address)).ok).toBe(true);

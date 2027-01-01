@@ -99,8 +99,7 @@ test('what is stored for a requester depends on the deployment key', async () =>
 	const original = env.ENCRYPTION_KEY;
 	try {
 		await fc.assert(
-			fc.asyncProperty(secretKey, secretKey, requesterArb, instant, async (first, second, who, now) => {
-				fc.pre(first !== second);
+			fc.asyncProperty(fc.uniqueArray(secretKey, { minLength: 2, maxLength: 2 }), requesterArb, instant, async ([first, second], who, now) => {
 				const hashes = await storedUnder(first, who, now);
 				expect(hashes).toHaveLength(1);
 				expect(await storedUnder(first, who, now)).toEqual(hashes);

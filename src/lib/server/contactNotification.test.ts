@@ -126,7 +126,7 @@ test('each confirmed request is announced once: the oldest due first, failures a
 					expect(await retryContactNotifications(now + budget)).toEqual({ sent: delivered ? 1 : 0, errors: failed ? 1 : 0 });
 				} else if (by === 'direct') {
 					const delivery = deliverContactNotification(clicked.id, now + budget);
-					if (failed) await expect(delivery).rejects.toThrow(/^Contact notification delivery failed; retry queued\.$/);
+					if (failed) await expect(delivery).rejects.toMatchObject({ message: 'Contact notification delivery failed; retry queued.' });
 					else expect(await delivery).toBe(delivered ? 'sent' : 'deferred');
 				} else {
 					const owed = clicked.dueAt !== null && !delivered;

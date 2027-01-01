@@ -278,8 +278,9 @@ const INTRUSIONS = {
 
 test('a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run\'s is left alone', async () => {
 	await fc.assert(
-		fc.asyncProperty(outcomeArb, beforeArb, fc.constantFrom(undefined, undefined, 'write refused' as const, ...(Object.keys(INTRUSIONS) as (keyof typeof INTRUSIONS)[])), fc.nat({ max: 5000 }), async ({ result, failure }, { owned, ran, health, ...resume }, intrusion, takes) => {
-			fc.pre(intrusion !== 'moved to another owner' || owned);
+		fc.asyncProperty(outcomeArb, beforeArb, fc.constantFrom(undefined, undefined, 'write refused' as const, ...(Object.keys(INTRUSIONS) as (keyof typeof INTRUSIONS)[])), fc.nat({ max: 5000 }), async ({ result, failure }, { owned: drawn, ran, health, ...resume }, intrusion, takes) => {
+			// Only an owned row can move to another owner.
+			const owned = drawn || intrusion === 'moved to another owner';
 			await reset();
 			if (owned) await testDb().db.insert(organizations).values({ id: 'org', name: 'Org', creditsRemaining: 5 });
 			await seedChannel('UC', { ...health, ...resume, lastRunAt: ran === null ? null : iso(-ran), ...(owned ? { userId: 'owner', orgId: 'org' } : {}) });
