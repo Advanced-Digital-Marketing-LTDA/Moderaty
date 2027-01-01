@@ -1,142 +1,104 @@
+// The real command on a copy of the repository's database scripts: all
+// pending migrations or none, and every failure with its cause.
+import { copyFileSync, mkdirSync, symlinkSync } from 'node:fs';
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
-import { createClient } from '@libsql/client';
-import { afterEach, describe, expect, it } from 'vitest';
+import fc from 'fast-check';
+import { expect, test } from 'vitest';
+import { hashOf, named, recordedHashes, writeMigrations } from './test-fixtures/migration-journal.mjs';
+import { everyRow } from './test-fixtures/migrated-database.mjs';
+import { runNode, temporaryFolders, withDatabase } from './test-fixtures/run-script.mjs';
 
-const execFileAsync = promisify(execFile);
-const repoRoot = fileURLToPath(new URL('..', import.meta.url));
-const fixtures = [];
+const folder = temporaryFolders('db-migrate');
+const repository = fileURLToPath(new URL('..', import.meta.url));
+const wordArb = fc.stringMatching(/^[a-z]{3,8}$/);
+/** Tables of their own, each with a column added in a second step. */
+const filesArb = fc.uniqueArray(wordArb, { minLength: 1, maxLength: 3 }).map((names) => names.flatMap((name) => [`CREATE TABLE "t_${name}" (id INTEGER);`, `ALTER TABLE "t_${name}" ADD "c_${name}" TEXT;`]));
 
-afterEach(() => {
-	for (const fixture of fixtures.splice(0)) rmSync(fixture.root, { recursive: true, force: true });
+/** Copies the database scripts to a new folder, whose name has a space, with these migrations. */
+function project(files) {
+	const root = join(folder(), 'a project');
+	mkdirSync(join(root, 'scripts'), { recursive: true });
+	symlinkSync(join(repository, 'node_modules'), join(root, 'node_modules'), 'dir');
+	copyFileSync(join(repository, 'package.json'), join(root, 'package.json'));
+	for (const name of ['netlify-migrate', 'db-preflight', 'db-migrate', 'migration-config', 'verify-migrations']) copyFileSync(join(repository, 'scripts', `${name}.mjs`), join(root, 'scripts', `${name}.mjs`));
+	writeMigrations(join(root, 'drizzle'), named(files));
+	return { root, url: `file:${join(root, 'test.db')}` };
+}
+
+const environment = (url, token = '') => ({ TURSO_DATABASE_URL: url, TURSO_AUTH_TOKEN: token });
+const script = ({ root, url }, name, { args = [], env = {} } = {}) => runNode([join(root, 'scripts', `${name}.mjs`), ...args], { cwd: root, env: { ...environment(url), ...env } });
+const columns = (url) => withDatabase(url, async (client) => (await client.execute("SELECT m.name AS owner, c.name FROM sqlite_master m, pragma_table_info(m.name) c WHERE m.name LIKE 't\\_%' ESCAPE '\\' ORDER BY 1, 2")).rows.map((row) => `${row.owner}.${row.name}`));
+
+function expectStopped(run, ...reasons) {
+	expect(run.code).toBe(1);
+	expect(run.stderr).toContain('blocking the deploy');
+	for (const reason of reasons) expect(run.stderr).toContain(reason);
+	expect(run.stdout).not.toMatch(/migrations applied|proceeding/);
+}
+
+test('npm run db:migrate applies every pending migration once, and the check after it agrees', async () => {
+	await fc.assert(
+		fc.asyncProperty(filesArb, fc.nat(), async (files, pick) => {
+			const db = project(files.slice(0, pick % files.length));
+			for (const applied of [files.slice(0, pick % files.length), files, files]) {
+				writeMigrations(join(db.root, 'drizzle'), named(applied));
+				const code = await new Promise((resolve) => { execFile('npm', ['run', 'db:migrate'], { cwd: db.root, env: { ...process.env, ...environment(db.url) } }, (error) => resolve(error?.code ?? 0)); });
+				expect(code).toBe(0);
+				expect(await recordedHashes(db.url)).toEqual(applied.map(hashOf));
+				const expected = applied.flatMap((sql) => (sql.startsWith('CREATE') ? [`${sql.split('"')[1]}.id`] : [`${sql.split('"')[1]}.${sql.split('"')[3]}`]));
+				expect(await columns(db.url)).toEqual(expected.sort());
+			}
+			expect(await script(db, 'verify-migrations')).toMatchObject({ code: 0 });
+		}),
+		{ numRuns: 2 }
+	);
 });
 
-function fixture(sqlFiles) {
-	const root = mkdtempSync(join(tmpdir(), 'db-migrate-test-'));
-	const env = { ...process.env, TURSO_DATABASE_URL: `file:${join(root, 'test.db')}`, TURSO_AUTH_TOKEN: '' };
-	const result = { root, env };
-	fixtures.push(result);
-	mkdirSync(join(root, 'scripts'));
-	mkdirSync(join(root, 'drizzle', 'meta'), { recursive: true });
-	symlinkSync(join(repoRoot, 'node_modules'), join(root, 'node_modules'), 'dir');
-	copyFileSync(join(repoRoot, 'package.json'), join(root, 'package.json'));
-	copyFileSync(join(repoRoot, 'drizzle.config.ts'), join(root, 'drizzle.config.ts'));
-	for (const name of ['netlify-migrate', 'db-preflight', 'db-migrate', 'migration-config', 'verify-migrations']) {
-		const source = join(repoRoot, 'scripts', `${name}.mjs`);
-		if (existsSync(source)) copyFileSync(source, join(root, 'scripts', `${name}.mjs`));
-	}
-	const entries = sqlFiles.map((sql, idx) => {
-		const tag = `000${idx}_probe`;
-		writeFileSync(join(root, 'drizzle', `${tag}.sql`), sql);
-		return { idx, version: '6', when: idx + 1, tag, breakpoints: true };
-	});
-	writeFileSync(join(root, 'drizzle', 'meta', '_journal.json'), JSON.stringify({ version: '7', dialect: 'sqlite', entries }));
-	return result;
-}
+test('a migration that fails takes the earlier ones of the run back, and the deploy stops with the cause', async () => {
+	await fc.assert(
+		fc.asyncProperty(filesArb, fc.nat(), fc.boolean(), async (files, pick, throughGate) => {
+			const at = pick % (files.length + 1);
+			const db = project([...files.slice(0, at), 'INSERT INTO missing_table VALUES (1);', ...files.slice(at)]);
+			const run = throughGate
+				? await script(db, 'netlify-migrate', { env: { CONTEXT: 'production', MODERATY_MIGRATE_TEST_HOOKS: '' } })
+				: await script(db, 'db-migrate');
+			expectStopped(run, 'no such table: missing_table', ...(throughGate ? ['db:migrate failed'] : []));
+			expect(run.output).not.toContain('verify-migrations:');
+			expect(await columns(db.url)).toEqual([]);
+			expect(await everyRow(db.url)).toEqual({ __drizzle_migrations: [] });
+		}),
+		{ numRuns: 4 }
+	);
+});
 
-function runMigration({ root, env }, args = []) {
-	// Exercise the actual npm command, including its configured entry point.
-	return execFileAsync('npm', ['run', 'db:migrate', '--', ...args], { cwd: root, env });
-}
+test('a failure never shows the credentials, wherever they were configured', async () => {
+	await fc.assert(
+		fc.asyncProperty(wordArb.map((word) => `key_${word}`), wordArb.map((word) => `name-${word}`), wordArb.map((word) => `pass/${word}`), async (secret, username, password) => {
+			const leaking = project([`INSERT INTO missing_${secret} VALUES (1);`]);
+			const inToken = await script(leaking, 'db-migrate', { env: environment(leaking.url, secret) });
+			const inQuery = await script(leaking, 'db-migrate', { env: environment(`${leaking.url}?authToken=${secret}`, 'another-token') });
+			const address = `libsql://${username}:${encodeURIComponent(password)}@127.0.0.1`;
+			const inAddress = await script(leaking, 'db-migrate', { env: environment(address, 'another-token') });
+			expectStopped(inToken, 'no such table: missing_[REDACTED]');
+			expectStopped(inQuery, 'no such table: missing_[REDACTED]');
+			expectStopped(inAddress, 'URL that includes credentials', '[REDACTED]');
+			for (const run of [inToken, inQuery, inAddress]) {
+				for (const hidden of [secret, username, password, encodeURIComponent(password)]) expect(run.output).not.toContain(hidden);
+			}
+		}),
+		{ numRuns: 2 }
+	);
+});
 
-async function query({ env }, sql) {
-	const client = createClient({ url: env.TURSO_DATABASE_URL });
-	try {
-		return (await client.execute(sql)).rows;
-	} finally {
-		client.close();
-	}
-}
-
-describe('db:migrate', () => {
-	it('reports the database error when migration SQL fails after a successful write preflight', async () => {
-		const db = fixture(['CREATE TABLE migration_probe (id INTEGER);', 'ALTER TABLE migration_probe ADD id INTEGER;']);
-		const { stdout } = await execFileAsync(process.execPath, [join(db.root, 'scripts', 'db-preflight.mjs')], { env: db.env });
-		expect(stdout).toContain('credentials accepted and writable');
-		const error = await runMigration(db).catch((error) => error);
-		expect(error.code).toBe(1);
-		expect(error.stderr).toContain('SQLITE_ERROR');
-		expect(error.stderr).toContain('duplicate column name: id');
-		// Drizzle batches all pending migrations atomically; no partial schema or journal may remain.
-		expect(await query(db, "SELECT name FROM sqlite_master WHERE name = 'migration_probe'")).toEqual([]);
-		expect(await query(db, 'SELECT hash FROM __drizzle_migrations')).toEqual([]);
-	});
-
-	it('applies and verifies the real journal hashes and does not repeat migrations', async () => {
-		const sql = ['CREATE TABLE migration_probe (id INTEGER);', 'ALTER TABLE migration_probe ADD value TEXT;'];
-		const db = fixture(sql);
-		await runMigration(db);
-		expect((await query(db, 'PRAGMA table_info(migration_probe)')).map((row) => row.name)).toEqual(['id', 'value']);
-		const expected = sql.map((text, index) => ({ hash: createHash('sha256').update(text).digest('hex'), created_at: index + 1 }));
-		expect(await query(db, 'SELECT hash, created_at FROM __drizzle_migrations ORDER BY created_at')).toEqual(expected);
-		await runMigration(db);
-		expect(await query(db, 'SELECT hash, created_at FROM __drizzle_migrations ORDER BY created_at')).toEqual(expected);
-		const { stdout } = await execFileAsync(process.execPath, [join(db.root, 'scripts', 'verify-migrations.mjs')], { env: db.env });
-		expect(stdout).toContain('PASS — all 2 migrations applied');
-	});
-
-	it('surfaces the SQL error through the real deploy gate and stops before verification', async () => {
-		const db = fixture(['INSERT INTO missing_migration_table VALUES (1);']);
-		const error = await execFileAsync(process.execPath, [join(db.root, 'scripts', 'netlify-migrate.mjs')], {
-			cwd: db.root,
-			env: { ...db.env, CONTEXT: 'production', MODERATY_MIGRATE_TEST_HOOKS: '' }
-		}).catch((error) => error);
-		expect(error.code).toBe(1);
-		expect(error.stdout).toContain('credentials accepted and writable');
-		expect(error.stderr).toContain('no such table: missing_migration_table');
-		expect(error.stderr).toContain('db:migrate failed');
-		expect(error.stdout + error.stderr).not.toContain('verify-migrations:');
-		expect(error.stdout + error.stderr).not.toContain('proceeding with the build');
-	});
-
-	it('redacts configured credentials from database error messages', async () => {
-		const db = fixture(['INSERT INTO missing_migration_test_credential VALUES (1);']);
-		const token = 'migration_test_credential';
-		const error = await runMigration({ ...db, env: { ...db.env, TURSO_AUTH_TOKEN: token } }).catch((error) => error);
-		expect(error.code).toBe(1);
-		expect(error.stderr).toContain('no such table: missing_[REDACTED]');
-		expect(error.stdout + error.stderr).not.toContain(token);
-	});
-
-	it('redacts URL credentials when the driver normalizes libsql to https', async () => {
-		const db = fixture(['CREATE TABLE migration_probe (id INTEGER);']);
-		const username = 'migration-test-user';
-		const password = 'migration-test-password';
-		const error = await runMigration({ ...db, env: {
-			...db.env,
-			TURSO_DATABASE_URL: `libsql://${username}:${password}@127.0.0.1`,
-			TURSO_AUTH_TOKEN: 'migration-test-token'
-		} }).catch((error) => error);
-		expect(error.code).toBe(1);
-		expect(error.stderr).toContain('Request cannot be constructed from a URL that includes credentials');
-		expect(error.stderr).toContain('[REDACTED]');
-		expect(error.stdout + error.stderr).not.toContain(username);
-		expect(error.stdout + error.stderr).not.toContain(password);
-	});
-
-	it('redacts the URL authToken that overrides the separate configured token', async () => {
-		const db = fixture(['INSERT INTO missing_migration_url_credential VALUES (1);']);
-		const token = 'migration_url_credential';
-		const error = await runMigration({ ...db, env: {
-			...db.env,
-			TURSO_DATABASE_URL: `${db.env.TURSO_DATABASE_URL}?authToken=${token}`,
-			TURSO_AUTH_TOKEN: 'separate-test-token'
-		} }).catch((error) => error);
-		expect(error.code).toBe(1);
-		expect(error.stderr).toContain('no such table: missing_[REDACTED]');
-		expect(error.stdout + error.stderr).not.toContain(token);
-	});
-
-	it('rejects a different metadata directory before making database writes', async () => {
-		const db = fixture(['CREATE TABLE migration_probe (id INTEGER);']);
-		const error = await runMigration(db, [join(db.root, 'drizzle', 'does-not-exist')]).catch((error) => error);
-		expect(error.code).toBe(1);
-		expect(error.stderr).toContain('metadata directory must be named meta');
-		expect(await query(db, "SELECT name FROM sqlite_master WHERE name IN ('migration_probe', '__drizzle_migrations')")).toEqual([]);
-	});
+test('a folder that is not a migration folder is refused before the database is touched', async () => {
+	await fc.assert(
+		fc.asyncProperty(filesArb, wordArb, async (files, name) => {
+			const db = project(files);
+			expectStopped(await script(db, 'db-migrate', { args: [join(db.root, 'drizzle', `not-${name}`)] }), 'must be named meta');
+			expect(await everyRow(db.url)).toEqual({});
+		}),
+		{ numRuns: 2 }
+	);
 });

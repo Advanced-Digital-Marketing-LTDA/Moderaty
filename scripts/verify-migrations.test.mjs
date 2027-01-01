@@ -1,184 +1,86 @@
-// Behavior tests for verify-migrations.mjs. Each test builds a temp
-// drizzle-style journal + SQL files and a temp SQLite database whose
-// __drizzle_migrations rows mirror what drizzle-kit records, then runs the
-// real script against them. The script must exit 0 only when every journal
-// entry's sha256 is applied — a verification that passes on a missing
-// migration, or fails on a fully migrated database, is a broken test.
-
-import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+// The deploy is allowed only when the database records exactly the migrations
+// of this build, each by the hash of its file.
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
-import { createClient } from '@libsql/client';
-import { afterAll, describe, expect, it } from 'vitest';
+import fc from 'fast-check';
+import { expect, test } from 'vitest';
+import { hashOf, migrationsArb, recordHashes, writeMigrations } from './test-fixtures/migration-journal.mjs';
+import { runScript, temporaryDatabases, temporaryFolders } from './test-fixtures/run-script.mjs';
 
-const execFileAsync = promisify(execFile);
-const SCRIPT = fileURLToPath(new URL('./verify-migrations.mjs', import.meta.url));
+const folder = temporaryFolders('verify-migrations');
+const database = temporaryDatabases('verify-migrations-db');
+const sqlArb = fc.string({ minLength: 1, maxLength: 30 });
+const build = (migrations) => writeMigrations(folder(), migrations);
 
-const tmp = mkdtempSync(join(tmpdir(), 'verify-migrations-test-'));
-afterAll(() => {
-	rmSync(tmp, { recursive: true, force: true });
-});
-
-const SQL_0000 = 'CREATE TABLE channels (id TEXT PRIMARY KEY);\n';
-const SQL_0001 = 'ALTER TABLE channels ADD COLUMN title TEXT;\n';
-
-const hashOf = (sql) => createHash('sha256').update(sql).digest('hex');
-
-/** Writes a temp drizzle/ meta dir with _journal.json and the two SQL files. */
-function writeJournal(metaDir, { tags = ['0000_first', '0001_second'] } = {}) {
-	mkdirSync(metaDir, { recursive: true });
-	writeFileSync(
-		join(metaDir, '_journal.json'),
-		JSON.stringify({
-			version: '6',
-			dialect: 'turso',
-			entries: tags.map((tag, idx) => ({ idx, version: '6', when: 1785326400000 + idx, tag, breakpoints: true }))
-		})
-	);
-	// The SQL files live next to meta/, exactly like drizzle/ layout.
-	writeFileSync(join(metaDir, '..', '0000_first.sql'), SQL_0000);
-	writeFileSync(join(metaDir, '..', '0001_second.sql'), SQL_0001);
-}
-
-/** Builds a temp sqlite database pre-loaded with __drizzle_migrations rows for `hashes`. */
-async function buildDb(name, hashes) {
-	const url = `file:${join(tmp, name)}`;
-	const client = createClient({ url });
-	await client.execute('CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL UNIQUE, created_at INTEGER)');
-	for (const hash of hashes) {
-		await client.execute({ sql: 'INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)', args: [hash, 1785326400000] });
-	}
-	client.close();
+/** Makes a database that records the given hashes; null leaves out the bookkeeping table. */
+async function recorded(hashes) {
+	const url = database();
+	if (hashes !== null) await recordHashes(url, hashes);
 	return url;
 }
 
-/** Runs the script against `url` with a temp meta dir; returns exit code + stdout (stderr merged, since the script reports failures on stderr). */
-async function runVerify(url, metaDir) {
-	const { TURSO_AUTH_TOKEN: _token, TURSO_DATABASE_URL: _url, ...rest } = process.env;
-	try {
-		const { stdout } = await execFileAsync('node', [SCRIPT, metaDir], { env: { ...rest, TURSO_DATABASE_URL: url } });
-		return { code: 0, stdout };
-	} catch (error) {
-		return { code: error.code ?? 1, stdout: `${error.stdout ?? ''}${error.stderr ?? ''}` };
-	}
+const verify = (metaDir, env) => runScript('verify-migrations', { args: [metaDir], env });
+/** The tags reported as missing, in order. */
+const missingIn = (run) => [...run.stderr.matchAll(/MISSING (\S+)/g)].map((match) => match[1]);
+
+function expectStopped(run, reason) {
+	expect(run.code).toBe(1);
+	expect(run.stderr).toMatch(reason);
+	expect(run.output).not.toContain('PASS');
 }
 
-describe('verify-migrations', () => {
-	it('passes when every journal entry is applied, and names the full range', async () => {
-		const metaDir = join(tmp, 'all-applied', 'meta');
-		writeJournal(metaDir);
-		const url = await buildDb('all-applied.db', [hashOf(SQL_0000), hashOf(SQL_0001)]);
-		const { code, stdout } = await runVerify(url, metaDir);
-		expect(code).toBe(0);
-		expect(stdout).toContain('PASS — all 2 migrations applied (0000_first … 0001_second)');
-	});
+test('a database that records every migration of the build passes, in any order', async () => {
+	await fc.assert(
+		fc.asyncProperty(migrationsArb(0), fc.boolean(), async (migrations, reverse) => {
+			const hashes = migrations.map(({ sql }) => hashOf(sql));
+			const run = await verify(build(migrations), { TURSO_DATABASE_URL: await recorded(reverse ? hashes.reverse() : hashes) });
+			expect(run, run.output).toMatchObject({ code: 0, stderr: '' });
+			expect(run.stdout).toContain('PASS');
+			for (const { tag } of [...migrations.slice(0, 1), ...migrations.slice(-1)]) expect(run.stdout).toContain(tag);
+			if (migrations.length > 0) expect(run.stdout).toContain(`all ${migrations.length} migrations`);
+		}),
+		{ numRuns: 6 }
+	);
+});
 
-	it('fails loudly and names the missing migration when one journal entry is unapplied', async () => {
-		const metaDir = join(tmp, 'missing-second', 'meta');
-		writeJournal(metaDir);
-		const url = await buildDb('missing-second.db', [hashOf(SQL_0000)]);
-		const { code, stdout } = await runVerify(url, metaDir);
-		expect(code).toBe(1);
-		expect(stdout).toContain('MISSING 0001_second');
-		expect(stdout).toContain('FAIL — 1 missing');
-	});
+test('every migration that is missing, or was edited after it ran, is named, and nothing else is', async () => {
+	await fc.assert(
+		fc.asyncProperty(migrationsArb(1).chain((all) => fc.tuple(fc.constant(all), fc.subarray(all, { minLength: 1 }))), fc.constantFrom('missing', 'edited', 'fresh'), async ([migrations, affected], how) => {
+			const hashes = migrations.flatMap((migration) => (!affected.includes(migration) ? [hashOf(migration.sql)] : how === 'edited' ? [hashOf(`${migration.sql}-- old`)] : []));
+			const run = await verify(build(migrations), { TURSO_DATABASE_URL: await recorded(how === 'fresh' ? null : hashes) });
+			const missing = how === 'fresh' ? migrations : affected;
+			expectStopped(run, new RegExp(`${missing.length} missing, ${how === 'edited' ? affected.length : 0} extra`));
+			expect(missingIn(run)).toEqual(missing.map(({ tag }) => tag));
+			expect(/does not exist/.test(run.stderr)).toBe(how === 'fresh');
+		}),
+		{ numRuns: 9 }
+	);
+});
 
-	it('fails loudly on a fresh database with no __drizzle_migrations table', async () => {
-		const metaDir = join(tmp, 'fresh', 'meta');
-		writeJournal(metaDir);
-		const url = `file:${join(tmp, 'fresh.db')}`;
-		// No table created on purpose — the script must report every journal
-		// entry as unapplied (migrate first), never pass on an empty result.
-		const { code, stdout } = await runVerify(url, metaDir);
-		expect(code).toBe(1);
-		expect(stdout).toContain('__drizzle_migrations does not exist');
-		expect(stdout).toContain('MISSING 0000_first');
-		expect(stdout).toContain('MISSING 0001_second');
-	});
+test('a recorded migration that the build does not have stops the deploy', async () => {
+	await fc.assert(
+		fc.asyncProperty(migrationsArb(0), fc.uniqueArray(sqlArb.map((sql) => hashOf(`unknown ${sql}`)), { minLength: 1, maxLength: 3 }), async (migrations, unknown) => {
+			const run = await verify(build(migrations), { TURSO_DATABASE_URL: await recorded([...migrations.map(({ sql }) => hashOf(sql)), ...unknown]) });
+			expectStopped(run, new RegExp(`0 missing, ${unknown.length} extra`));
+			expect([...run.stderr.matchAll(/EXTRA applied hash ([0-9a-f]+)/g)].map((match) => match[1])).toEqual(unknown.map((hash) => hash.slice(0, 12)));
+		}),
+		{ numRuns: 5 }
+	);
+});
 
-	it('fails loudly when the database drifted: an applied hash with no journal entry', async () => {
-		const metaDir = join(tmp, 'drifted', 'meta');
-		writeJournal(metaDir);
-		const url = await buildDb('drifted.db', [hashOf(SQL_0000), hashOf(SQL_0001), 'deadbeef'.repeat(8)]);
-		const { code, stdout } = await runVerify(url, metaDir);
-		expect(code).toBe(1);
-		expect(stdout).toContain('EXTRA applied hash deadbeefdead… has no journal entry');
-		expect(stdout).toContain('FAIL — 0 missing, 1 extra');
-	});
-
-	it('fails loudly when a migration file was edited after being applied (hash drift)', async () => {
-		// The journal and file now hash to the NEW content, but the database
-		// still records the OLD hash — exactly the situation a silent no-op
-		// migrate would leave behind. The entry must read as MISSING.
-		const metaDir = join(tmp, 'edited', 'meta');
-		writeJournal(metaDir);
-		const url = await buildDb('edited.db', [hashOf(SQL_0000), hashOf(`${SQL_0001}-- old\n`)]);
-		const { code, stdout } = await runVerify(url, metaDir);
-		expect(code).toBe(1);
-		expect(stdout).toContain('MISSING 0001_second');
-	});
-
-	it('passes trivially on an empty journal (nothing to verify)', async () => {
-		const metaDir = join(tmp, 'empty-journal', 'meta');
-		writeJournal(metaDir, { tags: [] });
-		const url = await buildDb('empty-journal.db', []);
-		const { code, stdout } = await runVerify(url, metaDir);
-		expect(code).toBe(0);
-		expect(stdout).toContain('PASS — journal has no entries to verify');
-	});
-
-	it('fails loudly and early when TURSO_DATABASE_URL is missing', async () => {
-		const metaDir = join(tmp, 'no-url', 'meta');
-		writeJournal(metaDir);
-		const { TURSO_AUTH_TOKEN: _token, TURSO_DATABASE_URL: _url, ...rest } = process.env;
-		try {
-			await execFileAsync('node', [SCRIPT, metaDir], { env: rest });
-			expect.unreachable('script must fail without TURSO_DATABASE_URL');
-		} catch (error) {
-			expect(error.code).toBe(1);
-			expect(`${error.stdout ?? ''}${error.stderr ?? ''}`).toContain('TURSO_DATABASE_URL is not set');
-		}
-	});
-
-	it('fails loudly and early when the journal file is missing', async () => {
-		const metaDir = join(tmp, 'no-journal', 'meta');
-		mkdirSync(metaDir, { recursive: true });
-		const url = await buildDb('no-journal.db', []);
-		const { code, stdout } = await runVerify(url, metaDir);
-		expect(code).toBe(1);
-		expect(stdout).toContain(`no journal at ${metaDir}/_journal.json`);
-	});
-
-	it('fails loudly and early when a journal tag has no SQL file', async () => {
-		const metaDir = join(tmp, 'broken-journal', 'meta');
-		mkdirSync(metaDir, { recursive: true });
-		writeFileSync(
-			join(metaDir, '_journal.json'),
-			JSON.stringify({ version: '6', dialect: 'turso', entries: [{ idx: 0, version: '6', when: 1, tag: '0000_first', breakpoints: true }] })
-		);
-		// Deliberately no 0000_first.sql — the journal references a missing file.
-		const url = await buildDb('broken-journal.db', []);
-		const { code, stdout } = await runVerify(url, metaDir);
-		expect(code).toBe(1);
-		expect(stdout).toContain('refusing to verify a broken journal');
-	});
-
-	it('aborts loudly when the database cannot be reached at all (no false PASS)', async () => {
-		const metaDir = join(tmp, 'unreachable', 'meta');
-		writeJournal(metaDir);
-		const { TURSO_AUTH_TOKEN: _token, TURSO_DATABASE_URL: _url, ...rest } = process.env;
-		try {
-			await execFileAsync('node', [SCRIPT, metaDir], {
-				env: { ...rest, TURSO_DATABASE_URL: 'http://127.0.0.1:1', TURSO_AUTH_TOKEN: 'test-token' }
-			});
-			expect.unreachable('unreachable database must fail');
-		} catch (error) {
-			expect(error.code).toBe(1);
-			expect(`${error.stdout ?? ''}${error.stderr ?? ''}`).toContain('cannot read __drizzle_migrations');
-		}
-	});
+test('a check that cannot read its inputs never passes', async () => {
+	await fc.assert(
+		fc.asyncProperty(migrationsArb(1), fc.nat(), async (migrations, pick) => {
+			const url = await recorded(migrations.map(({ sql }) => hashOf(sql)));
+			const metaDir = build(migrations);
+			const { tag } = migrations[pick % migrations.length];
+			expectStopped(await verify(metaDir, {}), /TURSO_DATABASE_URL is not set/);
+			expectStopped(await verify(folder(), { TURSO_DATABASE_URL: url }), /no journal at/);
+			expectStopped(await verify(metaDir, { TURSO_DATABASE_URL: 'http://127.0.0.1:1', TURSO_AUTH_TOKEN: 'test-token' }), /cannot read __drizzle_migrations/);
+			expectStopped(await runScript('verify-migrations', { args: [metaDir, metaDir], env: { TURSO_DATABASE_URL: url } }), /Usage.*verify-migrations/);
+			rmSync(join(metaDir, '..', `${tag}.sql`));
+			expectStopped(await verify(metaDir, { TURSO_DATABASE_URL: url }), new RegExp(`${tag}.*broken journal`));
+		}),
+		{ numRuns: 2 }
+	);
 });
