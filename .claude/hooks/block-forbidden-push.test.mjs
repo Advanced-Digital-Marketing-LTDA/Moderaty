@@ -11,12 +11,13 @@ const branch = fc.constantFrom('dev', 'claude/project-thread-tc7jie', 'feature/m
 const remote = fc.constantFrom('', ' origin', ' -u origin');
 const target = fc.oneof(branch, branch.map(name => `HEAD:${name}`));
 const main = fc.constantFrom('main', 'HEAD:main', 'HEAD:refs/heads/main');
-const forbidden = fc.oneof(
+const forced = fc.oneof(
 	fc.tuple(options, fc.constantFrom(' --force', ' --force-with-lease', ' -f', ' -uf'), remote, fc.option(target, { nil: '' }))
 		.map(([git, force, where, ref]) => `${git} push${force}${where}${ref && ` ${ref}`}`),
-	fc.tuple(options, branch).map(([git, name]) => `${git} push origin +${name}`),
-	fc.tuple(options, main).map(([git, ref]) => `${git} push origin ${ref}`)
+	fc.tuple(options, branch).map(([git, name]) => `${git} push origin +${name}`)
 );
+const toMain = fc.tuple(options, main).map(([git, ref]) => `${git} push origin ${ref}`);
+const forbidden = fc.oneof(forced, toMain);
 const harmless = fc.oneof(
 	fc.tuple(options, fc.constantFrom('status', 'log --oneline main', 'checkout -f main', 'commit -m "never push --force"')).map(([git, rest]) => `${git} ${rest}`),
 	fc.tuple(options, target).map(([git, ref]) => `${git} push origin ${ref}`)
@@ -26,13 +27,13 @@ const script = fc.array(harmless, { maxLength: 2 });
 const lines = (before, command, after) => [...before, command, ...after].join('\n');
 
 describe('forbiddenPushReason', () => {
-	test('blocks %s', () => {
+	test('blocks every force push and push to main, whatever the git options and surrounding script', () => {
 		fc.assert(fc.property(script, forbidden, script, (before, command, after) => {
 			expect(forbiddenPushReason(lines(before, command, after))).not.toBeNull();
 		}), { numRuns: 500 });
 	});
 
-	test('allows %s', () => {
+	test('allows ordinary pushes and other git commands', () => {
 		fc.assert(fc.property(script, fc.oneof(harmless, ordinaryPush), script, (before, command, after) => {
 			expect(forbiddenPushReason(lines(before, command, after))).toBeNull();
 		}), { numRuns: 500 });
@@ -51,10 +52,14 @@ describe('hook process', () => {
 	const bash = command => JSON.stringify({ tool_name: 'Bash', tool_input: { command } });
 
 	test('exits 2 with a reason for a forbidden push', () => {
-		fc.assert(fc.property(forbidden, command => {
+		const refused = fc.oneof(
+			forced.map(command => [command, /Blocked: git push --force is forbidden/]),
+			toMain.map(command => [command, /Blocked: pushing to main is forbidden/])
+		);
+		fc.assert(fc.property(refused, ([command, reason]) => {
 			const result = run(bash(command));
 			expect(result.status).toBe(2);
-			expect(result.stderr).toMatch(/Blocked: .*forbidden/);
+			expect(result.stderr).toMatch(reason);
 		}));
 	}, 60_000);
 
