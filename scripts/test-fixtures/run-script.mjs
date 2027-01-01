@@ -37,10 +37,10 @@ export async function withDatabase(url, use) {
 }
 
 /** The result of a child process, whether it passed or failed. */
-export function runNode(args, { env = {}, cwd } = {}) {
+export function runNode(args, { env = {}, cwd, timeout } = {}) {
 	const { TURSO_DATABASE_URL: _url, TURSO_AUTH_TOKEN: _token, ...inherited } = process.env;
 	return new Promise((resolve) => {
-		execFile(process.execPath, args, { cwd, env: { ...inherited, ...env }, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+		execFile(process.execPath, args, { cwd, timeout, env: { ...inherited, ...env }, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
 			resolve({ code: error ? (error.code ?? error.signal) : 0, stdout, stderr, output: stdout + stderr });
 		});
 	});

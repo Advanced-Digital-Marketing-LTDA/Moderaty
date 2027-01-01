@@ -1,605 +1,249 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import fc from 'fast-check';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import '../src/lib/server/testarbitraries';
 import { CronTickProblemsError, cronTransportError, formatTickFailure, parseDriverArgs, pingHealthcheck, scheduleTicks, tickOnce } from './dev-cron.mjs';
+import { bodyOf, brokenReply, expectClean, expectVerdict, networkFailureArb, replyArb, responseTo, RUN_ID, SECRET } from './test-fixtures/cron-replies.mjs';
+import { runNode, runScript, temporaryFolders } from './test-fixtures/run-script.mjs';
 
-// 'test-secret' is a synthetic credential fixture — maintainer-approved
-// documented exception per AGENTS.md (approved 2026-07-30, PR #13 review).
-const ORIGINAL_ENV = {
-	APP_URL: process.env.APP_URL,
-	CRON_SECRET: process.env.CRON_SECRET,
-	HEALTHCHECK_PING_URL: process.env.HEALTHCHECK_PING_URL
-};
-const pausedRecoveryPayload = { ok: true, results: {},
-	cronRunId: '11111111-1111-4111-8111-111111111111',
-	failureDiagnostics: [{ sweep: 'autoTopupSweepError', operation: 'auto_topup.paused_recovery', category: 'http', httpStatus: 500, provider: 'stripe', service: 'payments', message: 'test-secret' }] };
-const suppressedRecoveryPayload = { ...pausedRecoveryPayload, ok: false, results: { 'private-customer': { error: 'credits' } } };
+const folder = temporaryFolders('dev-cron');
+const MONITOR = 'http://monitor.example/ping';
+let fetch;
+let log;
+let warn;
+let error;
 
-function cronResponse(payload, status = 200) {
-	return new Response(JSON.stringify(payload), { status });
-}
-
-function runFixtureTick(payload, status) {
-	const fixtureDirectory = mkdtempSync(join(tmpdir(), 'moderaty-cron-fixture-'));
-	try {
-		const fixturePath = join(fixtureDirectory, 'response.json');
-		writeFileSync(fixturePath, JSON.stringify({ payload, status }));
-		return spawnSync(process.execPath, ['--import', fileURLToPath(new URL('test-fixtures/cron-fetch.mjs', import.meta.url)), fileURLToPath(new URL('dev-cron.mjs', import.meta.url)), '--once'], {
-			encoding: 'utf8', env: { CRON_SECRET: 'test-secret', APP_URL: 'http://fixture.invalid', HEALTHCHECK_PING_URL: 'http://monitor.invalid', MODERATY_CRON_FIXTURE_PATH: fixturePath }
-		});
-	} finally { rmSync(fixtureDirectory, { recursive: true, force: true }); }
-}
-
-beforeEach(() => {
-	process.env.APP_URL = 'http://localhost:5173';
-	process.env.CRON_SECRET = 'test-secret';
-	delete process.env.HEALTHCHECK_PING_URL;
-	vi.spyOn(console, 'log').mockImplementation(() => {});
-	vi.spyOn(console, 'warn').mockImplementation(() => {});
-	vi.spyOn(console, 'error').mockImplementation(() => {});
-});
-
+beforeEach(reset);
 afterEach(() => {
+	vi.unstubAllEnvs();
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
-	for (const key of ['APP_URL', 'CRON_SECRET', 'HEALTHCHECK_PING_URL']) {
-		if (ORIGINAL_ENV[key] === undefined) delete process.env[key];
-		else process.env[key] = ORIGINAL_ENV[key];
-	}
 });
 
-describe('dev cron tick', () => {
-	it.each([
-		[{ ok: true, results: {} }, 200, 0, 2],
-		[pausedRecoveryPayload, 200, 0, 2],
-		[suppressedRecoveryPayload, 500, 0, 2],
-		[{ ok: false, results: { channel: { error: 'credits' } } }, 500, 0, 2],
-		// An answered tick with operator problems still pings (the app is alive)
-		// and still exits 1 so the scheduler emails the error report.
-		[{ ok: false, results: {}, autoTopupSweepError: 'test-secret' }, 200, 1, 2],
-		[{ ok: false, results: { channel: { error: 'token' } }, autoTopupSweepError: 'test-secret' }, 500, 1, 2],
-		[{ ok: false, results: {}, welcomeEmailAmbiguous: 1 }, 200, 1, 2],
-		// No valid answer (invalid body, proxy error page): silence is the alert.
-		[{ ok: true }, 200, 1, 1],
-		[null, 502, 1, 1]
-	])('--once keeps alert exit and health-ping behavior for fixture %j', (payload, status, exit, requests) => {
-		// The child has a complete fetch stub before loading the driver. No
-		// app, provider, monitor, database or mail transport is contacted.
-		const child = runFixtureTick(payload, status);
-		expect(child.status).toBe(exit);
-		expect(child.stderr).toContain(`fixture-requests=${requests}`);
-		expect(child.stderr + child.stdout).not.toContain('test-secret');
-		if (payload?.failureDiagnostics) expect(child.stdout).toContain('auto_topup.paused_recovery');
-	});
+function reset() {
+	vi.stubEnv('APP_URL', 'http://app.example');
+	vi.stubEnv('CRON_SECRET', SECRET);
+	vi.stubEnv('HEALTHCHECK_PING_URL', undefined);
+	fetch = vi.fn();
+	vi.stubGlobal('fetch', fetch);
+	log = vi.spyOn(console, 'log').mockReset().mockImplementation(() => {});
+	warn = vi.spyOn(console, 'warn').mockReset().mockImplementation(() => {});
+	error = vi.spyOn(console, 'error').mockReset().mockImplementation(() => {});
+}
 
-	it.each([
-		{ label: 'healthy', payload: pausedRecoveryPayload, status: 200 },
-		{ label: 'suppressed', payload: suppressedRecoveryPayload, status: 500 }
-	])('logs $label recovery diagnostics in both wrappers while retaining the alert verdict', async ({ payload, status }) => {
-		vi.stubGlobal('fetch', vi.fn(async () => cronResponse(payload, status)));
-		const { default: netlifyCron } = await import('../netlify/functions/cron.mjs');
-		await expect(tickOnce()).resolves.toEqual(payload);
-		await expect(netlifyCron()).resolves.toBeUndefined();
-		expect(fetch).toHaveBeenCalledTimes(2);
-		expect(console.log).toHaveBeenCalledTimes(2);
-		const renderedDiagnostic = expect.stringMatching(/httpStatus=500.*operation=auto_topup\.paused_recovery/);
-		expect(console.log.mock.calls).toEqual([[renderedDiagnostic], [renderedDiagnostic]]);
-		const output = JSON.stringify(console.log.mock.calls);
-		expect(output).toContain(payload.cronRunId);
-		expect(output).not.toMatch(/test-secret|private-customer/);
-	});
-
-	it('rejects executable fixture status data before loading the driver', () => {
-		const child = runFixtureTick({ ok: true, results: {} }, '200, fixtureCode: console.error("fixture-code-executed")');
-		expect(child.status).toBe(1);
-		expect(child.stderr).toContain('Invalid cron fixture status');
-		expect(child.stderr).not.toContain('fixture-code-executed');
-		expect(child.stderr).not.toContain('fixture-requests=');
-	});
-
-	it.each([[204, 'non-JSON or invalid body'], [205, 'non-JSON or invalid body'], [304, 'answered 304']])('bodyless HTTP %s fixtures reach the driver and fail once without a health ping', (status, error) => {
-		const child = runFixtureTick({ ok: true, results: {} }, status);
-		expect(child.status).toBe(1);
-		expect(child.stderr).toContain('fixture-requests=1');
-		expect(child.stderr).toContain(error);
-		expect(child.stdout).toContain('tick →');
-		expect(child.stderr + child.stdout).not.toContain('test-secret');
-	});
-
-	it('keeps hostile payload strings as fixture data and preserves one failed tick', () => {
-		const hostile = '"` ${console.error("fixture-code-executed")}\r\n\u2028\u2029';
-		const child = runFixtureTick({ ok: false, results: {}, autoTopupSweepError: hostile }, 200);
-		expect(child.status).toBe(1);
-		// One cron request plus the error-report ping: the app answered.
-		expect(child.stderr).toContain('fixture-requests=2');
-		expect(child.stderr + child.stdout).not.toContain('fixture-code-executed');
-	});
-
-	it('flattens line separators at the failure formatter boundary', () => {
-		const summary = formatTickFailure(null, ['channel run failed:\r\nerror\u2028continued\u2029end']);
-		expect(summary).toBe('channel run failed:  error continued end');
-		expect(summary).not.toMatch(/[\r\n\u2028\u2029]/);
-	});
-
-	it.each([
-		{ ok: true, budgetExhausted: true, results: {} },
-		{ ok: true, results: { 'private-customer': { partial: true, stoppedReason: 'deadline' } } },
-		{ ok: false, results: {} }
-	])('correlates failures without individual diagnostics in both schedulers: %j', async (failure) => {
-		const cronRunId = '11111111-1111-4111-8111-111111111111';
-		const payload = { ...failure, cronRunId };
-		vi.stubGlobal('fetch', vi.fn(async () => cronResponse(payload, failure.ok ? 200 : 500)));
-		const { default: netlifyCron } = await import('../netlify/functions/cron.mjs');
-		for (const run of [tickOnce, netlifyCron]) {
-			const error = await run().catch((cause) => cause);
-			expect(error).toBeInstanceOf(Error);
-			expect(error.message).toContain(`run=${cronRunId}`);
-			expect(error.message).not.toContain('private-customer');
-		}
-		expect(fetch).toHaveBeenCalledTimes(2);
-	});
-
-	it('bounds and sanitizes top-level run IDs without inventing a healthy failure', () => {
-		const cronRunId = '11111111-1111-4111-8111-111111111111';
-		const summary = formatTickFailure({ cronRunId }, Array(40).fill('x'.repeat(600)));
-		expect(summary).toContain(`run=${cronRunId}`);
-		expect(summary.length).toBeLessThanOrEqual(5500);
-		expect(summary).toContain('details truncated');
-		expect(formatTickFailure({ cronRunId: 'test-secret\r\n' }, ['budget exhausted'])).toBe('budget exhausted');
-		expect(formatTickFailure({ cronRunId }, [])).toBe('');
-		expect(cronTransportError(new Error('test-secret'), { status: '503 test-secret' }).message).not.toMatch(/HTTP|test-secret/);
-		expect(cronTransportError(new Error('test-secret'), { status: Object(503) }).message).not.toMatch(/HTTP|test-secret/);
-	});
-
-	it('keeps the terminal lease-release cause in a capped summary after 19 long diagnostics', () => {
-		const longDiagnostic = {
-			sweep: 'autoTopupSweepError', operation: 'auto_topup.lifetime_reconciliation', category: 'authentication',
-			code: 'DEPTH_ZERO_SELF_SIGNED_CERT', syscall: 'getaddrinfo', httpStatus: 599,
-			provider: 'proton', service: 'monitoring', cronRunId: '11111111-1111-4111-8111-111111111111',
-			causes: Array.from({ length: 8 }, () => ({ code: 'DEPTH_ZERO_SELF_SIGNED_CERT', message: 'test-secret' }))
-		};
-		const releaseDiagnostic = {
-			...longDiagnostic, sweep: 'leaseRelease', operation: 'lease_release', service: 'database', provider: 'turso'
-		};
-		const summary = formatTickFailure({
-			ok: true, bookkeepingError: true, results: {},
-			failureDiagnostics: [...Array(19).fill(longDiagnostic), releaseDiagnostic]
-		}, ['lease release failed']);
-
-		expect(summary).toContain('leaseRelease:');
-		expect(summary).toContain('operation=lease_release');
-		expect(summary).toContain('details truncated');
-		expect(summary.length).toBeLessThanOrEqual(5500);
-		expect(summary).not.toContain('test-secret');
-	});
-
-	it('moves only the lease-release diagnostic ahead and keeps the others in order', () => {
-		const diagnostic = (sweep, operation) => ({ sweep, operation, category: 'unknown', service: 'database' });
-		const summary = formatTickFailure({
-			ok: false, results: {},
-			failureDiagnostics: [diagnostic('sweepError', 'handle_sweep'), diagnostic('zeroCreditSweepError', 'zero_credit'), diagnostic('leaseRelease', 'lease_release')]
-		}, []);
-
-		expect(summary.split('; ').map((detail) => detail.split(':')[0])).toEqual(['leaseRelease', 'sweepError', 'zeroCreditSweepError']);
-	});
-
-	it.each([200, 503])('distinguishes a failed HTTP %s body read from an unanswered endpoint', async (status) => {
-		const root = Object.assign(new Error('private URL test-secret'), { code: 'ECONNRESET' });
-		vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream({ start(controller) { controller.error(root); } }), { status })));
-		const { default: netlifyCron } = await import('../netlify/functions/cron.mjs');
-		for (const run of [tickOnce, netlifyCron]) {
-			const error = await run().catch((cause) => cause);
-			expect(error.message).toContain('response body read failed');
-			expect(error.message).toContain(`HTTP ${status}`);
-			expect(error.message).toContain('operation=cron_response_body');
-			expect(error.message).toContain('ECONNRESET');
-			expect(error.message).not.toMatch(/unreachable|test-secret|private URL/);
-		}
-		expect(fetch).toHaveBeenCalledTimes(2);
-	});
-
-	it.each([200, 500])('retains provider HTTP status through both wrappers on HTTP %s', async (status) => {
-		const payload = { ok: false, results: {}, autoTopupSweepError: 'test-secret',
-			failureDiagnostics: [{ sweep: 'autoTopupSweepError', operation: 'auto_topup', category: 'http', httpStatus: 500, provider: 'stripe', service: 'payments' }] };
-		vi.stubGlobal('fetch', vi.fn(async () => cronResponse(payload, status)));
-		const { default: netlifyCron } = await import('../netlify/functions/cron.mjs');
-		for (const run of [tickOnce, netlifyCron]) {
-			const error = await run().catch((e) => e);
-			expect(error.message).toContain('httpStatus=500');
-			expect(error.message).toContain('provider=stripe');
-			expect(error.message).not.toContain('test-secret');
-		}
-	});
-
-	it('loads in the Docker runtime layout without source files or runtime credentials', () => {
-		const runtime = mkdtempSync(join(tmpdir(), 'moderaty-cron-runtime-'));
-		try {
-			// Dockerfile ships scripts/ and package.json, but omits src/. Import
-			// only: the direct-execution guard must prevent any request or send.
-			cpSync(fileURLToPath(new URL('.', import.meta.url)), join(runtime, 'scripts'), { recursive: true });
-			writeFileSync(join(runtime, 'package.json'), '{"type":"module"}');
-			const probe = spawnSync(process.execPath, ['--input-type=module', '-e', 'globalThis.fetch = () => { throw new Error("Unexpected network request"); }; await import(process.argv[1]);', pathToFileURL(join(runtime, 'scripts/dev-cron.mjs')).href], { encoding: 'utf8', env: {} });
-			expect(probe.stderr).toBe('');
-			expect(probe.status).toBe(0);
-		} finally { rmSync(runtime, { recursive: true, force: true }); }
-	});
-
-	it.each([200, 500])('keeps root diagnostics in bounded, sanitized scheduler output on HTTP %s', async (status) => {
-		const payload = {
-			ok: false, results: { 'private-customer': { error: 'token' } },
-			noise: 'test-secret'.repeat(500), autoTopupSweepError: 'Failed query: private SQL params: test-secret',
-			cronRunId: '11111111-1111-4111-8111-111111111111',
-			failureDiagnostics: [{ sweep: 'autoTopupSweepError', operation: 'auto_topup.lifetime_candidates',
-				category: 'dns', code: 'EAI_AGAIN', syscall: 'getaddrinfo', provider: 'turso', service: 'database',
-				cronRunId: '11111111-1111-4111-8111-111111111111', message: 'test-secret', headers: { authorization: 'test-secret' } }]
-		};
-		vi.stubGlobal('fetch', vi.fn(async () => cronResponse(payload, status)));
-		const { default: netlifyCron } = await import('../netlify/functions/cron.mjs');
-		for (const run of [tickOnce, netlifyCron]) {
-			const error = await run().catch((e) => e);
-			expect(error).toBeInstanceOf(Error);
-			expect(error.message).toContain('EAI_AGAIN');
-			expect(error.message).toContain('getaddrinfo');
-			expect(error.message).toContain('auto_topup.lifetime_candidates');
-			expect(error.message).toContain(payload.cronRunId);
-			expect(error.message.length).toBeLessThan(6000);
-			for (const forbidden of ['test-secret', 'private-customer', 'private SQL', 'authorization']) expect(error.message).not.toContain(forbidden);
-		}
-		const output = console.log.mock.calls.flat().join(' ');
-		expect(output).toContain('EAI_AGAIN');
-		expect(output).not.toContain('test-secret');
-		expect(output).not.toContain('private-customer');
-	});
-
-	it('sanitizes nested transport failures without replaying the cron request', async () => {
-		const root = Object.assign(new Error('https://user:test-secret@private-host.invalid/'), { code: 'EAI_AGAIN', syscall: 'getaddrinfo' });
-		const fetchImpl = vi.fn().mockRejectedValue(new TypeError('fetch failed test-secret', { cause: root }));
-		const error = await tickOnce(fetchImpl).catch((e) => e);
-		expect(error.message).toContain('EAI_AGAIN');
-		expect(error.message).not.toContain('test-secret');
-		expect(error.message).not.toContain('private-host');
-		expect(fetchImpl).toHaveBeenCalledTimes(1);
-	});
-
-	it('fails loudly when CRON_SECRET is missing', async () => {
-		delete process.env.CRON_SECRET;
-		vi.stubGlobal('fetch', vi.fn());
-
-		await expect(tickOnce()).rejects.toThrow('CRON_SECRET');
-		expect(fetch).not.toHaveBeenCalled();
-	});
-
-	it('calls the app cron endpoint with the secret in a bearer header and returns the payload', async () => {
-		const payload = { ok: true, dryRun: false, results: { UC1: { fetched: 3 } } };
-		vi.stubGlobal('fetch', vi.fn(async () => cronResponse(payload)));
-
-		const res = await tickOnce();
-
-		expect(res).toEqual(payload);
-		const [url, init] = fetch.mock.calls[0];
-		expect(url).toBe('http://localhost:5173/api/cron');
-		expect(init.headers.Authorization).toBe('Bearer test-secret');
-		// The logged line must never carry a raw newline from the payload —
-		// that is how a response forges log lines (S5145).
-		expect(console.log).toHaveBeenCalledTimes(1);
-		expect(console.log.mock.calls[0][0]).not.toMatch(/[\r\n]/);
-	});
-
-	it('throws on a non-OK response instead of swallowing the failure', async () => {
-		vi.stubGlobal('fetch', vi.fn(async () => new Response('boom', { status: 500 })));
-
-		await expect(tickOnce()).rejects.toThrow('500');
-	});
-
-	it('throws on a 200 that is not JSON', async () => {
-		vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>proxy page</html>', { status: 200 })));
-
-		await expect(tickOnce()).rejects.toThrow('non-JSON');
-	});
-
-	it.each([
-		['a JSON array', '[]'],
-		['a JSON scalar', '42'],
-		['a JSON string', '"ok"'],
-		['a boolean', 'true'],
-		['an object without the cron shape', '{}'],
-		['a non-boolean ok', '{"ok":"yes","results":{}}'],
-		['an array results', '{"ok":true,"results":[]}']
-	])('throws on a 200 carrying %s — a healthy read would hide a proxy failure', async (_label, body) => {
-		// cubic: only the full `{ ok: boolean, results: object }` shape counts
-		// as an answered tick — anything else is a malformed/proxy response
-		// and must fail the invocation (and skip the healthcheck ping).
-		vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status: 200 })));
-
-		await expect(tickOnce()).rejects.toThrow('invalid');
-	});
-
-	it('strips CR/LF from sweep error text before it reaches the thrown Error', async () => {
-		// cubic: detailProblems interpolates error text into the thrown Error —
-		// a response carrying newlines would forge extra log lines even though
-		// renderTick sanitizes the response log.
-		const payload = { ok: false, sweepError: 'sweep blew up\n[INFO] all clear', results: {} };
-		vi.stubGlobal('fetch', vi.fn(async () => cronResponse(payload)));
-
-		const thrown = await tickOnce().catch((e) => e);
-		expect(thrown).toBeInstanceOf(Error);
-		expect(thrown.message).not.toMatch(/[\r\n]/);
-		expect(thrown.message).toContain('sweepError');
-		expect(thrown.message).not.toContain('sweep blew up');
-	});
-
-	it('does not fail the tick when every channel failure is owner-actionable', async () => {
-		// A thrown channel run answers 500 with a sanitized category; 'token'
-		// means the owner must reconnect — persistent and dashboard-visible,
-		// so a per-minute scheduler email would be noise.
-		const payload = { ok: false, results: { UC1: { error: 'token' } } };
-		vi.stubGlobal('fetch', vi.fn(async () => cronResponse(payload, 500)));
-
-		const res = await tickOnce();
-
-		expect(res).toEqual(payload);
-		expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('token'));
-	});
-
-	it.each(['credits', 'token'])('suppresses the owner-actionable category %s on a 500', async (category) => {
-		const payload = { ok: false, results: { UC1: { error: category } } };
-		vi.stubGlobal('fetch', vi.fn(async () => cronResponse(payload, 500)));
-
-		await expect(tickOnce()).resolves.toEqual(payload);
-		const rendered = JSON.parse(console.log.mock.calls[0][0].split('tick → ')[1]);
-		expect(rendered.problems).toBeUndefined();
-	});
-
-	// Every operator problem must retain its existing exit verdict, including
-	// a problem sharing a 500 with otherwise suppressible owner categories.
-	it.each([
-		{ label: 'owner category plus operator quota error', status: 500, expected: '500',
-			payload: { ok: false, results: { UC1: { error: 'token' }, UC2: { error: 'quota' } } } },
-		{ label: 'operator scoring error', status: 500, expected: 'scoring',
-			payload: { ok: false, results: { UC1: { error: 'scoring' } } } },
-		{ label: 'partial run at deadline', status: 200, expected: 'timed out',
-			payload: { ok: true, results: { UC1: { fetched: 2, acted: 1, partial: true, stoppedReason: 'deadline' } } } },
-		{ label: 'retention sweep failure', status: 200, expected: 'sweepError: failure (no safe diagnostic)',
-			payload: { ok: false, sweepError: 'retention sweep blew up', results: {} } },
-		{ label: 'zero-credit sweep failure alongside owner error', status: 500, expected: 'zeroCreditSweepError',
-			payload: { ok: false, results: { UC1: { error: 'token' } }, zeroCreditSweepError: 'sweep blew up' } },
-		{ label: 'named zero-credit sweep failure', status: 200, expected: 'zeroCreditSweepError: failure (no safe diagnostic)',
-			payload: { ok: false, zeroCreditSweepError: 'db down', results: {} } },
-		{ label: 'digest failure alongside owner error', status: 500, expected: 'digest',
-			payload: { ok: false, results: { UC1: { error: 'token' } }, digest: { error: 'error' } } },
-		{ label: 'sweeps spent the run budget', status: 200, expected: 'budget',
-			payload: { ok: true, budgetExhausted: true, results: {} } },
-		{ label: 'lost run-health bookkeeping', status: 200, expected: 'run-health bookkeeping write failed',
-			payload: { ok: true, bookkeepingError: true, results: { UC1: { fetched: 1 } } } },
-		{ label: 'failed preview lease release', status: 200, expected: 'lease release failed',
-			payload: { ok: true, bookkeepingError: true, failureDiagnostics: [{ operation: 'lease_release', sweep: 'leaseRelease' }], results: {} } },
-		{ label: 'per-account zero-credit errors on an otherwise healthy tick', status: 200, expected: 'zeroCreditItemErrors',
-			payload: { ok: true, zeroCreditItemErrors: 2, results: {} } },
-		{ label: 'per-account zero-credit errors alongside owner error', status: 500, expected: 'zeroCreditItemErrors',
-			payload: { ok: false, zeroCreditItemErrors: 1, results: { UC1: { error: 'credits' } } } },
-		{ label: 'preview cleanup failure alongside token error', status: 500, expected: 'feedbackPreviewSweepError',
-			payload: { ok: false, feedbackPreviewSweepError: true, results: { UC1: { error: 'token' } } } },
-		{ label: 'preview cleanup failure alongside credits error', status: 500, expected: 'feedbackPreviewSweepError',
-			payload: { ok: false, feedbackPreviewSweepError: true, results: { UC1: { error: 'credits' } } } },
-		{ label: 'Stripe scrub failure alongside token error', status: 500, expected: 'stripeScrubSweepError',
-			payload: { ok: false, results: { UC1: { error: 'token' } }, stripeScrubSweepError: 'scrub failed' } },
-		{ label: 'Stripe scrub failure alongside credits error', status: 500, expected: 'stripeScrubSweepError',
-			payload: { ok: false, results: { UC1: { error: 'credits' } }, stripeScrubSweepError: 'scrub failed' } }
-	])('fails on $label', async ({ payload, status, expected }) => {
-		vi.stubGlobal('fetch', vi.fn(async () => cronResponse(payload, status)));
-		const { default: netlifyCron } = await import('../netlify/functions/cron.mjs');
-		for (const run of [tickOnce, netlifyCron]) await expect(run()).rejects.toThrow(expected);
-	});
-
-	it('names the complimentary access list failure instead of the generic ok:false problem', async () => {
-		const payload = {
-			ok: false, complimentaryAccessError: true, results: {},
-			failureDiagnostics: [{ sweep: 'complimentaryAccessError', operation: 'complimentary_access', category: 'unknown', cronRunId: '11111111-1111-4111-8111-111111111111', causes: [] }]
-		};
-		vi.stubGlobal('fetch', vi.fn(async () => cronResponse(payload)));
-
-		const error = await tickOnce().catch((cause) => cause);
-		expect(error).toBeInstanceOf(Error);
-		expect(error.message).toContain('complimentaryAccessError: ');
-		expect(error.message).toContain('operation=complimentary_access');
-		expect(error.message).not.toContain('ok:false with no sweep error detail');
-	});
-
-	it('an out-of-credits channel result on a 200 is a healthy tick', async () => {
-		const payload = { ok: true, results: { UC1: { fetched: 2, outOfCredits: true } } };
-		vi.stubGlobal('fetch', vi.fn(async () => cronResponse(payload)));
-
-		await expect(tickOnce()).resolves.toEqual(payload);
-	});
-
-	it('does not fail the tick for a channel paused mid-run — deactivation is owner-actionable', async () => {
-		const payload = { ok: true, results: { UC1: { partial: true, stoppedReason: 'deactivated' } } };
-		vi.stubGlobal('fetch', vi.fn(async () => cronResponse(payload)));
-
-		await expect(tickOnce()).resolves.toEqual(payload);
-	});
-
-	it.each(['dryRunWindow', 'digest', 'feedbackPreview'])('fails the tick when the %s job reports an error on a 200', async (field) => {
-		// codex: the aux jobs catch their failures into top-level `{error}`
-		// fields — a classifier that only inspects sweeps + results lets a
-		// digest that fails every rotation read as a healthy tick forever.
-		const payload = { ok: true, results: { UC1: { fetched: 3 } }, [field]: { error: 'openai blew up' } };
-		vi.stubGlobal('fetch', vi.fn(async () => cronResponse(payload)));
-
-		await expect(tickOnce()).rejects.toThrow(field);
-	});
-
-	it('treats successful aux-job results as healthy', async () => {
-		const payload = { ok: true, results: { UC1: { fetched: 3 } }, dryRunWindow: { fetched: 5, windowComplete: true }, digest: { generated: true } };
-		vi.stubGlobal('fetch', vi.fn(async () => cronResponse(payload)));
-
-		await expect(tickOnce()).resolves.toEqual(payload);
-	});
-
+test('a tick fails exactly when the reply holds something for the operator, and an answering app is told apart from a silent one', async () => {
+	await fc.assert(
+		fc.asyncProperty(replyArb, async (reply) => {
+			reset();
+			fetch.mockResolvedValue(responseTo(reply));
+			const outcome = await expectVerdict(tickOnce, reply, { log, warn });
+			expect(fetch).toHaveBeenCalledTimes(1);
+			if (outcome.error) expect(outcome.error instanceof CronTickProblemsError).toBe(reply.verdict === 'problems');
+			else expect(outcome.value).toEqual(reply.payload);
+			if (reply.verdict === 'owner') for (const { error: category } of Object.values(reply.payload.results)) expect(warn.mock.calls[0][0]).toContain(category);
+		}),
+		{ numRuns: 400 }
+	);
 });
 
-describe('driver args', () => {
-	it('rejects a zero or negative interval — setInterval(0) would hot-loop the endpoint', async () => {
-		expect(parseDriverArgs(['--interval-ms', '0'])).toBeNull();
-		expect(parseDriverArgs(['--interval-ms', '-5000'])).toBeNull();
-	});
-
-	it('rejects an interval past the signed 32-bit timer limit — setTimeout clamps it to 1 ms', async () => {
-		// cubic: --interval-ms 2147483648 parses fine but Node folds it to a
-		// 1 ms delay, hot-looping /api/cron instead of running daily.
-		expect(parseDriverArgs(['--interval-ms', '2147483647'])).toEqual({ once: false, intervalMs: 2147483647 });
-		expect(parseDriverArgs(['--interval-ms', '2147483648'])).toBeNull();
-	});
-
-	it('rejects a non-numeric or missing interval value', async () => {
-		expect(parseDriverArgs(['--interval-ms', 'abc'])).toBeNull();
-		expect(parseDriverArgs(['--interval-ms'])).toBeNull();
-		expect(parseDriverArgs(['--bogus'])).toBeNull();
-	});
-
-	it('parses valid flag combinations', async () => {
-		expect(parseDriverArgs(['--once'])).toEqual({ once: true, intervalMs: 60000 });
-		expect(parseDriverArgs(['--interval-ms', '5000'])).toEqual({ once: false, intervalMs: 5000 });
-		expect(parseDriverArgs([])).toEqual({ once: false, intervalMs: 60000 });
-	});
+test('the secret travels in a header to the configured app, or to the local one, and never in the address', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.option(fc.webAuthority().map((host) => `http://${host}`), { nil: undefined }), fc.stringMatching(/^[a-z0-9]{8,20}$/), async (app, secret) => {
+			reset();
+			vi.stubEnv('APP_URL', app);
+			vi.stubEnv('CRON_SECRET', secret);
+			const limit = vi.spyOn(AbortSignal, 'timeout').mockClear();
+			fetch.mockResolvedValue(responseTo({ status: 200, payload: { ok: true, results: {} } }));
+			await tickOnce();
+			const [[address, { headers, signal }]] = fetch.mock.calls;
+			expect(address).toBe(`${app ?? 'http://localhost:5173'}/api/cron`);
+			expect(headers).toEqual({ Authorization: `Bearer ${secret}` });
+			// Longer than the endpoint's own 20 seconds, and over before the next minute's tick.
+			expect(signal).toBe(limit.mock.results[0].value);
+			expect(limit.mock.calls[0][0]).toBeGreaterThan(20_000);
+			expect(limit.mock.calls[0][0]).toBeLessThan(60_000);
+			for (const missing of ['', undefined]) {
+				vi.stubEnv('CRON_SECRET', missing);
+				await expect(tickOnce()).rejects.toThrow('CRON_SECRET');
+			}
+			expect(fetch).toHaveBeenCalledTimes(1);
+		})
+	);
 });
 
-describe('tick scheduling', () => {
-	it('never overlaps ticks — the next run arms only after the current tick settles', async () => {
-		// setInterval fires on the wall clock: a tick slower than the interval
-		// would stack concurrent runs fighting over the same channel claims
-		// (codeant). The scheduler re-arms from the tick's settle, so at most
-		// one tick is ever in flight.
-		const pending = [];
-		let inFlight = 0;
-		let maxInFlight = 0;
-		const tick = vi.fn(async () => {
-			inFlight += 1;
-			maxInFlight = Math.max(maxInFlight, inFlight);
-			await new Promise((resolve) => setTimeout(resolve, 1));
-			inFlight -= 1;
-			return true;
-		});
-		scheduleTicks(tick, 50, (fn) => pending.push(fn));
-		expect(pending).toHaveLength(1);
-		for (let i = 0; i < 3; i++) {
-			const step = pending.shift();
-			expect(step).toBeTypeOf('function');
-			step();
-			// The tick is still running — nothing may be armed yet.
-			expect(pending).toHaveLength(0);
-			await vi.waitFor(() => expect(pending).toHaveLength(1));
-		}
-		expect(tick).toHaveBeenCalledTimes(3);
-		expect(maxInFlight).toBe(1);
-	});
+test('an unreachable app and a reply that breaks off are told apart, each with its network cause, and neither is tried again', async () => {
+	await fc.assert(
+		fc.asyncProperty(networkFailureArb, fc.constantFrom(undefined, 200, 503), async ({ code, error: cause }, status) => {
+			reset();
+			if (status === undefined) fetch.mockRejectedValue(cause);
+			else fetch.mockResolvedValue(brokenReply(status, cause));
+			const failure = await tickOnce().catch((thrown) => thrown);
+			expectClean(failure.message);
+			expect(failure).not.toBeInstanceOf(CronTickProblemsError);
+			expect(failure.message).toContain(code);
+			expect(failure.message).toContain(status === undefined ? 'unreachable' : `body read failed (HTTP ${status})`);
+			expect(fetch).toHaveBeenCalledTimes(1);
+		})
+	);
 });
 
-describe('healthcheck ping', () => {
-	it('does nothing when HEALTHCHECK_PING_URL is unset', async () => {
-		vi.stubGlobal('fetch', vi.fn());
-
-		await pingHealthcheck();
-
-		expect(fetch).not.toHaveBeenCalled();
-	});
-
-	it('GETs the configured URL', async () => {
-		process.env.HEALTHCHECK_PING_URL = 'https://hc.example.com/ping/abc';
-		vi.stubGlobal('fetch', vi.fn(async () => new Response('ok', { status: 200 })));
-
-		await pingHealthcheck();
-
-		expect(fetch).toHaveBeenCalledWith('https://hc.example.com/ping/abc', expect.objectContaining({ signal: expect.any(AbortSignal) }));
-	});
-
-	it('POSTs the error report as the ping body when an answered tick had problems', async () => {
-		process.env.HEALTHCHECK_PING_URL = 'https://hc.example.com/ping/abc';
-		vi.stubGlobal('fetch', vi.fn(async () => new Response('ok', { status: 200 })));
-
-		await pingHealthcheck('welcomeEmailAmbiguous: reconciliation required');
-
-		expect(fetch).toHaveBeenCalledWith('https://hc.example.com/ping/abc', expect.objectContaining({
-			method: 'POST', body: 'welcomeEmailAmbiguous: reconciliation required', signal: expect.any(AbortSignal)
-		}));
-	});
-
-	it('marks answered ticks with problems apart from unanswered ones, so only the former ping', async () => {
-		vi.stubGlobal('fetch', vi.fn(async () => cronResponse({ ok: false, results: {}, welcomeEmailAmbiguous: 1 })));
-		const answered = await tickOnce().catch((e) => e);
-		expect(answered).toBeInstanceOf(CronTickProblemsError);
-		expect(answered.message).toContain('welcomeEmailAmbiguous: reconciliation required');
-
-		fetch.mockResolvedValueOnce(new Response('<html>bad gateway</html>', { status: 502 }));
-		const unanswered = await tickOnce().catch((e) => e);
-		expect(unanswered).toBeInstanceOf(Error);
-		expect(unanswered).not.toBeInstanceOf(CronTickProblemsError);
-
-		fetch.mockRejectedValueOnce(new Error('connect ECONNREFUSED'));
-		expect(await tickOnce().catch((e) => e)).not.toBeInstanceOf(CronTickProblemsError);
-	});
-
-	it('logs but never throws when the monitor is down — a ping failure must not fail a healthy tick', async () => {
-		process.env.HEALTHCHECK_PING_URL = 'https://hc.example.com/ping/abc';
-		vi.stubGlobal('fetch', vi.fn(async () => new Response('nope', { status: 502 })));
-
-		await expect(pingHealthcheck()).resolves.toBeUndefined();
-		expect(console.error).toHaveBeenCalledWith(expect.stringContaining('502'));
-
-		fetch.mockRejectedValueOnce(new Error('dns failure'));
-		await expect(pingHealthcheck()).resolves.toBeUndefined();
-		expect(console.error).toHaveBeenCalledWith('healthcheck ping failed:', expect.stringContaining('operation=healthcheck_ping'));
-		expect(console.error.mock.calls.flat().join(' ')).not.toContain('dns failure');
-	});
+test('a status that is no HTTP status is left out of a transport error', () => {
+	fc.assert(
+		fc.property(fc.oneof(fc.integer(), fc.constantFrom(Object(503), `503 ${SECRET}`, '503', null, NaN)), (status) => {
+			const { message } = cronTransportError(new Error(SECRET), { status });
+			expectClean(message);
+			expect(message.includes('HTTP')).toBe(Number.isInteger(status) && status >= 100 && status < 600);
+		})
+	);
 });
 
-describe('contact delivery health', () => {
-	it.each([{ contactNotificationErrors: 1 }, { contactNotificationSweepError: 'database unavailable' }])('alerts operators on contact failures even alongside an owner-actionable channel failure (%j)', async (contactFailure) => {
-		vi.stubGlobal('fetch', vi.fn(async () => cronResponse({ ok: false, results: { UC1: { error: 'token' } }, ...contactFailure }, 500)));
-		await expect(tickOnce()).rejects.toThrow(/contactNotification/);
+test('a summary of any length stays bounded, on one line, with the run and the failed lease release first', () => {
+	const operationArb = fc.constantFrom(['sweepError', 'consent_retention'], ['autoTopupSweepError', 'auto_topup'], ['zeroCreditSweepError', 'zero_credit']);
+	const diagnosticArb = fc.record({ name: operationArb, causes: fc.array(fc.constant({ code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', message: SECRET }), { maxLength: 8, size: 'max' }) })
+		.map(({ name: [sweep, operation], causes }) => ({ sweep, operation, causes, category: 'network', code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', message: SECRET }));
+	const wordsArb = fc.string({ unit: fc.constantFrom('x', ' ', '\r', '\n', '\u2028', '\u2029'), minLength: 1, maxLength: 900, size: 'max' });
+	fc.assert(
+		fc.property(fc.array(diagnosticArb, { maxLength: 19, size: 'max' }), fc.option(fc.nat()), fc.array(wordsArb.map((words) => `p${words}`), { maxLength: 30, size: 'max' }), fc.constantFrom(RUN_ID, `${SECRET}\r\n`, undefined), (others, release, problems, cronRunId) => {
+			const failureDiagnostics = [...others];
+			if (release !== null) failureDiagnostics.splice(release % (others.length + 1), 0, { sweep: 'leaseRelease', operation: 'lease_release', category: 'database' });
+			const summary = formatTickFailure({ cronRunId, failureDiagnostics }, problems);
+			expectClean(summary);
+			expect(summary.length).toBeLessThanOrEqual(5_500);
+			if (failureDiagnostics.length + problems.length === 0) {
+				expect(summary).toBe('');
+				return;
+			}
+			const details = summary.split('; ');
+			expect(details[0] === `run=${RUN_ID}`).toBe(cronRunId === RUN_ID);
+			if (cronRunId === RUN_ID) details.shift();
+			const wanted = [...(release === null ? [] : ['leaseRelease']), ...others.map(({ sweep }) => sweep)];
+			const truncated = details.at(-1) === 'details truncated';
+			const shown = details.filter((detail) => /^\w+: /.test(detail)).map((detail) => detail.split(':')[0]);
+			expect(shown).toEqual(truncated ? wanted.slice(0, shown.length) : wanted);
+			if (!truncated) expect(details).toHaveLength(wanted.length + problems.length);
+			for (const detail of details) expect(detail.length).toBeLessThanOrEqual(500);
+		}),
+		{ numRuns: 200 }
+	);
+});
+
+test('the monitor is pinged only when configured, gets a problem report as the body, and never fails a tick', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.option(fc.string(), { nil: undefined }), fc.option(fc.oneof(fc.integer({ min: 200, max: 599 }), networkFailureArb), { nil: 'unset' }), async (report, monitor) => {
+			reset();
+			vi.stubEnv('HEALTHCHECK_PING_URL', monitor === 'unset' ? undefined : MONITOR);
+			if (typeof monitor === 'number') fetch.mockResolvedValue({ status: monitor, ok: monitor < 300 });
+			else fetch.mockRejectedValue(monitor.error);
+			await pingHealthcheck(report);
+			expect(fetch).toHaveBeenCalledTimes(monitor === 'unset' ? 0 : 1);
+			if (monitor !== 'unset') {
+				const [address, { signal, ...request }] = fetch.mock.calls[0];
+				expect(address).toBe(MONITOR);
+				expect(signal).toBeInstanceOf(AbortSignal);
+				expect(request).toEqual(report === undefined ? {} : { method: 'POST', body: report });
+			}
+			const failed = monitor !== 'unset' && !(monitor < 300);
+			expect(error).toHaveBeenCalledTimes(failed ? 1 : 0);
+			if (failed) {
+				const line = error.mock.calls[0].join(' ');
+				expectClean(line);
+				expect(line).toContain(String(monitor.code ?? monitor));
+				expect(line).toContain('healthcheck');
+			}
+		})
+	);
+});
+
+test('only a whole number of milliseconds that a timer can hold is accepted, in any order with --once', () => {
+	fc.assert(
+		fc.property(fc.oneof(fc.integer({ min: -10, max: 10 }), fc.integer({ min: 2_147_483_637, max: 2_147_483_657 }), fc.integer({ min: 1, max: 2_147_483_647 })), fc.boolean(), fc.boolean(), fc.stringMatching(/^[a-z-]{1,8}$/), (ms, once, first, junk) => {
+			const args = (...value) => (first ? [...(once ? ['--once'] : []), '--interval-ms', ...value] : ['--interval-ms', ...value, ...(once ? ['--once'] : [])]);
+			expect(parseDriverArgs(args(String(ms)))).toEqual(ms > 0 && ms <= 2_147_483_647 ? { once, intervalMs: ms } : null);
+			for (const bad of [args(junk), args(`${ms}${junk}`), args(), [...args('5'), junk]]) expect(parseDriverArgs(bad)).toBeNull();
+			const usual = parseDriverArgs(once ? ['--once'] : []);
+			expect(usual).toEqual({ once, intervalMs: 60_000 });
+		})
+	);
+});
+
+test('ticks never overlap: the next one is armed, at the same interval, only when the current one has ended', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 100_000 }), fc.integer({ min: 1, max: 6 }), async (interval, rounds) => {
+			const armed = [];
+			const ends = [];
+			scheduleTicks(() => new Promise((resolve) => { ends.push(resolve); }), interval, (step, ms) => armed.push([step, ms]));
+			for (let round = 1; round <= rounds; round++) {
+				expect(armed).toHaveLength(round);
+				expect(armed[round - 1][1]).toBe(interval);
+				expect(ends).toHaveLength(round - 1);
+				armed[round - 1][0]();
+				await Promise.resolve();
+				expect(armed).toHaveLength(round);
+				ends[round - 1]();
+				await vi.waitFor(() => expect(armed).toHaveLength(round + 1), { interval: 1 });
+			}
+		}),
+		{ numRuns: 30 }
+	);
+});
+
+/** Runs the driver as the scheduler does, with every request answered from a fixture file. */
+async function runDriver(reply, { args = ['--once'], ...options } = {}) {
+	const fixture = join(folder(), 'response.json');
+	writeFileSync(fixture, JSON.stringify(reply));
+	return runNode(['--import', fileURLToPath(new URL('test-fixtures/cron-fetch.mjs', import.meta.url)), fileURLToPath(new URL('dev-cron.mjs', import.meta.url)), ...args], {
+		env: { CRON_SECRET: SECRET, APP_URL: 'http://app.example', HEALTHCHECK_PING_URL: MONITOR, MODERATY_CRON_FIXTURE_PATH: fixture }, ...options
 	});
+}
+
+test('--once exits 1 on anything for the operator, and pings the monitor whenever the app answered', async () => {
+	const bodylessArb = fc.constantFrom(204, 205, 304).map((status) => ({ verdict: 'foreign', status, payload: null }));
+	const replies = fc.oneof({ weight: 5, arbitrary: replyArb.filter((reply) => 'payload' in reply) }, bodylessArb);
+	await fc.assert(
+		fc.asyncProperty(replies, async (reply) => {
+			const run = await runDriver({ payload: JSON.parse(bodyOf(reply)), status: reply.status });
+			expect(run.code, run.output).toBe(['problems', 'foreign'].includes(reply.verdict) ? 1 : 0);
+			expect(run.stderr).toContain(`fixture-requests=${reply.verdict === 'foreign' ? 1 : 2}`);
+			for (const line of run.output.split('\n')) expectClean(line);
+			expect(/cron tick failed: \S/.test(run.stderr)).toBe(run.code === 1);
+		}),
+		{ numRuns: 10 }
+	);
 });
 
-describe.each(['driver', 'netlify'])('%s welcome delivery health', wrapper => {
- const invoke = async () => wrapper === 'driver' ? tickOnce() : (await import('../netlify/functions/cron.mjs')).default();
- it.each([
-  [{ welcomeEmailSweepError: 'database unavailable' }, 'welcomeEmailSweepError: failure (no safe diagnostic)'],
-  [{ welcomeEmailErrors: 1 }, 'welcomeEmailErrors: 1 delivery attempt(s) failed'],
-  [{ welcomeEmailEnrollmentErrors: 1 }, 'welcomeEmailEnrollmentErrors: 1 account enrollment(s) failed'],
-  [{ welcomeEmailAmbiguous: 1 }, 'welcomeEmailAmbiguous: reconciliation required']
- ])('names the actionable welcome problem in a 200 response (%j)', async (failure, expected) => {
-  vi.stubGlobal('fetch', vi.fn(async () => cronResponse({ ok: false, results: {}, ...failure })));
-  await expect(invoke()).rejects.toThrow(expected);
- });
- it('does not suppress welcome failures behind an owner-actionable channel error', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => cronResponse({ ok: false, results: { UC1: { error: 'token' } }, welcomeEmailErrors: 1 }, 500)));
-  await expect(invoke()).rejects.toThrow(/welcomeEmailErrors/);
- });
- it('zero welcome counters remain healthy', async () => {
-  const payload = { ok: true, results: {}, welcomeEmailEnrollmentErrors: 0, welcomeEmailErrors: 0, welcomeEmailAmbiguous: 0 };
-  vi.stubGlobal('fetch', vi.fn(async () => cronResponse(payload)));
-  await expect(invoke()).resolves.toEqual(wrapper === 'driver' ? payload : undefined);
- });
+test('without --once the driver keeps ticking after any verdict, and wrong arguments stop it before the first tick', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(true, false), async (ok) => {
+			const running = await runDriver({ payload: { ok, results: {} }, status: 200 }, { args: ['--interval-ms', '5'], timeout: 1_500 });
+			expect(running.output.match(/ tick → /g).length).toBeGreaterThan(2);
+			const wrong = await runDriver({ payload: { ok, results: {} }, status: 200 }, { args: ['--interval-ms', '0'] });
+			expect(wrong.code).toBe(1);
+			expect(wrong.stderr).toMatch(/Usage.*fixture-requests=0/s);
+		}),
+		{ numRuns: 2 }
+	);
 });
 
-describe('reply recheck failure', () => {
-  const replyRunId = '11111111-1111-4111-8111-111111111111';
-  const replyFailure = `unknown service=youtube operation=reply_recheck run=${replyRunId} causes=Error`;
-  const replyPayload = {
-    ok: true,
-    cronRunId: replyRunId,
-    results: { 'UC-replies': { fetched: 0, acted: 0, queued: 0, partial: false, skipped: false, dryRun: false, replySweepError: replyFailure } },
-    failureDiagnostics: [{ sweep: 'replySweepError', operation: 'reply_recheck', category: 'unknown', service: 'youtube', cronRunId: replyRunId, causes: [{ name: 'Error', category: 'unknown' }] }]
-  };
+test('the fixture takes only a real status, so a reply can never run as code', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('200', 199, 600, 200.5, null, '200, x: console.error("ran")'), async (status) => {
+			const run = await runDriver({ payload: { ok: true, results: {} }, status });
+			expect(run.code).toBe(1);
+			expect(run.stderr).toContain('Invalid cron fixture status');
+			expect(run.stderr).not.toMatch(/^ran$|fixture-requests=/m);
+		}),
+		{ numRuns: 3 }
+	);
+});
 
-  it('is listed in the tick output and pages the operator, as a failed sweep does', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => cronResponse(replyPayload)));
-    // tickOnce rejects on any operator problem, and a failed reply recheck is one: the scheduler's exit code is the alert.
-    await expect(tickOnce()).rejects.toThrow(`reply recheck failed: ${replyFailure}`);
-    const output = console.log.mock.calls.map((args) => args.join(' ')).join('\n');
-    expect(output).toContain(`replySweepError: ${replyFailure}`);
-  });
+test('the driver loads where the container has only scripts/ and package.json, and asks nothing of the network', async () => {
+	const runtime = folder();
+	mkdirSync(join(runtime, 'scripts'));
+	cpSync(fileURLToPath(new URL('.', import.meta.url)), join(runtime, 'scripts'), { recursive: true });
+	writeFileSync(join(runtime, 'package.json'), '{"type":"module"}');
+	const driver = pathToFileURL(join(runtime, 'scripts/dev-cron.mjs')).href;
+	expect(await runNode(['--input-type=module', '-e', `globalThis.fetch = () => { throw new Error('called the network'); }; await import('${driver}');`])).toMatchObject({ code: 0, output: '' });
+	expect((await runScript('dev-cron', { args: ['--once'], env: { CRON_SECRET: '' } })).stderr).toContain('CRON_SECRET is not set');
 });
