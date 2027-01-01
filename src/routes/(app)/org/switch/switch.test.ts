@@ -71,22 +71,22 @@ test('switching teams replaces the session and its cookie only for a signed-in m
 					expect(result).toMatchObject({ body: { message: expect.stringMatching(/\S/) } });
 					expect(after).toEqual(before);
 					expect(cookies.setCalls).toHaveLength(seeded);
-					return;
+				} else {
+					expect(result).toMatchObject({ location: '/dashboard' });
+					expect(after).toMatchObject([{ userId: TEST_OWNER.id, activeOrgId: 'org-2' }]);
+					expect(after[0].id).not.toBe('sess-1');
+					expect(cookies.setCalls.at(-1)).toEqual({
+						name: SESSION_COOKIE,
+						value: after[0].id,
+						opts: {
+							path: '/',
+							httpOnly: true,
+							sameSite: 'lax',
+							secure: deployment === 'https',
+							expires: new Date(after[0].expiresAt)
+						}
+					});
 				}
-				expect(result).toMatchObject({ location: '/dashboard' });
-				expect(after).toMatchObject([{ userId: TEST_OWNER.id, activeOrgId: 'org-2' }]);
-				expect(after[0].id).not.toBe('sess-1');
-				expect(cookies.setCalls.at(-1)).toEqual({
-					name: SESSION_COOKIE,
-					value: after[0].id,
-					opts: {
-						path: '/',
-						httpOnly: true,
-						sameSite: 'lax',
-						secure: deployment === 'https',
-						expires: new Date(after[0].expiresAt)
-					}
-				});
 			}
 		),
 		{ numRuns: 150 }

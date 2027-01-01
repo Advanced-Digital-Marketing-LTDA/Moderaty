@@ -119,14 +119,14 @@ test('a rule is stored without surrounding spaces exactly when it is safe to run
 			if (reason !== null) {
 				expect(reply).toEqual({ status: 400, data: { error: expect.stringMatching(reason) } });
 				expect(await snapshot(TABLES)).toEqual(before);
-				return;
+			} else {
+				expect(reply).toEqual({ ok: true });
+				const stored = await testDb().db.select().from(rules).all();
+				expect(stored).toEqual([{ id: expect.any(Number), channelId: 'UC1', ...rule, createdAt: expect.any(String) }]);
+				expect(new Date(stored[0].createdAt!).toISOString()).toBe(stored[0].createdAt);
+				expect(Date.parse(stored[0].createdAt!)).toBeGreaterThanOrEqual(from);
+				expect(Date.parse(stored[0].createdAt!)).toBeLessThanOrEqual(Date.now());
 			}
-			expect(reply).toEqual({ ok: true });
-			const stored = await testDb().db.select().from(rules).all();
-			expect(stored).toEqual([{ id: expect.any(Number), channelId: 'UC1', ...rule, createdAt: expect.any(String) }]);
-			expect(new Date(stored[0].createdAt!).toISOString()).toBe(stored[0].createdAt);
-			expect(Date.parse(stored[0].createdAt!)).toBeGreaterThanOrEqual(from);
-			expect(Date.parse(stored[0].createdAt!)).toBeLessThanOrEqual(Date.now());
 		}),
 		{ numRuns: 500 }
 	);
@@ -197,13 +197,13 @@ test('a handle is protected only after YouTube confirms it for the channel’s c
 					expect(provider.resolve.mock.calls).toEqual([[handle, 'access-token']]);
 					// The verified channel identity is not kept.
 					expect(after).toEqual(alreadyThere ? before.channel_allowed_handles : [{ id: expect.any(Number), channel_id: 'UC1', handle, resolved_channel_id: null, created_at: expect.any(String) }]);
-					return;
+				} else {
+					const { status, error: message, hidden } = REFUSALS[outcome];
+					expect(reply).toEqual({ status, data: { error: expect.stringMatching(message) } });
+					expect(after).toEqual(before.channel_allowed_handles);
+					expect(JSON.stringify(reply)).not.toContain(SECRET);
+					expect(error.mock.calls).toEqual(hidden ? [[expect.any(String), 'UC1', outcome === 'token unreadable' ? expect.any(Error) : expect.objectContaining({ message: SECRET })]] : []);
 				}
-				const { status, error: message, hidden } = REFUSALS[outcome];
-				expect(reply).toEqual({ status, data: { error: expect.stringMatching(message) } });
-				expect(after).toEqual(before.channel_allowed_handles);
-				expect(JSON.stringify(reply)).not.toContain(SECRET);
-				expect(error.mock.calls).toEqual(hidden ? [[expect.any(String), 'UC1', outcome === 'token unreadable' ? expect.any(Error) : expect.objectContaining({ message: SECRET })]] : []);
 			}
 		),
 		{ numRuns: 150 }

@@ -158,13 +158,13 @@ test('a comment left mid-restore is finished by Undo only on its own recorded re
 				expect(added).toEqual(name === 'undo' && dryRun === 'false' ? [] : [expect.objectContaining({ commentId: 'c1', action: dryRun === 'true' ? 'dry-run' : 'restore', actor: 'user', reason })]);
 				expect((await audits()).slice(0, history.length)).toEqual(history);
 				expect(remote.writes).toHaveLength(dryRun === 'true' ? 0 : 1);
-				return;
+			} else {
+				if (name === 'undo') await expect(reply).rejects.toMatchObject({ status: 409, body: { message: expect.stringMatching(/different or invalid pending action/) } });
+				else if (role !== 'owner') await expect(reply).rejects.toMatchObject({ status: 403 });
+				else expect(await reply).toEqual({ status: 409, data: { error: expect.stringMatching(/verified pending action.*Refresh/) } });
+				expect(await snapshot(TABLES)).toEqual(before);
+				expect(youtube.requests).toEqual([]);
 			}
-			if (name === 'undo') await expect(reply).rejects.toMatchObject({ status: 409, body: { message: expect.stringMatching(/different or invalid pending action/) } });
-			else if (role !== 'owner') await expect(reply).rejects.toMatchObject({ status: 403 });
-			else expect(await reply).toEqual({ status: 409, data: { error: expect.stringMatching(/verified pending action.*Refresh/) } });
-			expect(await snapshot(TABLES)).toEqual(before);
-			expect(youtube.requests).toEqual([]);
 		}),
 		{ numRuns: 200 }
 	);

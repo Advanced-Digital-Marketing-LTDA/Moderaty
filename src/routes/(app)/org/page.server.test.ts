@@ -223,31 +223,31 @@ test('the form is passed to the team rules as sent, and their refusals come back
 					expect(settled).toMatchObject({ status, data: { error: expect.any(String) } });
 					expect(settled).toMatchObject({ data: { error: expect.stringMatching(/\S/) } });
 					expect(after).toEqual(before);
-					return;
-				}
-				const roleIn = (who: string) => after.memberships.find((m) => m.userId === who && m.orgId === 'org-1')?.role;
-				if (action === 'rename') {
-					expect(after.organizations[0].name).toBe(name.trim());
-				} else if (action === 'createTeam') {
-					const team = after.organizations.find((org) => org.id !== 'org-1')!;
-					expect(team.name).toBe(name.trim());
-					expect(after.memberships).toContainEqual(expect.objectContaining({ orgId: team.id, userId: TEST_OWNER.id, role: 'owner' }));
-				} else if (action === 'invite') {
-					expect(settled.ok).toBe(true);
-					expect(after.invites.find((invite) => invite.token === settled.inviteToken)).toMatchObject({
-						orgId: 'org-1',
-						role: role ?? 'member'
-					});
-				} else if (action === 'revokeInvite') {
-					expect(after.invites).toEqual([]);
-				} else if (action === 'remove') {
-					expect(roleIn('mate')).toBeUndefined();
-				} else if (action === 'setRole') {
-					expect(roleIn(userId)).toBe(role);
 				} else {
-					expect(settled).toMatchObject({ status: 303, location: '/dashboard' });
-					expect(roleIn(TEST_OWNER.id)).toBeUndefined();
-					expect(roleIn('mate')).toBe('owner');
+					const roleIn = (who: string) => after.memberships.find((m) => m.userId === who && m.orgId === 'org-1')?.role;
+					if (action === 'rename') {
+						expect(after.organizations[0].name).toBe(name.trim());
+					} else if (action === 'createTeam') {
+						const team = after.organizations.find((org) => org.id !== 'org-1')!;
+						expect(team.name).toBe(name.trim());
+						expect(after.memberships).toContainEqual(expect.objectContaining({ orgId: team.id, userId: TEST_OWNER.id, role: 'owner' }));
+					} else if (action === 'invite') {
+						expect(settled.ok).toBe(true);
+						expect(after.invites.find((invite) => invite.token === settled.inviteToken)).toMatchObject({
+							orgId: 'org-1',
+							role: role ?? 'member'
+						});
+					} else if (action === 'revokeInvite') {
+						expect(after.invites).toEqual([]);
+					} else if (action === 'remove') {
+						expect(roleIn('mate')).toBeUndefined();
+					} else if (action === 'setRole') {
+						expect(roleIn(userId)).toBe(role);
+					} else {
+						expect(settled).toMatchObject({ status: 303, location: '/dashboard' });
+						expect(roleIn(TEST_OWNER.id)).toBeUndefined();
+						expect(roleIn('mate')).toBe('owner');
+					}
 				}
 			}
 		),
@@ -313,14 +313,14 @@ test('a team key is stored, encrypted, only for a lifetime owner and only once O
 				expect(result).toMatchObject({ status, data: { error: expect.any(String) } });
 				expect(result).toMatchObject({ data: { error: expect.stringMatching(/\S/) } });
 				expect(await readKey()).toBeNull();
-				return;
+			} else {
+				expect(result).toEqual({ ok: true });
+				const cipher = (await readKey())!;
+				expect(cipher).not.toContain(trimmed);
+				expect(decrypt(cipher)).toBe(trimmed);
+				expect(await run('clearOpenAiKey', ctx(TEST_OWNER))).toEqual({ ok: true });
+				expect(await readKey()).toBeNull();
 			}
-			expect(result).toEqual({ ok: true });
-			const cipher = (await readKey())!;
-			expect(cipher).not.toContain(trimmed);
-			expect(decrypt(cipher)).toBe(trimmed);
-			expect(await run('clearOpenAiKey', ctx(TEST_OWNER))).toEqual({ ok: true });
-			expect(await readKey()).toBeNull();
 		}),
 		{ numRuns: 300 }
 	);

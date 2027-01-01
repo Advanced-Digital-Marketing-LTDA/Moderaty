@@ -157,11 +157,11 @@ test('pausing and resuming change only the running state, and only a real resume
 			if (paused !== 'true' && paused !== 'false') {
 				expect(reply).toMatchObject({ status: 400, data: { scope: 'pause', channelId: 'UC1', error: expect.stringMatching(/true.*false/) } });
 				await expectOnlyChannelChange(before, row, {});
-				return;
+			} else {
+				expect(reply).toEqual({ ok: true, scope: 'pause', channelId: 'UC1', paused: paused === 'true' });
+				const resumed = paused === 'false' && health.active === 0;
+				await expectOnlyChannelChange(before, row, { active: paused === 'true' ? 0 : 1, ...(resumed ? { lastRunStatus: null, lastRunError: null } : {}) });
 			}
-			expect(reply).toEqual({ ok: true, scope: 'pause', channelId: 'UC1', paused: paused === 'true' });
-			const resumed = paused === 'false' && health.active === 0;
-			await expectOnlyChannelChange(before, row, { active: paused === 'true' ? 0 : 1, ...(resumed ? { lastRunStatus: null, lastRunError: null } : {}) });
 		})
 	);
 });
@@ -190,30 +190,30 @@ test('a history scan restarts from the chosen window when it can run and is paid
 				if (dryRun !== 'true' && dryRun !== 'false') {
 					await expect(request()).rejects.toMatchObject({ status: 500, body: { message: expect.stringContaining('DRY_RUN') } });
 					expect(await everything()).toEqual(before);
-					return;
-				}
-				if (!isPreset(months)) return refused(400, /1, 3, 6, 12, or 24/);
-				// A scan planted on a dry-run deployment could never advance.
-				if (dryRun === 'true') return refused(409, /DRY_RUN=false/);
-				if (payer.denied) {
-					await refused(402, payer.denied === 'key' ? /requires your own OpenAI API key/ : /purchase credits/, { historyAccess: payer.denied });
-					expect(logs.warn.mock.calls).toEqual([[expect.any(String), { channelId: 'UC1', orgId: 'org-1', reason: payer.denied }]]);
-					return;
-				}
-				// The run in flight would overwrite the new scan.
-				if (busyUntil) return refused(409, /mid-scan/);
+				} else {
+					if (!isPreset(months)) return refused(400, /1, 3, 6, 12, or 24/);
+					// A scan planted on a dry-run deployment could never advance.
+					if (dryRun === 'true') return refused(409, /DRY_RUN=false/);
+					if (payer.denied) {
+						await refused(402, payer.denied === 'key' ? /requires your own OpenAI API key/ : /purchase credits/, { historyAccess: payer.denied });
+						expect(logs.warn.mock.calls).toEqual([[expect.any(String), { channelId: 'UC1', orgId: 'org-1', reason: payer.denied }]]);
+					} else {
+						// The run in flight would overwrite the new scan.
+						if (busyUntil) return refused(409, /mid-scan/);
 
-				const from = Date.now();
-				const reply = await request();
-				expect(reply).toEqual({ ok: true, scope: 'history', channelId: 'UC1', months: Number(months) });
-				const { cursor, historyScanId } = (await rowOf('UC1'))!;
-				expectWindowStart(cursor!, Number(months), from, Date.now());
-				await expectOnlyChannelChange(before, row, { cursor, historyBoundary: cursor, nextPageToken: null, scanCursor: null, historyScanId: expect.any(String) as unknown as string });
-				expect(historyScanId).not.toBe(scan.historyScanId);
-				expect(logs.info.mock.calls).toEqual([[expect.stringMatching(new RegExp(`UC1.*${cursor}`))]]);
-				// Each accepted request is billed as its own scan.
-				await request();
-				expect((await rowOf('UC1'))!.historyScanId).not.toBe(historyScanId);
+						const from = Date.now();
+						const reply = await request();
+						expect(reply).toEqual({ ok: true, scope: 'history', channelId: 'UC1', months: Number(months) });
+						const { cursor, historyScanId } = (await rowOf('UC1'))!;
+						expectWindowStart(cursor!, Number(months), from, Date.now());
+						await expectOnlyChannelChange(before, row, { cursor, historyBoundary: cursor, nextPageToken: null, scanCursor: null, historyScanId: expect.any(String) as unknown as string });
+						expect(historyScanId).not.toBe(scan.historyScanId);
+						expect(logs.info.mock.calls).toEqual([[expect.stringMatching(new RegExp(`UC1.*${cursor}`))]]);
+						// Each accepted request is billed as its own scan.
+						await request();
+						expect((await rowOf('UC1'))!.historyScanId).not.toBe(historyScanId);
+					}
+				}
 			}
 		),
 		{ numRuns: 200 }
@@ -303,40 +303,39 @@ test('a preview runs once on a usable channel, hands a longer window to the back
 				}
 				expect(mocks.runChannel).not.toHaveBeenCalled();
 				expect(await everything()).toEqual(before);
-				return;
+			} else {
+				const reply = await request;
+				const to = Date.now();
+				const chosen = window === 'all' ? 'all' : Number(window);
+				expect(mocks.runChannel.mock.calls).toEqual([['UC1', {
+					deadline: expect.any(Number), forceDryRun: true, window: { boundary: expect.any(String), pageToken: null },
+					claim: { orgId: 'org-1', refreshTokenEnc: 'enc', leaseExpiresAt: held }, ...(funded ? {} : { maxPages: 1 })
+				}]]);
+				const { deadline, window: { boundary } } = mocks.runChannel.mock.calls[0][1];
+				expect(deadline).toBeGreaterThanOrEqual(from + 20_000);
+				expect(deadline).toBeLessThanOrEqual(to + 20_000);
+				// The channel stays claimed for as long as the preview may run.
+				expect(Date.parse(held!)).toBeGreaterThan(deadline);
+				expectWindowStart(boundary, chosen, from, to);
+
+				// Only a paid preview that still owns the channel may touch the background window.
+				const mayDrain = funded && !leaseLost;
+				const background = funded && (outcome === 'more' || outcome === 'out of time');
+				const drained = mayDrain && outcome === 'complete' ? { dryRunBoundary: null, dryRunPageToken: null } : mayDrain && background ? { dryRunBoundary: boundary, dryRunPageToken: outcome === 'more' ? 'page-2' : null } : {};
+				expect(await rowOf('UC1')).toEqual({ ...row, moderationDryRunUsedAt: expect.any(String), leaseExpiresAt: leaseLost ? stolen : null, ...drained });
+				const after = await everything();
+				expect(after.organizations).toEqual(before.organizations.map((org) => (org.id === 'org-1' && !funded ? { ...org, free_dry_run_used_at: expect.any(String) } : org)));
+				if (outcome === 'throws') {
+					expect(reply).toEqual({ status: 502, data: { scope: 'dryRun', channelId: 'UC1', attempted: true, error: expect.stringMatching(/used your one free/) } });
+					expectHiddenCause(reply);
+				} else expect(reply).toEqual({ ok: true, scope: 'dryRun', channelId: 'UC1', months: chosen, boundary, dryRunUsed: true, ...result, background, capped: !funded });
+
+				// Trying again is refused: the channel's run is spent, and so is an unpaid organization's only one.
+				await testDb().db.update(channels).set({ leaseExpiresAt: null }).where(eq(channels.id, 'UC1'));
+				expect(await submit(actions.dryRun, { fields: { channelId: 'UC1' } })).toMatchObject({ status: 409 });
+				if (!funded) expect(await submit(actions.dryRun, { fields: { channelId: 'UC2' } })).toMatchObject({ status: 402 });
+				expect(mocks.runChannel).toHaveBeenCalledTimes(1);
 			}
-
-			const reply = await request;
-			const to = Date.now();
-			const chosen = window === 'all' ? 'all' : Number(window);
-			expect(mocks.runChannel.mock.calls).toEqual([['UC1', {
-				deadline: expect.any(Number), forceDryRun: true, window: { boundary: expect.any(String), pageToken: null },
-				claim: { orgId: 'org-1', refreshTokenEnc: 'enc', leaseExpiresAt: held }, ...(funded ? {} : { maxPages: 1 })
-			}]]);
-			const { deadline, window: { boundary } } = mocks.runChannel.mock.calls[0][1];
-			expect(deadline).toBeGreaterThanOrEqual(from + 20_000);
-			expect(deadline).toBeLessThanOrEqual(to + 20_000);
-			// The channel stays claimed for as long as the preview may run.
-			expect(Date.parse(held!)).toBeGreaterThan(deadline);
-			expectWindowStart(boundary, chosen, from, to);
-
-			// Only a paid preview that still owns the channel may touch the background window.
-			const mayDrain = funded && !leaseLost;
-			const background = funded && (outcome === 'more' || outcome === 'out of time');
-			const drained = mayDrain && outcome === 'complete' ? { dryRunBoundary: null, dryRunPageToken: null } : mayDrain && background ? { dryRunBoundary: boundary, dryRunPageToken: outcome === 'more' ? 'page-2' : null } : {};
-			expect(await rowOf('UC1')).toEqual({ ...row, moderationDryRunUsedAt: expect.any(String), leaseExpiresAt: leaseLost ? stolen : null, ...drained });
-			const after = await everything();
-			expect(after.organizations).toEqual(before.organizations.map((org) => (org.id === 'org-1' && !funded ? { ...org, free_dry_run_used_at: expect.any(String) } : org)));
-			if (outcome === 'throws') {
-				expect(reply).toEqual({ status: 502, data: { scope: 'dryRun', channelId: 'UC1', attempted: true, error: expect.stringMatching(/used your one free/) } });
-				expectHiddenCause(reply);
-			} else expect(reply).toEqual({ ok: true, scope: 'dryRun', channelId: 'UC1', months: chosen, boundary, dryRunUsed: true, ...result, background, capped: !funded });
-
-			// Trying again is refused: the channel's run is spent, and so is an unpaid organization's only one.
-			await testDb().db.update(channels).set({ leaseExpiresAt: null }).where(eq(channels.id, 'UC1'));
-			expect(await submit(actions.dryRun, { fields: { channelId: 'UC1' } })).toMatchObject({ status: 409 });
-			if (!funded) expect(await submit(actions.dryRun, { fields: { channelId: 'UC2' } })).toMatchObject({ status: 402 });
-			expect(mocks.runChannel).toHaveBeenCalledTimes(1);
 		}),
 		{ numRuns: 250 }
 	);
@@ -420,21 +419,21 @@ test('disconnecting asks an admin to confirm, revokes the grant and erases that 
 					else expect(await request).toEqual({ status: 400, data: { scope: 'disconnect', channelId: 'UC1', error: expect.stringMatching(/confirm/) } });
 					expect(revoke).not.toHaveBeenCalled();
 					expect(await everything()).toEqual(before);
-					return;
+				} else {
+					if (token !== null && google === 'moves channel') {
+						// Another team took the channel over meanwhile: its data is not ours to erase.
+						await expect(request).rejects.toThrow(/tenancy changed/);
+						expect(await everything()).toEqual({ ...before, channels: before.channels.map((row) => (row.id === 'UC1' ? { ...row, org_id: 'org-2' } : row)) });
+					} else {
+						await expect(request).rejects.toMatchObject({ status: 303, location: '/dashboard' });
+						expect(revoke.mock.calls.map(([url, { body }]) => [String(url), (body as URLSearchParams).get('token')])).toEqual(token === null ? [] : [['https://oauth2.googleapis.com/revoke', token]]);
+						const kept = Object.entries(before).map(([table, rows]) => [table, rows.filter((row) => row.id !== 'UC1' && row.channel_id !== 'UC1')]);
+						expect(await everything()).toEqual(Object.fromEntries(kept));
+						if (token === null || google !== 'ok') expect(logs.error).toHaveBeenCalledWith(expect.any(String), 'UC1', expect.any(Error));
+						else expect(logs.error).not.toHaveBeenCalled();
+						expect(logs.info).toHaveBeenCalledWith(expect.stringMatching(/UC1.*user-1/));
+					}
 				}
-				if (token !== null && google === 'moves channel') {
-					// Another team took the channel over meanwhile: its data is not ours to erase.
-					await expect(request).rejects.toThrow(/tenancy changed/);
-					expect(await everything()).toEqual({ ...before, channels: before.channels.map((row) => (row.id === 'UC1' ? { ...row, org_id: 'org-2' } : row)) });
-					return;
-				}
-				await expect(request).rejects.toMatchObject({ status: 303, location: '/dashboard' });
-				expect(revoke.mock.calls.map(([url, { body }]) => [String(url), (body as URLSearchParams).get('token')])).toEqual(token === null ? [] : [['https://oauth2.googleapis.com/revoke', token]]);
-				const kept = Object.entries(before).map(([table, rows]) => [table, rows.filter((row) => row.id !== 'UC1' && row.channel_id !== 'UC1')]);
-				expect(await everything()).toEqual(Object.fromEntries(kept));
-				if (token === null || google !== 'ok') expect(logs.error).toHaveBeenCalledWith(expect.any(String), 'UC1', expect.any(Error));
-				else expect(logs.error).not.toHaveBeenCalled();
-				expect(logs.info).toHaveBeenCalledWith(expect.stringMatching(/UC1.*user-1/));
 			}
 		),
 		{ numRuns: 100 }

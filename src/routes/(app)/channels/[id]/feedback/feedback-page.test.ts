@@ -85,22 +85,22 @@ test('the shown digest lists every finding once under its category with its quot
 			if (!enabled && digest.status !== 'dry-run') {
 				expect(drawn).toEqual([]);
 				expect(body).not.toContain(String(digest.commentsClassified));
-				return;
-			}
-			const ordered = CATEGORIES.flatMap((category) => findings.filter((finding) => finding.category === category));
-			expect(drawn).toEqual(ordered.map(({ summary }) => summary));
-			expect(all(/(<section class="digest-section)/g, body)).toHaveLength(new Set(findings.map(({ category }) => category)).size);
-			expect(all(/<blockquote[^>]*>([^<]*)<\/blockquote>/g, body)).toEqual(ordered.flatMap(({ evidence }) => evidence.map(({ sanitizedExcerpt }) => sanitizedExcerpt)));
-			expect(body.includes('class="empty"')).toBe(findings.length === 0);
+			} else {
+				const ordered = CATEGORIES.flatMap((category) => findings.filter((finding) => finding.category === category));
+				expect(drawn).toEqual(ordered.map(({ summary }) => summary));
+				expect(all(/(<section class="digest-section)/g, body)).toHaveLength(new Set(findings.map(({ category }) => category)).size);
+				expect(all(/<blockquote[^>]*>([^<]*)<\/blockquote>/g, body)).toEqual(ordered.flatMap(({ evidence }) => evidence.map(({ sanitizedExcerpt }) => sanitizedExcerpt)));
+				expect(body.includes('class="empty"')).toBe(findings.length === 0);
 
-			const text = visibleText(body);
-			expect(text).toContain(String(digest.commentsClassified));
-			expect(text.includes('2345')).toBe(digest.commentsFailed > 0);
-			expect(text.includes('3456')).toBe(digest.pooledCount > 0);
-			// A preview costs nothing, whatever is recorded on it.
-			expect(text.includes('4567')).toBe(digest.status === 'complete' && digest.creditsUsed !== null);
-			expect(/<p class="muted[^"]*" role="status">/.test(body)).toBe(digest.clusteringDegraded === 1);
-			expect(alerts(body)).toEqual([]);
+				const text = visibleText(body);
+				expect(text).toContain(String(digest.commentsClassified));
+				expect(text.includes('2345')).toBe(digest.commentsFailed > 0);
+				expect(text.includes('3456')).toBe(digest.pooledCount > 0);
+				// A preview costs nothing, whatever is recorded on it.
+				expect(text.includes('4567')).toBe(digest.status === 'complete' && digest.creditsUsed !== null);
+				expect(/<p class="muted[^"]*" role="status">/.test(body)).toBe(digest.clusteringDegraded === 1);
+				expect(alerts(body)).toEqual([]);
+			}
 		})
 	);
 });
@@ -209,18 +209,19 @@ test('the history lists every run, links only the ones with a result, and keeps 
 			// One paid digest alone is already on screen; anything else needs the list to be found.
 			const listed = digests.length > 1 || digests.some(({ status }) => status.startsWith('dry-run')) || historyCursor !== null || historyNext !== null;
 			expect(history !== undefined).toBe(listed);
-			if (!history) return;
-			const rows = history.split(/<li\b/).slice(1).map((row) => row.split('</li>')[0]);
-			expect(rows).toHaveLength(digests.length);
-			const place = historyCursor === null ? '' : `&amp;history=${historyCursor}`;
-			digests.forEach((digest, index) => {
-				expect(all(/href="([^"]*)"/g, rows[index])).toEqual(finished.includes(digest) ? [`?digest=${digest.id}${place}`] : []);
-				expect(rows[index].includes('aria-current="true"')).toBe(digest.id === selected?.id);
-				expect(rows[index].includes('4567')).toBe(digest.status === 'complete' && digest.creditsUsed !== null);
-			});
-			const keep = selected && selected.id !== latest?.id ? `digest=${selected.id}` : '';
-			const paging = all(/<p class="muted[^"]*"><a href="([^"]*)"/g, history);
-			expect(paging).toEqual([...(historyCursor === null ? [] : [`?${keep}`]), ...(historyNext === null ? [] : [`?${keep ? `${keep}&amp;` : ''}history=${historyNext}`])]);
+			if (history) {
+				const rows = history.split(/<li\b/).slice(1).map((row) => row.split('</li>')[0]);
+				expect(rows).toHaveLength(digests.length);
+				const place = historyCursor === null ? '' : `&amp;history=${historyCursor}`;
+				digests.forEach((digest, index) => {
+					expect(all(/href="([^"]*)"/g, rows[index])).toEqual(finished.includes(digest) ? [`?digest=${digest.id}${place}`] : []);
+					expect(rows[index].includes('aria-current="true"')).toBe(digest.id === selected?.id);
+					expect(rows[index].includes('4567')).toBe(digest.status === 'complete' && digest.creditsUsed !== null);
+				});
+				const keep = selected && selected.id !== latest?.id ? `digest=${selected.id}` : '';
+				const paging = all(/<p class="muted[^"]*"><a href="([^"]*)"/g, history);
+				expect(paging).toEqual([...(historyCursor === null ? [] : [`?${keep}`]), ...(historyNext === null ? [] : [`?${keep ? `${keep}&amp;` : ''}history=${historyNext}`])]);
+			}
 		})
 	);
 });

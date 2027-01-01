@@ -37,12 +37,13 @@ test('the older-comments notice and its offer appear exactly when the preview re
 				expect(body.includes('data-testid="preview-before-connect"')).toBe(reached);
 				const offer = /<form[^>]*data-testid="preview-analyze-history"[^>]*>([\s\S]*?)<\/form>/.exec(body);
 				expect(offer !== null).toBe(reached && !dryRunDeployment);
-				if (!offer) return;
-				expect(offer[0]).toContain('action="?/analyzeHistory"');
-				expect(offer[1]).toContain(`name="channelId" value="${ch.id}"`);
-				const selected = [...offer[1].matchAll(/<option value="(\d+)"[^>]*\sselected/g)].map((match) => match[1]);
-				expect(selected).toEqual([String(historyMonthsForPreview(months))]);
-				expect(/<button[^>]*>([^<]*)<\/button>/.exec(offer[1])![1]).toContain(ch.title);
+				if (offer) {
+					expect(offer[0]).toContain('action="?/analyzeHistory"');
+					expect(offer[1]).toContain(`name="channelId" value="${ch.id}"`);
+					const selected = [...offer[1].matchAll(/<option value="(\d+)"[^>]*\sselected/g)].map((match) => match[1]);
+					expect(selected).toEqual([String(historyMonthsForPreview(months))]);
+					expect(/<button[^>]*>([^<]*)<\/button>/.exec(offer[1])![1]).toContain(ch.title);
+				}
 			}
 		),
 		{ numRuns: 200 }

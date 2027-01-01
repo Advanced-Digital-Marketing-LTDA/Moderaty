@@ -184,14 +184,14 @@ test('a failed decision returns to the queue only when YouTube certainly did not
 				// A hold set aside for this decision applies again.
 				expect(await holdOf('c1')).toBe(hold === 'superseded' ? 'pending' : hold);
 				expect(await press(verb, 'c1')).toMatchObject({ success: expect.any(String) });
-				return;
+			} else {
+				expect(await commentRow('c1')).toMatchObject({ status: 'restoring', restoreIntentId: audits[0].id });
+				expect(audits).toEqual([expect.objectContaining({ action: VERBS[verb].action, actor: 'user' })]);
+				await runEnforcement(CLAIM_CHANNEL, 'access-token', undefined, null, 0);
+				// An unknown outcome is never repeated; a decision YouTube took is finished by the next run.
+				if (fault === 'outcome unknown') expect(remote.writes.filter(({ state }) => state !== 'heldForReview')).toHaveLength(1);
+				expect(await commentRow('c1')).toMatchObject(fault === 'outcome unknown' ? { status: 'restoring', humanDispatchState: 'uncertain' } : { status: VERBS[verb].status, restoreIntentId: null });
 			}
-			expect(await commentRow('c1')).toMatchObject({ status: 'restoring', restoreIntentId: audits[0].id });
-			expect(audits).toEqual([expect.objectContaining({ action: VERBS[verb].action, actor: 'user' })]);
-			await runEnforcement(CLAIM_CHANNEL, 'access-token', undefined, null, 0);
-			// An unknown outcome is never repeated; a decision YouTube took is finished by the next run.
-			if (fault === 'outcome unknown') expect(remote.writes.filter(({ state }) => state !== 'heldForReview')).toHaveLength(1);
-			expect(await commentRow('c1')).toMatchObject(fault === 'outcome unknown' ? { status: 'restoring', humanDispatchState: 'uncertain' } : { status: VERBS[verb].status, restoreIntentId: null });
 		}),
 		{ numRuns: 120 }
 	);
