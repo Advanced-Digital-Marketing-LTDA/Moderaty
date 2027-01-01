@@ -18,6 +18,7 @@
 					alt="Capybara holding a Brazilian flag"
 					width="58"
 					height="96"
+					loading="lazy"
 					class="capy"
 				/>
 				<span>Made in Brazil</span>

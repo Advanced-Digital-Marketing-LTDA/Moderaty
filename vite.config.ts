@@ -4,6 +4,26 @@ import appOptions from './sveltekit.options.js';
 
 export default defineConfig({
 	plugins: [sveltekit(appOptions)],
+	environments: {
+		client: {
+			build: {
+				rolldownOptions: {
+					output: {
+						codeSplitting: {
+							// Code that many pages share travels in a few files instead of one
+							// request per small module. SvelteKit's own runtime stays out: its
+							// build looks that file up by itself.
+							groups: [
+								{ name: 'svelte', test: /node_modules[\\/](?:svelte|esm-env|clsx|devalue)[\\/]/, priority: 2 },
+								{ name: 'public', test: /src[\\/]lib[\\/](?:components[\\/])?(?:landing|blogs)[\\/].*\.(?:ts|svelte)$/, minShareCount: 3, priority: 1 },
+								{ name: 'shared', test: /src[\\/]lib[\\/].*\.(?:ts|svelte)$/, minShareCount: 10 }
+							]
+						}
+					}
+				}
+			}
+		}
+	},
 	test: {
 		environment: 'node',
 		// The fast-check property suite (`safeRegexArb always passes validateRule`
