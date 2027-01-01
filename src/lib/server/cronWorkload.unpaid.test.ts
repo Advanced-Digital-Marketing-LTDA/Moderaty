@@ -1,173 +1,125 @@
-import { beforeEach, expect, test, vi } from 'vitest';
-import { eq } from 'drizzle-orm';
+import fc from 'fast-check';
+import { asc } from 'drizzle-orm';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({
-	fetchNewComments: vi.fn(),
-	refreshAccessToken: vi.fn(async () => 'access-token'),
-	env: { UNLIMITED_ACCESS_EMAILS: '' as string | undefined }
-}));
+const mocks = vi.hoisted(() => ({ fetchNewComments: vi.fn(), env: {} as Record<string, string | undefined> }));
 
 // Only YouTube is mocked. The claim, the billing gate, the drain backstop, and the DB are real.
 vi.mock('$env/dynamic/private', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$env/dynamic/private')>();
-	return {
-		env: {
-			...actual.env,
-			DRY_RUN: 'false',
-			ENCRYPTION_KEY: 'cron-unpaid-test-key',
-			OPENAI_API_KEY: 'test-openai-key',
-			MODERATY_DEPLOYMENT: 'official-hosted',
-			// Read live so a test can change the complimentary list per case.
-			get UNLIMITED_ACCESS_EMAILS() {
-				return mocks.env.UNLIMITED_ACCESS_EMAILS;
-			}
-		}
-	};
+	return { env: Object.assign(mocks.env, actual.env, { DRY_RUN: 'false', ENCRYPTION_KEY: 'cron-unpaid-test-key', OPENAI_API_KEY: 'test-openai-key', MODERATY_DEPLOYMENT: 'official-hosted' }) };
 });
 vi.mock('$lib/server/youtube', async (original) => ({
 	...(await original<typeof import('$lib/server/youtube')>()),
 	fetchNewComments: mocks.fetchNewComments,
-	refreshAccessToken: mocks.refreshAccessToken
+	refreshAccessToken: async () => 'access-token'
 }));
 
+import { countDbStatements, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { encrypt } from '$lib/server/crypto';
-import { channels, organizations } from '$lib/server/db/schema';
-import { setupTestDb, testDb } from '$lib/server/testdb';
-
+import { channels, memberships, organizations, stripeSubscriptionPeriods, users } from '$lib/server/db/schema';
 import { claimCronWorkload, releaseCronWorkload } from './cronWorkload';
 import { runChannel } from './pipeline/run';
-import { countDbStatements } from './testdb';
+import './testarbitraries';
 
-setupTestDb([
-	'cron_workload_state',
-	'channels',
-	'comments',
-	'organizations',
-	'credit_transactions',
-	'stripe_subscription_periods',
-	'audit_log',
-	'moderation_actions',
-	'rules',
-	'channel_allowed_handles'
-]);
+const TABLES = ['cron_workload_state', 'channels', 'comments', 'organizations', 'memberships', 'users', 'credit_transactions', 'stripe_subscription_periods', 'audit_log', 'moderation_actions', 'rules', 'channel_allowed_handles'];
+setupTestDb(TABLES);
 
+const DAY = 86_400_000;
+const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+const claimNow = (onGateError: (cause: unknown) => void = () => {}) => claimCronWorkload(Date.now() + 60_000, onGateError);
 beforeEach(() => {
-	vi.clearAllMocks();
 	mocks.env.UNLIMITED_ACCESS_EMAILS = '';
-	mocks.fetchNewComments.mockResolvedValue({ comments: [], nextPageToken: null, reachedCursor: true });
+	mocks.fetchNewComments.mockReset().mockResolvedValue({ comments: [], nextPageToken: null, reachedCursor: true });
 });
+afterEach(() => vi.restoreAllMocks());
 
-async function drainRow(id: string) {
-	const row = await testDb()
-		.db.select({ boundary: channels.dryRunBoundary, token: channels.dryRunPageToken })
-		.from(channels)
-		.where(eq(channels.id, id))
-		.get();
-	return { boundary: row?.boundary ?? null, token: row?.token ?? null };
+const FUNDING = ['none', 'none', 'credits', 'lifetime', 'paid period', 'complimentary', 'no org'] as const;
+type Team = { funding: (typeof FUNDING)[number]; draining: boolean; ran: number };
+const teamArb = fc.record({ funding: fc.constantFrom(...FUNDING), draining: fc.boolean(), ran: fc.integer({ min: 1, max: 3 }) });
+
+/** One channel per team; channel UC<n> belongs to org-<n>, owned by owner<n>. */
+async function seed(teams: Team[]) {
+	await wipeTables(TABLES);
+	for (const [index, { funding, draining, ran }] of teams.entries()) {
+		const orgId = `org-${index}`;
+		if (funding !== 'no org') await testDb().db.insert(organizations).values({ id: orgId, name: orgId, plan: funding === 'lifetime' ? 'lifetime' : 'hosted', creditsRemaining: funding === 'credits' ? 5 : null });
+		await testDb().db.insert(users).values({ id: `owner${index}`, googleSub: `sub-${index}`, email: `${funding === 'complimentary' ? 'listed' : 'other'}${index}@example.test`, displayName: 'Owner' });
+		if (funding !== 'no org') await testDb().db.insert(memberships).values({ userId: `owner${index}`, orgId, role: 'owner' });
+		if (funding === 'paid period') await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId, subscriptionId: `sub-${index}`, invoiceId: `in-${index}`, periodKey: 'now', periodStart: at(-DAY), periodEnd: at(DAY) });
+		await testDb().db.insert(channels).values({ id: `UC${index}`, userId: funding === 'no org' ? null : `owner${index}`, orgId: funding === 'no org' ? null : orgId, title: 'Channel', refreshTokenEnc: encrypt('refresh-token'), lastRunAt: at(-ran * DAY), dryRunBoundary: draining ? at(-30 * DAY) : null });
+	}
+	mocks.env.UNLIMITED_ACCESS_EMAILS = teams.map((_, index) => `listed${index}@example.test`).join(',');
 }
 
-test('a pre-cap drain on an unpaid org is picked once, fetches nothing, clears, and is not picked again', async () => {
-	// Pre-cap state: an unpaid org's channel with a window planted at page 1, which has no page token.
-	const boundary = '2026-05-01T00:00:00.000Z';
-	await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', creditsRemaining: null });
-	await testDb()
-		.db.insert(channels)
-		.values({ id: 'UC1', userId: 'owner-1', orgId: 'org-1', title: 'Channel', refreshTokenEnc: encrypt('refresh-token'), dryRunBoundary: boundary, dryRunPageToken: null });
-	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-	try {
-		// Tick 1: the drain-state exception puts the channel in the live pick, once.
-		const first = await claimCronWorkload(Date.now() + 60_000, () => {});
-		expect(first).toMatchObject({ kind: 'live', channel: { id: 'UC1' } });
-
-		// The cron tick then runs the live page (gated as unpaid) and the planted drain, which carries no claim.
-		await runChannel('UC1', { deadline: Date.now() + 20_000, maxPages: 1 });
-		await runChannel('UC1', { deadline: Date.now() + 20_000, forceDryRun: true, window: { boundary, pageToken: null } });
-		if (first.kind === 'live') await releaseCronWorkload(first);
-
-		expect(mocks.fetchNewComments).not.toHaveBeenCalled();
-		expect(await drainRow('UC1')).toEqual({ boundary: null, token: null });
-		expect(warn).toHaveBeenCalledWith(expect.stringContaining('UC1'));
-
-		// Tick 2: the cleared unpaid channel is no longer a live pick.
-		expect(await claimCronWorkload(Date.now() + 60_000, () => {})).toEqual({ kind: 'none' });
-	} finally {
-		warn.mockRestore();
-	}
+test('an unpaid team’s channel is never picked for a live run unless it has a preview to finish', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(teamArb, { minLength: 1, maxLength: 4 }), fc.constantFrom('valid', 'valid', 'unset', 'malformed'), async (teams, list) => {
+			await seed(teams);
+			if (list === 'unset') mocks.env.UNLIMITED_ACCESS_EMAILS = undefined;
+			if (list === 'malformed') mocks.env.UNLIMITED_ACCESS_EMAILS = `listed0@example.test,private-entry`;
+			const unpaid = (funding: Team['funding']) => funding === 'none' || (funding === 'complimentary' && list !== 'valid');
+			const order = teams.map((team, index) => ({ ...team, id: `UC${index}` })).filter(({ funding, draining }) => draining || !unpaid(funding)).toSorted((a, b) => b.ran - a.ran || a.id.localeCompare(b.id));
+			for (const expected of [...order, null]) {
+				const onGateError = vi.fn();
+				expect(await claimNow(onGateError)).toMatchObject(expected ? { kind: 'live', channel: { id: expected.id } } : { kind: 'none' });
+				// Without a readable list nobody is complimentary, and the operator hears why, without the addresses.
+				const asked = list !== 'valid' && teams.some(({ funding }) => funding === 'none' || funding === 'complimentary');
+				expect(onGateError.mock.calls).toEqual(asked ? [[expect.any(Error)]] : []);
+				if (asked) expect(onGateError.mock.calls[0][0].message).not.toMatch(/private-entry|example\.test/);
+			}
+		}),
+		{ numRuns: 80 }
+	);
 });
 
-test('a malformed complimentary list leaves the funded channel claimable and reports the bad entry by position', async () => {
-	mocks.env.UNLIMITED_ACCESS_EMAILS = 'not-an-email';
-	await testDb().db.insert(organizations).values([
-		{ id: 'org-funded', name: 'Funded', creditsRemaining: 5 },
-		{ id: 'org-unpaid', name: 'Unpaid', creditsRemaining: null }
-	]);
-	// The unpaid channel is older, so it would win the least-recently-run pick if the gate did not exclude it.
-	await testDb().db.insert(channels).values([
-		{ id: 'UC-funded', userId: 'owner-funded', orgId: 'org-funded', title: 'Funded', refreshTokenEnc: encrypt('refresh-token'), lastRunAt: '2026-06-01T00:00:00.000Z' },
-		{ id: 'UC-unpaid', userId: 'owner-unpaid', orgId: 'org-unpaid', title: 'Unpaid', refreshTokenEnc: encrypt('refresh-token'), lastRunAt: '2026-01-01T00:00:00.000Z' }
-	]);
-	const onGateError = vi.fn();
-
-	const first = await claimCronWorkload(Date.now() + 60_000, onGateError);
-	expect(first).toMatchObject({ kind: 'live', channel: { id: 'UC-funded' } });
-	expect(onGateError).toHaveBeenCalledTimes(1);
-	const cause = onGateError.mock.calls[0][0] as Error;
-	expect(cause.message).toBe('UNLIMITED_ACCESS_EMAILS entry 1 is not a valid email address');
-	expect(cause.message).not.toContain('not-an-email');
-
-	// The funded channel holds its lease; the unpaid channel must not be offered on a second claim either.
-	expect(await claimCronWorkload(Date.now() + 60_000, onGateError)).toEqual({ kind: 'none' });
+test('an unpaid team’s leftover preview is picked once, reads nothing from YouTube, and is then cleared for good', async () => {
+	vi.spyOn(console, 'warn').mockImplementation(() => {});
+	await fc.assert(
+		fc.asyncProperty(fc.option(fc.stringMatching(/^page-[a-z]{3}$/), { nil: null, freq: 2 }), async (pageToken) => {
+			await seed([{ funding: 'none', draining: true, ran: 1 }]);
+			await testDb().db.update(channels).set({ dryRunPageToken: pageToken });
+			vi.mocked(console.warn).mockClear();
+			const claim = await claimNow();
+			expect(claim).toMatchObject({ kind: 'live', channel: { id: 'UC0' } });
+			if (claim.kind !== 'live') throw new Error('expected a live claim');
+			await runChannel('UC0', { deadline: Date.now() + 20_000, maxPages: 1 });
+			await runChannel('UC0', { deadline: Date.now() + 20_000, forceDryRun: true, window: { boundary: claim.channel.dryRunBoundary!, pageToken } });
+			await releaseCronWorkload(claim);
+			expect(mocks.fetchNewComments).not.toHaveBeenCalled();
+			expect(await testDb().db.select().from(channels).get()).toMatchObject({ dryRunBoundary: null, dryRunPageToken: null, leaseExpiresAt: null });
+			expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('UC0'));
+			expect(await claimNow()).toEqual({ kind: 'none' });
+		}),
+		{ numRuns: 10 }
+	);
 });
 
-test('the complimentary list is read in the same number of statements however many orgs are unpaid', async () => {
-	mocks.env.UNLIMITED_ACCESS_EMAILS = 'other@example.test';
-	async function claimStatementCount(orgCount: number): Promise<number> {
-		await testDb().db.delete(channels);
-		await testDb().db.delete(organizations);
-		const orgIds = Array.from({ length: orgCount }, (_, index) => `org-${orgCount}-${index}`);
-		await testDb().db.insert(organizations).values(orgIds.map((id) => ({ id, name: id, creditsRemaining: null })));
-		await testDb().db.insert(channels).values(orgIds.map((orgId) => ({
-			id: `UC-${orgId}`, userId: `owner-${orgId}`, orgId, title: orgId, refreshTokenEnc: encrypt('refresh-token')
-		})));
-		const { count } = await countDbStatements(testDb().db, () => claimCronWorkload(Date.now() + 60_000, () => {}));
-		return count;
-	}
-
-	const oneOrg = await claimStatementCount(1);
-	const twentyOrgs = await claimStatementCount(20);
-	expect(twentyOrgs).toBe(oneOrg);
+test('a claim takes the same number of statements however many teams are unpaid', async () => {
+	const statements = async (teams: number) => {
+		await seed(Array.from({ length: teams }, () => ({ funding: 'none', draining: false, ran: 1 }) as const));
+		return (await countDbStatements(testDb().db, () => claimNow())).count;
+	};
+	const one = await statements(1);
+	await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 20 }), async (teams) => {
+		expect(await statements(teams)).toBe(one);
+	}), { numRuns: 6 });
 });
 
-test('a busy retry of the claim transaction reports the complimentary list error once', async () => {
-	mocks.env.UNLIMITED_ACCESS_EMAILS = 'not-an-email';
-	await testDb().db.insert(organizations).values([
-		{ id: 'org-funded', name: 'Funded', creditsRemaining: 5 },
-		{ id: 'org-unpaid', name: 'Unpaid', creditsRemaining: null }
-	]);
-	await testDb().db.insert(channels).values([
-		{ id: 'UC-funded', userId: 'owner-funded', orgId: 'org-funded', title: 'Funded', refreshTokenEnc: encrypt('refresh-token'), lastRunAt: '2026-06-01T00:00:00.000Z' },
-		{ id: 'UC-unpaid', userId: 'owner-unpaid', orgId: 'org-unpaid', title: 'Unpaid', refreshTokenEnc: encrypt('refresh-token'), lastRunAt: '2026-01-01T00:00:00.000Z' }
-	]);
-	const onGateError = vi.fn();
-	// The first attempt runs the whole claim, then fails as busy, so withBusyRetry runs it again.
-	const realTransaction = testDb().db.transaction.bind(testDb().db);
-	let failedOnce = false;
-	const transaction = vi.spyOn(testDb().db, 'transaction').mockImplementation(((callback: Parameters<typeof realTransaction>[0], config?: Parameters<typeof realTransaction>[1]) => {
-		if (failedOnce) return realTransaction(callback, config);
-		failedOnce = true;
-		return realTransaction(async (tx) => {
+test('a claim repeated because the database was busy neither reads the gate again nor leaves a trace of the first try', async () => {
+	await seed([{ funding: 'credits', draining: false, ran: 1 }, { funding: 'none', draining: false, ran: 2 }]);
+	mocks.env.UNLIMITED_ACCESS_EMAILS = 'private-entry';
+	const transact = testDb().db.transaction.bind(testDb().db);
+	const transaction = vi.spyOn(testDb().db, 'transaction').mockImplementationOnce((callback, config) =>
+		transact(async (tx) => {
 			await callback(tx);
 			throw Object.assign(new Error('database is busy'), { code: 'SQLITE_BUSY' });
-		}, config);
-	}) as never);
-
-	try {
-		const claim = await claimCronWorkload(Date.now() + 60_000, onGateError);
-		expect(claim).toMatchObject({ kind: 'live', channel: { id: 'UC-funded' } });
-		expect(transaction).toHaveBeenCalledTimes(2);
-		expect(onGateError).toHaveBeenCalledTimes(1);
-	} finally {
-		transaction.mockRestore();
-	}
+		}, config)
+	);
+	const onGateError = vi.fn();
+	expect(await claimNow(onGateError)).toMatchObject({ kind: 'live', channel: { id: 'UC0', leaseExpiresAt: null } });
+	expect(transaction).toHaveBeenCalledTimes(2);
+	expect(onGateError).toHaveBeenCalledTimes(1);
+	const rows = await testDb().db.select().from(channels).orderBy(asc(channels.id));
+	expect(rows.map(({ leaseExpiresAt }) => leaseExpiresAt !== null)).toEqual([true, false]);
 });
