@@ -432,7 +432,8 @@ test('clicks made while the settings load wait for them, up to 32 and five secon
 				firstView.abort();
 				world.configure = async () => answer;
 				world.go('/pricing');
-				await world.view(client).catch(() => {});
+				const [later] = await Promise.allSettled([world.view(client)]);
+				expect(later.status === 'fulfilled' ? later.value : 'failed').toBe(settings === 'failed' ? 'failed' : settings === 'on' ? 'sent' : 'skipped');
 			}
 			settingsReply.settle(movedOn && settings !== 'stopped' ? Response.json(good) : answer);
 			await first;
