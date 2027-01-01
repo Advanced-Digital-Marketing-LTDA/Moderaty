@@ -62,28 +62,28 @@ async function movementWhileLoading(page: Page, url: string, order: Iterator<num
 }
 
 test('every public page shows in its final style before any other file arrives, and stays put as they arrive in any order', async ({ browser, site }) => {
-	test.setTimeout(240_000);
+	test.setTimeout(480_000);
 	const paths = await publicPaths(site);
-	const width = widthArb(768);
+	const visit = fc.record({ width: widthArb(768), order: fc.infiniteStream(fc.nat()) });
 	await fc.assert(
-		fc.asyncProperty(fc.array(fc.tuple(width, width, width), { minLength: paths.length, maxLength: paths.length }), fc.infiniteStream(fc.nat()), async (widths, order) => {
+		fc.asyncProperty(fc.array(fc.tuple(visit, visit, visit), { minLength: paths.length, maxLength: paths.length }), async (visits) => {
 			const all: number[] = [];
 			for (const [index, path] of paths.entries()) {
 				const moves: number[] = [];
-				for (const width of widths[index] ?? []) {
-					await onFreshPage(browser, { viewport: { width, height: 900 } }, async (page) => {
+				await Promise.all((visits[index] ?? []).map(({ width, order }) =>
+					onFreshPage(browser, { viewport: { width, height: 900 } }, async (page) => {
 						moves.push(await movementWhileLoading(page, `${site}${path}`, order));
-					});
-				}
+					})
+				));
 				// Two fonts can wrap a line differently at a few widths, so a page is judged by its middle result.
 				// From 0.1 a visitor's layout shift no longer counts as good.
 				const middle = moves.toSorted((one, other) => one - other)[1];
-				expect(middle, `${path} at ${widths[index]}px moved ${moves}`).toBeLessThan(0.1);
+				expect(middle, `${path} at ${visits[index]?.map(({ width }) => width)}px moved ${moves}`).toBeLessThan(0.1);
 				all.push(...moves);
 			}
 			expect(all.reduce((sum, moved) => sum + moved, 0) / all.length, 'average movement').toBeLessThan(0.01);
 		}),
-		{ numRuns: 1, endOnFailure: true }
+		{ numRuns: 4, endOnFailure: true }
 	);
 });
 
