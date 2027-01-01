@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 const review = readFileSync(new URL('../.github/workflows/claude-code-review.yml', import.meta.url), 'utf8');
@@ -39,26 +40,33 @@ describe('Haiku-only CI review configuration', () => {
     expect(review).toContain('"CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1"');
   });
 
-  it.each([
-    ['confirmed', { tool_input: { confirmed: true } }, 0],
-    ['missing', { tool_input: {} }, 2],
-    ['false', { tool_input: { confirmed: false } }, 2],
-    ['string', { tool_input: { confirmed: 'true' } }, 2],
-    ['null', { tool_input: { confirmed: null } }, 2]
-  ])('%s confirmation gives the expected hook exit status', (_name, input, expected) => {
-    const result = spawnSync('sh', ['-c', inlineCommentHookCommand(review)], {
-      input: JSON.stringify(input),
-      encoding: 'utf8'
-    });
+  const hook = (input) => {
+    const result = spawnSync('sh', ['-c', inlineCommentHookCommand(review)], { input, encoding: 'utf8' });
     expect(result.error).toBeUndefined();
-    expect(result.status).toBe(expected);
-  });
+    return result.status;
+  };
+  const othersArb = fc.dictionary(fc.constantFrom('path', 'body', 'line', 'side'), fc.oneof(fc.string(), fc.integer(), fc.boolean()));
+  const notTrue = fc.anything({ maxDepth: 1 }).filter((value) => value !== true);
+
+  it.each([
+    ['confirmed', fc.constant({ confirmed: true }), 0],
+    ['missing', fc.constant({}), 2],
+    ['false', fc.constant({ confirmed: false }), 2],
+    ['string', fc.string().map((confirmed) => ({ confirmed: confirmed || 'true' })), 2],
+    ['null', notTrue.map((value) => ({ confirmed: value ?? null })), 2]
+  ])('%s confirmation gives the expected hook exit status', (_name, confirmationArb, expected) => {
+    fc.assert(
+      fc.property(confirmationArb, othersArb, (confirmation, others) => {
+        expect(hook(JSON.stringify({ tool_input: { ...others, ...confirmation }, ...others }))).toBe(expected);
+      })
+    );
+  }, 300_000);
 
   it('rejects malformed hook input', () => {
-    const result = spawnSync('sh', ['-c', inlineCommentHookCommand(review)], {
-      input: '{not valid JSON}',
-      encoding: 'utf8'
-    });
-    expect(result.status).toBe(2);
-  });
+    fc.assert(
+      fc.property(fc.oneof(fc.string().map((text) => `{${text}`), othersArb.map((others) => JSON.stringify({ tool_input: { ...others, confirmed: true } }).slice(0, -1))), (input) => {
+        expect(hook(input)).toBe(2);
+      })
+    );
+  }, 300_000);
 });
