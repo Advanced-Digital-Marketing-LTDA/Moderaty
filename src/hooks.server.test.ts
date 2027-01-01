@@ -70,14 +70,15 @@ const metadata = ['/api/health', '/api/analytics', '/api/csp-report', '/.well-kn
 const databaseFree = fc.constantFrom(...metadata, ...PUBLIC_BLOG_ROUTE_IDS);
 const internal = fc.constantFrom('/(app)/dashboard', '/(app)/org/switch', '/(app)/channels/[id]', '/api/cron', '/api/analytics', '/api/health', '/invite/[token]', '/demo/queue', '/consent', '/connect-channel', '/logout', '/account-deleted', '/contact/verify');
 const indexable = fc.constantFrom('/', '/login', '/pricing', '/contact', '/blogs', '/privacy', '/robots.txt', '/sitemap.xml');
-const SECURITY = {
-	'strict-transport-security': 'max-age=31536000',
-	'x-content-type-options': 'nosniff',
-	'referrer-policy': 'strict-origin-when-cross-origin',
-	'x-frame-options': 'DENY',
-	'content-security-policy': "frame-ancestors 'none'",
-	'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()'
-};
+// The headers every response has to carry, decided for this site.
+const SECURITY = Object.fromEntries([
+	['strict-transport-security', 'max-age=31536000'],
+	['x-content-type-options', 'nosniff'],
+	['referrer-policy', 'strict-origin-when-cross-origin'],
+	['x-frame-options', 'DENY'],
+	['content-security-policy', "frame-ancestors 'none'"],
+	['permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()']
+]);
 const securityOf = (response: Response) => Object.fromEntries(Object.keys(SECURITY).map((name) => [name, response.headers.get(name)]));
 
 test('public metadata and articles answer without the database, whatever state it is in', async () => {
@@ -368,13 +369,13 @@ test('a page is served in the reader’s language only where it is translated, a
 				// A broken document is never passed on.
 				if (!served) {
 					expect(html).not.toContain(later);
-					return;
+				} else {
+					const chosen = cookie === 'pt-BR' || cookie === 'en' ? cookie : accepted?.startsWith('pt') ? 'pt-BR' : 'en';
+					// Only the language tag may differ from what was rendered.
+					const untagged = (page: string) => page.replace(/ lang="[^"]*"/, '');
+					expect(untagged(html)).toBe(untagged(first + later));
+					if (!streamed) expect(html).toContain(`<html lang="${translated ? chosen : 'en'}">`);
 				}
-				const chosen = cookie === 'pt-BR' || cookie === 'en' ? cookie : accepted?.startsWith('pt') ? 'pt-BR' : 'en';
-				// Only the language tag may differ from what was rendered.
-				const untagged = (page: string) => page.replace(/ lang="[^"]*"/, '');
-				expect(untagged(html)).toBe(untagged(first + later));
-				if (!streamed) expect(html).toContain(`<html lang="${translated ? chosen : 'en'}">`);
 			}
 		),
 		{ numRuns: 300 }
@@ -415,26 +416,26 @@ test('only real defects are logged as errors, with a support reference and no th
 			if (failure.kind === 'app') {
 				expect(result).toBe(input.error);
 				expect(logged()).toEqual([]);
-				return;
+			} else {
+				const shown = failure.kind === 'framework' ? failure.text : 'Internal Error';
+				const gone = disconnected && failure.kind === 'unknown' && failure.abortLike;
+				const missing = !gone && failure.kind === 'framework' && failure.status === 404;
+				expect(result).toEqual(gone || missing ? { message: shown } : { message: shown, supportReference: requestId });
+				const [type, level, category] = gone
+					? ['request_disconnected', 'warn', 'client_disconnect']
+					: missing ? ['request_not_found', 'warn', 'not_found'] : ['unexpected_server_error', 'error', 'unexpected'];
+				expect(events()).toEqual([expect.objectContaining({ type, severity: level, category, route: '/(app)/channels/[id]/feedback', requestId })]);
+				expect(logs[level as 'warn' | 'error']).toHaveBeenCalledOnce();
+				if (failure.kind === 'unknown' && !gone && failure.error instanceof Error) {
+					// The defect can be told apart and grouped without its message.
+					expect(events()[0]).toMatchObject({
+						errorKind: failure.error instanceof TypeError ? 'TypeError' : 'Error',
+						errorFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/)
+					});
+				}
+				if (failure.kind === 'unknown') expect(JSON.stringify(logged())).not.toContain(failure.hidden);
+				else if (level === 'error') expect(events()[0].errorCauses).toEqual([{ kind: 'Error', code: null, httpStatus: failure.status }]);
 			}
-			const shown = failure.kind === 'framework' ? failure.text : 'Internal Error';
-			const gone = disconnected && failure.kind === 'unknown' && failure.abortLike;
-			const missing = !gone && failure.kind === 'framework' && failure.status === 404;
-			expect(result).toEqual(gone || missing ? { message: shown } : { message: shown, supportReference: requestId });
-			const [type, level, category] = gone
-				? ['request_disconnected', 'warn', 'client_disconnect']
-				: missing ? ['request_not_found', 'warn', 'not_found'] : ['unexpected_server_error', 'error', 'unexpected'];
-			expect(events()).toEqual([expect.objectContaining({ type, severity: level, category, route: '/(app)/channels/[id]/feedback', requestId })]);
-			expect(logs[level as 'warn' | 'error']).toHaveBeenCalledOnce();
-			if (failure.kind === 'unknown' && !gone && failure.error instanceof Error) {
-				// The defect can be told apart and grouped without its message.
-				expect(events()[0]).toMatchObject({
-					errorKind: failure.error instanceof TypeError ? 'TypeError' : 'Error',
-					errorFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/)
-				});
-			}
-			if (failure.kind === 'unknown') expect(JSON.stringify(logged())).not.toContain(failure.hidden);
-			else if (level === 'error') expect(events()[0].errorCauses).toEqual([{ kind: 'Error', code: null, httpStatus: failure.status }]);
 		}),
 		{ numRuns: 300 }
 	);
