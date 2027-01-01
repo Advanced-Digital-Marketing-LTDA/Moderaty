@@ -262,6 +262,11 @@ test('the driver loads where the container has only scripts/ and package.json, a
 	cpSync(fileURLToPath(new URL('.', import.meta.url)), join(runtime, 'scripts'), { recursive: true });
 	writeFileSync(join(runtime, 'package.json'), '{"type":"module"}');
 	const driver = pathToFileURL(join(runtime, 'scripts/dev-cron.mjs')).href;
-	expect(await runNode(['--input-type=module', '-e', `globalThis.fetch = () => { throw new Error('called the network'); }; await import('${driver}');`])).toMatchObject({ code: 0, output: '' });
-	expect((await runScript('dev-cron', { args: ['--once'], env: { CRON_SECRET: '' } })).stderr).toContain('CRON_SECRET is not set');
-});
+	await fc.assert(
+		fc.asyncProperty(fc.option(fc.webAuthority(), { nil: '' }), async (host) => {
+			const env = { APP_URL: host && `http://${host}`, CRON_SECRET: '' };
+			expect(await runNode(['--input-type=module', '-e', `globalThis.fetch = () => { throw new Error('called the network'); }; await import('${driver}');`], { env })).toMatchObject({ code: 0, output: '' });
+			expect((await runScript('dev-cron', { args: ['--once'], env })).stderr).toContain('CRON_SECRET is not set');
+		})
+	);
+}, 300_000);

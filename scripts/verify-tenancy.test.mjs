@@ -156,5 +156,10 @@ test('a probe row refused for any other reason is no proof of the channel rule',
 }, 180_000);
 
 test('without a database address the probe fails and says so', async () => {
-	expect(await runScript('verify-tenancy')).toMatchObject({ code: 1, stdout: '', stderr: expect.stringContaining('TURSO_DATABASE_URL') });
-});
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(undefined, ''), fc.option(fc.stringMatching(/^[a-z0-9]{1,20}$/), { nil: undefined }), async (address, token) => {
+			const env = Object.fromEntries(Object.entries({ TURSO_DATABASE_URL: address, TURSO_AUTH_TOKEN: token }).filter(([, value]) => value !== undefined));
+			expect(await runScript('verify-tenancy', { env })).toMatchObject({ code: 1, stdout: '', stderr: expect.stringContaining('TURSO_DATABASE_URL') });
+		})
+	);
+}, 180_000);
