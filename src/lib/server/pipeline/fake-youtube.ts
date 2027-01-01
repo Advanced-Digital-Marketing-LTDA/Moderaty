@@ -99,7 +99,7 @@ export function createFakeYoutube(): FakeYoutube {
 				youtube.unrouted.push(`${method} ${url.pathname}`);
 				throw new Error(`unrouted YouTube request: ${method} ${url.pathname}`);
 			}
-			const credential = route === 'token' ? new URLSearchParams(String(init.body)).get('refresh_token') : new Headers(init.headers).get('authorization');
+			const credential = route === 'token' ? new URLSearchParams(init.body as URLSearchParams).get('refresh_token') : new Headers(init.headers).get('authorization');
 			youtube.requests.push({ route, params: url.searchParams, credential });
 			const reply = await youtube.handlers[route](url.searchParams);
 			return reply instanceof Response ? reply : json(reply, 200);
