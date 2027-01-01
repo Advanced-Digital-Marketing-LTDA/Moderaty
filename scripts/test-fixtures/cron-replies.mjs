@@ -11,10 +11,10 @@ export const RUN_ID = '11111111-1111-4111-8111-111111111111';
 
 const SWEEPS = [
 	'sweepError', 'handleSweepError', 'autoTopupSweepError', 'stripeDeletionSweepError', 'stripeScrubSweepError', 'googleRevocationSweepError',
-	'pendingReversalSweepError', 'zeroCreditSweepError', 'contactNotificationSweepError', 'welcomeEmailSweepError', 'feedbackPreviewSweepError', 'complimentaryAccessError'
+	'pendingReversalSweepError', 'zeroCreditSweepError', 'contactNotificationSweepError', 'welcomeEmailSweepError', 'signupAlertSweepError', 'feedbackPreviewSweepError', 'complimentaryAccessError'
 ];
 const JOBS = ['dryRunWindow', 'digest', 'feedbackPreview'];
-const COUNTERS = ['zeroCreditItemErrors', 'contactNotificationErrors', 'welcomeEmailErrors', 'welcomeEmailEnrollmentErrors', 'welcomeEmailAmbiguous'];
+const COUNTERS = ['zeroCreditItemErrors', 'contactNotificationErrors', 'welcomeEmailErrors', 'welcomeEmailEnrollmentErrors', 'welcomeEmailAmbiguous', 'signupAlertErrors'];
 const channelId = (key) => `private-channel-${key}`;
 
 /** Something only the operator can fix: where it stands in the reply, and what the alert must say. */
