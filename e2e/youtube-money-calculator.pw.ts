@@ -1,7 +1,7 @@
 import fc from 'fast-check';
 import type { Page } from '@playwright/test';
 import { test, expect } from './support/fixture';
-import { boxOf, expectNoSidewaysScroll, openPage } from './support/pages';
+import { expectNoSidewaysScroll, openPage } from './support/pages';
 
 const TYPES = { 'Long-form': ['Long-form'], Shorts: ['Shorts'], 'Both (mixed)': ['Long-form', 'Shorts'] } as const;
 type Stream = 'Long-form' | 'Shorts';
@@ -87,10 +87,15 @@ test('the result sits beside the form on a wide screen and under it on a narrow 
 			for (const width of [wide, narrow]) {
 				await page.setViewportSize({ width, height: 900 });
 				await expectNoSidewaysScroll(page, String(width));
-				// The result follows the reader down the form, so compare them from the top.
-				await page.evaluate(() => window.scrollTo(0, 0));
-				const entry = await boxOf(page.locator('form.calculator'));
-				const results = await boxOf(page.locator('.results'));
+				await expect(page.locator('form.calculator')).toBeVisible();
+				await expect(page.locator('.results')).toBeVisible();
+				// The result follows the reader down the form, so compare them from the top. One evaluation reads both
+				// boxes at the same scroll position, so a scroll between two reads cannot shift one against the other.
+				const { entry, results } = await page.evaluate(() => {
+					window.scrollTo({ top: 0, behavior: 'instant' });
+					const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect().toJSON() as DOMRect;
+					return { entry: box('form.calculator'), results: box('.results') };
+				});
 				if (width === wide) {
 					expect(results.x).toBeGreaterThanOrEqual(entry.x + entry.width - 1);
 					expect(Math.abs(results.y - entry.y)).toBeLessThan(8);
