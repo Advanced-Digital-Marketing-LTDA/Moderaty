@@ -47,7 +47,9 @@ async function addDigests(rows: { status: Status; channelId?: string }[]): Promi
 
 const finished = ({ status }: Shown) => status === 'complete' || status === 'dry-run';
 const newest = (rows: Shown[]) => rows.at(-1) ?? null;
-const historyArb = fc.array(fc.record({ status: fc.constantFrom<Status[]>('complete', 'complete', 'complete', ...STATUSES), channelId: fc.constantFrom('UC1', 'UC1', 'UC1', 'UC1', 'UC2') }), { maxLength: 90, size: 'max' });
+const rowsArb = (statuses: readonly Status[], maxLength: number) => fc.array(fc.record({ status: fc.constantFrom(...statuses), channelId: fc.constantFrom('UC1', 'UC1', 'UC1', 'UC1', 'UC2') }), { maxLength, size: 'max' });
+// Long histories, and young channels that have no complete digest yet.
+const historyArb = fc.oneof(rowsArb(['complete', 'complete', 'complete', ...STATUSES], 90), rowsArb(STATUSES.slice(1), 3));
 
 test('paging lists every finished digest and whatever is newer than the last complete one, newest first, with the banners on every page', async () => {
 	await fc.assert(
@@ -75,7 +77,7 @@ test('paging lists every finished digest and whatever is newer than the last com
 			} while (cursor !== null);
 			expect(listed).toEqual(mine.filter((row) => finished(row) || current.includes(row)).toReversed());
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 60 }
 	);
 });
 

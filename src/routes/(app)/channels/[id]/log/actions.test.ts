@@ -214,6 +214,7 @@ test('of any number of simultaneous restores exactly one is recorded and sent', 
 			const outcomes = await Promise.allSettled(Array.from({ length: clicks }, () => (name === 'undo' ? undo('c1') : recover('c1', ''))));
 			const statuses = outcomes.map((outcome) => (outcome.status === 'rejected' ? outcome.reason.status : (outcome.value.status ?? 200)));
 			expect(statuses.filter((status) => status === 200)).toHaveLength(1);
+			for (const outcome of outcomes) if (outcome.status === 'rejected') expect(outcome.reason.body.message).toMatch(/not found/);
 			// The losers find the comment already taken: gone from Undo's reach, or out of date on a recovery form.
 			expect(statuses.filter((status) => status === (name === 'undo' ? 404 : 409))).toHaveLength(clicks - 1);
 			expect(await audits()).toHaveLength(1);
