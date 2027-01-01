@@ -1,1071 +1,301 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { and, eq } from 'drizzle-orm';
-
-import { TEST_OWNER, freeDryRunStampOf, setupTestDb, testDb } from '$lib/server/testdb';
-import { encrypt } from '$lib/server/crypto';
-import { channels, comments, feedbackDigests, feedbackFindings, feedbackHistoryComments, findingEvidence, memberships, organizations, stripeSubscriptionPeriods, users } from '$lib/server/db/schema';
+import fc from 'fast-check';
+import { eq } from 'drizzle-orm';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-	env: { DRY_RUN: 'false', ENCRYPTION_KEY: 'feedback-actions-test-key', UNLIMITED_ACCESS_EMAILS: '', MODERATY_DEPLOYMENT: 'official-hosted' } as Record<string, string | undefined>,
-	generateFeedbackDigest: vi.fn(),
+	env: { ENCRYPTION_KEY: 'feedback-actions-test-key', UNLIMITED_ACCESS_EMAILS: '', MODERATY_DEPLOYMENT: 'official-hosted' } as Record<string, string | undefined>,
+	real: {} as Pick<typeof import('$lib/server/feedbackDigest'), 'startFeedbackPreview'>,
 	startFeedbackPreview: vi.fn(),
-	runFeedbackPreview: vi.fn(),
-	// The real plant runs by default so the pending row is actually written —
-	// a test that needs the plant to fail swaps in a rejection.
-	realStartFeedbackPreview: undefined as unknown as typeof import('$lib/server/feedbackDigest').startFeedbackPreview
+	runFeedbackPreview: vi.fn()
 }));
-
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
-
-// generateFeedbackDigest + runFeedbackPreview are the only job exports
-// mocked — enabledCategories stays real so the load projection is exercised
-// end-to-end, and the runner is mocked because it would call YouTube/OpenAI.
 vi.mock('$lib/server/feedbackDigest', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/server/feedbackDigest')>();
-	mocks.realStartFeedbackPreview = actual.startFeedbackPreview;
-	return {
-		...actual,
-		generateFeedbackDigest: mocks.generateFeedbackDigest,
-		startFeedbackPreview: mocks.startFeedbackPreview,
-		runFeedbackPreview: mocks.runFeedbackPreview
-	};
+	mocks.real = actual;
+	return { ...actual, startFeedbackPreview: mocks.startFeedbackPreview, runFeedbackPreview: mocks.runFeedbackPreview };
 });
 
-import { actions, load } from './+page.server';
+import { DAY_MS, TEST_OWNER, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { badMonthsArb, expectWindowStart, isPreset, presetArb, snapshot, submit, type Fields } from '$lib/server/testactions';
+import { futureIsoArb, idArb, isoTimestampArb, pastIsoArb } from '$lib/server/testarbitraries';
+import { expectInformativeLogs } from '$lib/server/testlogs';
+import { channels, comments, feedbackDigests, feedbackFindings, feedbackHistoryComments, findingEvidence, organizations } from '$lib/server/db/schema';
+import { actions } from './+page.server';
 
-setupTestDb(['finding_evidence', 'feedback_findings', 'feedback_digests', 'feedback_history_comments', 'comments', 'channels', 'organizations', 'stripe_subscription_periods', 'memberships', 'users']);
+const TABLES = ['finding_evidence', 'feedback_findings', 'feedback_digests', 'feedback_history_comments', 'comments', 'channels', 'organizations', 'stripe_subscription_periods', 'memberships', 'users'];
+setupTestDb(TABLES);
+const NOW = Date.now();
+const SECRET = 'private provider response';
 
-const OWNER = TEST_OWNER;
+let logs: Record<'error' | 'warn', ReturnType<typeof vi.spyOn>>;
+beforeEach(() => {
+	logs = { error: vi.spyOn(console, 'error').mockImplementation(() => {}), warn: vi.spyOn(console, 'warn').mockImplementation(() => {}) };
+});
+afterEach(() => {
+	expectInformativeLogs(logs.error, logs.warn);
+	logs.error.mockRestore();
+	logs.warn.mockRestore();
+});
 
-// Distinct created_at per seeded row — identical defaults make the page's
-// newest-first ordering rely on a tie-break that isn't there (cubic).
-let digestSeq = 0;
+const post = (name: keyof typeof actions, fields: Fields, over: Partial<Parameters<typeof submit>[1]> = {}) => submit(actions[name], { id: 'UC1', fields, ...over });
+const everything = () => snapshot(TABLES);
+const rowOf = async (id: string) => (await testDb().db.select().from(channels).where(eq(channels.id, id)).get())!;
 
-beforeEach(async () => {
+async function seed({ channel = {}, org = {} }: { channel?: Partial<typeof channels.$inferInsert>; org?: Partial<typeof organizations.$inferInsert> } = {}) {
+	await wipeTables(TABLES);
+	// Clearing the spies would hide what earlier inputs logged from the check after the test.
+	expectInformativeLogs(logs.error, logs.warn);
+	logs.error.mockClear();
+	logs.warn.mockClear();
+	mocks.startFeedbackPreview.mockReset().mockImplementation(mocks.real.startFeedbackPreview);
+	mocks.runFeedbackPreview.mockReset().mockResolvedValue({});
 	mocks.env.DRY_RUN = 'false';
-	mocks.generateFeedbackDigest.mockReset();
-	mocks.startFeedbackPreview.mockReset();
-	mocks.startFeedbackPreview.mockImplementation((...args: Parameters<typeof mocks.realStartFeedbackPreview>) => mocks.realStartFeedbackPreview(...args));
-	mocks.runFeedbackPreview.mockReset();
-	mocks.runFeedbackPreview.mockResolvedValue({ commentsClassified: 0, commentsFailed: 0, pooled: 0, hasMore: false, findings: [] });
-	await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Organization 1', plan: 'free', creditsRemaining: 100 });
-});
-
-afterEach(() => vi.restoreAllMocks());
-
-async function seedChannel(id: string, orgId: string | null = 'org-1', over: Record<string, unknown> = {}) {
-	await testDb().db.insert(channels).values({ id, userId: 'user-1', orgId, title: `Channel ${id}`, refreshTokenEnc: 'enc', ...over });
+	await testDb().db.insert(organizations).values([{ id: 'org-1', name: 'One', plan: 'free', creditsRemaining: 100, ...org }, { id: 'org-2', name: 'Two', plan: 'free', creditsRemaining: 100 }]);
+	const row = { userId: 'user-1', orgId: 'org-1', refreshTokenEnc: 'enc', feedbackEnabled: 1 };
+	await testDb().db.insert(channels).values([{ ...row, id: 'UC1', title: 'Mine', ...channel }]);
+	await testDb().db.insert(channels).values([{ ...row, id: 'UC2', title: 'Neighbour' }]);
+}
+/** Only UC1's row may differ from the snapshot, and only in the given columns. */
+async function expectOnlyChannelChange(before: Awaited<ReturnType<typeof everything>>, row: typeof channels.$inferSelect, changes: Partial<typeof channels.$inferSelect>) {
+	expect(await rowOf('UC1')).toEqual({ ...row, ...changes });
+	const others = (state: typeof before) => ({ ...state, channels: state.channels.filter(({ id }) => id !== 'UC1') });
+	expect(others(await everything())).toEqual(others(before));
 }
 
-function callLoad(channelId: string, user: typeof OWNER | null = OWNER, query = '') {
-	return load({
-		params: { id: channelId },
-		locals: { user },
-		url: new URL(`http://localhost/channels/${channelId}/feedback${query ? `?${query}` : ''}`)
-	} as never);
-}
+const SETTINGS = { enabled: 'on', cadence: 'weekly', category: 'question', threshold: '3' };
 
-async function seedDigest(channelId: string, over: Record<string, unknown> = {}) {
-	const [row] = await testDb().db
-		.insert(feedbackDigests)
-		.values({
-			channelId,
-			windowStart: '1970-01-01T00:00:00.000Z',
-			windowEnd: '2026-01-07T00:00:00.000Z',
-			status: 'complete',
-			commentsClassified: 6,
-			createdAt: `2026-01-01T00:${String(digestSeq++ % 60).padStart(2, '0')}:00.000Z`,
-			...over
-		})
-		.returning({ id: feedbackDigests.id });
-	return row.id;
-}
+test('everything that spends credits is for the owner, and nobody reaches another team’s channel', async () => {
+	const fields: Record<keyof typeof actions, Fields> = { settings: SETTINGS, analyzeHistory: { months: '3' }, dryRun: { months: '3' }, generate: {}, reveal: { evidenceId: '1' } };
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(...(Object.keys(fields) as (keyof typeof actions)[])), fc.constantFrom('signed out', 'member', 'admin', 'foreign', 'missing'), async (name, caller) => {
+			await seed(caller === 'foreign' ? { channel: { orgId: 'org-2' } } : {});
+			const before = await everything();
+			const user = caller === 'signed out' ? null : { ...TEST_OWNER, orgRole: caller === 'member' || caller === 'admin' ? caller : ('owner' as const) };
+			const reply = post(name, fields[name], { user, ...(caller === 'missing' ? { id: 'UC-missing' } : {}) });
+			// Any member may read the evidence; here none is stored.
+			if (name === 'reveal' && (caller === 'member' || caller === 'admin')) expect(await reply).toMatchObject({ status: 404, data: { scope: 'reveal' } });
+			else await expect(reply).rejects.toMatchObject({ status: caller === 'signed out' ? 401 : caller === 'member' || caller === 'admin' ? 403 : 404 });
+			expect(await everything()).toEqual(before);
+			expect(mocks.startFeedbackPreview).not.toHaveBeenCalled();
+		}),
+		{ numRuns: 100 }
+	);
+});
 
-test('load returns the newest complete digest with findings and sanitized evidence', async () => {
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-	const rawSource = 'raw source text must never reach the default load';
-	await testDb().db.insert(comments).values({
-		id: 'c1',
-		channelId: 'UC1',
-		text: rawSource,
-		publishedAt: '2026-01-01T00:00:00.000Z',
-		status: 'approved',
-		decidedBy: 'ai'
+test('settings are stored as chosen, with the categories in one fixed order, and a form with any invalid field changes nothing', async () => {
+	const CATEGORIES = ['question', 'criticism', 'correction', 'request'];
+	const formArb = fc.record({
+		enabled: fc.constantFrom('on', null),
+		cadence: fc.constantFrom('weekly', 'per_100', 'manual', 'weekly', 'per_100', 'manual', 'daily', '', null),
+		category: fc.oneof({ weight: 6, arbitrary: fc.shuffledSubarray(CATEGORIES, { minLength: 1 }) }, fc.constantFrom<string[]>([], ['question', 'hate'], ['Question'])),
+		threshold: fc.oneof({ weight: 6, arbitrary: fc.integer({ min: 2, max: 10 }).map(String) }, fc.constantFrom('1', '11', '2.5', 'x', '', null))
 	});
-	const digestId = await seedDigest('UC1');
-	const [finding] = await testDb().db
-		.insert(feedbackFindings)
-		.values({ digestId, category: 'question', summary: '3 comments asked: when is the next video', supporterCount: 3 })
-		.returning({ id: feedbackFindings.id });
-	await testDb().db.insert(findingEvidence).values({
-		findingId: finding.id,
-		commentId: 'c1',
-		sanitizedExcerpt: 'when is the next video',
-		hasAbuse: 0
-	});
-
-	const data = (await callLoad('UC1')) as unknown as {
-		latest: { id: number } | null;
-		findings: { summary: string; evidence: { sanitizedExcerpt: string }[] }[];
-		settings: { enabled: boolean; categories: string[] };
-	};
-	expect(data.latest?.id).toBe(digestId);
-	expect(data.findings).toHaveLength(1);
-	expect(data.findings[0].summary).toBe('3 comments asked: when is the next video');
-	expect(data.findings[0].evidence[0].sanitizedExcerpt).toBe('when is the next video');
-	expect(data.settings).toMatchObject({ enabled: true, categories: ['question', 'criticism', 'correction', 'request'] });
-	// The default load stays concealed-only: neither secrets nor raw source text reach the browser.
-	expect(JSON.stringify(data)).not.toContain('refreshTokenEnc');
-	expect(JSON.stringify(data)).not.toContain(rawSource);
-});
-
-test('load exposes only history activity and preview-use state, never continuation tokens or raw text', async () => {
-	await seedChannel('UC1', 'org-1', {
-		feedbackEnabled: 1,
-		feedbackHistoryBoundary: '2025-01-01T00:00:00.000Z',
-		feedbackHistoryPageToken: 'private-history-token',
-		feedbackDryRunUsedAt: '2026-01-01T00:00:00.000Z'
-	});
-	await testDb().db.insert(feedbackHistoryComments).values({ id: 'private-id', channelId: 'UC1', text: 'private historical text', publishedAt: '2025-01-02T00:00:00.000Z' });
-
-	const data = await callLoad('UC1');
-
-	expect(data).toMatchObject({ history: { active: true, boundary: '2025-01-01T00:00:00.000Z' }, dryRunUsed: true });
-	expect(JSON.stringify(data)).not.toContain('private-history-token');
-	expect(JSON.stringify(data)).not.toContain('private-id');
-	expect(JSON.stringify(data)).not.toContain('private historical text');
-});
-
-test('load surfaces a newer failed digest alongside the last complete one', async () => {
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-	await seedDigest('UC1');
-	await seedDigest('UC1', { status: 'failed', error: 'scoring', windowStart: '2026-01-07T00:00:00.000Z', windowEnd: '2026-01-14T00:00:00.000Z' });
-
-	const data = (await callLoad('UC1')) as { digests: { status: string }[]; latest: { status: string } | null };
-	expect(data.digests.map((d) => d.status)).toEqual(['failed', 'complete']);
-	expect(data.latest?.status).toBe('complete');
-});
-
-test('load still finds the last complete digest when newer failed rows fill the history', async () => {
-	// The 10-row history list is capped — a streak of failures must not bury
-	// the last complete digest and make the page claim none exists (codex).
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-	const completeId = await seedDigest('UC1');
-	for (let i = 0; i < 11; i++) {
-		await seedDigest('UC1', { status: 'failed', error: 'scoring', windowStart: `2026-02-${String(i + 1).padStart(2, '0')}T00:00:00.000Z`, windowEnd: `2026-03-${String(i + 1).padStart(2, '0')}T00:00:00.000Z` });
-	}
-
-	const data = (await callLoad('UC1')) as { latest: { id: number; status: string } | null };
-	expect(data.latest).toMatchObject({ id: completeId, status: 'complete' });
-});
-
-test('?digest= selects an earlier complete digest and exposes its paid findings', async () => {
-	// A multi-page history drain produces one complete digest per page — the
-	// page must expose every batch's findings, not just the newest (codex).
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-	const olderId = await seedDigest('UC1', { windowEnd: '2025-12-01T00:00:00.000Z' });
-	const [olderFinding] = await testDb().db
-		.insert(feedbackFindings)
-		.values({ digestId: olderId, category: 'question', summary: 'page-one finding', supporterCount: 4 })
-		.returning({ id: feedbackFindings.id });
-	await testDb().db.insert(findingEvidence).values({ findingId: olderFinding.id, commentId: 'c1', sanitizedExcerpt: 'old evidence', hasAbuse: 0 });
-	const newerId = await seedDigest('UC1');
-	const [newerFinding] = await testDb().db
-		.insert(feedbackFindings)
-		.values({ digestId: newerId, category: 'request', summary: 'page-two finding', supporterCount: 2 })
-		.returning({ id: feedbackFindings.id });
-	await testDb().db.insert(findingEvidence).values({ findingId: newerFinding.id, commentId: 'c2', sanitizedExcerpt: 'new evidence', hasAbuse: 0 });
-
-	const selected = (await callLoad('UC1', OWNER, `digest=${olderId}`)) as unknown as {
-		latest: { id: number } | null;
-		selected: { id: number } | null;
-		findings: { summary: string }[];
-	};
-	expect(selected.latest?.id).toBe(newerId);
-	expect(selected.selected?.id).toBe(olderId);
-	expect(selected.findings.map((f) => f.summary)).toEqual(['page-one finding']);
-
-	// No param: the newest complete digest is the default selection.
-	const def = (await callLoad('UC1')) as unknown as { selected: { id: number } | null; findings: { summary: string }[] };
-	expect(def.selected?.id).toBe(newerId);
-	expect(def.findings.map((f) => f.summary)).toEqual(['page-two finding']);
-});
-
-test('a forged or stale ?digest= id falls back to the latest complete digest', async () => {
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-	await seedChannel('UC2', 'org-1', { feedbackEnabled: 1 });
-	const foreignId = await seedDigest('UC2');
-	const ownId = await seedDigest('UC1');
-	const failedId = await seedDigest('UC1', { status: 'failed', error: 'scoring' });
-
-	for (const query of [`digest=${foreignId}`, `digest=${failedId}`, 'digest=abc', 'digest=99999']) {
-		const data = (await callLoad('UC1', OWNER, query)) as unknown as { selected: { id: number } | null };
-		expect(data.selected?.id).toBe(ownId);
-	}
-});
-
-test('load rejects a channel owned by another org with 404 — digest contents never leak', async () => {
-	await seedChannel('UC1', 'org-2', { feedbackEnabled: 1 });
-	await seedDigest('UC1');
-
-	await expect(callLoad('UC1')).rejects.toMatchObject({ status: 404 });
-});
-
-describe('feedback load: unpaid organization state', () => {
-	beforeEach(() => {
-		mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
-	});
-
-	afterEach(() => {
-		mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
-	});
-
-	test('an unpaid organization is flagged so the page can show the paused banner', async () => {
-		await updateOrg('org-1', { creditsRemaining: null });
-		await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-		expect(await callLoad('UC1')).toMatchObject({ ingestionPaused: true });
-	});
-
-	test('a funded organization is not flagged', async () => {
-		await updateOrg('org-1', { creditsRemaining: 5 });
-		await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-		expect(await callLoad('UC1')).toMatchObject({ ingestionPaused: false });
-	});
-
-	test('a failed billing read is a loud load error, never a silent false', async () => {
-		await testDb().db.delete(organizations).where(eq(organizations.id, 'org-1'));
-		await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		try {
-			await expect(callLoad('UC1')).rejects.toMatchObject({ status: 500 });
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('billing state'), 'org-1', expect.any(Error));
-		} finally {
-			errorSpy.mockRestore();
-		}
-	});
-});
-
-test('load rejects a signed-out request with 401', async () => {
-	await seedChannel('UC1');
-	await expect(callLoad('UC1', null)).rejects.toMatchObject({ status: 401 });
-});
-
-function postSettings(
-	channelId: string,
-	fields: Record<string, string | string[]>,
-	user: (Omit<typeof OWNER, 'orgRole'> & { orgRole: string }) | null = OWNER
-) {
-	const form = new FormData();
-	for (const [key, value] of Object.entries(fields)) {
-		for (const v of Array.isArray(value) ? value : [value]) form.append(key, v);
-	}
-	return actions.settings({ params: { id: channelId }, request: new Request('http://localhost/', { method: 'POST', body: form }), locals: { user } } as never);
-}
-
-function postFeedbackAction(
-	action: 'analyzeHistory' | 'dryRun',
-	channelId: string,
-	fields: Record<string, string>,
-	user: (Omit<typeof OWNER, 'orgRole'> & { orgRole: string }) | null = OWNER
-) {
-	const form = new FormData();
-	for (const [key, value] of Object.entries(fields)) form.set(key, value);
-	return actions[action]({ params: { id: channelId }, request: new Request('http://localhost/', { method: 'POST', body: form }), locals: { user } } as never);
-}
-
-test('settings persists enabled, cadence, categories, and threshold', async () => {
-	await seedChannel('UC1');
-	const res = await postSettings('UC1', {
-		enabled: 'on',
-		cadence: 'per_100',
-		category: ['request', 'question'], // reversed — stored in canonical order
-		threshold: '5'
-	});
-	expect(res).toMatchObject({ ok: true, scope: 'settings' });
-	const ch = await testDb().db.select().from(channels).where(eq(channels.id, 'UC1')).get();
-	expect(ch).toMatchObject({
-		feedbackEnabled: 1,
-		feedbackCadence: 'per_100',
-		feedbackCategories: 'question,request',
-		feedbackThreshold: 5
-	});
-});
-
-test.each([{ cadence: 'daily' }, { cadence: 'hourly' }, { cadence: '' }])(
-	'settings rejects cadence "$cadence" with 400 and changes nothing',
-	async ({ cadence }) => {
-		await seedChannel('UC1');
-		const res = await postSettings('UC1', { cadence, category: 'question', threshold: '3' });
-		expect(res).toMatchObject({ status: 400, data: { scope: 'settings' } });
-		const ch = await testDb().db.select().from(channels).where(eq(channels.id, 'UC1')).get();
-		expect(ch?.feedbackCadence).toBeNull();
-	}
-);
-
-test('settings rejects a forged category value loudly', async () => {
-	await seedChannel('UC1');
-	const res = await postSettings('UC1', { cadence: 'weekly', category: ['question', 'hate'], threshold: '3' });
-	expect(res).toMatchObject({ status: 400, data: { scope: 'settings', error: 'Unknown feedback category.' } });
-});
-
-test('settings rejects an empty category mask — a digest with no categories is meaningless', async () => {
-	await seedChannel('UC1');
-	const res = await postSettings('UC1', { cadence: 'weekly', threshold: '3' });
-	expect(res).toMatchObject({ status: 400, data: { scope: 'settings' } });
-});
-
-test.each([{ t: '1' }, { t: '11' }, { t: '2.5' }, { t: 'x' }])(
-	'settings rejects threshold "$t" with 400',
-	async ({ t }) => {
-		await seedChannel('UC1');
-		const res = await postSettings('UC1', { cadence: 'weekly', category: 'question', threshold: t });
-		expect(res).toMatchObject({ status: 400, data: { scope: 'settings' } });
-	}
-);
-
-test('settings rejects a cross-org channel with 404 and changes nothing', async () => {
-	await seedChannel('UC1', 'org-2');
-	// ownedChannel gates first — cross-org is a thrown 404 before any field parse.
-	await expect(
-		postSettings('UC1', { enabled: 'on', cadence: 'weekly', category: 'question', threshold: '3' })
-	).rejects.toMatchObject({ status: 404 });
-	const ch = await testDb().db.select().from(channels).where(eq(channels.id, 'UC1')).get();
-	expect(ch?.feedbackEnabled).toBeNull();
-});
-
-test('generate runs a forced digest and echoes the outcome', async () => {
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-	mocks.generateFeedbackDigest.mockResolvedValue({ status: 'complete', findings: 2, commentsClassified: 6 });
-
-	const res = await actions.generate({ params: { id: 'UC1' }, locals: { user: OWNER } } as never);
-	expect(mocks.generateFeedbackDigest).toHaveBeenCalledWith('UC1', { force: true, deadline: expect.any(Number) });
-	expect(res).toMatchObject({ ok: true, scope: 'digest' });
-});
-
-test('generate reports that an incomplete history batch continues in the background on manual cadence', async () => {
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1, feedbackCadence: 'manual', feedbackHistoryBoundary: '2025-01-01T00:00:00.000Z' });
-	mocks.generateFeedbackDigest.mockResolvedValue({ status: 'complete', findings: 1, commentsClassified: 4, historyRemaining: true });
-
-	const result = await actions.generate({ params: { id: 'UC1' }, locals: { user: OWNER } } as never);
-
-	expect(result).toMatchObject({ ok: true, scope: 'digest', message: expect.stringContaining('The history scan continues in the background.') });
-});
-
-test('generate explains an empty history batch continues automatically', async () => {
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1, feedbackHistoryBoundary: '2025-01-01T00:00:00.000Z' });
-	mocks.generateFeedbackDigest.mockResolvedValue({ status: 'empty', historyRemaining: true });
-
-	const result = await actions.generate({ params: { id: 'UC1' }, locals: { user: OWNER } } as never);
-
-	expect(result).toMatchObject({ ok: true, scope: 'digest', message: 'This history batch was scanned. The next batch runs automatically.' });
-});
-
-test('generate refuses a disabled channel before calling the job', async () => {
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 0 });
-	const res = await actions.generate({ params: { id: 'UC1' }, locals: { user: OWNER } } as never);
-	expect(res).toMatchObject({ status: 400 });
-	expect(mocks.generateFeedbackDigest).not.toHaveBeenCalled();
-});
-
-test('generate maps a failed run to a loud 502, not a silent success', async () => {
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-	mocks.generateFeedbackDigest.mockResolvedValue({ status: 'failed', reason: 'scoring' });
-	const res = await actions.generate({ params: { id: 'UC1' }, locals: { user: OWNER } } as never);
-	expect(res).toMatchObject({ status: 502, data: { scope: 'digest' } });
-});
-
-test('generate maps a deferred run to a 409 the UI can show', async () => {
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-	mocks.generateFeedbackDigest.mockResolvedValue({ status: 'deferred', reason: 'credits' });
-	const res = await actions.generate({ params: { id: 'UC1' }, locals: { user: OWNER } } as never);
-	expect(res).toMatchObject({ status: 409, data: { scope: 'digest' } });
-	expect(JSON.stringify(res)).toContain('retry automatically');
-});
-
-test('a deferred run on manual cadence never promises an automatic retry', async () => {
-	// Manual cadence means cron never picks this channel — telling the user
-	// it "will retry automatically" is a lie (codex).
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1, feedbackCadence: 'manual' });
-	mocks.generateFeedbackDigest.mockResolvedValue({ status: 'deferred', reason: 'deadline' });
-	const res = await actions.generate({ params: { id: 'UC1' }, locals: { user: OWNER } } as never);
-	expect(res).toMatchObject({ status: 409, data: { scope: 'digest' } });
-	expect(JSON.stringify(res)).not.toContain('cron');
-	expect(JSON.stringify(res)).toContain('Generate now');
-});
-
-test('generate claims the channel lease — a channel mid-scan returns 409 without calling the job', async () => {
-	// Without the claim, a manual run can overlap a cron digest and the
-	// failure path can clobber the concurrent success (codex).
-	await seedChannel('UC1', 'org-1', {
-		feedbackEnabled: 1,
-		leaseExpiresAt: new Date(Date.now() + 60_000).toISOString()
-	});
-	const res = await actions.generate({ params: { id: 'UC1' }, locals: { user: OWNER } } as never);
-	expect(res).toMatchObject({ status: 409, data: { scope: 'digest' } });
-	expect(mocks.generateFeedbackDigest).not.toHaveBeenCalled();
-});
-
-test('generate releases its lease when the run finishes', async () => {
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-	mocks.generateFeedbackDigest.mockResolvedValue({ status: 'complete', findings: 0, commentsClassified: 2 });
-	await actions.generate({ params: { id: 'UC1' }, locals: { user: OWNER } } as never);
-	const ch = await testDb().db.select().from(channels).where(eq(channels.id, 'UC1')).get();
-	expect(ch?.leaseExpiresAt).toBeNull();
-});
-
-test('generate rejects a cross-org channel with 404', async () => {
-	await seedChannel('UC1', 'org-2', { feedbackEnabled: 1 });
-	await expect(
-		actions.generate({ params: { id: 'UC1' }, locals: { user: OWNER } } as never)
-	).rejects.toMatchObject({ status: 404 });
-	expect(mocks.generateFeedbackDigest).not.toHaveBeenCalled();
-});
-
-// Feedback digests spend org credits (one per classified comment on metered
-// orgs) — arming or triggering that spend is owner-only, same as every other
-// money-moving action (codeant security finding).
-const MEMBER = { ...OWNER, orgRole: 'member' as const };
-const ADMIN = { ...OWNER, orgRole: 'admin' as const };
-
-test('settings rejects a non-owner member with 403 — arming credit spend is owner-only', async () => {
-	await seedChannel('UC1');
-	await expect(
-		postSettings('UC1', { enabled: 'on', cadence: 'weekly', category: 'question', threshold: '3' }, MEMBER)
-	).rejects.toMatchObject({ status: 403 });
-	const ch = await testDb().db.select().from(channels).where(eq(channels.id, 'UC1')).get();
-	expect(ch?.feedbackEnabled).toBeNull();
-});
-
-test('generate rejects a non-owner member with 403 before calling the job', async () => {
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-	await expect(
-		actions.generate({ params: { id: 'UC1' }, locals: { user: MEMBER } } as never)
-	).rejects.toMatchObject({ status: 403 });
-	expect(mocks.generateFeedbackDigest).not.toHaveBeenCalled();
-});
-
-test('analyzeHistory queues one independent feedback checkpoint without running moderation synchronously', async () => {
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1, cursor: '2026-06-01T00:00:00.000Z', nextPageToken: 'live-page' });
-
-	const result = await postFeedbackAction('analyzeHistory', 'UC1', { months: '3' });
-
-	expect(result).toMatchObject({ ok: true, scope: 'history', message: 'History scan started — up to 100 comments per background batch, and nothing is moderated. Each batch adds a digest below.' });
-	const channel = (await testDb().db.select().from(channels).where(eq(channels.id, 'UC1')).get())!;
-	expect(Date.parse(channel.feedbackHistoryBoundary ?? '')).toBeGreaterThan(Date.now() - 91 * 24 * 60 * 60 * 1000);
-	expect(Date.parse(channel.feedbackHistoryBoundary ?? '')).toBeLessThanOrEqual(Date.now() - 89 * 24 * 60 * 60 * 1000);
-	expect(channel.feedbackHistoryPageToken).toBeNull();
-	// A fresh scan id per request scopes this run's charge anchors — the
-	// value that lets an identical re-request debit again later.
-	expect(channel.feedbackHistoryScanId).toEqual(expect.any(String));
-	expect(channel.cursor).toBe('2026-06-01T00:00:00.000Z');
-	expect(channel.nextPageToken).toBe('live-page');
-	expect(mocks.generateFeedbackDigest).not.toHaveBeenCalled();
-});
-
-test('analyzeHistory will not reset an active feedback job or charge it again', async () => {
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1, feedbackHistoryBoundary: '2025-01-01T00:00:00.000Z', feedbackHistoryScanId: 'scan-live', feedbackHistoryPageToken: 'page-2' });
-
-	const result = await postFeedbackAction('analyzeHistory', 'UC1', { months: '1' });
-
-	expect(result).toMatchObject({ status: 409, data: { scope: 'history' } });
-	expect(await testDb().db.select({ id: channels.id }).from(channels).where(and(eq(channels.id, 'UC1'), eq(channels.feedbackHistoryBoundary, '2025-01-01T00:00:00.000Z'), eq(channels.feedbackHistoryScanId, 'scan-live'), eq(channels.feedbackHistoryPageToken, 'page-2'))).all()).toHaveLength(1);
-});
-
-test('a completed feedback history scan can be re-requested — the new run mints its own scan id', async () => {
-	// The owner may re-analyze the identical window as often as they like:
-	// each accepted request plants a fresh nonce so this run's charges are
-	// new anchors rather than replays of the previous scan's (I4 billing).
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-
-	const first = await postFeedbackAction('analyzeHistory', 'UC1', { months: '3' });
-	expect(first).toMatchObject({ ok: true });
-	const firstScanId = (await testDb().db.select().from(channels).where(eq(channels.id, 'UC1')).get())!.feedbackHistoryScanId;
-	expect(firstScanId).toEqual(expect.any(String));
-
-	// The drain finished: completion clears boundary, page token, and nonce.
-	await testDb().db.update(channels)
-		.set({ feedbackHistoryBoundary: null, feedbackHistoryPageToken: null, feedbackHistoryScanId: null })
-		.where(eq(channels.id, 'UC1'));
-
-	const second = await postFeedbackAction('analyzeHistory', 'UC1', { months: '3' });
-	expect(second).toMatchObject({ ok: true });
-	const secondScanId = (await testDb().db.select().from(channels).where(eq(channels.id, 'UC1')).get())!.feedbackHistoryScanId;
-	expect(secondScanId).toEqual(expect.any(String));
-	expect(secondScanId).not.toBe(firstScanId);
-});
-
-test.each([
-	{ label: 'dry-run deployment', dryRun: 'true', active: 1, enabled: 1 },
-	{ label: 'disabled feedback', dryRun: 'false', active: 1, enabled: 0 },
-	{ label: 'paused channel', dryRun: 'false', active: 0, enabled: 1 }
-])('analyzeHistory rejects a $label before checkpointing', async ({ dryRun, active, enabled }) => {
-	mocks.env.DRY_RUN = dryRun;
-	await seedChannel('UC1', 'org-1', { active, feedbackEnabled: enabled });
-
-	const result = await postFeedbackAction('analyzeHistory', 'UC1', { months: '3' });
-
-	expect(result).toMatchObject({ status: 409, data: { scope: 'history' } });
-	expect((await testDb().db.select().from(channels).where(eq(channels.id, 'UC1')).get())?.feedbackHistoryBoundary).toBeNull();
-});
-
-test('analyzeHistory rejects invalid windows and callers without owner access', async () => {
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-	expect(await postFeedbackAction('analyzeHistory', 'UC1', { months: 'all' })).toMatchObject({ status: 400 });
-	await expect(postFeedbackAction('analyzeHistory', 'UC1', { months: '3' }, null)).rejects.toMatchObject({ status: 401 });
-	await expect(postFeedbackAction('analyzeHistory', 'UC1', { months: '3' }, MEMBER)).rejects.toMatchObject({ status: 403 });
-	await expect(postFeedbackAction('analyzeHistory', 'UC1', { months: '3' }, ADMIN)).rejects.toMatchObject({ status: 403 });
-	mocks.env.DRY_RUN = 'invalid';
-	await expect(postFeedbackAction('analyzeHistory', 'UC1', { months: '3' })).rejects.toMatchObject({ status: 500 });
-	expect((await testDb().db.select().from(channels).where(eq(channels.id, 'UC1')).get())?.feedbackHistoryBoundary).toBeNull();
-	mocks.env.DRY_RUN = 'false';
-	await seedChannel('UC2', 'org-2', { feedbackEnabled: 1 });
-	await expect(postFeedbackAction('analyzeHistory', 'UC2', { months: '3' })).rejects.toMatchObject({ status: 404 });
-	expect(mocks.generateFeedbackDigest).not.toHaveBeenCalled();
-});
-
-async function updateOrg(orgId: string, values: Partial<typeof organizations.$inferInsert>) {
-	await testDb().db.update(organizations).set(values).where(eq(organizations.id, orgId));
-}
-
-async function historyBoundaryOf(id: string) {
-	return (await testDb().db.select().from(channels).where(eq(channels.id, id)).get())?.feedbackHistoryBoundary;
-}
-
-async function seedSubscriptionPeriod(options: { invoiceId: string; status: string; periodEnd?: 'past' | 'future'; includedCredits?: number; consumedCredits?: number }) {
-	const now = Date.now();
-	await testDb().db.insert(stripeSubscriptionPeriods).values({
-		orgId: 'org-1',
-		subscriptionId: `sub-${options.invoiceId}`,
-		invoiceId: options.invoiceId,
-		periodKey: options.invoiceId,
-		periodStart: new Date(now - 86_400_000).toISOString(),
-		periodEnd: new Date(options.periodEnd === 'past' ? now - 1 : now + 86_400_000).toISOString(),
-		includedCredits: options.includedCredits ?? 100,
-		consumedCredits: options.consumedCredits ?? 0,
-		status: options.status
-	});
-}
-
-// History analysis spends real money per classified comment — the same
-// purchase/key gate as overview history must run BEFORE the checkpoint is
-// planted, or a never-paying org drains the deployment key forever (codex).
-test.each([
-	{ name: 'a null balance', org: { creditsRemaining: null } },
-	{ name: 'a zero balance', org: { creditsRemaining: 0 } },
-	{ name: 'a Stripe customer with no completed purchase', org: { stripeCustomerId: 'cus-abandoned', creditsRemaining: null } },
-	{
-		name: 'an exhausted paid subscription period',
-		org: { plan: 'hosted', creditsRemaining: null },
-		period: { invoiceId: 'exhausted-period', status: 'paid', includedCredits: 50, consumedCredits: 50 }
-	}
-])('analyzeHistory denies an org with $name before checkpointing', async ({ org, period }) => {
-	await updateOrg('org-1', org);
-	if (period) await seedSubscriptionPeriod(period);
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-	const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	try {
-		const res = (await postFeedbackAction('analyzeHistory', 'UC1', { months: '3' })) as { status: number; data: Record<string, unknown> };
-
-		expect(res).toMatchObject({
-			status: 402,
-			data: { scope: 'history', historyAccess: 'purchase', error: expect.stringContaining('purchase credits, subscribe, or buy the lifetime deal') }
-		});
-		expect(await historyBoundaryOf('UC1')).toBeNull();
-		expect(warnSpy).toHaveBeenCalledWith('feedback history analysis blocked:', { channelId: 'UC1', orgId: 'org-1', reason: 'purchase' });
-	} finally {
-		warnSpy.mockRestore();
-	}
-});
-
-test.each([
-	{ name: 'missing', openaiKeyEnc: null },
-	{ name: 'encrypted whitespace', openaiKeyEnc: encrypt(' \t\n ') }
-])('a lifetime org with a $name key cannot queue feedback history', async ({ openaiKeyEnc }) => {
-	await updateOrg('org-1', { plan: 'lifetime', creditsRemaining: null, openaiKeyEnc });
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-
-	const res = await postFeedbackAction('analyzeHistory', 'UC1', { months: '3' });
-
-	expect(res).toMatchObject({
-		status: 402,
-		data: { scope: 'history', historyAccess: 'key', error: expect.stringContaining('your own OpenAI API key') }
-	});
-	expect(await historyBoundaryOf('UC1')).toBeNull();
-});
-
-test('a lifetime org with a CORRUPT stored key gets a loud 503 — not "add a key"', async () => {
-	await updateOrg('org-1', { plan: 'lifetime', creditsRemaining: null, openaiKeyEnc: 'not-valid-encrypted-data' });
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		const res = await postFeedbackAction('analyzeHistory', 'UC1', { months: '3' });
-
-		expect(res).toMatchObject({
-			status: 503,
-			data: { scope: 'history', error: 'Could not verify access to history scans. Please try again.' }
-		});
-		expect(await historyBoundaryOf('UC1')).toBeNull();
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('a lifetime org with a stored key queues feedback history', async () => {
-	await updateOrg('org-1', { plan: 'lifetime', creditsRemaining: null, openaiKeyEnc: encrypt('synthetic-lifetime-key') });
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-
-	const res = await postFeedbackAction('analyzeHistory', 'UC1', { months: '3' });
-
-	expect(res).toMatchObject({ ok: true, scope: 'history' });
-	expect(await historyBoundaryOf('UC1')).not.toBeNull();
-});
-
-test('a failing access check is a loud 503, never a silently planted checkpoint', async () => {
-	await testDb().db.delete(organizations).where(eq(organizations.id, 'org-1'));
-	await seedChannel('UC1', 'org-1', { feedbackEnabled: 1 });
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		const res = await postFeedbackAction('analyzeHistory', 'UC1', { months: '3' });
-
-		expect(res).toMatchObject({ status: 503, data: { scope: 'history' } });
-		expect(await historyBoundaryOf('UC1')).toBeNull();
-		expect(errorSpy).toHaveBeenCalledWith('feedback history access check failed:', 'UC1', expect.any(Error));
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('feedback dry run plants a pending row, kicks the runner, and returns immediately', async () => {
-	mocks.env.DRY_RUN = 'true';
-	await seedChannel('UC1');
-	// Keep the kicked run in flight — a resolved mock's finally releases the
-	// claim lease before the assertion can read it.
-	mocks.runFeedbackPreview.mockReturnValue(new Promise(() => {}));
-
-	const result = await postFeedbackAction('dryRun', 'UC1', { months: 'all' });
-
-	// Bound to the claimed row — a delete/reconnect on the same channel id
-	// must abort the preview instead of running the new connector (cubic).
-	expect(mocks.startFeedbackPreview).toHaveBeenCalledWith('UC1', {
-		boundary: '1970-01-01T00:00:00.000Z',
-		claim: { orgId: 'org-1', refreshTokenEnc: 'enc', leaseExpiresAt: expect.any(String) }
-	});
-	expect(result).toMatchObject({
-		ok: true,
-		scope: 'feedbackDryRun',
-		dryRunUsed: true,
-		message: expect.stringContaining('Recent digests')
-	});
-	// No inline result — the response returns before classification, so there
-	// is nothing to render but the start message.
-	expect(result).not.toHaveProperty('preview');
-	// The planted row is the resume record: windowStart pins the requested
-	// boundary, windowEnd is the plant stamp the drainer ages the row by.
-	const row = await testDb().db.select().from(feedbackDigests).where(eq(feedbackDigests.channelId, 'UC1')).get();
-	expect(row).toMatchObject({ status: 'dry-run-pending', windowStart: '1970-01-01T00:00:00.000Z', creditsUsed: null });
-	const channel = (await testDb().db.select().from(channels).where(eq(channels.id, 'UC1')).get())!;
-	expect(channel.feedbackDryRunUsedAt).toBeTruthy();
-	// The claim's 60s lease stays with the channel — the kicked runner
-	// executes under it and the drainer re-claims after it expires; the
-	// action itself never holds work across the response.
-	expect(channel.leaseExpiresAt).toBeTruthy();
-	// The pending state reaches the next load (autoRefresh polls it into the
-	// feed) — reload is never required to see the preview started.
-	const data = (await callLoad('UC1')) as unknown as { digests: { id: number; status: string }[] };
-	expect(data.digests.find((d) => d.id === row?.id)?.status).toBe('dry-run-pending');
-
-	const denied = await postFeedbackAction('dryRun', 'UC1', { months: '3' });
-	expect(denied).toMatchObject({ status: 409, data: { scope: 'feedbackDryRun', error: expect.stringContaining('Limited to 1 free feedback dry run') } });
-	expect(mocks.startFeedbackPreview).toHaveBeenCalledTimes(1);
-});
-
-test('the planted row is kicked to the node runner unawaited — cron remains the backstop', async () => {
-	// On adapter-node the process outlives the response, so the action kicks
-	// runFeedbackPreview without awaiting it: the preview lands within
-	// seconds instead of a cron tick. Netlify may freeze the invocation —
-	// the row stays pending and the MOD-231 drainer resolves it.
-	await seedChannel('UC1');
-
-	const result = await postFeedbackAction('dryRun', 'UC1', { months: '3' });
-	expect(result).toMatchObject({ ok: true });
-
-	const row = (await testDb().db.select().from(feedbackDigests).where(eq(feedbackDigests.channelId, 'UC1')).get())!;
-	expect(mocks.runFeedbackPreview).toHaveBeenCalledWith('UC1', row.id, {
-		boundary: row.windowStart,
-		deadline: expect.any(Number),
-		claim: { orgId: 'org-1', refreshTokenEnc: 'enc', leaseExpiresAt: expect.any(String) }
-	});
-});
-
-test('a kicked runner that dies leaves the pending row for the drainer — loud, never silent', async () => {
-	// If the unawaited run throws, the row resolves to 'dry-run-failed'
-	// inside runFeedbackPreview (deadline aborts stay pending for cron); the
-	// action's fire-and-forget catch only needs to log — but it MUST log.
-	await seedChannel('UC1');
-	mocks.runFeedbackPreview.mockRejectedValue(new Error('boom'));
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		const result = await postFeedbackAction('dryRun', 'UC1', { months: '3' });
-		expect(result).toMatchObject({ ok: true });
-		await vi.waitFor(() => {
-			expect(errorSpy).toHaveBeenCalledWith('feedback preview runner failed for channel:', 'UC1', expect.any(Error));
-		});
-		// And crucially the fire-and-forget catch never touches the row — the
-		// plant stays 'dry-run-pending' so the cron drainer resumes it (the
-		// whole point of the durable pending row, cubic PR #178).
-		const row = (await testDb().db.select().from(feedbackDigests).where(eq(feedbackDigests.channelId, 'UC1')).get())!;
-		expect(row.status).toBe('dry-run-pending');
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('a failed preview plant consumes its allowance, writes no row, and returns only a sanitized error', async () => {
-	await seedChannel('UC1');
-	mocks.startFeedbackPreview.mockRejectedValue(new Error('private provider response token-123'));
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		const result = await postFeedbackAction('dryRun', 'UC1', { months: '3' });
-		expect(result).toMatchObject({ status: 500, data: { scope: 'feedbackDryRun', attempted: true, error: expect.stringContaining('one free preview') } });
-		expect(JSON.stringify(result)).not.toContain('token-123');
-		expect(errorSpy).toHaveBeenCalledWith('feedback dry run failed for channel:', 'UC1', expect.any(Error));
-		expect(await testDb().db.select().from(feedbackDigests).where(eq(feedbackDigests.channelId, 'UC1')).all()).toHaveLength(0);
-		// Planting failed before the runner could take the lease over — the
-		// action must release its own claim lease or the channel reads busy to
-		// moderation and other claims for the remaining ~60s (cubic+codex).
-		expect((await testDb().db.select().from(channels).where(eq(channels.id, 'UC1')).get())?.leaseExpiresAt).toBeNull();
-		expect(await postFeedbackAction('dryRun', 'UC1', { months: '3' })).toMatchObject({ status: 409 });
-		expect(mocks.startFeedbackPreview).toHaveBeenCalledTimes(1);
-		expect(mocks.runFeedbackPreview).not.toHaveBeenCalled();
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('feedback dry run validates access and inputs before claiming its allowance', async () => {
-	await seedChannel('UC1');
-	await expect(postFeedbackAction('dryRun', 'UC1', { months: '2' }, null)).rejects.toMatchObject({ status: 401 });
-	await expect(postFeedbackAction('dryRun', 'UC1', { months: '3' }, MEMBER)).rejects.toMatchObject({ status: 403 });
-	await expect(postFeedbackAction('dryRun', 'UC1', { months: '3' }, ADMIN)).rejects.toMatchObject({ status: 403 });
-	expect(await postFeedbackAction('dryRun', 'UC1', { months: '7' })).toMatchObject({ status: 400 });
-	mocks.env.DRY_RUN = 'invalid';
-	await expect(postFeedbackAction('dryRun', 'UC1', { months: '3' })).rejects.toMatchObject({ status: 500 });
-	await seedChannel('UCpaused', 'org-1', { active: 0 });
-	mocks.env.DRY_RUN = 'false';
-	expect(await postFeedbackAction('dryRun', 'UCpaused', { months: '3' })).toMatchObject({ status: 409 });
-	await seedChannel('UC2', 'org-2');
-	await expect(postFeedbackAction('dryRun', 'UC2', { months: '3' })).rejects.toMatchObject({ status: 404 });
-	for (const id of ['UC1', 'UCpaused', 'UC2']) {
-		expect((await testDb().db.select().from(channels).where(eq(channels.id, id)).get())?.feedbackDryRunUsedAt).toBeNull();
-	}
-	expect(mocks.startFeedbackPreview).not.toHaveBeenCalled();
-	expect(mocks.runFeedbackPreview).not.toHaveBeenCalled();
-});
-
-// Unpaid hosted orgs get one free dry run for life, shared with moderation previews.
-describe('feedback dry run for an unpaid org on the hosted deployment', () => {
-	const UNPAID_COPY = 'This organization has used its one free dry run. Buy credits or subscribe on the Usage page to run more.';
-	const NOT_RETURNED = 'Your free dry run could not be given back. Contact us from the Contact page.';
-	let warnSpy: { mockRestore(): void };
-
-	beforeEach(async () => {
-		mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
-		warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-		await updateOrg('org-1', { creditsRemaining: null });
-		// Keep each started preview in flight so its claim lease stays held.
-		mocks.runFeedbackPreview.mockReturnValue(new Promise(() => {}));
-	});
-
-	afterEach(() => {
-		mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
-		mocks.env.UNLIMITED_ACCESS_EMAILS = '';
-		warnSpy.mockRestore();
-	});
-
-	test('the first preview spends the free dry run, and the next channel is refused before a preview starts', async () => {
-		await seedChannel('UC1');
-		await seedChannel('UC2');
-
-		expect(await postFeedbackAction('dryRun', 'UC1', { months: '3' })).toMatchObject({ ok: true, dryRunUsed: true });
-
-		expect(await postFeedbackAction('dryRun', 'UC2', { months: '3' })).toMatchObject({ status: 402, data: { scope: 'feedbackDryRun', error: UNPAID_COPY } });
-		expect(mocks.startFeedbackPreview).toHaveBeenCalledTimes(1);
-		expect((await testDb().db.select().from(channels).where(eq(channels.id, 'UC2')).get())?.feedbackDryRunUsedAt).toBeNull();
-	});
-
-	test('a free dry run already spent on moderation refuses a feedback preview', async () => {
-		await updateOrg('org-1', { freeDryRunUsedAt: '2026-01-01T00:00:00.000Z' });
-		await seedChannel('UC1');
-
-		expect(await postFeedbackAction('dryRun', 'UC1', { months: '3' })).toMatchObject({ status: 402, data: { scope: 'feedbackDryRun', error: UNPAID_COPY } });
-		expect(mocks.startFeedbackPreview).not.toHaveBeenCalled();
-	});
-
-	test('a busy channel is refused and gives the free dry run back', async () => {
-		await seedChannel('UC-busy', 'org-1', { leaseExpiresAt: '2099-01-01T00:00:00.000Z' });
-		await seedChannel('UC2');
-
-		expect(await postFeedbackAction('dryRun', 'UC-busy', { months: '3' })).toMatchObject({ status: 409, data: { scope: 'feedbackDryRun' } });
-		expect(await freeDryRunStampOf('org-1')).toBeNull();
-		expect(await postFeedbackAction('dryRun', 'UC2', { months: '3' })).toMatchObject({ ok: true });
-	});
-
-	test('a complimentary owner previews every channel without spending the free dry run', async () => {
-		await testDb().db.insert(users).values({ id: OWNER.id, googleSub: 'sub-owner', email: 'owner@example.test', displayName: 'Owner' });
-		await testDb().db.insert(memberships).values({ userId: OWNER.id, orgId: 'org-1', role: 'owner' });
-		mocks.env.UNLIMITED_ACCESS_EMAILS = 'owner@example.test';
-		await seedChannel('UC1');
-		await seedChannel('UC2');
-
-		expect(await postFeedbackAction('dryRun', 'UC1', { months: '3' })).toMatchObject({ ok: true });
-		expect(await postFeedbackAction('dryRun', 'UC2', { months: '3' })).toMatchObject({ ok: true });
-		expect(await freeDryRunStampOf('org-1')).toBeNull();
-	});
-
-	test('a refused feedback preview whose free run cannot be given back keeps its reason and says so', async () => {
-		await seedChannel('UC-busy', 'org-1', { leaseExpiresAt: '2099-01-01T00:00:00.000Z' });
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		const realUpdate = testDb().db.update.bind(testDb().db);
-		const updateSpy = vi.spyOn(testDb().db, 'update').mockImplementation(((table: unknown) => {
-			const builder = realUpdate(table as never);
-			return {
-				set: (values: Record<string, unknown>) => {
-					if (values.freeDryRunUsedAt === null) throw new Error('release write failed');
-					return builder.set(values as never);
-				}
-			};
-		}) as never);
-		try {
-			expect(await postFeedbackAction('dryRun', 'UC-busy', { months: '3' })).toMatchObject({
-				status: 409,
-				data: { scope: 'feedbackDryRun', error: `This channel is busy. Retry in a minute. ${NOT_RETURNED}` }
+	await fc.assert(
+		fc.asyncProperty(formArb, fc.constantFrom(0, 1, null), async (form, feedbackEnabled) => {
+			await seed({ channel: { feedbackEnabled } });
+			const [before, row] = [await everything(), await rowOf('UC1')];
+			const reply = await post('settings', form);
+			const threshold = Number(form.threshold);
+			const wrong = !['weekly', 'per_100', 'manual'].includes(form.cadence ?? '') ? /Cadence/
+				: form.category.some((category) => !CATEGORIES.includes(category)) ? /Unknown/
+				: form.category.length === 0 ? /at least one/
+				: Number.isInteger(threshold) && threshold >= 2 && threshold <= 10 ? null : /2 to 10/;
+			if (wrong) {
+				expect(reply).toEqual({ status: 400, data: { scope: 'settings', error: expect.stringMatching(wrong) } });
+				expect(await everything()).toEqual(before);
+				return;
+			}
+			expect(reply).toMatchObject({ ok: true, scope: 'settings' });
+			await expectOnlyChannelChange(before, row, {
+				feedbackEnabled: form.enabled ? 1 : 0, feedbackCadence: form.cadence, feedbackThreshold: threshold,
+				feedbackCategories: CATEGORIES.filter((category) => form.category.includes(category)).join(',')
 			});
-			expect(errorSpy).toHaveBeenCalledWith('free dry run release failed', expect.objectContaining({ orgId: 'org-1' }));
-		} finally {
-			updateSpy.mockRestore();
-			errorSpy.mockRestore();
+		}),
+		{ numRuns: 150 }
+	);
+});
+
+const envArb = fc.constantFrom('false', 'false', 'false', 'false', 'true', 'ture', undefined);
+
+test('a history scan is queued from the chosen window only when it can run, is paid for and none is running', async () => {
+	const payerArb = fc.constantFrom({ org: { creditsRemaining: 1 }, denied: null }, { org: {}, denied: null }, { org: { creditsRemaining: null }, denied: 'purchase' }, { org: { plan: 'lifetime' }, denied: 'key' }, { org: { plan: 'lifetime', openaiKeyEnc: 'not-ciphertext' }, denied: 'unknown' });
+	const stateArb = fc.record({ active: fc.constantFrom(1, 1, 1, 0), feedbackEnabled: fc.constantFrom(1, 1, 1, 0, null), feedbackHistoryBoundary: fc.option(isoTimestampArb, { nil: null, freq: 2 }), feedbackHistoryPageToken: fc.option(idArb, { nil: null }), feedbackHistoryScanId: fc.option(idArb, { nil: null }), cursor: isoTimestampArb, nextPageToken: idArb });
+	await fc.assert(
+		fc.asyncProperty(
+			fc.record({ state: stateArb, dryRun: envArb, months: fc.oneof({ weight: 4, arbitrary: presetArb.map(String) }, badMonthsArb, fc.constantFrom('all', null)), payer: payerArb, busyUntil: fc.option(futureIsoArb(NOW + 60_000), { nil: null, freq: 2 }), lease: fc.option(pastIsoArb(NOW), { nil: null }) }),
+			async ({ state, dryRun, months, payer, busyUntil, lease }) => {
+				await seed({ channel: { ...state, leaseExpiresAt: busyUntil ?? lease }, org: payer.org });
+				mocks.env.DRY_RUN = dryRun;
+				const [before, row] = [await everything(), await rowOf('UC1')];
+				const from = Date.now();
+				const request = post('analyzeHistory', { months });
+				const refused = async (status: number, error: RegExp, extra = {}) => {
+					expect(await request).toEqual({ status, data: { scope: 'history', error: expect.stringMatching(error), ...extra } });
+					expect(await everything()).toEqual(before);
+				};
+				// Without a choice the page's default of three months applies.
+				if (!isPreset(months ?? '3')) return refused(400, /1, 3, 6, 12, or 24/);
+				if (dryRun !== 'true' && dryRun !== 'false') {
+					await expect(request).rejects.toMatchObject({ status: 500, body: { message: expect.stringContaining('DRY_RUN') } });
+					expect(await everything()).toEqual(before);
+					return;
+				}
+				if (dryRun === 'true') return refused(409, /dry-run mode/);
+				if (!state.active || !state.feedbackEnabled) return refused(409, /Resume the channel and enable/);
+				if (payer.denied === 'unknown') {
+					await refused(503, /Could not verify/);
+					expect(logs.error).toHaveBeenCalledWith(expect.any(String), 'UC1', expect.any(Error));
+					return;
+				}
+				if (payer.denied) {
+					await refused(402, payer.denied === 'key' ? /requires your own OpenAI API key/ : /purchase credits/, { historyAccess: payer.denied });
+					expect(logs.warn.mock.calls).toEqual([[expect.any(String), { channelId: 'UC1', orgId: 'org-1', reason: payer.denied }]]);
+					return;
+				}
+				// Restarting a running scan would charge its comments again.
+				if (state.feedbackHistoryBoundary || busyUntil) return refused(409, /already running|busy/);
+
+				expect(await request).toEqual({ ok: true, scope: 'history', message: expect.stringMatching(/started/) });
+				const { feedbackHistoryBoundary, feedbackHistoryScanId } = await rowOf('UC1');
+				expectWindowStart(feedbackHistoryBoundary!, Number(months ?? '3'), from, Date.now());
+				await expectOnlyChannelChange(before, row, { feedbackHistoryBoundary, feedbackHistoryPageToken: null, feedbackHistoryScanId });
+				expect(feedbackHistoryScanId).toMatch(/\w/);
+				// The id scopes what the scan is charged for, so each scan gets its own.
+				expect(feedbackHistoryScanId).not.toBe(state.feedbackHistoryScanId);
+			}
+		),
+		{ numRuns: 250 }
+	);
+});
+
+const REFUSED = { busy: { leaseExpiresAt: new Date(NOW + DAY_MS).toISOString() }, paused: { active: 0 }, used: { feedbackDryRunUsedAt: new Date(NOW - DAY_MS).toISOString() } };
+
+test('a preview starts once on a usable channel and answers before it finishes, and a refused one changes nothing', async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.record({
+				months: fc.oneof({ weight: 4, arbitrary: presetArb.map(String) }, badMonthsArb, fc.constantFrom('all', null)), dryRun: fc.constantFrom('false', 'true', 'false', 'true', 'ture', undefined),
+				funded: fc.boolean(), freeRunSpent: fc.constantFrom(false, false, false, true), refusal: fc.constantFrom(null, null, null, null, 'busy', 'paused', 'used'), outcome: fc.constantFrom('finishes', 'finishes', 'dies', 'cannot start'), leaseLost: fc.boolean()
+			}),
+			async ({ months, dryRun, funded, freeRunSpent, refusal, outcome, leaseLost }) => {
+				await seed({ org: { creditsRemaining: funded ? 5 : null, freeDryRunUsedAt: freeRunSpent ? new Date(NOW - DAY_MS).toISOString() : null }, channel: refusal ? REFUSED[refusal] : {} });
+				mocks.env.DRY_RUN = dryRun;
+				const runner = Promise.withResolvers<object>();
+				mocks.runFeedbackPreview.mockReturnValue(runner.promise);
+				if (outcome === 'cannot start') mocks.startFeedbackPreview.mockRejectedValueOnce(new Error(SECRET));
+				const [before, row] = [await everything(), await rowOf('UC1')];
+				const from = Date.now();
+				const request = post('dryRun', { months });
+				const window = months ?? '3';
+				const refused = async (status: number, error: RegExp) => {
+					expect(await request).toEqual({ status, data: { scope: 'feedbackDryRun', error: expect.stringMatching(error) } });
+				};
+				const spent = !funded && freeRunSpent && refusal !== 'used';
+				const runs = (window === 'all' || isPreset(window)) && (dryRun === 'true' || dryRun === 'false') && !refusal && !spent;
+				if (!runs) {
+					if (window !== 'all' && !isPreset(window)) await refused(400, /1, 3, 6, 12, 24.*all time/);
+					else if (dryRun !== 'true' && dryRun !== 'false') await expect(request).rejects.toMatchObject({ status: 500, body: { message: expect.stringContaining('DRY_RUN') } });
+					else if (refusal === 'paused') await refused(409, /Resume/);
+					else if (spent) await refused(402, /one free dry run/);
+					else await refused(409, refusal === 'used' ? /one free feedback|1 free feedback/ : /busy/);
+					expect(await everything()).toEqual(before);
+					expect(mocks.runFeedbackPreview).not.toHaveBeenCalled();
+					return;
+				}
+
+				const reply = await request;
+				const to = Date.now();
+				const [[channelId, { boundary, claim }]] = mocks.startFeedbackPreview.mock.calls;
+				expect([channelId, claim]).toEqual(['UC1', { orgId: 'org-1', refreshTokenEnc: 'enc', leaseExpiresAt: expect.any(String) }]);
+				expectWindowStart(boundary, window === 'all' ? 'all' : Number(window), from, to);
+				const digests = await testDb().db.select().from(feedbackDigests).all();
+				const claimed = { ...row, feedbackDryRunUsedAt: expect.any(String) };
+				if (outcome === 'cannot start') {
+					expect(reply).toEqual({ status: 500, data: { scope: 'feedbackDryRun', attempted: true, error: expect.stringMatching(/used your one free/) } });
+					expect(JSON.stringify(reply)).not.toContain(SECRET);
+					expect(logs.error.mock.calls).toEqual([[expect.any(String), 'UC1', expect.objectContaining({ message: SECRET })]]);
+					expect(await rowOf('UC1')).toEqual({ ...claimed, leaseExpiresAt: null });
+					expect(digests).toEqual([]);
+					expect(mocks.runFeedbackPreview).not.toHaveBeenCalled();
+				} else {
+					expect(reply).toEqual({ ok: true, scope: 'feedbackDryRun', dryRunUsed: true, message: expect.stringMatching(/started/) });
+					expect(digests).toEqual([expect.objectContaining({ channelId: 'UC1', status: 'dry-run-pending', windowStart: boundary, creditsUsed: null })]);
+					// Still running: the channel stays claimed for as long as it may take.
+					expect(await rowOf('UC1')).toEqual({ ...claimed, leaseExpiresAt: claim.leaseExpiresAt });
+					expect(mocks.runFeedbackPreview.mock.calls).toEqual([['UC1', digests[0].id, { boundary, deadline: expect.any(Number), claim }]]);
+					const { deadline } = mocks.runFeedbackPreview.mock.calls[0][2];
+					expect(deadline).toBeGreaterThan(to);
+					expect(Date.parse(claim.leaseExpiresAt)).toBeGreaterThan(deadline);
+					const stolen = new Date(NOW + 2 * DAY_MS).toISOString();
+					if (leaseLost) await testDb().db.update(channels).set({ leaseExpiresAt: stolen }).where(eq(channels.id, 'UC1'));
+					if (outcome === 'dies') runner.reject(new Error(SECRET));
+					else runner.resolve({});
+					// The release follows the runner; a claim somebody else took meanwhile is not released.
+					if (leaseLost) await new Promise((resolve) => setTimeout(resolve, 5));
+					await vi.waitFor(async () => expect(await rowOf('UC1')).toEqual({ ...claimed, leaseExpiresAt: leaseLost ? stolen : null }), { interval: 2 });
+					expect(logs.error.mock.calls).toEqual(outcome === 'dies' ? [[expect.any(String), 'UC1', expect.objectContaining({ message: SECRET })]] : []);
+				}
+				await testDb().db.update(channels).set({ leaseExpiresAt: null }).where(eq(channels.id, 'UC1'));
+				expect(await post('dryRun', { months: '3' })).toMatchObject({ status: 409, data: { error: expect.stringMatching(/already used/) } });
+				if (!funded) expect(await post('dryRun', { months: '3' }, { id: 'UC2' })).toMatchObject({ status: 402 });
+				expect(mocks.startFeedbackPreview).toHaveBeenCalledTimes(1);
+			}
+		),
+		{ numRuns: 200 }
+	);
+});
+
+test('a preview that cannot be claimed, or whose claim cannot be released, is reported without its cause', async () => {
+	await seed();
+	const update = testDb().db.update.bind(testDb().db);
+	const broken = vi.spyOn(testDb().db, 'update').mockImplementation(() => {
+		throw new Error(SECRET);
+	});
+	const reply = await post('dryRun', { months: '3' });
+	expect(reply).toEqual({ status: 500, data: { scope: 'feedbackDryRun', error: expect.stringMatching(/could not be started/) } });
+	expect(JSON.stringify(reply)).not.toContain(SECRET);
+	expect(logs.error.mock.calls).toEqual([[expect.any(String), 'UC1', expect.objectContaining({ message: SECRET })]]);
+	expect(mocks.startFeedbackPreview).not.toHaveBeenCalled();
+
+	broken.mockImplementation(((table: typeof channels) => ({
+		set: (values: Partial<typeof channels.$inferInsert>) => {
+			if (values.leaseExpiresAt === null) throw new Error(SECRET);
+			return update(table).set(values);
 		}
-	});
-
-	test('a funded org previews every channel without spending the free dry run', async () => {
-		await updateOrg('org-1', { creditsRemaining: 100 });
-		await seedChannel('UC1');
-		await seedChannel('UC2');
-
-		expect(await postFeedbackAction('dryRun', 'UC1', { months: '3' })).toMatchObject({ ok: true });
-		expect(await postFeedbackAction('dryRun', 'UC2', { months: '3' })).toMatchObject({ ok: true });
-		expect(await freeDryRunStampOf('org-1')).toBeNull();
-	});
+	})) as unknown as typeof update);
+	logs.error.mockClear();
+	expect(await post('dryRun', { months: '3' })).toMatchObject({ ok: true });
+	await vi.waitFor(() => expect(logs.error.mock.calls).toEqual([[expect.any(String), 'UC1', expect.objectContaining({ message: SECRET })]]));
+	broken.mockRestore();
 });
 
-function postReveal(
-	channelId: string,
-	evidenceId: string,
-	user: typeof OWNER | typeof MEMBER | null = OWNER,
-	confirmedAbuse?: string
-) {
-	const form = new FormData();
-	form.set('evidenceId', evidenceId);
-	if (confirmedAbuse !== undefined) form.set('confirmedAbuse', confirmedAbuse);
-	return actions.reveal({
-		params: { id: channelId },
-		request: new Request('http://localhost/', { method: 'POST', body: form }),
-		locals: { user }
-	} as never);
-}
-
-async function seedRevealEvidence(channelId: string, commentId: string, text: string, hasAbuse = 1) {
-	await testDb().db.insert(comments).values({
-		id: commentId,
-		channelId,
-		authorChannelId: 'author-secret',
-		authorName: 'Author Secret',
-		text,
-		publishedAt: '2026-01-01T00:00:00.000Z',
-		status: 'approved',
-		decidedBy: 'ai'
-	});
-	const digestId = await seedDigest(channelId);
-	const [finding] = await testDb().db
-		.insert(feedbackFindings)
-		.values({ digestId, category: 'criticism', summary: 'Two viewers reported audio trouble', supporterCount: 2 })
-		.returning({ id: feedbackFindings.id });
-	const [evidence] = await testDb().db
-		.insert(findingEvidence)
-		.values({ findingId: finding.id, commentId, sanitizedExcerpt: 'audio trouble', hasAbuse })
-		.returning({ id: findingEvidence.id });
-	return evidence.id;
-}
-
-test('historical-only evidence stays concealed on load and reveals only after the abusive-content confirmation', async () => {
-	await seedChannel('UC1');
-	const raw = 'historical source with abusive wording';
-	await testDb().db.insert(feedbackHistoryComments).values({ id: 'history-c1', channelId: 'UC1', text: raw, publishedAt: '2025-01-01T00:00:00.000Z' });
-	const digestId = await seedDigest('UC1');
-	const [finding] = await testDb().db.insert(feedbackFindings).values({ digestId, category: 'criticism', summary: 'Two viewers reported a problem', supporterCount: 2 }).returning({ id: feedbackFindings.id });
-	const [evidence] = await testDb().db.insert(findingEvidence).values({ findingId: finding.id, commentId: 'history-c1', sanitizedExcerpt: 'concealed excerpt', hasAbuse: 1 }).returning({ id: findingEvidence.id });
-
-	const loaded = await callLoad('UC1');
-	expect(JSON.stringify(loaded)).not.toContain(raw);
-	expect(await postReveal('UC1', String(evidence.id))).toEqual({ scope: 'reveal', evidenceId: evidence.id, confirmationRequired: true });
-	await expect(postReveal('UC1', String(evidence.id), OWNER, 'yes')).resolves.toEqual({ scope: 'reveal', evidenceId: evidence.id, text: raw });
-});
-
-test('abusive evidence requires explicit confirmation before returning the raw comment', async () => {
-	await seedChannel('UC1');
-	const raw = 'raw abusive original text';
-	const evidenceId = await seedRevealEvidence('UC1', 'c1', raw);
-
-	const result = await postReveal('UC1', String(evidenceId));
-
-	expect(result).toEqual({ scope: 'reveal', evidenceId, confirmationRequired: true });
-	expect(JSON.stringify(result)).not.toContain(raw);
-	expect(JSON.stringify(result)).not.toContain('Author Secret');
-	expect(JSON.stringify(result)).not.toContain('author-secret');
-});
-
-test('a reveal returns the text its digest classified when a later scan refreshed the snapshot (codex)', async () => {
-	// Scan-a analyzed 'OLD TEXT' and stored a digest; scan-b re-ran over the
-	// edited comment and refreshed the shared feedback_history_comments row
-	// to 'NEW TEXT'. The older digest is still selectable on the page — its
-	// evidence row pins the text it actually classified, or revealing it
-	// shows words the classifier never saw.
-	await seedChannel('UC1');
-	const digestId = await seedDigest('UC1');
-	const [finding] = await testDb().db
-		.insert(feedbackFindings)
-		.values({ digestId, category: 'question', summary: 'A viewer asked about timing', supporterCount: 1 })
-		.returning({ id: feedbackFindings.id });
-	const [evidence] = await testDb().db
-		.insert(findingEvidence)
-		.values({ findingId: finding.id, commentId: 'edited', sanitizedExcerpt: 'concealed excerpt', hasAbuse: 0, sourceText: 'OLD TEXT' })
-		.returning({ id: findingEvidence.id });
-	await testDb().db
-		.insert(feedbackHistoryComments)
-		.values({ id: 'edited', channelId: 'UC1', text: 'NEW TEXT', publishedAt: '2025-01-01T00:00:00.000Z', scanId: 'scan-b' });
-
-	await expect(postReveal('UC1', String(evidence.id))).resolves.toEqual({
-		scope: 'reveal',
-		evidenceId: evidence.id,
-		text: 'OLD TEXT'
-	});
-});
-
-test('a reveal serves pinned sourceText when the comment exists in neither store — the preview case', async () => {
-	// Preview comments are never inserted into comments or
-	// feedback_history_comments, so the evidence row's sourceText is the only
-	// copy of the analyzed text. A reveal guarded on a live store row would
-	// 404 despite having the text on hand (codeant PR 170).
-	await seedChannel('UC1');
-	const digestId = await seedDigest('UC1', { status: 'dry-run' });
-	const [finding] = await testDb().db
-		.insert(feedbackFindings)
-		.values({ digestId, category: 'question', summary: 'A viewer asked about pacing', supporterCount: 1 })
-		.returning({ id: feedbackFindings.id });
-	const [evidence] = await testDb().db
-		.insert(findingEvidence)
-		.values({ findingId: finding.id, commentId: 'preview-only', sanitizedExcerpt: 'concealed', hasAbuse: 0, sourceText: 'the pinned preview text' })
-		.returning({ id: findingEvidence.id });
-
-	await expect(postReveal('UC1', String(evidence.id))).resolves.toEqual({
-		scope: 'reveal',
-		evidenceId: evidence.id,
-		text: 'the pinned preview text'
-	});
-});
-
-test('a reveal prefers the historical snapshot when the comment exists in both stores (cubic)', async () => {
-	// The digest classified the snapshot's text — when moderation later
-	// re-stores the same comment (possibly edited since), the reveal must
-	// show what the classifier actually saw, not the drifted live row.
-	await seedChannel('UC1');
-	const evidenceId = await seedRevealEvidence('UC1', 'dup', 'edited live text', 0);
-	await testDb().db.insert(feedbackHistoryComments).values({ id: 'dup', channelId: 'UC1', text: 'original historical text', publishedAt: '2025-01-01T00:00:00.000Z' });
-
-	await expect(postReveal('UC1', String(evidenceId))).resolves.toEqual({
-		scope: 'reveal',
-		evidenceId,
-		text: 'original historical text'
-	});
-});
-
-test('non-abusive evidence reveals immediately without confirmation', async () => {
-	await seedChannel('UC1');
-	const evidenceId = await seedRevealEvidence('UC1', 'c1', 'ordinary original text', 0);
-
-	await expect(postReveal('UC1', String(evidenceId))).resolves.toEqual({
-		scope: 'reveal',
-		evidenceId,
-		text: 'ordinary original text'
-	});
-});
-
-test('reveal returns only the raw comment text for evidence on the requested channel', async () => {
-	await seedChannel('UC1');
-	const evidenceId = await seedRevealEvidence('UC1', 'c1', 'raw original text');
-
-	const result = await postReveal('UC1', String(evidenceId), OWNER, 'yes');
-	expect(result).toEqual({ scope: 'reveal', evidenceId, text: 'raw original text' });
-	expect(JSON.stringify(result)).not.toContain('Author Secret');
-	expect(JSON.stringify(result)).not.toContain('author-secret');
-});
-
-test('reveal allows a non-owner organization member to read evidence', async () => {
-	await seedChannel('UC1');
-	const evidenceId = await seedRevealEvidence('UC1', 'c1', 'member-visible raw text');
-
-	await expect(postReveal('UC1', String(evidenceId), MEMBER, 'yes')).resolves.toEqual({
-		scope: 'reveal',
-		evidenceId,
-		text: 'member-visible raw text'
-	});
-});
-
-test('reveal rejects another organization channel with 404', async () => {
-	await seedChannel('UC2', 'org-2');
-	const evidenceId = await seedRevealEvidence('UC2', 'c2', 'other organization text');
-
-	await expect(postReveal('UC2', String(evidenceId))).rejects.toMatchObject({ status: 404 });
-});
-
-test('reveal does not accept evidence belonging to a different channel digest', async () => {
-	await seedChannel('UC1');
-	await seedChannel('UC2');
-	const evidenceId = await seedRevealEvidence('UC2', 'c2', 'different channel text');
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-	const result = await postReveal('UC1', String(evidenceId));
-	expect(result).toMatchObject({
-		status: 404,
-		data: { scope: 'reveal', evidenceId, error: 'The original comment is no longer available.' }
-	});
-	expect(errorSpy).toHaveBeenCalledOnce();
-	errorSpy.mockRestore();
-});
-
-test.each(['1.5', '0', '-1', '9007199254740992'])(
-	'reveal rejects invalid evidence id %s with 400',
-	async (evidenceId) => {
-		await seedChannel('UC1');
-		const result = await postReveal('UC1', evidenceId);
-		expect(result).toMatchObject({
-			status: 400,
-			data: { scope: 'reveal', error: 'Invalid evidence id.' }
-		});
-	}
-);
-
-test('reveal returns 404 when the source comment has been deleted', async () => {
-	await seedChannel('UC1');
-	const evidenceId = await seedRevealEvidence('UC1', 'c1', 'soon deleted');
-	await testDb().db.delete(comments).where(eq(comments.id, 'c1'));
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-	const result = await postReveal('UC1', String(evidenceId));
-	expect(result).toMatchObject({
-		status: 404,
-		data: { scope: 'reveal', evidenceId, error: 'The original comment is no longer available.' }
-	});
-	expect(errorSpy).toHaveBeenCalledOnce();
-	errorSpy.mockRestore();
+test('evidence shows the words its digest read, asks first when they are abusive, and says nothing about who wrote them', async () => {
+	const textArb = fc.option(fc.string({ minLength: 1, maxLength: 40 }), { nil: null, freq: 2 });
+	await fc.assert(
+		fc.asyncProperty(
+			fc.record({ pinned: textArb, snapshotText: textArb, live: textArb, hasAbuse: fc.constantFrom(0, 1), confirmedAbuse: fc.constantFrom('yes', 'yes', 'no', null), digest: fc.constantFrom('own', 'own', 'own', 'other channel'), storesOf: fc.constantFrom('UC1', 'UC1', 'UC2'), role: fc.constantFrom('member', 'admin', 'owner') }),
+			fc.oneof({ weight: 6, arbitrary: fc.constant(null) }, fc.constantFrom('1.5', '0', '-1', '9007199254740992', 'x', '')),
+			async ({ pinned, snapshotText, live, hasAbuse, confirmedAbuse, digest, storesOf, role }, badId) => {
+				await seed();
+				const stored = { id: 'c1', channelId: storesOf, publishedAt: '2026-01-01T00:00:00.000Z' };
+				if (snapshotText !== null) await testDb().db.insert(feedbackHistoryComments).values({ ...stored, text: snapshotText });
+				if (live !== null) await testDb().db.insert(comments).values({ ...stored, text: live, authorName: 'Author Secret', authorChannelId: 'author-secret', status: 'approved', decidedBy: 'ai' });
+				const [{ digestId }] = await testDb().db.insert(feedbackDigests).values({ channelId: digest === 'own' ? 'UC1' : 'UC2', windowStart: '1970-01-01', windowEnd: '2026-01-01', status: 'complete' }).returning({ digestId: feedbackDigests.id });
+				const [{ findingId }] = await testDb().db.insert(feedbackFindings).values({ digestId, category: 'criticism', summary: 'audio', supporterCount: 2 }).returning({ findingId: feedbackFindings.id });
+				const [{ evidenceId }] = await testDb().db.insert(findingEvidence).values({ findingId, commentId: 'c1', sanitizedExcerpt: 'audio', hasAbuse, sourceText: pinned }).returning({ evidenceId: findingEvidence.id });
+				const reply = await post('reveal', { evidenceId: badId ?? String(evidenceId), confirmedAbuse }, { user: { ...TEST_OWNER, orgRole: role } });
+				if (badId !== null) {
+					expect(reply).toEqual({ status: 400, data: { scope: 'reveal', error: expect.stringMatching(/Invalid/) } });
+					return;
+				}
+				// An edit or a rescan after the digest must not change what it is shown to have read.
+				const text = pinned ?? (storesOf === 'UC1' ? (snapshotText ?? live) : null);
+				if (digest !== 'own' || text === null) {
+					expect(reply).toEqual({ status: 404, data: { scope: 'reveal', evidenceId, error: expect.stringMatching(/no longer available/) } });
+					expect(logs.error.mock.calls).toEqual([[expect.any(String), { channelId: 'UC1', evidenceId, userId: 'user-1' }]]);
+				} else expect(reply).toEqual({ scope: 'reveal', evidenceId, ...(hasAbuse && confirmedAbuse !== 'yes' ? { confirmationRequired: true } : { text }) });
+			}
+		),
+		{ numRuns: 200 }
+	);
 });

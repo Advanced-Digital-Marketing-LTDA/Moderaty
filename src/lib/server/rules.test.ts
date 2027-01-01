@@ -1,7 +1,7 @@
 import fc from 'fast-check';
 import { beforeEach, expect, test, vi } from 'vitest';
-import './testarbitraries';
-import { matchPreparedRule, matchRule, prepareRules, validateRule, type RuleRow } from './rules';
+import { alternationArb, backreferenceArb } from './testarbitraries';
+import { matchPreparedRule, matchRule, prepareRules, validateRule, type RuleRow } from '$lib/rules';
 
 // recheck is the real one unless a test makes it fail.
 const recheck = vi.hoisted(() => ({ failure: null as unknown }));
@@ -28,27 +28,19 @@ const verdict = (pattern: string) => {
 };
 const UNSAFE = 'rule #7 has an unsafe regex';
 
-// Alternatives whose pipes and parentheses must not be read as top-level ones.
-const atomArb = fc.constantFrom('a', 'b', 'aX', 'aY', '\\|a', '\\\\', '[|]', '[(]', '[)]', '[a|b]x', '(c|d)x', '((c)|d)', '\\d', '\\d<', '[\\1]', '.');
-const prefixArb = fc.oneof(fc.constantFrom('', '?:', '?=', '?!'), fc.constantFrom('n', '_a', '$a', 'é').map((name) => `?<${name}>`));
-
 test('a group is rejected exactly when two of its top-level alternatives are identical', () => {
-	const alternativeArb = fc.array(atomArb, { minLength: 1, maxLength: 2 }).map((atoms) => atoms.join(''));
 	fc.assert(
-		fc.property(fc.array(alternativeArb, { minLength: 1, maxLength: 4 }), prefixArb, fc.constantFrom('', '[a]', 'x'), (alternatives, prefix, lead) => {
-			const repeated = new Set(alternatives).size < alternatives.length;
-			expect(verdict(`${lead}(${prefix}${alternatives.join('|')})`)).toBe(repeated ? UNSAFE : 'accepted');
+		fc.property(alternationArb, ({ pattern, unsafe }) => {
+			expect(verdict(pattern)).toBe(unsafe ? UNSAFE : 'accepted');
 		}),
 		{ numRuns: 400 }
 	);
 });
 
 test('a pattern is rejected exactly when it refers back to a group', () => {
-	const fillerArb = fc.array(fc.constantFrom('a', '\\d', '\\k', '\\\\k<', '[\\1]', '\\\\1', '(x)'), { minLength: 1, maxLength: 4 }).map((parts) => parts.join(''));
-	const referenceArb = fc.oneof(fc.integer({ min: 1, max: 9 }).map((n) => `\\${n}`), fc.constantFrom('\\k<w>', '\\\\\\k<w>'));
 	fc.assert(
-		fc.property(fillerArb, fc.option(referenceArb, { nil: null }), fillerArb, (before, reference, after) => {
-			expect(verdict(`${before}${reference ?? ''}${after}`)).toBe(reference === null ? 'accepted' : UNSAFE);
+		fc.property(backreferenceArb, ({ pattern, unsafe }) => {
+			expect(verdict(pattern)).toBe(unsafe ? UNSAFE : 'accepted');
 		}),
 		{ numRuns: 300 }
 	);
