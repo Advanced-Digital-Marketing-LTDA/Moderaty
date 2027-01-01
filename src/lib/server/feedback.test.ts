@@ -50,6 +50,19 @@ test('comment and video text reach the model only inside a fresh data marker, on
 	);
 });
 
+test('a reasoning model is asked for little effort and never given a temperature, and any other model answers at temperature 0', async () => {
+	const reasoningArb = fc.tuple(fc.oneof(fc.nat({ max: 9 }).map((n) => `o${n}`), fc.constantFrom('gpt-5', 'gpt-6')), fc.constantFrom('', '-mini', '-luna', '.1')).map((parts) => parts.join(''));
+	const otherArb = fc.oneof(fc.constantFrom('gpt-4', 'gpt-4.1-nano', 'gpt-4o', 'gpt-3.5-turbo'), reasoningArb.map((name) => `ft:${name}`));
+	await fc.assert(
+		fc.asyncProperty(fc.oneof(reasoningArb.map((model) => ({ model, settings: { reasoning_effort: 'low' } })), otherArb.map((model) => ({ model, settings: { temperature: 0 } }))), async ({ model, settings }) => {
+			env.OPENAI_FEEDBACK_MODEL = model;
+			const fetch = stubChat(() => chatReply('{"category":"none","hasAbuse":false,"claim":""}'));
+			await classifyFeedback('text', CONTEXT, undefined, 'sk-org');
+			expect(readChat(fetch.mock.calls[0][1]).body).toEqual({ model, response_format: { type: 'json_object' }, ...settings });
+		})
+	);
+});
+
 test('a verdict with any missing, mistyped or oversized part is refused, never repaired', async () => {
 	const without = (key: string) => verdictArb.map((verdict) => ({ ...verdict, [key]: undefined }));
 	const badVerdictArb = fc.oneof(
@@ -80,8 +93,9 @@ test('a failed or late request is an error, and without a key from the caller no
 	await expect(classifyFeedback('text', CONTEXT, undefined, 'sk-org')).rejects.toThrow('feedback failed: 403');
 	stubChat(() => new Response('<html>'));
 	await expect(classifyFeedback('text', CONTEXT, undefined, 'sk-org')).rejects.toThrow('feedback returned invalid JSON');
-	stubChat(() => Promise.reject(new DeadlineExceededError()));
+	const late = stubChat(() => Promise.reject(new DeadlineExceededError()));
 	await expect(classifyFeedback('text', CONTEXT, Date.now() + 60_000, 'sk-org')).rejects.toBeInstanceOf(DeadlineExceededError);
+	expect(late).toHaveBeenCalled();
 
 	const fetch = stubChat(() => chatReply('{}'));
 	await expect(classifyFeedback('text', CONTEXT, Date.now() - 1, 'sk-org')).rejects.toBeInstanceOf(DeadlineExceededError);

@@ -127,7 +127,7 @@ test('Undo publishes a held or rejected comment once and records which action it
 				if (dryRun === 'true') expect(youtube.requests).toEqual([]);
 				else {
 					expect(remote.writes).toEqual([{ ids: ['c1'], state: 'published', ban: false }]);
-					expect(youtube.requests.map(({ route }) => route)).toEqual(['token', 'moderation']);
+					expect(youtube.requests.map(({ route, credential }) => [route, credential])).toEqual([['token', 'decrypted:grant'], ['moderation', 'Bearer access-token']]);
 				}
 			}
 		),

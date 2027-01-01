@@ -182,6 +182,7 @@ test('connecting claims a new, orphan or own-team channel, and never touches ano
 			}
 			expect(result).toBe('ok');
 			expect(decrypt(after.refreshTokenEnc)).toBe(refreshToken);
+			expect(after.refreshTokenEnc).not.toBe(refreshToken);
 			const claimed = { userId: OWNER.id, orgId: OWNER.orgId, title, active: 1, refreshTokenEnc: after.refreshTokenEnc };
 			// A reconnect keeps its place in the scan; a new channel starts at the connection, never in the past.
 			const connectedAt = new Date(START).toISOString();

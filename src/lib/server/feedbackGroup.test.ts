@@ -50,8 +50,8 @@ test('comments making the same claim form one finding, other themes stay apart, 
 			const shape = (supporterCount: number, category: string, latest: number, summary: string) => ({ supporterCount, category, latest, summary });
 			const expected = surfaced.map((group) => shape(group.length, group[0].category, Math.max(...group.map((comment) => Date.parse(comment.publishedAt))), findingSummary(group[0].category, group.length, group[0].claim)));
 			const actual = findings.map((finding) => shape(finding.supporterCount, finding.category, Date.parse(finding.latestAt), finding.summary));
-			expect(actual).toHaveLength(expected.length);
-			expect(actual).toEqual(expect.arrayContaining(expected));
+			const sorted = (list: typeof expected) => list.map((finding) => JSON.stringify(finding)).toSorted();
+			expect(sorted(actual)).toEqual(sorted(expected));
 			// Most supported first, then most recent, then by wording.
 			for (const [index, finding] of actual.entries()) {
 				if (index === 0) continue;

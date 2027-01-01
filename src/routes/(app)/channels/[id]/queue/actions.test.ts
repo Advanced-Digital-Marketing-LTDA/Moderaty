@@ -112,7 +112,7 @@ test('a decision reaches YouTube once, with the request already on record, and t
 				expect(new Date(audits[0].createdAt!).toISOString()).toBe(audits[0].createdAt);
 				expect(await neighbourOf()).toEqual(neighbour);
 				if (live) {
-					expect(youtube.requests.map(({ route }) => route)).toEqual(['token', action === 'delete' ? 'remove' : 'moderation']);
+					expect(youtube.requests.map(({ route, credential }) => [route, credential])).toEqual([['token', 'decrypted:grant'], [action === 'delete' ? 'remove' : 'moderation', 'Bearer access-token']]);
 					expect(remote.writes).toHaveLength(1);
 					expect(remote.comments.get(id)).toEqual(gone ? undefined : shown);
 					// The hold no longer applies; one already sent is left for the next run to reverse.

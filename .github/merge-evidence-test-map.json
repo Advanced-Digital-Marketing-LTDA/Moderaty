@@ -21198,7 +21198,10 @@
 				"file": "src/lib/server/feedback.test.ts",
 				"name": "a non-reasoning OPENAI_FEEDBACK_MODEL override keeps temperature 0"
 			},
-			"to": null,
+			"to": {
+				"file": "src/lib/server/feedback.test.ts",
+				"name": "a reasoning model is asked for little effort and never given a temperature, and any other model answers at temperature 0"
+			},
 			"reason": "Covered by \"comment and video text reach the model only inside a fresh data marker, on the key the caller resolved\" in the same file."
 		},
 		{

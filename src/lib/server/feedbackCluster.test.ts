@@ -127,8 +127,8 @@ test('a provider failure or unreadable reply keeps every original claim and says
 		})
 	);
 	vi.spyOn(http, 'fetchWithRetry').mockRejectedValue(new HttpTransportError('connection reset'));
-	expect(await clusterClaims(twoRows, undefined, KEY)).toMatchObject({ degraded: true });
-	expect(console.warn).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ reasons: [expect.stringContaining('connection reset')] }));
+	expect(await clusterClaims(twoRows, undefined, KEY)).toEqual({ assignments: twoRows.map(original), degraded: true });
+	expect(console.warn).toHaveBeenLastCalledWith(expect.stringMatching(/\w/), { category: 'question', reasons: [expect.stringContaining('connection reset')], fallbackComments: 2, inputComments: 2 });
 });
 
 test('running out of time, a missing key and internal faults are errors, never quiet recovery', async () => {
