@@ -93,7 +93,11 @@ test('the result sits beside the form on a wide screen and under it on a narrow 
 				// boxes at the same scroll position, so a scroll between two reads cannot shift one against the other.
 				const { entry, results } = await page.evaluate(() => {
 					window.scrollTo({ top: 0, behavior: 'instant' });
-					const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect().toJSON() as DOMRect;
+					const box = (selector: string) => {
+						const found = document.querySelector(selector);
+						if (!found) throw new Error(`${selector} is not on the page`);
+						return found.getBoundingClientRect().toJSON() as DOMRect;
+					};
 					return { entry: box('form.calculator'), results: box('.results') };
 				});
 				if (width === wide) {
