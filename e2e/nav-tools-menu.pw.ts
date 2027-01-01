@@ -20,7 +20,7 @@ async function openNavigation(page: Page) {
 
 const panelOf = async (page: Page, toggle: Locator) => page.locator(`#${await toggle.getAttribute('aria-controls')}`);
 
-test('every tool can be reached from the menu at any width', async ({ app, page }) => {
+test('every tool can be reached from the menu at any width', async ({ app, page, request }) => {
 	await fc.assert(
 		fc.asyncProperty(widthArb(WIDE), fc.nat(), async (width, pick) => {
 			await openPage(page, `${app.baseURL}/`, width);
@@ -32,16 +32,17 @@ test('every tool can be reached from the menu at any width', async ({ app, page 
 			await toggle.click();
 			await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 			const links = panel.getByRole('link');
-			const count = await links.count();
-			expect(count).toBeGreaterThan(0);
-			const link = links.nth(pick % count);
-			const href = (await link.getAttribute('href')) ?? '';
-			await link.click();
+			const hrefs = await links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('href') ?? ''));
+			expect(hrefs.length).toBeGreaterThan(0);
+			for (const href of hrefs) expect((await request.get(`${app.baseURL}${href}`)).status(), href).toBe(200);
+			const at = pick % hrefs.length;
+			const href = hrefs[at] ?? '';
+			await links.nth(at).click();
 			await expect(page).toHaveURL(`${app.baseURL}${href}`);
 			await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
 			await expect(panel).toHaveCount(0);
 		}),
-		{ numRuns: 5 }
+		{ numRuns: 5, examples: [[WIDE - 1, 0], [WIDE, 1]] }
 	);
 });
 
