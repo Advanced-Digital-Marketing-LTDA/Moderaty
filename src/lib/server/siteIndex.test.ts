@@ -1,6 +1,6 @@
 import fc from 'fast-check';
 import { render } from 'svelte/server';
-import { beforeEach, expect, test, vi } from 'vitest';
+import { beforeAll, beforeEach, expect, test, vi } from 'vitest';
 
 const ORIGIN = 'https://moderaty.example';
 const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
@@ -181,14 +181,18 @@ test('a page keeps its one address with or without a final slash, and a page tha
 	);
 });
 
-test('a public page is listed with a final slash exactly when the app serves it with one, so no listed address redirects', async () => {
+// The routes the app serves with a final slash. Loaded before the tests, so no test is charged with what an import runs.
+const slashed: string[] = [];
+beforeAll(async () => {
 	const options = import.meta.glob('../../routes/**/+{page,layout}{,.server}.ts', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
-	const slashed: string[] = [];
 	for (const [file, source] of Object.entries(options)) {
 		if (!/^export .*\btrailingSlash\b/m.test(source)) continue;
 		const { trailingSlash } = await import(/* @vite-ignore */ file);
 		if (trailingSlash === 'always') slashed.push(routeId(file));
 	}
+});
+
+test('a public page is listed with a final slash exactly when the app serves it with one, so no listed address redirects', () => {
 	for (const path of sitemapPaths().filter((page) => page !== '/')) {
 		const served = slashed.some((route) => `${withoutSlash(path)}/`.startsWith(`${route}/`));
 		expect(path.endsWith('/'), path).toBe(served);
