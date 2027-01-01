@@ -31,7 +31,7 @@ const abuseArb = fc
 	});
 // Innocent words, several of which contain a term or fold onto one without its accents.
 const cleanArb = fc.constantFrom('audio', 'Class', 'computar', 'Scunthorpe', 'pós-graduação', 'pôs', 'therapist', 'analyzing', 'a', '7').map((text) => ({ abuse: false, text }));
-const separatorArb = fc.constantFrom(' ', ' ', ' ', '  ', ', ', '. ', ' — ', '\n');
+const separatorArb = fc.constantFrom(' ', ' ', ' ', '  ', ', ', '. ', ' — ', '! ', '?! ', '\n');
 const commentArb = fc.array(fc.record({ token: fc.oneof(cleanArb, cleanArb, abuseArb), separator: separatorArb }), { maxLength: 9 }).map((parts) => {
 	const text = (render: (token: { abuse: boolean; text: string }) => string) => parts.map(({ token, separator }) => render(token) + separator).join('');
 	return {
@@ -87,5 +87,18 @@ test('a claim is kept as written, masked, or dropped when nothing readable survi
 		fc.property(commentArb, ({ original, masked, abuse, readable }) => {
 			expect(sanitizeClaim(original)).toBe(abuse === 0 ? original : readable < 2 ? '' : masked);
 		})
+	);
+});
+
+test('an exclamation mark after an insult never hides it, and one standing in for an i still masks', () => {
+	fc.assert(
+		fc.property(fc.constantFrom(...ABUSE_TERMS), fc.constantFrom('!', '!!!', '?!', '! ', '!*', '！'), fc.nat(), (term, ending, pick) => {
+			expect(redactAbuse(term + ending)).toEqual({ text: REDACTION + ending, redacted: 1 });
+			const inside = [...term.slice(0, -1).matchAll(/i(?! )/g)].map((match) => match.index);
+			if (inside.length === 0) return;
+			const at = inside[pick % inside.length];
+			expect(redactAbuse(`${term.slice(0, at)}!${term.slice(at + 1)}`)).toEqual({ text: REDACTION, redacted: 1 });
+		}),
+		{ numRuns: 500 }
 	);
 });
