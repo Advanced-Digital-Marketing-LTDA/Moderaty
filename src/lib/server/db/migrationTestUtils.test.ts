@@ -92,6 +92,23 @@ test('a unique rule written inside a table is part of its state', async () => {
 	);
 });
 
+test('a rebuilt table that loses a CHECK rule or a reference is refused', async () => {
+	const latest = '0080_signup_alerts.sql';
+	const client = await databaseBefore(latest);
+	const losses = [{ table: 'channels', complaint: 'CHECK rules of channels' }, { table: 'sessions', complaint: 'references of sessions' }];
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(...losses), wordArb, async ({ table, complaint }, word) => {
+			madeUp.sql = null;
+			const [{ sql }] = (await client.execute(`SELECT sql FROM sqlite_master WHERE name = '${table}'`)).rows;
+			// The same columns, without the constraints written after them.
+			const bare = String(sql).replace(/^CREATE TABLE \S+/, `CREATE TABLE t_${word}`).replace(/,\s*(CONSTRAINT|FOREIGN KEY)[\s\S]*(?=\n\))/, '');
+			madeUp.sql = [bare, `DROP TABLE ${table}`, `ALTER TABLE t_${word} RENAME TO ${table}`].join(';\n--> statement-breakpoint\n');
+			await expect(expectOnlyAdds(latest, {}, {})).rejects.toThrow(complaint);
+		}),
+		{ numRuns: 10 }
+	);
+});
+
 test('a row can only go where a table takes it', async () => {
 	const client = await databaseBefore(CONTRACT);
 	await expect(insertRow(client, 'channels', { id: 'channel' })).rejects.toThrow(/NOT NULL/);

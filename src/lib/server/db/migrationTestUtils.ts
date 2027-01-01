@@ -160,17 +160,30 @@ export async function rowsIn(client: Client, table: string): Promise<Row[]> {
 	return rows.map((row) => ({ ...row })).sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)) as Row[];
 }
 
+/** Each CHECK rule in a table's SQL, whole. */
+function checksIn(sql: string): string[] {
+	return [...sql.matchAll(/\bCHECK\s*\(/gi)].map(({ index }) => {
+		for (let at = sql.indexOf('(', index), depth = 0; at < sql.length; at++) {
+			if (sql[at] === '(') depth++;
+			else if (sql[at] === ')' && --depth === 0) return sql.slice(index, at + 1);
+		}
+		throw new Error(`unfinished CHECK rule in ${sql}`);
+	});
+}
+
 interface TableState {
 	columns: Row[];
+	checks: string[];
+	references: string[];
 	indexes: string[];
 	rows: Row[];
 }
 
-/** Every table with its columns, indexes and rows. */
+/** Every table with its columns, CHECK rules, references, indexes and rows. */
 export async function tableStates(client: Client): Promise<Record<string, TableState>> {
-	const { rows } = await client.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'");
+	const { rows } = await client.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'");
 	const states: Record<string, TableState> = {};
-	for (const { name } of rows) {
+	for (const { name, sql: definition } of rows) {
 		const table = String(name);
 		const columns = (await client.execute(`SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info('${table}') ORDER BY name`)).rows;
 		// A unique or primary key written inside the table has no SQL of its own, so it is named by its columns.
@@ -180,8 +193,11 @@ export async function tableStates(client: Client): Promise<Record<string, TableS
 			if (sql !== null) indexes.push(String(sql));
 			else indexes.push(`${origin} (${(await client.execute(`SELECT name FROM pragma_index_info('${index}')`)).rows.map((column) => column.name).join(', ')})`);
 		}
+		const references = (await client.execute(`SELECT "table", "from", "to", on_update, on_delete FROM pragma_foreign_key_list('${table}')`)).rows;
 		states[table] = {
 			columns: columns.map((column) => ({ ...column })) as Row[],
+			checks: checksIn(String(definition)),
+			references: references.map((reference) => JSON.stringify(reference)),
 			indexes,
 			rows: await rowsIn(client, table)
 		};
@@ -197,17 +213,19 @@ export async function expectSound(client: Client): Promise<void> {
 
 /**
  * Runs a migration on a stored seed and fails unless it only added: every
- * earlier table, column, index and row is still there and unchanged, and the
+ * earlier table, column, CHECK rule, reference, index and row is still there and unchanged, and the
  * new columns are exactly the ones named, each reading the value given on
  * every existing row.
  *
  * @param added - New columns by table, with the value (or the value for a row) that existing rows must read
+ * @param freed - Tables whose references the migration removes on purpose, all of them
  * @returns The migrated client and the names of the tables the migration created
  */
 export async function expectOnlyAdds(
 	migrationFile: string,
 	seed: Seed,
-	added: Record<string, Values | ((row: Row) => Values)>
+	added: Record<string, Values | ((row: Row) => Values)>,
+	freed: string[] = []
 ): Promise<{ client: Client; created: string[] }> {
 	const client = await databaseBefore(migrationFile, seed);
 	const before = await tableStates(client);
@@ -220,6 +238,8 @@ export async function expectOnlyAdds(
 		const extraFor = (row: Row) => (typeof extra === 'function' ? extra(row) : extra);
 		const oldNames = new Set(old.columns.map((column) => column.name));
 		expect(now.columns.filter((column) => oldNames.has(column.name)), `earlier columns of ${table}`).toEqual(old.columns);
+		expect(now.checks, `CHECK rules of ${table}`).toEqual(expect.arrayContaining(old.checks));
+		expect(now.references, `references of ${table}`).toEqual(freed.includes(table) ? [] : expect.arrayContaining(old.references));
 		expect(now.indexes, `earlier indexes of ${table}`).toEqual(expect.arrayContaining(old.indexes));
 		const sorted = (rows: object[]) => rows.map((row) => JSON.stringify(Object.entries(row).sort(([a], [b]) => alphabetically(a, b)))).sort(alphabetically);
 		expect(sorted(now.rows), `rows of ${table}`).toEqual(sorted(old.rows.map((row) => ({ ...row, ...extraFor(row) }))));

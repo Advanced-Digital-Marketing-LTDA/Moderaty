@@ -28082,7 +28082,7 @@
 				"name": "upgrades the synthetic base at 58 through the real journal exactly once"
 			},
 			"to": null,
-			"reason": "Covered by \"requests, previews and handles from any earlier release survive the upgrade, none is queued for a mail, and the deploy check passes\" in the same file."
+			"reason": "Covered by \"requests, previews, comments and handles from any earlier release survive the upgrade, none is queued for a mail, and the deploy check passes\" in the same file."
 		},
 		{
 			"from": {
@@ -28090,7 +28090,7 @@
 				"name": "upgrades the synthetic base at 60 through the real journal exactly once"
 			},
 			"to": null,
-			"reason": "Covered by \"requests, previews and handles from any earlier release survive the upgrade, none is queued for a mail, and the deploy check passes\" in the same file."
+			"reason": "Covered by \"requests, previews, comments and handles from any earlier release survive the upgrade, none is queued for a mail, and the deploy check passes\" in the same file."
 		},
 		{
 			"from": {

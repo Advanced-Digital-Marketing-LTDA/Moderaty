@@ -26,7 +26,7 @@ test('every refund still owed survives the rebuild, one per attempt, and outlive
 				organizations: { auto_topup_attempt_at: null, auto_topup_submitted_at: null },
 				stripe_pending_reversals: { occurred_at: null },
 				mercado_pago_checkout_attempts: { refunded_amount_cents: null }
-			});
+			}, ['stripe_auto_topup_recoveries']);
 			const kept = await rowsIn(client, 'stripe_auto_topup_recoveries');
 			for (const { org_id, attempt_at } of kept) {
 				await expect(insertRow(client, 'stripe_auto_topup_recoveries', { org_id, attempt_at })).rejects.toThrow(/UNIQUE/);
