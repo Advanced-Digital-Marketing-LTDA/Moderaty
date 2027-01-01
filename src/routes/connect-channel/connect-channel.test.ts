@@ -1,172 +1,105 @@
+// Finishing a connection: the signed-in admin picks one of the channels that
+// their own Google sign-in returned, and only that one is connected.
+import fc from 'fast-check';
 import { expect, test, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({
-	env: {
-		GOOGLE_CLIENT_ID: 'client-id',
-		GOOGLE_CLIENT_SECRET: 'client-secret',
-		APP_URL: 'http://localhost:5173',
-		ENCRYPTION_KEY: 'test-encryption-key'
-	} as Record<string, string | undefined>
-}));
+vi.mock('$env/dynamic/private', () => ({ env: { APP_URL: 'http://localhost:5173', ENCRYPTION_KEY: 'test-encryption-key' } }));
 
-vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
-
-import { TEST_OWNER, setupTestDb, testDb } from '$lib/server/testdb';
+import { TEST_OWNER, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { channelIdArb, idArb, MEMBERSHIP_ROLES } from '$lib/server/testarbitraries';
 import { makeCookies } from '$lib/server/testcookies';
 import { parkPendingChannelPick, readPendingChannelPick } from '$lib/server/channelConnect';
+import { decrypt } from '$lib/server/crypto';
 import { channels } from '$lib/server/db/schema';
 import type { SessionUser } from '$lib/server/session';
 import { actions, load } from './+page.server';
 
 setupTestDb(['channels']);
 
-const OWNER: SessionUser = TEST_OWNER;
-const PICK = {
-	refreshToken: 'refresh-token',
-	channels: [
-		{ id: 'UC1', title: 'One' },
-		{ id: 'UC2', title: 'Two' }
-	]
-};
+type Reply = { status: number; location?: string; data?: { error?: string }; body?: { message: string } };
 
-function cookiesWithPick(state = 's', userId = OWNER.id) {
+const FOREIGN = { userId: 'user-9', orgId: 'org-9', title: 'Not yours', refreshTokenEnc: 'foreign' };
+
+const scenarioArb = fc
+	.record({
+		pick: fc.record({
+			refreshToken: idArb.map((id) => `token-${id}`),
+			channels: fc.uniqueArray(fc.record({ id: channelIdArb, title: fc.string({ minLength: 1, maxLength: 20 }) }), { minLength: 1, maxLength: 4, selector: ({ id }) => id })
+		}),
+		user: fc.oneof({ weight: 9, arbitrary: fc.constantFrom(...MEMBERSHIP_ROLES).map((orgRole): SessionUser => ({ ...TEST_OWNER, orgRole })) }, { weight: 1, arbitrary: fc.constant(null) }),
+		// Someone else signed in on the same browser may have started the flow.
+		parkedByUser: fc.oneof({ weight: 5, arbitrary: fc.constant(true) }, fc.constant(false)),
+		state: fc.constantFrom('flow', 'flow', 'flow', 'flow', 'another', null),
+		choice: fc.oneof({ weight: 4, arbitrary: fc.nat() }, fc.constantFrom('unknown' as const, 'file' as const, null)),
+		// Another team may already have the chosen channel.
+		taken: fc.oneof({ weight: 3, arbitrary: fc.constant(false) }, fc.constant(true))
+	})
+	.map((scenario) => ({ ...scenario, chosen: typeof scenario.choice === 'number' ? scenario.pick.channels[scenario.choice % scenario.pick.channels.length] : null }));
+type Scenario = typeof scenarioArb extends fc.Arbitrary<infer T> ? T : never;
+
+function open({ pick, parkedByUser, user }: Scenario) {
 	const cookies = makeCookies();
-	parkPendingChannelPick(cookies as never, state, PICK, userId);
-	return cookies;
+	const starter = parkedByUser ? TEST_OWNER.id : 'someone-else';
+	parkPendingChannelPick(cookies as never, 'flow', pick, starter);
+	return { cookies, parked: () => readPendingChannelPick(cookies as never, 'flow', starter), locals: { user } };
 }
 
-function loadWith(cookies: ReturnType<typeof makeCookies>, state: string | null = 's', user: SessionUser | null = OWNER) {
-	return load({
-		cookies,
-		url: new URL(`http://localhost/connect-channel${state ? `?state=${state}` : ''}`),
-		locals: { user }
-	} as never);
-}
+const address = (state: string | null) => new URL(`http://localhost/connect-channel${state === null ? '' : `?state=${state}`}`);
+const settle = async (run: () => unknown) => (await Promise.resolve().then(run).catch((thrown: unknown) => thrown)) as Reply;
 
-async function captureAction(cookies: ReturnType<typeof makeCookies>, channelId: string | null, state = 's', user: SessionUser | null = OWNER) {
+async function choose(page: ReturnType<typeof open>, { state }: Scenario, value: string | File | null): Promise<Reply> {
 	const form = new FormData();
-	if (channelId !== null) form.set('channel', channelId);
-	const request = new Request(`http://localhost/connect-channel?state=${state}`, { method: 'POST', body: form });
-	try {
-		const res = await actions.default({
-			cookies,
-			request,
-			url: new URL(request.url),
-			locals: { user }
-		} as never);
-		return res as { status: number; data?: { error?: string } };
-	} catch (e) {
-		return e as { status: number; location?: string };
-	}
+	if (value !== null) form.set('channel', value);
+	return settle(() => actions.default({ cookies: page.cookies, request: new Request(address(state), { method: 'POST', body: form }), url: address(state), locals: page.locals } as never));
 }
 
-test('load without a state param fails loudly with 400', async () => {
-	await expect(loadWith(cookiesWithPick(), null)).rejects.toMatchObject({
-		status: 400,
-		body: { message: 'missing state — restart the channel connection from the dashboard' }
-	});
+/** Why this visitor may not use the page at all, if so. */
+const refusal = ({ user }: Scenario) => (user === null ? 401 : user.orgRole === 'member' ? 403 : null);
+
+test('the page lists the channels of the visitor\'s own flow and nothing else, and never the Google token', async () => {
+	await fc.assert(
+		fc.asyncProperty(scenarioArb, async (scenario) => {
+			const page = open(scenario);
+			const reply = await settle(() => load({ cookies: page.cookies, url: address(scenario.state), locals: page.locals } as never));
+			expect(JSON.stringify(reply)).not.toContain(scenario.pick.refreshToken);
+			if (refusal(scenario)) expect(reply.status).toBe(refusal(scenario));
+			else if (scenario.state === 'flow' && scenario.parkedByUser) expect(reply).toEqual({ channels: scenario.pick.channels });
+			else expect(reply).toMatchObject({ status: 400, body: { message: expect.stringMatching(scenario.state === null ? /missing state/ : /expired/) } });
+			expect(page.parked()).toEqual(scenario.pick);
+		})
+	);
 });
 
-test('load without a parked pick fails loudly with 400', async () => {
-	await expect(loadWith(makeCookies())).rejects.toMatchObject({
-		status: 400,
-		body: { message: 'this channel selection expired — reconnect the channel from the dashboard' }
-	});
-});
+test('a choice connects exactly the chosen channel to the team, once; every other outcome changes nothing and can be tried again', async () => {
+	await fc.assert(
+		fc.asyncProperty(scenarioArb, async (scenario) => {
+			const { pick, choice, chosen, taken, state, parkedByUser } = scenario;
+			await wipeTables(['channels']);
+			if (taken && chosen) await testDb().db.insert(channels).values({ id: chosen.id, ...FOREIGN });
+			const before = await testDb().db.select().from(channels);
+			const page = open(scenario);
+			const value = chosen?.id ?? (choice === 'file' ? new File([pick.channels[0].id], 'channel') : choice === 'unknown' ? 'UC-unknown' : null);
+			const reply = await choose(page, scenario, value);
+			const rows = await testDb().db.select().from(channels);
 
-test('load rejects a team member — connecting channels is admin+ only', async () => {
-	await expect(
-		loadWith(cookiesWithPick(), 's', { ...OWNER, orgRole: 'member' })
-	).rejects.toMatchObject({ status: 403 });
-});
-
-test('load returns the parked channels without ever exposing the refresh token', async () => {
-	const data = (await loadWith(cookiesWithPick())) as { channels: unknown };
-
-	expect(data.channels).toEqual(PICK.channels);
-	expect(JSON.stringify(data)).not.toContain('refresh-token');
-});
-
-test('a signed-out picker POST is rejected before any write', async () => {
-	const res = await captureAction(cookiesWithPick(), 'UC1', 's', null);
-	expect(res).toMatchObject({ status: 401 });
-	expect(await testDb().db.select().from(channels).all()).toHaveLength(0);
-});
-
-test('a member cannot complete the picker — 403 before any write', async () => {
-	const res = await captureAction(cookiesWithPick(), 'UC1', 's', { ...OWNER, orgRole: 'member' });
-	expect(res).toMatchObject({ status: 403 });
-	expect(await testDb().db.select().from(channels).all()).toHaveLength(0);
-});
-
-test('choosing a parked channel connects it, encrypts the token, and consumes the state', async () => {
-	const cookies = cookiesWithPick();
-
-	const res = await captureAction(cookies, 'UC2');
-
-	expect(res).toMatchObject({ status: 302, location: '/dashboard' });
-	const row = await testDb().db.select().from(channels).get();
-	expect(row).toMatchObject({ id: 'UC2', userId: OWNER.id, orgId: OWNER.orgId, title: 'Two', active: 1 });
-	expect(row?.refreshTokenEnc).not.toBe('refresh-token');
-	// The parked pick for this flow is gone — no replay.
-	expect(readPendingChannelPick(cookies as never, 's', OWNER.id)).toBeNull();
-});
-
-test('a channel id that was never parked fails loudly with 400 and writes nothing', async () => {
-	const res = await captureAction(cookiesWithPick(), 'UC-FORGED');
-
-	expect(res).toMatchObject({
-		status: 400,
-		data: { error: 'Unknown channel — pick one of the listed channels.' }
-	});
-	expect(await testDb().db.select().from(channels).all()).toHaveLength(0);
-});
-
-test('a replayed state after a successful pick fails loudly with 400', async () => {
-	const cookies = cookiesWithPick();
-	await captureAction(cookies, 'UC1');
-
-	const res = await captureAction(cookies, 'UC2');
-
-	expect(res).toMatchObject({
-		status: 400,
-		data: { error: 'This channel selection expired — reconnect the channel from the dashboard.' }
-	});
-	expect(await testDb().db.select().from(channels).all()).toHaveLength(1);
-});
-
-test('a parked channel owned by another team yields 409 and stays unchanged', async () => {
-	await testDb()
-		.db.insert(channels)
-		.values({ id: 'UC2', userId: 'user-2', orgId: 'org-2', title: 'Not yours', refreshTokenEnc: 'foreign-enc' });
-
-	const res = await captureAction(cookiesWithPick(), 'UC2');
-
-	expect(res).toMatchObject({
-		status: 409,
-		data: { error: 'This channel is connected to a different Moderaty team.' }
-	});
-	const row = await testDb().db.select().from(channels).get();
-	expect(row).toMatchObject({ id: 'UC2', userId: 'user-2', orgId: 'org-2', refreshTokenEnc: 'foreign-enc' });
-});
-
-test('a pick parked by another user reads as expired — no cross-user completion (shared browser)', async () => {
-	// Hardening: user B, signed in on a shared machine with user A's pick URL,
-	// must not complete A's pick — the parked refresh token would be attached
-	// to B's org. Both the load and the action must reject.
-	const other: SessionUser = { ...OWNER, id: 'user-b', email: 'b@example.com' };
-	const cookies = cookiesWithPick('s', OWNER.id); // parked by A
-
-	await expect(loadWith(cookies, 's', other)).rejects.toMatchObject({
-		status: 400,
-		body: { message: 'this channel selection expired — reconnect the channel from the dashboard' }
-	});
-	const res = await captureAction(cookies, 'UC1', 's', other);
-	expect(res).toMatchObject({
-		status: 400,
-		data: { error: 'This channel selection expired — reconnect the channel from the dashboard.' }
-	});
-	// Nothing was connected and the parked pick is still readable by its owner.
-	expect(await testDb().db.select().from(channels).all()).toHaveLength(0);
-	expect(readPendingChannelPick(cookies as never, 's', OWNER.id)).toEqual(PICK);
+			const expired = state !== 'flow' || !parkedByUser;
+			if (refusal(scenario) === null && !expired && chosen && !taken) {
+				expect(reply).toMatchObject({ status: 302, location: '/dashboard' });
+				expect(rows).toHaveLength(1);
+				expect(rows[0]).toMatchObject({ id: chosen.id, title: chosen.title, userId: TEST_OWNER.id, orgId: TEST_OWNER.orgId, active: 1 });
+				expect(decrypt(rows[0].refreshTokenEnc)).toBe(pick.refreshToken);
+				expect(page.parked()).toBeNull();
+				// The same flow cannot be used twice.
+				expect(await choose(page, scenario, value)).toMatchObject({ status: 400, data: { error: expect.stringMatching(/expired/) } });
+				return;
+			}
+			if (refusal(scenario)) expect(reply.status).toBe(refusal(scenario));
+			else if (expired) expect(reply).toMatchObject({ status: 400, data: { error: expect.stringMatching(/expired/) } });
+			else if (!chosen) expect(reply).toMatchObject({ status: 400, data: { error: expect.stringMatching(/listed channels/) } });
+			else expect(reply).toMatchObject({ status: 409, data: { error: expect.stringMatching(/different Moderaty team/) } });
+			expect(rows).toEqual(before);
+			expect(page.parked()).toEqual(pick);
+		}),
+		{ numRuns: 200 }
+	);
 });

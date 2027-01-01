@@ -1,56 +1,44 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import fc from 'fast-check';
+import { expect, test, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ env: { MODERATY_DEPLOYMENT: undefined as string | undefined } }));
+const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 
 import { deploymentMode, requireDeploymentMode } from './deploymentMode';
 import { isOfficialHosted } from './welcomeEnrollment';
+import './testarbitraries';
 
-beforeEach(() => {
-	mocks.env.MODERATY_DEPLOYMENT = undefined;
+const MODES = ['official-hosted', 'self-hosted'];
+/** Anything but a mode, including near misses such as extra spaces or capitals. */
+const unknownArb = fc
+	.oneof(
+		fc.string({ minLength: 1 }),
+		fc.tuple(fc.constantFrom(...MODES), fc.constantFrom<(mode: string) => string>((m) => ` ${m}`, (m) => `${m} `, (m) => m.toUpperCase(), (m) => m.slice(1), (m) => `${m}s`)).map(([mode, change]) => change(mode))
+	)
+	.filter((value) => !MODES.includes(value));
+
+test('a declared mode is read the same by every reader', () => {
+	fc.assert(
+		fc.property(fc.constantFrom(...MODES), (mode) => {
+			mocks.env.MODERATY_DEPLOYMENT = mode;
+			expect([deploymentMode(), requireDeploymentMode(), isOfficialHosted()]).toEqual([mode, mode, mode === 'official-hosted']);
+		})
+	);
 });
 
-describe('deploymentMode', () => {
-	test('is undefined when the variable is unset or empty', () => {
-		expect(deploymentMode()).toBeUndefined();
-		mocks.env.MODERATY_DEPLOYMENT = '';
-		expect(deploymentMode()).toBeUndefined();
-	});
-
-	test('parses both declared modes', () => {
-		mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
-		expect(deploymentMode()).toBe('official-hosted');
-		mocks.env.MODERATY_DEPLOYMENT = 'self-hosted';
-		expect(deploymentMode()).toBe('self-hosted');
-	});
-
-	test('throws on any other value', () => {
-		mocks.env.MODERATY_DEPLOYMENT = 'hosted';
-		expect(() => deploymentMode()).toThrow('MODERATY_DEPLOYMENT must be official-hosted or self-hosted');
-	});
+test('a missing mode stops billing, and everything else reads it as not hosted', () => {
+	for (const missing of [undefined, '']) {
+		mocks.env.MODERATY_DEPLOYMENT = missing;
+		expect([deploymentMode(), isOfficialHosted()]).toEqual([undefined, false]);
+		expect(() => requireDeploymentMode()).toThrow(/MODERATY_DEPLOYMENT must be set/);
+	}
 });
 
-describe('requireDeploymentMode', () => {
-	test('throws when the variable is unset instead of defaulting', () => {
-		expect(() => requireDeploymentMode()).toThrow('MODERATY_DEPLOYMENT must be set to official-hosted or self-hosted');
-	});
-
-	test('returns the declared mode', () => {
-		mocks.env.MODERATY_DEPLOYMENT = 'self-hosted';
-		expect(requireDeploymentMode()).toBe('self-hosted');
-		mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
-		expect(requireDeploymentMode()).toBe('official-hosted');
-	});
-});
-
-describe('isOfficialHosted keeps its welcome-email reading', () => {
-	test('is false when unset, true only for official-hosted, and still throws on an invalid value', () => {
-		expect(isOfficialHosted()).toBe(false);
-		mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
-		expect(isOfficialHosted()).toBe(true);
-		mocks.env.MODERATY_DEPLOYMENT = 'self-hosted';
-		expect(isOfficialHosted()).toBe(false);
-		mocks.env.MODERATY_DEPLOYMENT = 'hosted';
-		expect(() => isOfficialHosted()).toThrow('MODERATY_DEPLOYMENT must be official-hosted or self-hosted');
-	});
+test('any other value stops every reader with an error that names the setting', () => {
+	fc.assert(
+		fc.property(unknownArb, (value) => {
+			mocks.env.MODERATY_DEPLOYMENT = value;
+			for (const read of [deploymentMode, requireDeploymentMode, isOfficialHosted]) expect(read).toThrow(/MODERATY_DEPLOYMENT must be official-hosted or self-hosted/);
+		})
+	);
 });

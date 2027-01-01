@@ -1,84 +1,94 @@
+import fc from 'fast-check';
 import { afterEach, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 
 import { requireDemoPages } from './config';
+import '../testarbitraries';
 
-const DEV_CLIENT = '880114106606-kmn2b9p-synthetic.apps.googleusercontent.com';
-const PROD_CLIENT = '880114106606-1t4edg0-synthetic.apps.googleusercontent.com';
+const clientArb = (prefix: string) => fc.stringMatching(/^[a-z0-9]{0,8}$/).map((rest) => `${prefix}${rest}-synthetic.apps.googleusercontent.com`);
+const devClientArb = fc.oneof(fc.constant(undefined), clientArb('880114106606-kmn2b9p'));
+const productionClientArb = clientArb('880114106606-1t4edg0');
 
-function setEnv(values: Record<string, string | undefined>) {
+const labelArb = fc.stringMatching(/^[a-z]([a-z0-9]{0,8}[a-z0-9])?$/);
+// Hosts that are not production, some of them made from its name.
+const devHostArb = fc.oneof(
+	fc.constant('localhost:5173'),
+	labelArb.map((label) => `${label}.example`),
+	labelArb.filter((label) => label !== 'www').map((label) => `${label}.moderaty.com`),
+	labelArb.map((label) => `moderaty.com.${label}.example`),
+	labelArb.map((label) => `${label}moderaty.com`)
+);
+// The production host in every spelling that a browser reads as the same address.
+const productionHostArb = fc
+	.tuple(fc.constantFrom('moderaty.com', 'www.moderaty.com'), fc.boolean(), fc.constantFrom('', '.'), fc.constantFrom('', ':8443'))
+	.map(([host, capitals, dot, port]) => (capitals ? host.toUpperCase() : host) + dot + port);
+const urlArb = (host: fc.Arbitrary<string>) => fc.tuple(fc.constantFrom('http', 'https'), host, fc.constantFrom('', '/', '/app')).map(([scheme, name, path]) => `${scheme}://${name}${path}`);
+
+/** What the gate does with these settings: the refusal, if any, and what the server log says. */
+function gate(settings: Record<string, string | undefined>) {
 	for (const key of Object.keys(mocks.env)) delete mocks.env[key];
-	Object.assign(mocks.env, values);
-}
-
-// SvelteKit's HttpError is not an Error subclass, so capture it directly.
-function thrownBy(run: () => unknown): unknown {
+	Object.assign(mocks.env, settings);
+	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+	log.mockClear();
+	const answer = (status: number, message?: string) => ({ status, message, logs: log.mock.calls.map((call) => call.join(' ')) });
 	try {
-		run();
+		requireDemoPages();
 	} catch (thrown) {
-		return thrown;
+		const { status, body } = thrown as { status: number; body: { message: string } };
+		return answer(status, body.message);
 	}
-	throw new Error('expected requireDemoPages() to throw');
+	return answer(200);
 }
 
 afterEach(() => vi.restoreAllMocks());
 
-test.each([undefined, '', 'false'])('flag %j is off: a plain 404 with no log', (value) => {
-	setEnv({ DEMO_PAGES_ENABLED: value, APP_URL: 'http://localhost:5173', GOOGLE_CLIENT_ID: DEV_CLIENT });
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	expect(thrownBy(() => requireDemoPages())).toMatchObject({ status: 404, body: { message: 'Not Found' } });
-	expect(log).not.toHaveBeenCalled();
+test('the demo pages open only when switched on away from production', () => {
+	fc.assert(
+		fc.property(urlArb(devHostArb), devClientArb, (APP_URL, GOOGLE_CLIENT_ID) => {
+			expect(gate({ DEMO_PAGES_ENABLED: 'true', APP_URL, GOOGLE_CLIENT_ID })).toEqual({ status: 200, logs: [] });
+		})
+	);
 });
 
-test('flag off never inspects APP_URL or the client id', () => {
-	setEnv({ APP_URL: 'https://moderaty.com', GOOGLE_CLIENT_ID: PROD_CLIENT });
-	expect(thrownBy(() => requireDemoPages())).toMatchObject({ status: 404 });
+test('either sign of production keeps them shut, and the log says which one it was', () => {
+	fc.assert(
+		fc.property(urlArb(devHostArb), urlArb(productionHostArb), devClientArb, productionClientArb, fc.boolean(), (devUrl, productionUrl, devClient, productionClient, byAddress) => {
+			const { status, message, logs } = gate({
+				DEMO_PAGES_ENABLED: 'true',
+				APP_URL: byAddress ? productionUrl : devUrl,
+				GOOGLE_CLIENT_ID: byAddress ? devClient : productionClient
+			});
+			expect([status, logs.length]).toEqual([500, 1]);
+			expect(message).toMatch(/not available/);
+			expect(logs[0]).toMatch(byAddress ? /demo pages refused: APP_URL host \S*moderaty\.com/ : /demo pages refused: GOOGLE_CLIENT_ID/);
+		})
+	);
 });
 
-test.each(['yes', 'TRUE', '1', 'true '])('flag %j fails loudly', (value) => {
-	setEnv({ DEMO_PAGES_ENABLED: value, APP_URL: 'http://localhost:5173', GOOGLE_CLIENT_ID: DEV_CLIENT });
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	expect(thrownBy(() => requireDemoPages())).toMatchObject({ status: 500, body: { message: 'DEMO_PAGES_ENABLED must be true or false' } });
-	expect(log).toHaveBeenCalledOnce();
+test('switched off, they look like pages that do not exist, on any deployment', () => {
+	fc.assert(
+		fc.property(
+			fc.constantFrom(undefined, '', 'false'),
+			fc.option(urlArb(fc.oneof(devHostArb, productionHostArb)), { nil: undefined }),
+			fc.oneof(devClientArb, productionClientArb),
+			(DEMO_PAGES_ENABLED, APP_URL, GOOGLE_CLIENT_ID) => {
+				expect(gate({ DEMO_PAGES_ENABLED, APP_URL, GOOGLE_CLIENT_ID })).toEqual({ status: 404, message: 'Not Found', logs: [] });
+			}
+		)
+	);
 });
 
-test('flag true on a dev host passes', () => {
-	setEnv({ DEMO_PAGES_ENABLED: 'true', APP_URL: 'http://localhost:5173', GOOGLE_CLIENT_ID: DEV_CLIENT });
-	expect(requireDemoPages()).toBeUndefined();
-});
-
-test('flag true with no Google client configured passes', () => {
-	setEnv({ DEMO_PAGES_ENABLED: 'true', APP_URL: 'http://localhost:5173' });
-	expect(requireDemoPages()).toBeUndefined();
-});
-
-test.each(['https://moderaty.com', 'https://www.moderaty.com', 'https://MODERATY.com/', 'https://moderaty.com./'])(
-	'flag true refuses on production APP_URL %s',
-	(appUrl) => {
-		setEnv({ DEMO_PAGES_ENABLED: 'true', APP_URL: appUrl, GOOGLE_CLIENT_ID: DEV_CLIENT });
-		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-		expect(thrownBy(() => requireDemoPages())).toMatchObject({ status: 500, body: { message: 'Demo pages are not available on this deployment' } });
-		expect(log).toHaveBeenCalledOnce();
-	}
-);
-
-test('a subdomain of the production domain is not blocked by the host guard', () => {
-	setEnv({ DEMO_PAGES_ENABLED: 'true', APP_URL: 'https://dev.moderaty.com', GOOGLE_CLIENT_ID: DEV_CLIENT });
-	expect(requireDemoPages()).toBeUndefined();
-});
-
-test('flag true refuses with the production Google client, whatever the host', () => {
-	setEnv({ DEMO_PAGES_ENABLED: 'true', APP_URL: 'http://localhost:5173', GOOGLE_CLIENT_ID: PROD_CLIENT });
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	expect(thrownBy(() => requireDemoPages())).toMatchObject({ status: 500, body: { message: 'Demo pages are not available on this deployment' } });
-	expect(log).toHaveBeenCalledOnce();
-});
-
-test('flag true without APP_URL fails loudly', () => {
-	setEnv({ DEMO_PAGES_ENABLED: 'true', GOOGLE_CLIENT_ID: DEV_CLIENT });
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	expect(thrownBy(() => requireDemoPages())).toMatchObject({ status: 500, body: { message: 'APP_URL is not configured' } });
-	expect(log).toHaveBeenCalledOnce();
+test('a switch that is neither on nor off, or a missing address, is refused with the setting to fix', () => {
+	const unclearArb = fc.oneof(fc.string({ minLength: 1 }), fc.constantFrom('TRUE', 'true ', ' false', '1', 'yes')).filter((value) => value !== 'true' && value !== 'false');
+	fc.assert(
+		fc.property(unclearArb, fc.constantFrom(undefined, ''), urlArb(devHostArb), fc.boolean(), (unclear, missing, url, badSwitch) => {
+			const { status, message, logs } = gate(badSwitch ? { DEMO_PAGES_ENABLED: unclear, APP_URL: url } : { DEMO_PAGES_ENABLED: 'true', APP_URL: missing });
+			const setting = badSwitch ? 'DEMO_PAGES_ENABLED' : 'APP_URL';
+			expect([status, logs.length]).toEqual([500, 1]);
+			expect(message).toContain(setting);
+			expect(logs[0]).toContain(badSwitch ? `${setting}=${JSON.stringify(unclear)}` : `${setting} is unset`);
+		})
+	);
 });

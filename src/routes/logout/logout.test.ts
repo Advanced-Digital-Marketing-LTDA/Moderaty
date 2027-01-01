@@ -1,143 +1,65 @@
+import fc from 'fast-check';
 import { expect, test, vi } from 'vitest';
 
-import { setupTestDb, testDb } from '$lib/server/testdb';
+import { setupTestDb, testDb, TEST_OWNER, seedUser, wipeTables } from '$lib/server/testdb';
+import '$lib/server/testarbitraries';
 import { makeCookies } from '$lib/server/testcookies';
-import { sessions, users } from '$lib/server/db/schema';
 import { createSession, SESSION_COOKIE } from '$lib/server/session';
 
 import { actions, load } from './+page.server';
 
-setupTestDb(['sessions', 'users']);
+const TABLES = ['sessions', 'users'];
+setupTestDb(TABLES);
 
-const OWNER = { id: 'user-1', email: 'one@example.com', displayName: 'One', plan: 'free' };
+const thrownBy = (run: () => unknown) => Promise.resolve().then(run).then(() => null, (thrown: unknown) => thrown);
+const sessionTokens = async () => (await testDb().client.execute('SELECT id FROM sessions')).rows.map(({ id }) => String(id)).sort();
 
-async function captureLogout(cookies: ReturnType<typeof makeCookies>, user: typeof OWNER | null, dbDown = false) {
+/** Runs with a session store that refuses to delete anything, when broken. */
+async function withSessionStore<T>(broken: boolean, run: () => Promise<T>): Promise<T> {
+	if (broken) await testDb().client.execute(`CREATE TRIGGER refuse_delete BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'session store is down'); END`);
 	try {
-		await actions.default({ cookies, locals: { user, dbDown } } as never);
-		return undefined;
-	} catch (e) {
-		return e as { status: number; location?: string };
+		return await run();
+	} finally {
+		await testDb().client.execute('DROP TRIGGER IF EXISTS refuse_delete');
 	}
 }
 
-test('logout rejects a signed-out request with 401 and leaves cookies alone', async () => {
-	const cookies = makeCookies();
+const SIGNED_OUT = { status: 302, location: '/login' };
 
-	const thrown = await captureLogout(cookies, null);
+test('signing out ends that session and no other, and the browser forgets it, even while the database is down', async () => {
+	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+	await fc.assert(
+		fc.asyncProperty(fc.boolean(), fc.boolean(), fc.boolean(), fc.boolean(), fc.integer({ min: 0, max: 3 }), async (signedIn, dbDown, broken, hasCookie, others) => {
+			await wipeTables(TABLES);
+			await seedUser(TEST_OWNER.id);
+			const { token } = await createSession(TEST_OWNER.id);
+			const kept = await Promise.all(Array.from({ length: others }, () => createSession(TEST_OWNER.id)));
+			const cookies = makeCookies();
+			if (hasCookie) cookies.set(SESSION_COOKIE, token, { path: '/' });
+			log.mockClear();
 
-	expect(thrown?.status).toBe(401);
-	expect(cookies.deleteCalls).toHaveLength(0);
-});
+			// While the database is down nobody can be recognized, so there is no user.
+			const user = signedIn && !dbDown ? TEST_OWNER : null;
+			const thrown = await withSessionStore(broken, () => thrownBy(() => actions.default({ cookies, locals: { user, dbDown } } as never)));
 
-test('logout during a database outage clears the cookie and redirects — never a 401', async () => {
-	// The session lookup failed in hooks, so locals.user is null; requiring a
-	// user here would 401 and strand the session cookie with no recovery path.
-	// The UI offers logout precisely so the browser can forget the session
-	// while the DB is down.
-	const cookies = makeCookies();
-	cookies.set(SESSION_COOKIE, 'stale-token', { path: '/' });
+			const allowed = dbDown || user !== null;
+			const failed = allowed && hasCookie && broken;
+			const left = allowed && (!failed || dbDown);
+			if (left) expect(thrown).toMatchObject(SIGNED_OUT);
+			else if (failed) expect(thrown).toBeInstanceOf(Error);
+			else expect(thrown).toMatchObject({ status: 401 });
 
-	const thrown = await captureLogout(cookies, null, true);
-
-	expect(thrown).toMatchObject({ status: 302, location: '/login' });
-	expect(cookies.deleteCalls).toEqual([{ name: SESSION_COOKIE, opts: { path: '/' } }]);
-});
-
-test('logout destroys the session row and clears the cookie', async () => {
-	await testDb().db.insert(users).values({ id: OWNER.id, googleSub: 'sub-1', email: OWNER.email, displayName: OWNER.displayName });
-	const { token } = await createSession(OWNER.id);
-	const cookies = makeCookies();
-	cookies.set(SESSION_COOKIE, token, { path: '/' });
-
-	const thrown = await captureLogout(cookies, OWNER);
-
-	expect(thrown).toMatchObject({ status: 302, location: '/login' });
-	expect(cookies.deleteCalls).toEqual([{ name: SESSION_COOKIE, opts: { path: '/' } }]);
-	expect(cookies.get(SESSION_COOKIE)).toBeUndefined();
-	const remaining = await testDb().db.select().from(sessions);
-	expect(remaining).toHaveLength(0);
-});
-
-test('GET /logout always redirects to the login page', () => {
-	// Logout is a form post; a plain GET (bookmark, prefetch, history nav) must
-	// never render a page — it bounces to /login.
-	let thrown: unknown;
-	try {
-		load({} as Parameters<typeof load>[0]);
-	} catch (e) {
-		thrown = e;
-	}
-	expect(thrown).toMatchObject({ status: 308, location: '/login' });
-});
-
-test('logout with no session cookie clears and redirects without a session sweep', async () => {
-	// Nothing in the jar means destroySession must not run at all — an
-	// unconditional sweep would hit the database with an undefined token and
-	// the logout would fail instead of redirecting.
-	const cookies = makeCookies();
-
-	const thrown = await captureLogout(cookies, OWNER);
-
-	expect(thrown).toMatchObject({ status: 302, location: '/login' });
-	expect(cookies.deleteCalls).toEqual([{ name: SESSION_COOKIE, opts: { path: '/' } }]);
-});
-
-/** Makes the next (and every) session-row DELETE fail until restored. */
-async function breakSessionDeletes() {
-	await testDb().client.execute(
-		`CREATE TRIGGER mt_fail_session_delete BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'simulated session store outage'); END`
+			expect(cookies.deleteCalls).toEqual(left ? [{ name: SESSION_COOKIE, opts: { path: '/' } }] : []);
+			const ended = allowed && hasCookie && !broken;
+			expect(await sessionTokens()).toEqual([...kept.map((session) => session.token), ...(ended ? [] : [token])].sort());
+			// A session that outlives its sign-out is reported, with the cause.
+			expect(log.mock.calls.length).toBe(failed && dbDown ? 1 : 0);
+			if (failed && dbDown) expect(log.mock.calls[0]).toEqual([expect.stringMatching(/logout.*session/), expect.any(Error)]);
+		})
 	);
-}
-
-async function restoreSessionDeletes() {
-	await testDb().client.execute('DROP TRIGGER mt_fail_session_delete');
-}
-
-test('logout rethrows a session sweep failure outside an outage — cookie stays, no redirect', async () => {
-	await testDb().db.insert(users).values({ id: OWNER.id, googleSub: 'sub-1', email: OWNER.email, displayName: OWNER.displayName });
-	const { token } = await createSession(OWNER.id);
-	const cookies = makeCookies();
-	cookies.set(SESSION_COOKIE, token, { path: '/' });
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	await breakSessionDeletes();
-	try {
-		const thrown = await captureLogout(cookies, OWNER);
-
-		expect(thrown).toBeInstanceOf(Error);
-		expect((thrown as unknown as Error).message).toContain('Failed query');
-		expect(thrown).not.toMatchObject({ status: 302 });
-		expect(cookies.deleteCalls).toHaveLength(0);
-		expect(cookies.get(SESSION_COOKIE)).toBe(token);
-		expect(errorSpy).not.toHaveBeenCalled();
-		const remaining = await testDb().db.select().from(sessions);
-		expect(remaining).toHaveLength(1);
-	} finally {
-		errorSpy.mockRestore();
-		await restoreSessionDeletes();
-	}
+	log.mockRestore();
 });
 
-test('logout during an outage swallows a session sweep failure — loudly — and still signs out', async () => {
-	// A real session row is needed so the failing sweep actually runs — a
-	// DELETE that matches zero rows never touches the broken store.
-	await testDb().db.insert(users).values({ id: OWNER.id, googleSub: 'sub-1', email: OWNER.email, displayName: OWNER.displayName });
-	const { token } = await createSession(OWNER.id);
-	const cookies = makeCookies();
-	cookies.set(SESSION_COOKIE, token, { path: '/' });
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	await breakSessionDeletes();
-	try {
-		const thrown = await captureLogout(cookies, null, true);
-
-		expect(thrown).toMatchObject({ status: 302, location: '/login' });
-		expect(cookies.deleteCalls).toEqual([{ name: SESSION_COOKIE, opts: { path: '/' } }]);
-		expect(errorSpy).toHaveBeenCalledTimes(1);
-		expect(errorSpy).toHaveBeenCalledWith(
-			'logout during outage could not destroy the session row:',
-			expect.any(Error)
-		);
-	} finally {
-		errorSpy.mockRestore();
-		await restoreSessionDeletes();
-	}
+test('opening the address signs nobody out and leads to the sign-in page', async () => {
+	expect(await thrownBy(() => load({} as Parameters<typeof load>[0]))).toMatchObject({ status: 308, location: '/login' });
 });

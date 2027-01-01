@@ -1,85 +1,144 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fc from 'fast-check';
+import { afterEach, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 
-import { addConnectSource, analyticsConnectOrigin, applySecurityHeaders } from './securityHeaders';
+import { addConnectSource, analyticsConnectOrigin, applySecurityHeaders, SECURITY_HEADERS } from './securityHeaders';
+import './testarbitraries';
 
-const POLICY = "default-src 'self'; connect-src 'self'; report-uri /api/csp-report";
-const ANALYTICS_ON = {
-	ANALYTICS_ENABLED: 'true',
-	UMAMI_URL: 'https://umami.example',
-	UMAMI_WEBSITE_ID: '0f8c2b1e-3d4a-4b5c-8d6e-7f8091a2b3c4',
-	ANALYTICS_ALLOWED_HOSTNAMES: 'moderaty.com'
-};
+const REPORT_ONLY = 'content-security-policy-report-only';
 
-beforeEach(() => {
+const labelArb = fc.stringMatching(/^[a-z]([a-z0-9]{0,8}[a-z0-9])?$/);
+const hostArb = labelArb.map((label) => `${label}.example`);
+const onArb = fc
+	.record({ umami: hostArb, slash: fc.constantFrom('', '/'), id: fc.uuid(), hosts: fc.array(hostArb, { minLength: 1, maxLength: 3 }) })
+	.map(({ umami, slash, id, hosts }) => ({
+		origin: `https://${umami}`,
+		env: { ANALYTICS_ENABLED: 'true', UMAMI_URL: `https://${umami}${slash}`, UMAMI_WEBSITE_ID: id, ANALYTICS_ALLOWED_HOSTNAMES: hosts.join(', ') }
+	}));
+const offArb = fc.constantFrom(undefined, '', 'false').chain((value) => onArb.map(({ env }) => ({ ...env, ANALYTICS_ENABLED: value })));
+/** Settings with one mistake, and what the error has to be about. */
+const brokenArb = fc
+	.tuple(
+		onArb,
+		fc.constantFrom(
+			{ change: { ANALYTICS_ENABLED: 'yes' }, about: /ANALYTICS_ENABLED/ },
+			{ change: { ANALYTICS_ENABLED: 'TRUE' }, about: /ANALYTICS_ENABLED/ },
+			{ change: { UMAMI_URL: 'http://umami.example' }, about: /HTTPS origin/ },
+			{ change: { UMAMI_URL: 'not a url' }, about: /HTTPS origin/ },
+			{ change: { UMAMI_URL: undefined }, about: /HTTPS origin/ },
+			{ change: { UMAMI_WEBSITE_ID: undefined }, about: /website UUID/ },
+			{ change: { ANALYTICS_ALLOWED_HOSTNAMES: 'good.example,not a host' }, about: /ANALYTICS_ALLOWED_HOSTNAMES/ },
+			{ change: { ANALYTICS_ALLOWED_HOSTNAMES: undefined }, about: /ANALYTICS_ALLOWED_HOSTNAMES/ }
+		)
+	)
+	.map(([{ env }, { change, about }]) => ({ env: { ...env, ...change }, about }));
+
+// Other directives, one of which only starts like the one that matters.
+const otherArb = fc.uniqueArray(fc.constantFrom("default-src 'self'", "connect-src-elem 'self'", 'report-uri /api/csp-report', "img-src 'self' data:", 'upgrade-insecure-requests'), { maxLength: 5 });
+const separatorArb = fc.constantFrom(';', '; ', ' ; ');
+const policyArb = fc
+	.record({ before: otherArb, after: otherArb, separator: separatorArb, sources: fc.constantFrom('', " 'self'", "  'self' https://a.example"), end: fc.constantFrom('', ';') })
+	.map(({ before, after, separator, sources, end }) => ({ before, after, sources, text: [...before, `connect-src${sources}`, ...after].join(separator) + end }));
+
+function configure(settings: Record<string, string | undefined>) {
 	for (const key of Object.keys(mocks.env)) delete mocks.env[key];
-});
-afterEach(() => vi.restoreAllMocks());
+	Object.assign(mocks.env, settings);
+}
 
-describe('addConnectSource', () => {
-	it('appends the source to connect-src only', () => {
-		expect(addConnectSource(POLICY, 'https://umami.example')).toBe("default-src 'self'; connect-src 'self' https://umami.example; report-uri /api/csp-report");
-	});
+/** The headers a response ends up with. */
+function headersAfter(settings: Record<string, string | undefined>, policy: string | null) {
+	configure(settings);
+	const headers = new Headers({ 'x-frame-options': 'SAMEORIGIN', 'x-own': 'kept' });
+	if (policy !== null) headers.set(REPORT_ONLY, policy);
+	applySecurityHeaders(headers);
+	return headers;
+}
 
-	it('does not mistake a directive that merely starts with connect-src', () => {
-		expect(() => addConnectSource("connect-src-elem 'self'", 'https://umami.example')).toThrow('no connect-src');
-	});
-});
-
-describe('analyticsConnectOrigin', () => {
-	it.each([undefined, '', 'false'])('is null when ANALYTICS_ENABLED is %j', (value) => {
-		mocks.env.ANALYTICS_ENABLED = value;
-		expect(analyticsConnectOrigin()).toBeNull();
-	});
-
-	it('returns the validated Umami origin when analytics is on', () => {
-		Object.assign(mocks.env, ANALYTICS_ON);
-		expect(analyticsConnectOrigin()).toBe('https://umami.example');
-	});
-
-	it('rejects the whole hostname list when any entry is invalid, as /api/analytics does (review)', () => {
-		Object.assign(mocks.env, ANALYTICS_ON, { ANALYTICS_ALLOWED_HOSTNAMES: 'moderaty.com,not a host' });
-		expect(() => analyticsConnectOrigin()).toThrow('ANALYTICS_ALLOWED_HOSTNAMES must contain exact DNS hostnames');
-	});
-
-	it('throws on an invalid switch value or a non-HTTPS Umami URL', () => {
-		mocks.env.ANALYTICS_ENABLED = 'yes';
-		expect(() => analyticsConnectOrigin()).toThrow('ANALYTICS_ENABLED must be true or false');
-		Object.assign(mocks.env, ANALYTICS_ON, { UMAMI_URL: 'http://umami.example' });
-		expect(() => analyticsConnectOrigin()).toThrow('Invalid analytics HTTPS origin');
-	});
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.useRealTimers();
 });
 
-describe('applySecurityHeaders report-only policy', () => {
-	it('adds the Umami origin to the report-only connect-src when analytics is on', () => {
-		Object.assign(mocks.env, ANALYTICS_ON);
-		const headers = new Headers({ 'content-security-policy-report-only': POLICY });
-		applySecurityHeaders(headers);
-		expect(headers.get('content-security-policy-report-only')).toBe("default-src 'self'; connect-src 'self' https://umami.example; report-uri /api/csp-report");
-		expect(headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
-	});
+test('a source is added to connect-src and to no other directive', () => {
+	fc.assert(
+		fc.property(policyArb, hostArb, ({ before, after, sources, text }, source) => {
+			expect(addConnectSource(text, source).split('; ')).toEqual([...before, `connect-src${sources} ${source}`, ...after]);
+		})
+	);
+});
 
-	it('leaves the report-only policy unchanged when analytics is off', () => {
-		const headers = new Headers({ 'content-security-policy-report-only': POLICY });
-		applySecurityHeaders(headers);
-		expect(headers.get('content-security-policy-report-only')).toBe(POLICY);
-	});
+test('a policy with no connect-src is an error, even beside a directive that starts like it', () => {
+	fc.assert(
+		fc.property(otherArb, hostArb, (directives, source) => {
+			expect(() => addConnectSource(directives.join('; '), source)).toThrow(/connect-src/);
+		})
+	);
+});
 
-	it('adds no report-only policy to responses that have none', () => {
-		Object.assign(mocks.env, ANALYTICS_ON);
-		const headers = new Headers();
-		applySecurityHeaders(headers);
-		expect(headers.has('content-security-policy-report-only')).toBe(false);
-	});
+test('the analytics address counts only when analytics is on and every setting is right', () => {
+	fc.assert(
+		fc.property(onArb, offArb, brokenArb, (on, off, broken) => {
+			configure(on.env);
+			expect(analyticsConnectOrigin()).toBe(on.origin);
+			configure(off);
+			expect(analyticsConnectOrigin()).toBeNull();
+			configure(broken.env);
+			expect(analyticsConnectOrigin).toThrow(broken.about);
+		})
+	);
+});
 
-	it('logs a misconfigured analytics origin loudly and keeps the page policy', () => {
-		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-		Object.assign(mocks.env, ANALYTICS_ON, { UMAMI_URL: 'not a url' });
-		const headers = new Headers({ 'content-security-policy-report-only': POLICY });
-		applySecurityHeaders(headers);
-		expect(headers.get('content-security-policy-report-only')).toBe(POLICY);
-		expect(error).toHaveBeenCalledWith('report-only CSP: analytics origin not added to connect-src:', expect.any(Error));
-	});
+test('every response gets every security header, and the report-only policy allows analytics exactly when it is on', () => {
+	fc.assert(
+		fc.property(onArb, offArb, fc.boolean(), fc.option(policyArb, { nil: null }), (on, off, enabled, policy) => {
+			const text = policy?.text.trim() ?? null;
+			const headers = headersAfter(enabled ? on.env : off, text);
+			for (const [name, value] of Object.entries(SECURITY_HEADERS)) expect(headers.get(name)).toBe(value);
+			expect(headers.get('x-own')).toBe('kept');
+			expect(headers.get(REPORT_ONLY)).toBe(text !== null && enabled ? addConnectSource(text, on.origin) : text);
+		})
+	);
+});
+
+test('pages cannot be framed, sniffed or loaded without HTTPS, and the enforced policy restricts only framing', () => {
+	const headers = headersAfter({}, null);
+	expect(headers.get('x-frame-options')).toBe('DENY');
+	expect(headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
+	expect(headers.get('x-content-type-options')).toBe('nosniff');
+	expect(headers.get('referrer-policy')).toMatch(/^strict-origin/);
+	const transport = headers.get('strict-transport-security')!;
+	expect(Number(/^max-age=(\d+)$/.exec(transport)?.[1])).toBeGreaterThanOrEqual(365 * 24 * 60 * 60);
+	for (const denied of headers.get('permissions-policy')!.split(', ')) expect(denied).toMatch(/^[a-z]+=\(\)$/);
+});
+
+test('a wrong analytics setting leaves the policy as it was, and is logged with its cause at most once a minute, only for a response that has one', () => {
+	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+	vi.useFakeTimers();
+	// Each run starts later than every log of the run before it.
+	let clock = Date.now();
+	fc.assert(
+		fc.property(brokenArb, policyArb, fc.array(fc.oneof(fc.integer({ min: 0, max: 90_000 }), fc.constantFrom(59_999, 60_000)), { minLength: 1, maxLength: 6 }), (broken, policy, waits) => {
+			clock += 600_000;
+			vi.setSystemTime(clock);
+			log.mockClear();
+			// A response with no report-only policy gets none, and reads no settings.
+			expect(headersAfter(broken.env, null).has(REPORT_ONLY)).toBe(false);
+			expect(log).not.toHaveBeenCalled();
+			let lastLogged = -Infinity;
+			for (const wait of waits) {
+				clock += wait;
+				vi.setSystemTime(clock);
+				log.mockClear();
+				expect(headersAfter(broken.env, policy.text.trim()).get(REPORT_ONLY)).toBe(policy.text.trim());
+				const due = clock - lastLogged >= 60_000;
+				expect(log.mock.calls.length).toBe(due ? 1 : 0);
+				if (!due) continue;
+				lastLogged = clock;
+				expect(log.mock.calls[0][0]).toMatch(/analytics origin not added/);
+				expect(String(log.mock.calls[0][1])).toMatch(broken.about);
+			}
+		})
+	);
 });
