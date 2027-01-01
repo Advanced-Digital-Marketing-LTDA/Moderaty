@@ -7,11 +7,17 @@ import './testarbitraries';
 const LOOKALIKES: Record<string, string> = { o: '0', i: '1', e: '3€', a: '4@', s: '5$', t: '7+', b: '8', l: '£' };
 const ACCENTS: Record<string, string> = { a: 'áã', e: 'éê', i: 'í', o: 'óõ', u: 'ú', c: 'ç' };
 
+/** With this letter masked, one word of a phrase reads as an insult of its own ("sh*t up"). */
+const readsAlone = (term: string, index: number) => {
+	const start = term.lastIndexOf(' ', index) + 1;
+	const word = term.slice(start).split(' ')[0];
+	return term.includes(' ') && ABUSE_TERMS.some((other) => other.length === word.length && [...other].every((letter, at) => at === index - start || letter === word[at]));
+};
 /** A lexicon term written the way commenters dodge filters: casing, lookalikes, accents, one masked vowel, odd spacing. */
 const abuseArb = fc
 	.tuple(fc.constantFrom(...ABUSE_TERMS), fc.array(fc.nat({ max: 9 }), { minLength: 40, maxLength: 40 }), fc.constantFrom(' ', '   ', '-', '. ', '\n'))
 	.map(([term, rolls, gap]) => {
-		const vowels = [...term.matchAll(/[aeiou]/g)].map((match) => match.index);
+		const vowels = [...term.matchAll(/[aeiou]/g)].map((match) => match.index).filter((index) => !readsAlone(term, index));
 		const masked = !term.includes('*') && vowels.length && rolls[38] === 0 ? vowels[rolls[39] % vowels.length] : -1;
 		const disguise = (letter: string, index: number) => {
 			const [roll, pick] = rolls.slice(index % 38);
