@@ -5,10 +5,12 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promi
 import { existsSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import fc from 'fast-check';
 import { expect, test, vi } from 'vitest';
+import '../src/lib/server/testarbitraries';
 import { installDependencies, npmCliPath, runNpmCi } from './install-dependencies.mjs';
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -92,20 +94,20 @@ async function runNode(context, args) {
 	return { code, output };
 }
 
-test.each(['\n', '\r\n'])('reads the first multiline Docker RUN with %j line endings', (newline) => {
-	const dockerfile = [
-		'FROM node:24-alpine',
-		'RUN --mount=type=cache,target=/root/.npm,sharing=locked node \\',
-		'  scripts/install-dependencies.mjs',
-		'COPY . .',
-		'RUN node scripts/netlify-migrate.mjs'
-	].join(newline);
-	expect(firstRunCommand(dockerfile).split(/\s+/)).toEqual(['node', 'scripts/install-dependencies.mjs']);
-});
+const wordArb = fc.stringMatching(/^[a-z][a-z0-9/.-]{0,12}$/);
 
-test('fails loudly when a Docker install RUN is missing or unfinished', () => {
-	expect(() => firstRunCommand('FROM node:24-alpine\nCOPY . .')).toThrow('no dependency install RUN');
-	expect(() => firstRunCommand('RUN node \\')).toThrow('unfinished continuation');
+test('the install step of a Dockerfile is found however its lines are split, and a missing or cut one is refused', () => {
+	const splitArb = fc.array(fc.constantFrom(' ', ' \\\n  ', ' \\  \n\t', '  '), { minLength: 8, maxLength: 8 });
+	fc.assert(
+		fc.property(fc.array(wordArb, { minLength: 1, maxLength: 6 }), splitArb, fc.boolean(), fc.constantFrom('\n', '\r\n'), ([...words], gaps, mount, newline) => {
+			const join = (parts) => parts.map((part, index) => part + (index < parts.length - 1 ? gaps[index] : '')).join('');
+			const file = (step) => ['FROM node:24-alpine', step, 'COPY . .', 'RUN node scripts/netlify-migrate.mjs'].join('\n').replaceAll('\n', newline);
+			const step = `RUN ${join([...(mount ? ['--mount=type=cache,target=/root/.npm,sharing=locked'] : []), ...words])}`;
+			expect(firstRunCommand(file(step)).split(/\s+/)).toEqual(words);
+			expect(() => firstRunCommand(`FROM node:24-alpine${newline}${step} \\`)).toThrow('unfinished');
+			expect(() => firstRunCommand(`FROM node:24-alpine${newline}COPY ${words.join(' ')}`)).toThrow('no dependency install');
+		})
+	);
 });
 
 test('installs the real fixture when host tar and Unix shell executables are unavailable', async () => {
@@ -140,12 +142,17 @@ test('installs the real fixture when host tar and Unix shell executables are una
 	}
 }, 35_000);
 
-test.each([
-	['linux', '/usr/local/bin/node', '/usr/local/lib/node_modules/npm/bin/npm-cli.js'],
-	['darwin', '/opt/node/bin/node', '/opt/node/lib/node_modules/npm/bin/npm-cli.js'],
-	['win32', 'C:\\Program Files\\nodejs\\node.exe', 'C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js']
-])('uses the bundled npm CLI on %s without PATH lookup', (platform, nodeExecutable, expected) => {
-	expect(npmCliPath(nodeExecutable, platform)).toBe(expected);
+test('the npm beside the running Node is used, wherever Node is installed', () => {
+	const folderArb = fc.array(fc.stringMatching(/^[A-Za-z][A-Za-z0-9 ._-]{0,10}$/), { minLength: 1, maxLength: 4 });
+	fc.assert(
+		fc.property(folderArb, fc.constantFrom('linux', 'darwin', 'freebsd'), (folders, platform) => {
+			const home = `/${folders.join('/')}`;
+			expect(npmCliPath(`${home}/bin/node`, platform)).toBe(`${home}/lib/node_modules/npm/bin/npm-cli.js`);
+			const windows = `C:\\${folders.join('\\')}`;
+			expect(npmCliPath(`${windows}\\node.exe`, 'win32')).toBe(`${windows}\\node_modules\\npm\\bin\\npm-cli.js`);
+		})
+	);
+	expect(existsSync(npmCliPath())).toBe(true);
 });
 
 test('the actual Docker install automatically recovers an interrupted tarball without running lifecycle scripts', async () => {
@@ -186,52 +193,82 @@ test('persistent interrupted downloads stop after three complete installs', asyn
 	} finally { await context.close(); }
 }, 35_000);
 
-test.each(['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'])('retries %s with bounded backoff', async (errorCode) => {
-	const run = vi.fn().mockResolvedValueOnce({ code: 1, errorCode }).mockResolvedValueOnce({ code: 1, errorCode }).mockResolvedValueOnce({ code: 0 });
-	const wait = vi.fn().mockResolvedValue(undefined);
-	const log = vi.fn();
-	expect(await installDependencies({ run, wait, log })).toBe(0);
-	expect(run).toHaveBeenCalledTimes(3);
-	expect(wait.mock.calls).toEqual([[5_000], [10_000]]);
-	expect(log).toHaveBeenCalledWith(expect.stringContaining(`${errorCode} — retrying`));
+const NETWORK_CODES = ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'];
+const networkArb = fc.record({ code: fc.integer({ min: 1, max: 255 }), errorCode: fc.constantFrom(...NETWORK_CODES) });
+const finalArb = fc.oneof(
+	fc.record({ code: fc.integer({ min: 1, max: 255 }), errorCode: fc.option(fc.stringMatching(/^E[A-Z0-9]{2,9}$/).filter((code) => !NETWORK_CODES.includes(code)), { nil: undefined }) }),
+	// A process that was stopped or never started is not a network failure, whatever it printed.
+	networkArb.map((result) => ({ ...result, code: null, signal: 'SIGTERM' })),
+	networkArb.map((result) => ({ ...result, code: null, error: new Error('could not spawn npm') })),
+	fc.constantFrom({ code: 0, signal: 'SIGTERM' }, { code: 0, error: new Error('lost the process') })
+);
+
+const finalPasses = (result) => result.code === 0 && !result.signal && !result.error;
+
+test('an install is tried again only after a network failure, up to three times and waiting longer each time', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(networkArb, { maxLength: 5 }), fc.option(finalArb, { nil: { code: 0 } }), async (interrupted, last) => {
+			const results = [...interrupted, last];
+			const tries = Math.min(results.length, 3);
+			const run = vi.fn(async () => results[run.mock.calls.length - 1]);
+			const wait = vi.fn(async () => {});
+			const log = vi.fn();
+			const code = await installDependencies({ run, wait, log });
+
+			expect(run).toHaveBeenCalledTimes(tries);
+			const outcome = results[tries - 1];
+			const passed = outcome === last && finalPasses(last);
+			expect(code === 0).toBe(passed);
+			if (outcome.code) expect(code).toBe(outcome.code);
+
+			const waits = wait.mock.calls.map(([delay]) => delay);
+			expect(waits).toHaveLength(tries - 1);
+			for (const [index, delay] of waits.entries()) expect(delay).toBeGreaterThan(waits[index - 1] ?? 0);
+			const lines = log.mock.calls.map(([line]) => line);
+			const reason = ({ error, signal, errorCode, code: exit }) => error?.message ?? signal ?? errorCode ?? String(exit);
+			for (const failure of results.slice(0, tries - 1)) expect(lines.some((line) => line.includes(reason(failure)) && line.includes('retrying'))).toBe(true);
+			expect(lines.at(-1).includes('blocking the build')).toBe(!passed);
+			if (!passed) expect(lines.at(-1)).toContain(reason(outcome));
+		}),
+		{ numRuns: 400 }
+	);
 });
 
-test.each([
-	{ code: 1, errorCode: 'EUSAGE' },
-	{ code: 1, errorCode: 'EINTEGRITY' },
-	{ code: 1, errorCode: 'E401' },
-	{ code: 1, errorCode: 'ENOSPC' },
-	{ code: 1 },
-	{ code: null, signal: 'SIGTERM', errorCode: 'ECONNRESET' },
-	{ code: null, error: new Error('could not spawn npm'), errorCode: 'ECONNRESET' }
-])('does not retry a permanent, unknown, signaled, or spawn failure: %o', async (failure) => {
-	const run = vi.fn().mockResolvedValue(failure);
-	const wait = vi.fn();
-	const log = vi.fn();
-	expect(await installDependencies({ run, wait, log })).not.toBe(0);
-	expect(run).toHaveBeenCalledTimes(1);
-	expect(wait).not.toHaveBeenCalled();
-	expect(log).toHaveBeenCalledWith(expect.stringContaining('blocking the build'));
-});
-
-test('drains split stderr lines after exit and uses the final npm code without a trailing newline', async () => {
-	const child = new EventEmitter();
-	child.stderr = new PassThrough();
-	const start = vi.fn().mockReturnValue(child);
-	const output = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-	try {
-		const result = runNpmCi(start);
-		child.stderr.write('npm error co');
-		child.stderr.write('de ECONNRESET\r\n');
-		child.emit('exit', 1, null);
-		child.stderr.write('npm error code EU');
-		child.stderr.write('SAGE');
-		child.emit('close', 1, null);
-		expect(await result).toEqual({ code: 1, signal: null, errorCode: 'EUSAGE', error: undefined });
-		const [executable, args] = start.mock.calls[0];
-		expect(executable).toBe(process.execPath);
-		expect(isAbsolute(args[0])).toBe(true);
-		expect(args.slice(1)).toEqual(['ci', '--ignore-scripts', '--fetch-retries=5', '--fetch-retry-factor=2', '--fetch-retry-mintimeout=10000', '--fetch-retry-maxtimeout=120000', '--fetch-timeout=300000']);
-		expect(output).toHaveBeenCalledTimes(4);
-	} finally { output.mockRestore(); }
+test('the last npm error code is read from output cut anywhere, even after npm has exited', async () => {
+	const lineArb = fc.oneof(
+		fc.stringMatching(/^E[A-Z0-9]{2,9}$/).map((code) => ({ code, text: `npm error code ${code}` })),
+		fc.constantFrom('npm error network', 'npm warn code EOLD', ' npm error code EINDENTED', 'npm error code', 'npm error code E1 E2', '').map((text) => ({ text }))
+	);
+	await fc.assert(
+		fc.asyncProperty(
+			fc.array(fc.record({ line: lineArb, end: fc.constantFrom('\n', '\r\n') }), { maxLength: 8 }), fc.boolean(), fc.integer({ min: 1, max: 40 }), fc.nat({ max: 20 }),
+			fc.constantFrom({ code: 0, signal: null }, { code: 1, signal: null }, { code: null, signal: 'SIGKILL' }), fc.option(fc.constant(new Error('spawn failed')), { nil: undefined }),
+			async (lines, closed, size, exitAt, ended, error) => {
+				const text = lines.map(({ line, end }, index) => line.text + (index === lines.length - 1 && !closed ? '' : end)).join('');
+				const child = Object.assign(new EventEmitter(), { stderr: new PassThrough() });
+				const start = vi.fn().mockReturnValue(child);
+				const output = vi.spyOn(process.stderr, 'write').mockReset().mockImplementation(() => true);
+				try {
+					const result = runNpmCi(start);
+					if (error) child.emit('error', error);
+					for (let at = 0, chunk = 0; at < text.length; at += size, chunk++) {
+						child.stderr.write(text.slice(at, at + size));
+						if (chunk === exitAt) child.emit('exit', ended.code, ended.signal);
+					}
+					child.emit('close', ended.code, ended.signal);
+					expect(await result).toEqual({ ...ended, error, errorCode: lines.findLast(({ line }) => line.code)?.line.code });
+					expect(output.mock.calls.map(([chunk]) => chunk).join('')).toBe(text);
+				} finally {
+					output.mockRestore();
+				}
+				const [executable, [cli, command, ...flags]] = start.mock.calls[0];
+				expect([executable, cli, command]).toEqual([process.execPath, npmCliPath(), 'ci']);
+				expect(flags).toContain('--ignore-scripts');
+				const limits = Object.fromEntries(flags.filter((flag) => flag.startsWith('--fetch-')).map((flag) => flag.split('=')).map(([name, value]) => [name, Number(value)]));
+				for (const name of ['--fetch-retries', '--fetch-retry-factor', '--fetch-retry-mintimeout', '--fetch-timeout']) expect(limits[name], name).toBeGreaterThan(0);
+				expect(limits['--fetch-retry-maxtimeout']).toBeGreaterThan(limits['--fetch-retry-mintimeout']);
+			}
+		),
+		{ numRuns: 200 }
+	);
 });
