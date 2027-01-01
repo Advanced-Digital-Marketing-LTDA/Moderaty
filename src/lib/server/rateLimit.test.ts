@@ -1,80 +1,98 @@
-import { describe, expect, test, vi } from 'vitest';
+import fc from 'fast-check';
+import { afterEach, expect, test, vi } from 'vitest';
+import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { publicToolRateLimits } from '$lib/server/db/schema';
-import { setupTestDb, testDb } from '$lib/server/testdb';
+import './testarbitraries';
 import { consumeRateLimit, visitorHash, type RateLimitRule } from './rateLimit';
 
 const env = vi.hoisted(() => ({ ENCRYPTION_KEY: 'test-encryption-key' as string | undefined }));
 vi.mock('$env/dynamic/private', () => ({ env }));
 
-setupTestDb(['public_tool_rate_limits']);
+const TABLES = ['public_tool_rate_limits'];
+setupTestDb(TABLES);
+afterEach(() => { env.ENCRYPTION_KEY = 'test-encryption-key'; });
 
-const RULE: RateLimitRule = { scope: 'test-tool', limit: 3, windowMs: 60_000 };
-const T0 = Date.parse('2026-12-07T12:00:00.000Z');
+const START = Date.parse('2026-12-07T12:00:00.000Z');
+const WINDOW = 10_000;
+const rows = () => testDb().db.select().from(publicToolRateLimits).all();
+const ruleOf = (scope: string, limit: number): RateLimitRule => ({ scope, limit, windowMs: WINDOW });
 
-async function rows() {
-	return testDb().db.select().from(publicToolRateLimits).all();
-}
+test('each visitor gets the limit per tool and window, then waits out the window they started, and no address is stored', async () => {
+	const callArb = fc.record({ address: fc.constantFrom('203.0.113.7', '198.51.100.2', '2001:db8::1'), scope: fc.constantFrom('tool-a', 'tool-b'), wait: fc.oneof(fc.constantFrom(0, 0, 1, WINDOW - 1, WINDOW), fc.nat({ max: WINDOW / 2 })) });
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 3 }), fc.array(callArb, { minLength: 1, maxLength: 14, size: 'max' }), async (limit, calls) => {
+			await wipeTables(TABLES);
+			const windows = new Map<string, { scope: string; address: string; start: number; count: number }>();
+			let now = START;
+			for (const { address, scope, wait } of calls) {
+				now += wait;
+				for (const [key, { start }] of windows) if (now - start >= WINDOW) windows.delete(key);
+				const key = `${scope}|${address}`;
+				const open = windows.get(key) ?? { scope, address, start: now, count: 0 };
+				windows.set(key, { ...open, count: open.count + 1 });
 
-describe('consumeRateLimit', () => {
-	test('allows up to the limit in one window, then refuses with the seconds left', async () => {
-		const db = testDb().db;
-		for (let i = 0; i < 3; i++) expect(await consumeRateLimit(db, RULE, '203.0.113.7', T0 + i * 1000)).toEqual({ allowed: true, retryAfterSeconds: 0 });
-		expect(await consumeRateLimit(db, RULE, '203.0.113.7', T0 + 15_000)).toEqual({ allowed: false, retryAfterSeconds: 45 });
-		expect(await consumeRateLimit(db, RULE, '203.0.113.7', T0 + 59_500)).toEqual({ allowed: false, retryAfterSeconds: 1 });
-	});
+				const result = await consumeRateLimit(testDb().db, ruleOf(scope, limit), address, now);
 
-	test('a new window starts once the old one has run its length', async () => {
-		const db = testDb().db;
-		for (let i = 0; i < 4; i++) await consumeRateLimit(db, RULE, '203.0.113.7', T0);
-		expect(await consumeRateLimit(db, RULE, '203.0.113.7', T0 + 60_000)).toEqual({ allowed: true, retryAfterSeconds: 0 });
-		const [row] = await rows();
-		expect(row).toMatchObject({ count: 1, windowStart: new Date(T0 + 60_000).toISOString() });
-	});
-
-	test('visitors and tools are counted apart', async () => {
-		const db = testDb().db;
-		for (let i = 0; i < 3; i++) await consumeRateLimit(db, RULE, '203.0.113.7', T0);
-		expect((await consumeRateLimit(db, RULE, '198.51.100.2', T0)).allowed).toBe(true);
-		expect((await consumeRateLimit(db, { ...RULE, scope: 'other-tool' }, '203.0.113.7', T0)).allowed).toBe(true);
-		expect((await consumeRateLimit(db, RULE, '203.0.113.7', T0)).allowed).toBe(false);
-	});
-
-	test('stores an HMAC of the address, never the address itself', async () => {
-		await consumeRateLimit(testDb().db, RULE, '203.0.113.7', T0);
-		const [row] = await rows();
-		expect(row.visitorHash).toMatch(/^[0-9a-f]{64}$/);
-		expect(row.visitorHash).toBe(visitorHash('203.0.113.7'));
-		expect(JSON.stringify(row)).not.toContain('203.0.113.7');
-	});
-
-	test('sweeps rows whose window ended, keeping open windows', async () => {
-		const db = testDb().db;
-		await consumeRateLimit(db, RULE, '198.51.100.1', T0);
-		await consumeRateLimit(db, RULE, '198.51.100.2', T0 + 30_000);
-		await consumeRateLimit(db, RULE, '198.51.100.3', T0 + 61_000);
-		const hashes = (await rows()).map((row) => row.visitorHash).sort();
-		expect(hashes).toEqual([visitorHash('198.51.100.2'), visitorHash('198.51.100.3')].sort());
-	});
+				const secondsLeft = (open.start + WINDOW - now) / 1000;
+				if (open.count < limit) expect(result).toEqual({ allowed: true, retryAfterSeconds: 0 });
+				else {
+					expect(result.allowed).toBe(false);
+					// Whole seconds, never short of the reset and never a second too long.
+					expect(Number.isInteger(result.retryAfterSeconds)).toBe(true);
+					expect(result.retryAfterSeconds - secondsLeft).toBeGreaterThanOrEqual(0);
+					expect(result.retryAfterSeconds - secondsLeft).toBeLessThan(1);
+				}
+				// Only open windows are kept, under a keyed hash.
+				const expected = [...windows.values()].map((window) => ({ scope: window.scope, visitorHash: visitorHash(window.address), windowStart: new Date(window.start).toISOString(), count: window.count }));
+				const stored = await rows();
+				expect(stored).toHaveLength(expected.length);
+				expect(stored).toEqual(expect.arrayContaining(expected));
+				expect(JSON.stringify(stored)).not.toContain(address);
+			}
+		})
+	);
 });
 
-describe('visitorHash', () => {
-	test('depends on the key, so the table cannot be reversed without it', () => {
-		const first = visitorHash('203.0.113.7');
-		env.ENCRYPTION_KEY = 'another-key';
-		try {
-			expect(visitorHash('203.0.113.7')).not.toBe(first);
-		} finally {
-			env.ENCRYPTION_KEY = 'test-encryption-key';
-		}
-	});
+test('one call clears a bounded batch of ended windows, and a returning visitor left behind still starts afresh', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 45, max: 60 }), async (ended) => {
+			await wipeTables(TABLES);
+			const old = new Date(START - WINDOW).toISOString();
+			const visitors = Array.from({ length: ended }, (_, index) => `10.0.0.${index}`);
+			await testDb().db.insert(publicToolRateLimits).values(visitors.map((address) => ({ scope: 'tool-a', visitorHash: visitorHash(address), windowStart: old, count: 99 })));
+			for (const address of visitors.slice(-3)) expect(await consumeRateLimit(testDb().db, ruleOf('tool-a', 1), address, START)).toEqual({ allowed: true, retryAfterSeconds: 0 });
+			expect((await rows()).every(({ windowStart, count }) => windowStart === new Date(START).toISOString() && count === 1)).toBe(true);
 
-	test('fails loudly without ENCRYPTION_KEY or an address', () => {
-		env.ENCRYPTION_KEY = undefined;
-		try {
-			expect(() => visitorHash('203.0.113.7')).toThrow('ENCRYPTION_KEY is required');
-		} finally {
-			env.ENCRYPTION_KEY = 'test-encryption-key';
-		}
-		expect(() => visitorHash('')).toThrow('client address is required');
-	});
+			await wipeTables(TABLES);
+			await testDb().db.insert(publicToolRateLimits).values(visitors.map((address) => ({ scope: 'tool-a', visitorHash: visitorHash(address), windowStart: old, count: 99 })));
+			await consumeRateLimit(testDb().db, ruleOf('tool-a', 1), 'newcomer', START);
+			expect(await rows()).toHaveLength(1 + Math.max(0, ended - 50));
+		}),
+		{ numRuns: 15 }
+	);
+});
+
+test('a visitor hash is a stable digest that changes with the address and with the key', () => {
+	fc.assert(
+		fc.property(fc.uniqueArray(fc.string({ minLength: 1 }), { minLength: 2, maxLength: 2 }), fc.uniqueArray(fc.string({ minLength: 1 }), { minLength: 2, maxLength: 2 }), (addresses, keys) => {
+			const hashes = keys.flatMap((key) => {
+				env.ENCRYPTION_KEY = key;
+				return addresses.map((address) => {
+					expect(visitorHash(address)).toBe(visitorHash(address));
+					return visitorHash(address);
+				});
+			});
+			expect(new Set(hashes).size).toBe(4);
+			for (const hash of hashes) expect(hash).toMatch(/^[0-9a-f]{64}$/);
+		})
+	);
+});
+
+test('without a key or an address nothing is counted', async () => {
+	await expect(consumeRateLimit(testDb().db, ruleOf('tool-a', 1), '', START)).rejects.toThrow('client address is required');
+	for (const key of [undefined, '']) {
+		env.ENCRYPTION_KEY = key;
+		await expect(consumeRateLimit(testDb().db, ruleOf('tool-a', 1), '203.0.113.7', START)).rejects.toThrow('ENCRYPTION_KEY is required');
+	}
+	expect(await rows()).toEqual([]);
 });
