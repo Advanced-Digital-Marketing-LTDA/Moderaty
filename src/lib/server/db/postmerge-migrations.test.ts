@@ -1,109 +1,111 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createClient, type Client } from '@libsql/client';
 import { drizzle } from 'drizzle-orm/libsql';
 import { migrate } from 'drizzle-orm/libsql/migrator';
-import { afterEach, expect, test } from 'vitest';
+import fc from 'fast-check';
+import { afterAll, expect, test } from 'vitest';
+import { expectSound, insertRow, legacySchema, rowsIn, tableStates } from './migrationTestUtils';
 
 type Entry = { idx: number; version: string; when: number; tag: string; breakpoints: boolean };
-const journal = JSON.parse(readFileSync(new URL('../../../../drizzle/meta/_journal.json', import.meta.url), 'utf8'));
-const original64: Entry = { idx: 64, version: '6', when: 1791063231735, tag: '0064_cron_workload_fairness', breakpoints: true };
-const folders: string[] = [];
-const clients: Client[] = [];
+const drizzleFile = (name: string) => readFileSync(new URL(`../../../../drizzle/${name}`, import.meta.url), 'utf8');
+const journal = JSON.parse(drizzleFile('meta/_journal.json'));
+const entries: Entry[] = journal.entries;
+const hashOf = (entry: Entry) => createHash('sha256').update(drizzleFile(`${entry.tag}.sql`)).digest('hex');
+const SCHEDULER = entries.findIndex((entry) => entry.tag === '0064_cron_workload_fairness');
+const REPAIR = entries.findIndex((entry) => entry.tag === '0066_repair_scheduler_journal');
+// 0009 and 0010 were dated before 0008. Every deployment is past them, and the order must hold from there on.
+const ORDERED = 11;
+const folders = new Map<string, string>();
 
-function migrationFolder(entries: Entry[]) {
-	const folder = mkdtempSync(join(tmpdir(), 'moderaty-merged-migrations-'));
-	folders.push(folder);
+/** A release's migration folder: the first `count` migrations, with or without the one a merge once left out. */
+function release(count: number, leftOut = false): string {
+	const known = folders.get(`${count} ${leftOut}`);
+	if (known) return known;
+	const folder = mkdtempSync(join(tmpdir(), 'moderaty-release-'));
+	const shipped = entries.filter((entry, i) => i < count && !(leftOut && i === SCHEDULER));
 	mkdirSync(join(folder, 'meta'));
-	writeFileSync(join(folder, 'meta', '_journal.json'), JSON.stringify({ ...journal, entries }));
-	for (const entry of entries) {
-		writeFileSync(join(folder, `${entry.tag}.sql`), readFileSync(new URL(`../../../../drizzle/${entry.tag}.sql`, import.meta.url)));
-	}
+	writeFileSync(join(folder, 'meta', '_journal.json'), JSON.stringify({ ...journal, entries: shipped }));
+	for (const entry of shipped) writeFileSync(join(folder, `${entry.tag}.sql`), drizzleFile(`${entry.tag}.sql`));
+	folders.set(`${count} ${leftOut}`, folder);
 	return folder;
 }
 
-async function database() {
+const deploy = (client: Client, folder: string) => migrate(drizzle(client), { migrationsFolder: folder });
+
+async function legacyDatabase(): Promise<Client> {
 	const client = createClient({ url: 'file::memory:' });
-	clients.push(client);
-	await client.executeMultiple("CREATE TABLE organizations (id TEXT PRIMARY KEY); CREATE TABLE mercado_pago_checkout_attempts (id INTEGER PRIMARY KEY); CREATE TABLE channels (id TEXT PRIMARY KEY); CREATE TABLE channel_allowed_handles (id INTEGER PRIMARY KEY, channel_id TEXT NOT NULL, handle TEXT NOT NULL, created_at TEXT NOT NULL); CREATE TABLE comments (id TEXT PRIMARY KEY, channel_id TEXT NOT NULL DEFAULT 'channel', status TEXT NOT NULL); INSERT INTO comments (id, status) VALUES ('legacy', 'restoring');");
+	await client.executeMultiple(legacySchema());
 	return client;
 }
 
-async function apply(client: Client, entries: Entry[]) {
-	await migrate(drizzle(client), { migrationsFolder: migrationFolder(entries) });
-}
-
-async function expectRecorded(client: Client) {
-	const hashes = (await client.execute('SELECT hash FROM __drizzle_migrations')).rows.map((row) => row.hash);
-	for (const entry of journal.entries.filter((entry: Entry) => entry.idx >= 64)) {
-		const hash = createHash('sha256').update(readFileSync(new URL(`../../../../drizzle/${entry.tag}.sql`, import.meta.url))).digest('hex');
-		expect(hashes).toContain(hash);
-	}
-	expect((await client.execute("SELECT name FROM sqlite_master WHERE name = 'mercado_pago_checkout_attempts'")).rows).toEqual([]);
-	const hash64 = createHash('sha256').update(readFileSync(new URL('../../../../drizzle/0064_cron_workload_fairness.sql', import.meta.url))).digest('hex');
-	expect(hashes.filter((hash) => hash === hash64)).toHaveLength(1);
-}
-
-afterEach(() => {
-	for (const client of clients.splice(0)) client.close();
-	for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
+afterAll(() => {
+	for (const folder of folders.values()) rmSync(folder, { recursive: true, force: true });
 });
 
 test('new migration SQL stays free of explanatory comment blocks before deployment hashes it', () => {
-	for (const entry of journal.entries.filter((entry: Entry) => entry.idx >= 66)) {
-		expect(readFileSync(new URL(`../../../../drizzle/${entry.tag}.sql`, import.meta.url), 'utf8')).not.toMatch(/^--(?!>)/m);
+	for (const entry of entries.filter((entry) => entry.idx >= 66)) {
+		expect(drizzleFile(`${entry.tag}.sql`)).not.toMatch(/^--(?!>)/m);
 	}
 });
 
-test('the combined journal creates the scheduler on a fresh upgrade and preserves legacy intent', async () => {
-	const client = await database();
-	await apply(client, journal.entries.filter((entry: Entry) => entry.idx >= 64));
-	await client.execute('INSERT INTO cron_workload_state (id) VALUES (1)');
-	expect((await client.execute('SELECT * FROM cron_workload_state')).rows).toEqual([{ id: 1, next_workload: 'preview' }]);
-	expect((await client.execute('SELECT id, status, restore_intent_id, human_dispatch_token, human_dispatch_state FROM comments')).rows).toEqual([{
-		id: 'legacy', status: 'restoring', restore_intent_id: null, human_dispatch_token: null, human_dispatch_state: null
-	}]);
-	expect((await client.execute('SELECT * FROM welcome_discovery')).rows).toEqual([]);
-	await expectRecorded(client);
+test('migrations are numbered without gaps, each later than the last and built on its tables', () => {
+	expect(entries.map((entry) => entry.idx)).toEqual(entries.map((_, i) => i));
+	for (const [i, entry] of entries.entries()) {
+		expect(entry.tag).toMatch(new RegExp(`^${String(i).padStart(4, '0')}_`));
+		if (i >= ORDERED) expect(entry.when).toBeGreaterThan(Math.max(...entries.slice(0, i).map((earlier) => earlier.when)));
+		// A hash a migration records by itself is that of a migration that ships.
+		const recorded = drizzleFile(`${entry.tag}.sql`).match(/SELECT '([0-9a-f]{64})', (\d+)/);
+		if (recorded) expect(entries.map((other) => [hashOf(other), String(other.when)])).toContainEqual([recorded[1], recorded[2]]);
+	}
+	const snapshots = entries.slice(SCHEDULER).map((entry) => JSON.parse(drizzleFile(`meta/${entry.tag.slice(0, 4)}_snapshot.json`)));
+	for (const [i, snapshot] of snapshots.entries()) if (i > 0) expect(snapshot.prevId).toBe(snapshots[i - 1].id);
 });
 
-test('recovery progress expands existing channels without changing their data and indexes only eligible claims', async () => {
-	const client = await database();
-	await client.execute("INSERT INTO channels (id) VALUES ('legacy-channel')");
-	const entries = journal.entries.filter((entry: Entry) => entry.idx >= 64);
-	await apply(client, entries);
-	await apply(client, entries);
-	expect((await client.execute('SELECT id, human_recovery_cursor FROM channels')).rows).toEqual([{ id: 'legacy-channel', human_recovery_cursor: null }]);
-	const indexes = (await client.execute("PRAGMA index_list('comments')")).rows;
-	expect(indexes).toContainEqual(expect.objectContaining({ name: 'comments_human_recovery_eligible_idx', partial: 1 }));
-	expect((await client.execute('PRAGMA integrity_check')).rows).toEqual([{ integrity_check: 'ok' }]);
-});
+test('whatever release a database stopped at, upgrading ends with the same tables, its rows and turn kept, and each migration recorded once', async () => {
+	const fresh = await legacyDatabase();
+	await deploy(fresh, release(entries.length));
+	const shape = (states: Awaited<ReturnType<typeof tableStates>>) => Object.fromEntries(Object.entries(states).map(([name, { columns, indexes }]) => [name, { columns, indexes: [...indexes].sort() }]));
+	const latest = shape(await tableStates(fresh));
+	fresh.close();
 
-test('a database already at 0065 repairs the omitted scheduler migration and records its actual replay', async () => {
-	const client = await database();
-	await apply(client, journal.entries.filter((entry: Entry) => entry.idx === 65));
-	await apply(client, journal.entries.filter((entry: Entry) => entry.idx >= 64));
-	await client.execute('INSERT INTO cron_workload_state (id) VALUES (1)');
-	await expect(client.execute("INSERT INTO cron_workload_state VALUES (2, 'live')")).rejects.toThrow(/CHECK/);
-	await expect(client.execute("UPDATE cron_workload_state SET next_workload = 'unknown'")).rejects.toThrow(/CHECK/);
-	await expectRecorded(client);
-	await apply(client, journal.entries.filter((entry: Entry) => entry.idx >= 64));
-	expect((await client.execute('SELECT * FROM cron_workload_state')).rows).toEqual([{ id: 1, next_workload: 'preview' }]);
-	expect((await client.execute('PRAGMA integrity_check')).rows).toEqual([{ integrity_check: 'ok' }]);
-});
+	const stopArb = fc.oneof(
+		fc.record({ count: fc.integer({ min: ORDERED, max: entries.length }), leftOut: fc.constant(false) }),
+		fc.record({ count: fc.integer({ min: SCHEDULER + 2, max: REPAIR + 3 }), leftOut: fc.constant(true) })
+	);
+	await fc.assert(
+		fc.asyncProperty(stopArb, fc.constantFrom('preview', 'live'), fc.constantFrom('restoring', 'approved'), async ({ count, leftOut }, turn, status) => {
+			const client = await legacyDatabase();
+			try {
+				await deploy(client, release(count, leftOut));
+				const hasTurn = (leftOut ? REPAIR : SCHEDULER) < count;
+				if (hasTurn) await insertRow(client, 'cron_workload_state', { id: 1, next_workload: turn });
+				const channel = { id: 'channel', title: 'Title', refresh_token_enc: 'token' };
+				const comment = { id: 'comment', channel_id: 'channel', text: 'words', published_at: 'today', status, decided_by: 'none' };
+				await insertRow(client, 'channels', channel);
+				await insertRow(client, 'comments', comment);
 
-test('repair preserves an existing scheduler turn and the metadata chain includes both merged schemas', async () => {
-	const client = await database();
-	await apply(client, [original64]);
-	await client.execute("INSERT INTO cron_workload_state VALUES (1, 'live')");
-	await apply(client, journal.entries.filter((entry: Entry) => entry.idx >= 64));
-	expect((await client.execute('SELECT * FROM cron_workload_state')).rows).toEqual([{ id: 1, next_workload: 'live' }]);
-	await expectRecorded(client);
-	expect(journal.entries.find((entry: Entry) => entry.idx === 64)).toEqual(original64);
-	const snapshot64 = JSON.parse(readFileSync(new URL('../../../../drizzle/meta/0064_snapshot.json', import.meta.url), 'utf8'));
-	const snapshot65 = JSON.parse(readFileSync(new URL('../../../../drizzle/meta/0065_snapshot.json', import.meta.url), 'utf8'));
-	expect(snapshot65.prevId).toBe(snapshot64.id);
-	expect(snapshot65.tables.cron_workload_state).toEqual(snapshot64.tables.cron_workload_state);
+				await deploy(client, release(entries.length));
+				expect(shape(await tableStates(client))).toEqual(latest);
+				expect(await rowsIn(client, 'channels')).toEqual([expect.objectContaining({ ...channel, human_recovery_cursor: null })]);
+				expect(await rowsIn(client, 'comments')).toEqual([
+					expect.objectContaining({ ...comment, author_name: null, author_channel_id: null, restore_intent_id: null, human_dispatch_token: null, human_dispatch_state: null })
+				]);
+				if (!hasTurn) await insertRow(client, 'cron_workload_state', { id: 1 });
+				expect(await rowsIn(client, 'cron_workload_state')).toEqual([{ id: 1, next_workload: hasTurn ? turn : 'preview' }]);
+				expect(await rowsIn(client, 'welcome_discovery')).toEqual([]);
+
+				const recorded = async () => (await client.execute('SELECT hash FROM __drizzle_migrations')).rows.map((row) => String(row.hash)).sort();
+				expect(await recorded()).toEqual(entries.map(hashOf).sort());
+				await deploy(client, release(entries.length));
+				expect(await recorded()).toEqual(entries.map(hashOf).sort());
+				await expectSound(client);
+			} finally {
+				client.close();
+			}
+		}),
+		{ numRuns: 30 }
+	);
 });

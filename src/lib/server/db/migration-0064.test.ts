@@ -1,21 +1,26 @@
+import fc from 'fast-check';
 import { afterEach, expect, test } from 'vitest';
-import { applyMigration, closeMigratedDbs } from './migrationTestUtils';
+
+import { channelsOf, closeMigratedDbs, expectOnlyAdds, insertRow, rowsIn, textArb } from './migrationTestUtils';
+
+const MIGRATION = '0064_cron_workload_fairness.sql';
+const channels = await channelsOf(MIGRATION);
+const KINDS = ['preview', 'live'];
 
 afterEach(closeMigratedDbs);
 
-test('fair scheduler migration creates a constrained singleton without changing channel health', async () => {
-	const client = await applyMigration(
-		'CREATE TABLE channels (id TEXT PRIMARY KEY, last_run_at TEXT, last_success_at TEXT);',
-		'0064_cron_workload_fairness.sql',
-		"INSERT INTO channels VALUES ('UC-live', 'last-attempt', 'last-success');"
+test('there is one turn to take, previews first, always a known kind of work, and no channel changes', async () => {
+	await fc.assert(
+		fc.asyncProperty(channels, fc.integer().filter((id) => id !== 1), fc.constantFrom(...KINDS), textArb.filter((text) => !KINDS.includes(text)), async (stored, id, kind, unknown) => {
+			const { client, created } = await expectOnlyAdds(MIGRATION, { channels: stored }, {});
+			expect(created).toEqual(['cron_workload_state']);
+			await insertRow(client, 'cron_workload_state', { id: 1 });
+			expect(await rowsIn(client, 'cron_workload_state')).toEqual([{ id: 1, next_workload: 'preview' }]);
+			await expect(insertRow(client, 'cron_workload_state', { id, next_workload: kind })).rejects.toThrow(/cron_workload_singleton/);
+			await expect(client.execute({ sql: 'UPDATE cron_workload_state SET next_workload = ?', args: [unknown] })).rejects.toThrow(/cron_workload_kind/);
+			await client.execute({ sql: 'UPDATE cron_workload_state SET next_workload = ?', args: [kind] });
+			expect(await rowsIn(client, 'cron_workload_state')).toEqual([{ id: 1, next_workload: kind }]);
+			closeMigratedDbs();
+		})
 	);
-	expect((await client.execute('SELECT * FROM channels')).rows).toEqual([
-		{ id: 'UC-live', last_run_at: 'last-attempt', last_success_at: 'last-success' }
-	]);
-	await client.execute('INSERT INTO cron_workload_state (id) VALUES (1)');
-	expect((await client.execute('SELECT * FROM cron_workload_state')).rows).toEqual([{ id: 1, next_workload: 'preview' }]);
-	await expect(client.execute("INSERT INTO cron_workload_state VALUES (2, 'live')")).rejects.toThrow(/CHECK/);
-	await expect(client.execute("UPDATE cron_workload_state SET next_workload = 'unknown'")).rejects.toThrow(/CHECK/);
-	await client.execute("UPDATE cron_workload_state SET next_workload = 'live'");
-	expect((await client.execute('PRAGMA integrity_check')).rows).toEqual([{ integrity_check: 'ok' }]);
 });

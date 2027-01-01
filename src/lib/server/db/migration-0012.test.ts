@@ -1,191 +1,64 @@
-import { createClient, type Client } from '@libsql/client';
-import { expect, test } from 'vitest';
+import fc from 'fast-check';
+import { afterEach, expect, test } from 'vitest';
 
-import { migrationStatements } from './migrationTestUtils';
+import { closeMigratedDbs, expectServedBy, insertRow, migrated, migrationStatements, rowsIn, rowsOf, textArb } from './migrationTestUtils';
 
-// Behavior test for migration 0012 (multi-tenancy expand + backfill): applied
-// to a PRE-tenancy database (users/sessions/channels only — no org tables, no
-// sessions.active_org_id, no channels.org_id), it must create the three
-// tenant tables, add both columns, and backfill exactly one personal org +
-// owner membership per surviving user (plan copied from users.plan), point
-// every owned channel at its owner's personal org, leave unclaimed orphans
-// org-less, give tombstoned users nothing, and be idempotent on re-run.
-const statements = migrationStatements('0012_organizations.sql');
+const MIGRATION = '0012_organizations.sql';
+const users = await rowsOf(MIGRATION, 'users', { google_sub: fc.oneof(textArb, textArb.map((id) => `deleted:${id}`)) });
+const channels = await rowsOf(MIGRATION, 'channels');
+const backfill = migrationStatements(MIGRATION).slice(-3);
+// Channels of an account, of nobody, and of an account that no longer exists.
+const seedArb = fc.tuple(users, channels, fc.array(fc.nat({ max: 6 }), { minLength: 5, maxLength: 5 })).map(([accounts, stored, owners]) => ({
+	users: accounts,
+	channels: stored.map((channel, i) => ({ ...channel, user_id: accounts[owners[i]]?.id ?? (owners[i] === 6 ? 'gone' : null) }))
+}));
 
-// The three hand-appended backfill statements, for the idempotency re-run.
-const backfill = statements.filter(
-	(s) =>
-		s.startsWith('INSERT INTO organizations') ||
-		s.startsWith('INSERT INTO memberships') ||
-		s.startsWith('UPDATE channels')
-);
-if (backfill.length !== 3) throw new Error(`expected 3 backfill statements in 0012, found ${backfill.length}`);
+afterEach(closeMigratedDbs);
 
-const PRE_0012_DDL = `
-	CREATE TABLE users (
-		id TEXT PRIMARY KEY,
-		google_sub TEXT NOT NULL UNIQUE,
-		email TEXT NOT NULL,
-		display_name TEXT NOT NULL,
-		plan TEXT NOT NULL DEFAULT 'free',
-		created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+test('each living account gets one team of its own, which takes its channels, and nobody else gets one', async () => {
+	await fc.assert(
+		fc.asyncProperty(seedArb, async (seed) => {
+			const client = await migrated(MIGRATION, seed);
+			const living = seed.users.filter((user) => !String(user.google_sub).startsWith('deleted:'));
+			const teams = await rowsIn(client, 'organizations');
+			expect(teams).toHaveLength(living.length);
+			expect(teams).toEqual(expect.arrayContaining(living.map((user) => expect.objectContaining({ personal_for: user.id, name: user.display_name, plan: user.plan }))));
+
+			const teamOf = new Map(teams.map((team) => [team.personal_for, team.id]));
+			const members = await rowsIn(client, 'memberships');
+			expect(members).toHaveLength(living.length);
+			expect(members).toEqual(expect.arrayContaining(living.map((user) => expect.objectContaining({ user_id: user.id, org_id: teamOf.get(user.id as string), role: 'owner' }))));
+
+			const kept = await rowsIn(client, 'channels');
+			expect(kept).toHaveLength(seed.channels.length);
+			expect(kept).toEqual(expect.arrayContaining(seed.channels.map((channel) => ({ ...channel, org_id: teamOf.get(channel.user_id as string) ?? null }))));
+			closeMigratedDbs();
+		})
 	);
-	CREATE TABLE sessions (
-		id TEXT PRIMARY KEY,
-		user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-		expires_at TEXT NOT NULL,
-		created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-	);
-	CREATE TABLE channels (
-		id TEXT PRIMARY KEY,
-		user_id TEXT,
-		title TEXT NOT NULL,
-		refresh_token_enc TEXT NOT NULL,
-		cursor TEXT,
-		next_page_token TEXT,
-		scan_cursor TEXT,
-		last_run_at TEXT,
-		lease_expires_at TEXT,
-		active INTEGER NOT NULL DEFAULT 1,
-		tone_level INTEGER,
-		created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-	);
-`;
-
-// Two surviving users (one on a paid plan), one tombstoned user, two owned
-// channels, one unclaimed orphan channel.
-const SEED = `
-	INSERT INTO users (id, google_sub, email, display_name, plan)
-	VALUES ('user-1', 'sub-1', 'one@example.com', 'One', 'pro');
-	INSERT INTO users (id, google_sub, email, display_name, plan)
-	VALUES ('user-2', 'sub-2', 'two@example.com', 'Two', 'free');
-	INSERT INTO users (id, google_sub, email, display_name)
-	VALUES ('gone', 'deleted:gone', '[deleted]', '[deleted]');
-	INSERT INTO channels (id, user_id, title, refresh_token_enc)
-	VALUES ('UCa', 'user-1', 'Channel A', 'enc-a');
-	INSERT INTO channels (id, user_id, title, refresh_token_enc)
-	VALUES ('UCb', 'user-2', 'Channel B', 'enc-b');
-	INSERT INTO channels (id, user_id, title, refresh_token_enc)
-	VALUES ('UCorphan', NULL, 'Orphan', 'enc-o');
-`;
-
-async function migratedDb(seedSql: string): Promise<Client> {
-	const client = createClient({ url: ':memory:' });
-	await client.execute('PRAGMA foreign_keys = ON');
-	await client.executeMultiple(PRE_0012_DDL + seedSql);
-	for (const statement of statements) await client.execute(statement);
-	return client;
-}
-
-test('migration 0012 creates the tenant tables and expand columns', async () => {
-	const client = await migratedDb('');
-	const tables = await client.execute(
-		"SELECT name FROM sqlite_master WHERE name IN ('organizations','memberships','invites') ORDER BY name"
-	);
-	expect(tables.rows.map((row) => row.name)).toEqual(['invites', 'memberships', 'organizations']);
-	const sessionCols = await client.execute('PRAGMA table_info(sessions)');
-	expect(sessionCols.rows.map((row) => row.name)).toContain('active_org_id');
-	const channelCols = await client.execute('PRAGMA table_info(channels)');
-	expect(channelCols.rows.map((row) => row.name)).toContain('org_id');
-	const orgIdx = await client.execute('PRAGMA index_list(organizations)');
-	expect(orgIdx.rows.map((row) => row.name)).toContain('organizations_personal_for_unique');
-	const chIdx = await client.execute('PRAGMA index_list(channels)');
-	expect(chIdx.rows.map((row) => row.name)).toContain('channels_org_id_idx');
 });
 
-test('backfill gives every surviving user exactly one personal org with plan and name copied', async () => {
-	const client = await migratedDb(SEED);
-	const { rows } = await client.execute('SELECT * FROM organizations WHERE personal_for IS NOT NULL');
-	expect(rows).toHaveLength(2);
-	const byUser = Object.fromEntries(rows.map((row) => [row.personal_for, row]));
-	expect(byUser['user-1']).toMatchObject({ name: 'One', plan: 'pro' });
-	expect(byUser['user-2']).toMatchObject({ name: 'Two', plan: 'free' });
-});
+test('filling in again changes nothing, and gives back a lost ownership even to someone who joined another team', async () => {
+	await fc.assert(
+		fc.asyncProperty(seedArb, fc.boolean(), async (seed, joined) => {
+			const client = await migrated(MIGRATION, seed);
+			if (joined) await insertRow(client, 'organizations', { id: 'shared', name: 'Shared' });
+			const read = async () => [await rowsIn(client, 'organizations'), (await rowsIn(client, 'memberships')).map(({ created_at: _when, ...membership }) => membership), await rowsIn(client, 'channels')];
+			const teams = (await rowsIn(client, 'organizations')).filter((team) => team.personal_for !== null);
+			if (joined) for (const team of teams) await insertRow(client, 'memberships', { user_id: team.personal_for, org_id: 'shared', role: 'member' });
+			if (joined) await client.execute("UPDATE channels SET org_id = 'shared' WHERE rowid % 2 = 0");
+			const settled = await read();
+			for (const statement of backfill) await client.execute(statement);
+			expect(await read()).toEqual(settled);
 
-test('backfill gives every surviving user an owner membership in their personal org', async () => {
-	const client = await migratedDb(SEED);
-	const { rows } = await client.execute(
-		`SELECT m.user_id, m.role, m.org_id = o.id AS in_personal_org
-		 FROM memberships m JOIN organizations o ON o.personal_for = m.user_id`
+			await client.execute("DELETE FROM memberships WHERE role = 'owner'");
+			for (const statement of backfill) await client.execute(statement);
+			const sorted = (state: object[][]) => state.map((rows) => rows.map((row) => JSON.stringify(row)).sort());
+			expect(sorted(await read())).toEqual(sorted(settled));
+			closeMigratedDbs();
+		})
 	);
-	expect(rows).toHaveLength(2);
-	for (const row of rows) {
-		expect(row.role).toBe('owner');
-		expect(row.in_personal_org).toBe(1);
-	}
 });
 
-test('backfill gives tombstoned users no org and no membership', async () => {
-	const client = await migratedDb(SEED);
-	const orgs = await client.execute({
-		sql: "SELECT COUNT(*) AS c FROM organizations WHERE personal_for IN (SELECT id FROM users WHERE google_sub LIKE 'deleted:%')",
-		args: []
-	});
-	expect(orgs.rows[0].c).toBe(0);
-	const mems = await client.execute({
-		sql: "SELECT COUNT(*) AS c FROM memberships WHERE user_id IN (SELECT id FROM users WHERE google_sub LIKE 'deleted:%')",
-		args: []
-	});
-	expect(mems.rows[0].c).toBe(0);
-});
-
-test('backfill points every owned channel at its owner personal org and leaves orphans org-less', async () => {
-	const client = await migratedDb(SEED);
-	const { rows } = await client.execute(
-		`SELECT c.id, c.org_id, o.personal_for FROM channels c
-		 LEFT JOIN organizations o ON o.id = c.org_id ORDER BY c.id`
-	);
-	const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
-	expect(byId.UCa.personal_for).toBe('user-1');
-	expect(byId.UCb.personal_for).toBe('user-2');
-	expect(byId.UCorphan.org_id).toBeNull();
-	const ownedMissing = await client.execute(
-		'SELECT COUNT(*) AS c FROM channels WHERE user_id IS NOT NULL AND org_id IS NULL'
-	);
-	expect(ownedMissing.rows[0].c).toBe(0);
-});
-
-test('re-running the backfill statements changes zero rows (idempotency)', async () => {
-	const client = await migratedDb(SEED);
-	const snapshot = async () =>
-		JSON.stringify([
-			(await client.execute('SELECT * FROM organizations ORDER BY id')).rows,
-			(await client.execute('SELECT * FROM memberships ORDER BY user_id, org_id')).rows,
-			(await client.execute('SELECT id, org_id FROM channels ORDER BY id')).rows
-		]);
-	const before = await snapshot();
-	for (const statement of backfill) await client.execute(statement);
-	expect(await snapshot()).toBe(before);
-});
-
-test('re-running the backfill repairs a missing owner membership for a user in a shared org', async () => {
-	// PR #48 review (CodeRabbit/Qodo): the membership guard must skip only when
-	// the user is already a member of THEIR personal org — not when they hold
-	// any membership anywhere (shared orgs exist from Phase D on; a manual
-	// backfill re-run after that must still self-repair).
-	const client = await migratedDb(SEED);
-	await client.execute("INSERT INTO organizations (id, name) VALUES ('shared', 'Shared')");
-	await client.execute("INSERT INTO memberships (user_id, org_id, role) VALUES ('user-1', 'shared', 'member')");
-	await client.execute("DELETE FROM memberships WHERE user_id = 'user-1' AND org_id <> 'shared'");
-	for (const statement of backfill) await client.execute(statement);
-	const { rows } = await client.execute(
-		`SELECT m.role FROM memberships m JOIN organizations o ON o.id = m.org_id
-		 WHERE m.user_id = 'user-1' AND o.personal_for = 'user-1'`
-	);
-	expect(rows).toHaveLength(1);
-	expect(rows[0].role).toBe('owner');
-});
-
-test('tenant-scoped channel lookups use the new org index, not a table scan', async () => {
-	// sqlite-engineering rule: every new WHERE shape ships with EXPLAIN QUERY
-	// PLAN evidence. ownedChannel and the dashboard list filter by org_id — a
-	// SCAN here would read every tenant's channels on every request.
-	const client = await migratedDb(SEED);
-	const plan = await client.execute({
-		sql: 'EXPLAIN QUERY PLAN SELECT id FROM channels WHERE org_id = ?',
-		args: ['x']
-	});
-	expect(plan.rows.map((row) => row.detail).join(' | ')).toContain(
-		'SEARCH channels USING INDEX channels_org_id_idx'
-	);
+test('a team\'s channels are found without reading every team\'s', async () => {
+	await expectServedBy(await migrated(MIGRATION), 'channels', 'channels_org_id_idx', 'org_id=?');
 });
