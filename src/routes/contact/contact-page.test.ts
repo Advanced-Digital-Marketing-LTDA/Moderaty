@@ -169,19 +169,21 @@ describe('contact action', () => {
 	});
 
 	test('resubmission with the same e-mail reuses the pending row and re-sends the same token', async () => {
+		// A second name the first submission cannot have produced, so the row has to change.
+		const renamed = person.map(({ name }) => `${name} II`);
 		await fc.assert(
-			fc.asyncProperty(valid, person, async (fields, second) => {
+			fc.asyncProperty(valid, renamed, async (fields, second) => {
 				await reset();
 				await captureAction(fields);
 				const firstRows = await pendingRows();
-				const outcome = await captureAction({ ...fields, name: second.name });
+				const outcome = await captureAction({ ...fields, name: second });
 				expect(outcome).toMatchObject({ status: 303 });
 
 				const rows = await pendingRows();
 				expect(rows).toHaveLength(1);
 				expect(rows[0].id).toBe(firstRows[0].id);
 				expect(rows[0].verificationToken).toBe(firstRows[0].verificationToken);
-				expect(rows[0].name).toBe(second.name);
+				expect(rows[0].name).toBe(second);
 				expect(mocks.sendProtonMailEmail).toHaveBeenCalledTimes(2);
 			})
 		);
@@ -191,8 +193,10 @@ describe('contact action', () => {
 test('retains message on validation and transport failures and persists it on retry', async () => {
 	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 	const text = fc.array(word, { minLength: 1, maxLength: 4 }).map((words) => words.join('\n'));
+	// The retry's message differs from the first one, so the stored text has to change.
+	const changed = text.map((words) => `${words}\nUPDATED`);
 	await fc.assert(
-		fc.asyncProperty(valid, text, text, async (fields, message, updated) => {
+		fc.asyncProperty(valid, text, changed, async (fields, message, updated) => {
 			await reset();
 			const invalid = await captureAction({ ...fields, email: 'bad', message });
 			expect(invalid).toMatchObject({ status: 400, data: { values: { message } } });

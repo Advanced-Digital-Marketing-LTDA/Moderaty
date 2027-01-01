@@ -71,6 +71,8 @@ test('opening the address signs nobody out and leads to the sign-in page', async
 			const locals = { user: signedIn ? TEST_OWNER : null };
 
 			expect(await thrownBy(() => load({ cookies, locals } as never))).toMatchObject({ status: 308, location: '/login' });
+			// It needs nothing from the request to do so.
+			expect(await thrownBy(() => load({} as Parameters<typeof load>[0]))).toMatchObject({ status: 308, location: '/login' });
 
 			expect(cookies.deleteCalls).toEqual([]);
 			expect(await sessionTokens()).toEqual(sessions.map((session) => session.token).sort());

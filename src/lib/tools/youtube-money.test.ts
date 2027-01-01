@@ -142,6 +142,7 @@ test('a niche RPM is the CPM times the monetized share times what the creator ke
 			if (share === null) {
 				expect(run).toEqual({ ok: false, error: expect.stringContaining('monetized') });
 			} else {
+				expect(run.ok).toBe(true);
 				if (!run.ok) throw new Error(run.error);
 				near(run.rpmLow, (low * share * CREATOR_SHARE) / 100);
 				near(run.rpmHigh, (high * share * CREATOR_SHARE) / 100);
