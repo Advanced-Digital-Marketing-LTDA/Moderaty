@@ -1,132 +1,109 @@
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import fc from 'fast-check';
+import { afterAll, beforeEach, expect, test, vi } from 'vitest';
+import '$lib/server/testarbitraries';
 
-const runtime = vi.hoisted(() => ({ env: {} as Record<string, string> }));
+const runtime = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
 vi.mock('$env/dynamic/private', () => runtime);
 
-import * as handlers from './+server';
-let fixtureMinute = 0;
+import { GET, POST } from './+server';
 
+const SECRET = 'private-account-data';
+const HOSTS = ['moderaty.example', 'www.moderaty.example', 'dev.moderaty.example'];
+let now = 0;
 beforeEach(() => {
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+	vi.spyOn(Date, 'now').mockImplementation(() => now);
+});
+afterAll(() => vi.restoreAllMocks());
+
+/** Replaces the whole deployment configuration and starts a fresh minute of the log allowance. */
+function configure(settings: Record<string, string | undefined>) {
 	for (const key of Object.keys(runtime.env)) delete runtime.env[key];
-	vi.spyOn(console, 'error').mockImplementation(vi.fn());
-	vi.spyOn(Date, 'now').mockReturnValue(++fixtureMinute * 120_000);
-});
-afterEach(() => vi.restoreAllMocks());
-
-/** Supplies enabled fixture settings; individual cases override invalid values. */
-function configure(overrides: Partial<Record<string, string>> = {}) {
-	Object.assign(runtime.env, {
-		ANALYTICS_ENABLED: 'true',
-		UMAMI_URL: 'https://collector.example', UMAMI_WEBSITE_ID: '11111111-2222-4333-8444-555555555555',
-		ANALYTICS_ALLOWED_HOSTNAMES: 'moderaty.example,www.moderaty.example',
-		...overrides
-	});
-}
-
-/** Calls the real GET handler with a fixture host and untrusted browser claim. */
-function request(hostname = 'moderaty.example', query = '') {
-	const url = new URL(`https://${hostname}/api/analytics`);
-	url.search = query;
-	return handlers.GET({ url, request: new Request(url) } as never);
-}
-
-test.each([
-	['true', 'www.moderaty.example', 204, '', [['analytics browser initialization failed']]],
-	['false', 'moderaty.example', 200, 'null', []],
-	['true', 'fork.example', 200, 'null', []],
-	['1', 'moderaty.example', 503, '{"message":"Optional usage measurement is unavailable."}', [['analytics configuration failed:', expect.any(Error)]]]
-] as const)('browser reports retain runtime/hostname gates and never log payloads: %s, %s', async (enabled, hostname, status, body, logs) => {
-	configure({ ANALYTICS_ENABLED: enabled });
-	expect(handlers).toHaveProperty('POST', expect.any(Function));
-	const url = new URL(`https://moderaty.example/api/analytics?hostname=${hostname}`);
-	const event = { url,
-		request: new Request(url, { method: 'POST', body: 'token=secret&error=private-account-data' })
-	} as never;
-	const started = Date.now();
-	for (const [elapsed, copies] of [[0, 1], [0, 1], [59_999, 1], [60_000, 2]] as const) {
-		vi.mocked(Date.now).mockReturnValue(started + elapsed);
-		const response = await handlers.POST(event);
-		expect(response.status).toBe(status);
-		expect(await response.text()).toBe(body);
-		expect(response.headers.get('cache-control')).toBe('no-store');
-		expect(vi.mocked(console.error).mock.calls).toEqual(Array(copies).fill(logs).flat());
-	}
-});
-
-test.each([
-	{},
-	{ ANALYTICS_ENABLED: '', UMAMI_WEBSITE_ID: 'invalid', ANALYTICS_ALLOWED_HOSTNAMES: '*' },
-	{ ANALYTICS_ENABLED: 'false', UMAMI_WEBSITE_ID: 'invalid', ANALYTICS_ALLOWED_HOSTNAMES: '*' }
-])('default or disabled analytics ignores leftover settings with no caching: %j', async (settings) => {
 	Object.assign(runtime.env, settings);
-	const response = await request();
-	expect(response.status).toBe(200);
-	expect(await response.json()).toBeNull();
+	now += 60_000;
+	vi.mocked(console.error).mockClear();
+}
+const logs = () => vi.mocked(console.error).mock.calls;
+
+async function call(method: 'GET' | 'POST', host: string, claim: string | null = null) {
+	const url = new URL(`https://${host}/api/analytics`);
+	if (claim !== null) url.searchParams.set('hostname', claim);
+	const request = new Request(url, method === 'POST' ? { method, body: `token=${SECRET}` } : {});
+	const response = (await (method === 'GET' ? GET : POST)({ url, request } as never)) as Response;
+	// An answer depends on the running configuration, so no cache may keep it.
 	expect(response.headers.get('cache-control')).toBe('no-store');
-	expect(console.error).not.toHaveBeenCalled();
+	const text = await response.text();
+	return { status: response.status, body: text === '' ? '' : JSON.parse(text) };
+}
+
+const settingsArb = fc.record({
+	ANALYTICS_ENABLED: fc.constant('true'),
+	UMAMI_URL: fc.constantFrom('https://collector.example', 'https://collector.example:8443'),
+	UMAMI_WEBSITE_ID: fc.uuid(),
+	ANALYTICS_ALLOWED_HOSTNAMES: fc.subarray(HOSTS, { minLength: 1 })
+}).map((settings) => ({ settings: { ...settings, ANALYTICS_ALLOWED_HOSTNAMES: settings.ANALYTICS_ALLOWED_HOSTNAMES.map((host, index) => (index ? ` ${host.toUpperCase()} ` : host)).join(',') }, hosts: settings.ANALYTICS_ALLOWED_HOSTNAMES }));
+const claimArb = fc.option(fc.oneof(fc.constantFrom(...HOSTS), fc.constantFrom('', 'fork.example', 'moderaty.example.evil.test', 'notmoderaty.example', 'moderaty.example.', '*.moderaty.example', 'MODERATY.EXAMPLE')), { freq: 3 });
+
+test('the collector settings go only to an exactly listed host, and always as configured right now', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(settingsArb, { minLength: 1, maxLength: 2 }), fc.constantFrom(...HOSTS, 'fork.example'), claimArb, async (configurations, server, claim) => {
+			for (const { settings, hosts } of configurations) {
+				configure(settings);
+				// The browser names the page's host; without that, the address of the request counts.
+				const host = claim ?? server;
+				expect(await call('GET', server, claim)).toEqual({ status: 200, body: hosts.includes(host) ? { umamiUrl: settings.UMAMI_URL, websiteId: settings.UMAMI_WEBSITE_ID.toLowerCase(), hostname: host } : null });
+				expect(await call('POST', server, claim)).toEqual(hosts.includes(host) ? { status: 204, body: '' } : { status: 200, body: null });
+				expect(logs()).toEqual(hosts.includes(host) ? [[expect.stringMatching(/\w/)]] : []);
+				expect(JSON.stringify(logs())).not.toContain(SECRET);
+			}
+		})
+	);
 });
 
-const allowedHosts = 'moderaty.example,www.moderaty.example';
-const primaryConfig = { umamiUrl: 'https://collector.example', websiteId: '11111111-2222-4333-8444-555555555555', hostname: 'moderaty.example' };
-const aliasConfig = { umamiUrl: 'https://collector.example', websiteId: '11111111-2222-4333-8444-555555555555', hostname: 'www.moderaty.example' };
-
-// server host, browser-host query, configured hostnames, expected public response
-// Include claims separately from event.url to exercise pinned ORIGIN without trusting headers.
-test.each([
-	['moderaty.example', '', allowedHosts, primaryConfig],
-	['www.moderaty.example', '', allowedHosts, aliasConfig],
-	['fork.example', '', allowedHosts, null],
-	['dev.moderaty.example', '', allowedHosts, null],
-	['moderaty.example.evil.test', '', allowedHosts, null],
-	['notmoderaty.example', '', allowedHosts, null],
-	['moderaty.example.', '', allowedHosts, null],
-	['moderaty.example', '', ' MODERATY.EXAMPLE , www.moderaty.example ', primaryConfig],
-	['sub.moderaty.example', '', ' MODERATY.EXAMPLE , www.moderaty.example ', null],
-	['moderaty.example', '?hostname=www.moderaty.example', allowedHosts, aliasConfig],
-	['moderaty.example', '?hostname=fork.example', allowedHosts, null],
-	['moderaty.example', '?hostname=moderaty.example.evil.test', allowedHosts, null],
-	['moderaty.example', '?hostname=', allowedHosts, null],
-	['moderaty.example', '?hostname=*.moderaty.example', allowedHosts, null],
-	['moderaty.example', '?hostname=MODERATY.EXAMPLE', allowedHosts, null]
-] as const)('exact hostname gates: server %s, claim %s, allowlist %s', async (hostname, query, hosts, expected) => {
-	configure({ ANALYTICS_ALLOWED_HOSTNAMES: hosts });
-	const response = await request(hostname, query);
-	expect(response.status).toBe(200);
-	expect(await response.json()).toEqual(expected);
-	expect(response.headers.get('cache-control')).toBe('no-store');
-	expect(console.error).not.toHaveBeenCalled();
+test('analytics is off unless switched on, whatever else is configured', async () => {
+	await fc.assert(
+		fc.asyncProperty(settingsArb, fc.constantFrom(undefined, '', 'false'), fc.constantFrom('GET', 'POST'), fc.constantFrom({}, { UMAMI_WEBSITE_ID: 'invalid' }, { ANALYTICS_ALLOWED_HOSTNAMES: '*' }), async ({ settings, hosts }, enabled, method, leftover) => {
+			configure({ ...settings, ...leftover, ANALYTICS_ENABLED: enabled });
+			expect(await call(method, hosts[0])).toEqual({ status: 200, body: null });
+			expect(logs()).toEqual([]);
+		})
+	);
 });
 
-test('configuration is read on each request rather than captured at import or build time', async () => {
-	expect(await (await request()).json()).toBeNull();
-	configure();
-	expect(await (await request()).json()).toEqual({ umamiUrl: 'https://collector.example', websiteId: '11111111-2222-4333-8444-555555555555', hostname: 'moderaty.example' });
-	runtime.env.UMAMI_WEBSITE_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
-	expect(await (await request()).json()).toEqual({ umamiUrl: 'https://collector.example', websiteId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', hostname: 'moderaty.example' });
-	runtime.env.ANALYTICS_ENABLED = 'false';
-	expect(await (await request()).json()).toBeNull();
+test('a wrong setting turns analytics off for everyone and says so only in the log', async () => {
+	const wrongArb = fc.oneof(
+		fc.constantFrom('1', 'TRUE', 'yes', 'true ').map((value) => ['ANALYTICS_ENABLED', value]),
+		fc.constantFrom(undefined, '', 'collector.example', 'http://collector.example', `https://user:${SECRET}@collector.example`, `https://user@collector.example`, `https://:${SECRET}@collector.example`, 'https://collector.example/path', `https://collector.example/?token=${SECRET}`, 'https://collector.example/#fragment', ' https://collector.example').map((value) => ['UMAMI_URL', value]),
+		fc.constantFrom(undefined, '', 'not-a-uuid', '11111111-2222-4333-8444-555555555555\n', 'x11111111-2222-4333-8444-555555555555').map((value) => ['UMAMI_WEBSITE_ID', value]),
+		fc.constantFrom(undefined, '', ',', '*', '*.moderaty.example', 'https://moderaty.example', 'moderaty.example:3000', 'moderaty.example/path', 'moderaty.example,', '-moderaty.example', 'moderaty-.example', 'a'.repeat(64), `${'a.'.repeat(50)}a`).map((value) => ['ANALYTICS_ALLOWED_HOSTNAMES', value])
+	);
+	await fc.assert(
+		fc.asyncProperty(settingsArb, wrongArb, fc.constantFrom('GET', 'POST'), async ({ settings, hosts }, [name, value], method) => {
+			configure({ ...settings, [name!]: value });
+			const { status, body } = await call(method, hosts[0]);
+			expect(status).toBe(503);
+			expect(body).toEqual({ message: expect.stringMatching(/unavailable/) });
+			expect(logs()).toEqual([[expect.stringMatching(/\w/), expect.any(Error)]]);
+		}),
+		{ numRuns: 300 }
+	);
 });
 
-test.each([
-	{ ANALYTICS_ENABLED: '1' }, { ANALYTICS_ENABLED: 'TRUE' },
-	{ UMAMI_URL: undefined }, { UMAMI_WEBSITE_ID: undefined }, { ANALYTICS_ALLOWED_HOSTNAMES: undefined },
-	{ UMAMI_URL: '' }, { UMAMI_URL: 'http://collector.example' }, { UMAMI_URL: 'https://user:secret@collector.example' },
-	{ UMAMI_URL: 'https://collector.example/path' }, { UMAMI_URL: 'https://collector.example/?token=secret' },
-	{ UMAMI_URL: 'https://collector.example/#fragment' }, { UMAMI_URL: ' https://collector.example' },
-	{ UMAMI_WEBSITE_ID: '' }, { UMAMI_WEBSITE_ID: 'not-a-uuid' }, { UMAMI_WEBSITE_ID: '11111111-2222-4333-8444-555555555555\n' },
-	{ ANALYTICS_ALLOWED_HOSTNAMES: 'a'.repeat(101) },
-	{ ANALYTICS_ALLOWED_HOSTNAMES: '' }, { ANALYTICS_ALLOWED_HOSTNAMES: ',' }, { ANALYTICS_ALLOWED_HOSTNAMES: ', , ' }, { ANALYTICS_ALLOWED_HOSTNAMES: '*' },
-	{ ANALYTICS_ALLOWED_HOSTNAMES: '*.moderaty.example' },
-	{ ANALYTICS_ALLOWED_HOSTNAMES: 'https://moderaty.example' },
-	{ ANALYTICS_ALLOWED_HOSTNAMES: 'moderaty.example:3000' },
-	{ ANALYTICS_ALLOWED_HOSTNAMES: 'moderaty.example/path' },
-	{ ANALYTICS_ALLOWED_HOSTNAMES: 'moderaty.example,' },
-	{ ANALYTICS_ALLOWED_HOSTNAMES: '-moderaty.example' }
-])('invalid enabled configuration fails closed with a logged generic response: %j (case %#)', async (overrides) => {
-	configure(overrides);
-	const response = await request();
-	expect(response.status).toBe(503);
-	expect(await response.json()).toEqual({ message: 'Optional usage measurement is unavailable.' });
-	expect(response.headers.get('cache-control')).toBe('no-store');
-	expect(console.error).toHaveBeenCalledWith('analytics configuration failed:', expect.any(Error));
+test('repeated failures are logged at most once a minute, whoever reports them', async () => {
+	await fc.assert(
+		fc.asyncProperty(settingsArb, fc.array(fc.tuple(fc.constantFrom(0, 1, 30_000, 59_999, 60_000), fc.boolean()), { minLength: 1, maxLength: 10, size: 'max' }), async ({ settings, hosts }, reports) => {
+			configure(settings);
+			let [last, expected] = [-Infinity, 0];
+			for (const [wait, broken] of reports) {
+				now += wait;
+				runtime.env.ANALYTICS_ENABLED = broken ? 'broken' : 'true';
+				await call('POST', hosts[0]);
+				if (now - last >= 60_000) {
+					last = now;
+					expected++;
+				}
+				expect(logs()).toHaveLength(expected);
+			}
+		})
+	);
 });

@@ -1,293 +1,328 @@
+import fc from 'fast-check';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { DrizzleQueryError, eq } from 'drizzle-orm';
 
-const mocks = vi.hoisted(() => ({
-	env: {} as Record<string, string | undefined>,
-	send: vi.fn()
-}));
+const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined>, send: vi.fn() }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
-vi.mock('./protonMail', async original => ({
-	...(await original<typeof import('./protonMail')>()), sendProtonMailEmail: mocks.send
-}));
-import { setupTestDb, testDb, seedUser } from './testdb';
-import { users, welcomeCampaigns, welcomeEmails } from './db/schema';
-import { enqueueWelcome, sweepWelcomeEmails, WELCOME_CAMPAIGN } from './welcomeEmail';
-import { ProtonMailSubmissionError } from './protonMail';
+vi.mock('./protonMail', async (original) => ({ ...(await original<typeof import('./protonMail')>()), sendProtonMailEmail: mocks.send }));
 
-setupTestDb(['users', 'organizations', 'memberships', 'channels', 'welcome_emails', 'welcome_campaigns', 'welcome_discovery']);
+import { countDbStatements, setupTestDb, statementSql, testDb, wipeTables } from './testdb';
+import './testarbitraries';
+import { expectInformativeLogs } from './testlogs';
+import { HOSTED, isOpen, iso, kindArb, paceCampaign, seedAccounts, SWITCHED_OFF, WELCOME_TABLES, welcomes } from './testwelcome';
+import { memberships, organizations, welcomeEmails } from './db/schema';
+import { ProtonMailSubmissionError, type ProtonMailMessage } from './protonMail';
+import * as backfill from './welcomeBackfill';
+import { enqueueWelcome, sweepWelcomeEmails } from './welcomeEmail';
+
+setupTestDb(WELCOME_TABLES);
+
+const START = Date.UTC(2030, 0, 1);
+const MINUTE = 60_000;
+const BUDGET = 10_000;
+const NOTHING = { scanned: 0, queued: 0, enrollmentErrors: 0, accepted: 0, errors: 0, ambiguous: 0, suppressed: 0 };
+
+const accept = async () => ({ messageId: '<accepted@moderaty.com>' });
 beforeEach(() => {
-	for (const name of Object.keys(mocks.env)) delete mocks.env[name];
-	Object.assign(mocks.env, { MODERATY_DEPLOYMENT: 'official-hosted', APP_URL: 'https://moderaty.com', DRY_RUN: 'false' });
-	mocks.send.mockReset().mockResolvedValue({ messageId: '<fixture-accepted@moderaty.com>' });
+	vi.useFakeTimers({ toFake: ['Date'] });
+	vi.setSystemTime(START);
+	Object.assign(mocks.env, HOSTED);
+	mocks.send.mockReset().mockImplementation(accept);
+	vi.spyOn(console, 'error').mockImplementation(() => {});
 });
-afterEach(() => vi.restoreAllMocks());
-
-const budget = () => Date.now() + 10_000;
-const rows = () => testDb().db.select().from(welcomeEmails);
-const row = (id: string) => testDb().db.select().from(welcomeEmails)
-	.where(and(eq(welcomeEmails.userId, id), eq(welcomeEmails.campaign, WELCOME_CAMPAIGN))).get();
-async function pauseDelivery() {
-	await testDb().db.insert(welcomeCampaigns).values({ campaign: WELCOME_CAMPAIGN, nextAttemptAt: '2099-01-01T00:00:00.000Z' });
-}
-async function historical(id: string, state: string, extra: Partial<typeof welcomeEmails.$inferInsert> = {}) {
-	await seedUser(id);
-	await testDb().db.insert(welcomeEmails).values({ userId: id, campaign: WELCOME_CAMPAIGN,
-		templateVersion: 1, state, source: state === 'never_sent' ? 'never_sent' : 'historical_unknown', messageId: `<fixture-${id}@moderaty.com>`, ...extra });
-}
-
-test('normal sweeps automatically enroll all existing hosted users across bounded pages without a caller cursor', async () => {
-	await pauseDelivery();
-	for (let i = 0; i < 61; i++) await seedUser(`user-${String(i).padStart(3, '0')}`);
-	await testDb().db.update(users).set({ plan: 'lifetime' }).where(eq(users.id, 'user-060'));
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 25, queued: 25, accepted: 0 });
-	expect(await rows()).toHaveLength(25);
-	// The campaign cursor is durable; callers keep no process-local progress.
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 25, queued: 25 });
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 11, queued: 11 });
-	const enrolled = await rows();
-	expect(enrolled).toHaveLength(61);
-	expect(enrolled.every(item => item.state === 'queued' && item.source === 'historical_unknown')).toBe(true);
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 25, queued: 0 });
-	expect(await rows()).toEqual(enrolled);
-	// The next traversal revisits a later account that sorts before the cursor.
-	await seedUser('earlier-new-account');
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 25, queued: 0 });
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 11, queued: 0 });
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 25, queued: 1 });
-	expect(await rows()).toHaveLength(62);
-	expect(mocks.send).not.toHaveBeenCalled();
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
 });
 
-test('historical unknown and never-sent enroll; terminal states and markers cannot pin the next page', async () => {
-	await pauseDelivery();
-	for (let i = 0; i < 30; i++) await historical(`a-accepted-${i}`, 'accepted'); // missing accepted_at remains terminal
-	for (const state of ['queued', 'claimed', 'in_flight', 'retryable_failure', 'permanent_failure', 'suppressed', 'ambiguous']) {
-		await historical(`b-${state}`, state);
-	}
-	await historical('b-marked-accepted', 'historical_unknown', { acceptedAt: '2026-01-01T00:00:00.000Z' });
-	await historical('b-marked-suppressed', 'never_sent', { suppressionReason: 'operator' });
-	await historical('b-nonhosted', 'historical_unknown', { cohort: 'self-hosted' });
-	await seedUser('b-deleted');
-	await testDb().db.update(users).set({ googleSub: 'deleted:b-deleted', email: '[deleted]' }).where(eq(users.id, 'b-deleted'));
-	await seedUser('b-invalid');
-	await testDb().db.update(users).set({ email: 'invalid' }).where(eq(users.id, 'b-invalid'));
-	await historical('z-unknown', 'historical_unknown');
-	await historical('z-unsent', 'never_sent');
-	await seedUser('z-missing');
-	const before = await rows();
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 25, queued: 0, accepted: 0, ambiguous: 1 });
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 20, queued: 3, accepted: 0, ambiguous: 1 });
-	for (const id of ['z-unknown', 'z-unsent', 'z-missing']) expect(await row(id)).toMatchObject({ state: 'queued' });
-	expect(await row('z-unsent')).toMatchObject({ source: 'never_sent' });
-	expect(await row('z-unknown')).toMatchObject({ messageId: '<fixture-z-unknown@moderaty.com>' });
-	expect(await row('b-invalid')).toMatchObject({ state: 'suppressed', suppressionReason: 'invalid_recipient' });
-	expect(await row('b-deleted')).toBeUndefined();
-	for (const item of before.filter(item => !item.userId.startsWith('z-'))) expect(await row(item.userId)).toEqual(item);
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 25, queued: 0 });
-	expect(mocks.send).not.toHaveBeenCalled();
-});
+const change = (id: string, values: Partial<typeof welcomeEmails.$inferInsert>) => testDb().db.update(welcomeEmails).set(values).where(eq(welcomeEmails.userId, id));
+const sentTo = () => mocks.send.mock.calls.map(([mail]) => (mail as ProtonMailMessage).toEmail.split('@')[0]);
 
-test.each([undefined, '', 'true'])('official hosting automatically enrolls and sends with welcome switch %s', async enabled => {
-	mocks.env.WELCOME_EMAIL_ENABLED = enabled;
-	await seedUser('existing');
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ queued: 1, accepted: 1 });
-	expect(await row('existing')).toMatchObject({ state: 'accepted', acceptedAt: expect.any(String), attempts: 1 });
-	await sweepWelcomeEmails(budget());
-	expect(await rows()).toHaveLength(1);
-	expect(mocks.send).toHaveBeenCalledTimes(1);
+/** A record a run may find: waiting to be sent, or left behind by a worker. Times are minutes before the run. */
+const foundArb = fc.record({
+	state: fc.constantFrom('queued', 'retryable_failure', 'claimed', 'in_flight', 'ambiguous', 'accepted', 'permanent_failure', 'no record'),
+	minutes: fc.integer({ min: -2, max: 2 }),
+	marked: fc.constantFrom({}, {}, {}, { suppressionReason: 'operator' }, { acceptedAt: iso(START - MINUTE) })
 });
+const resultArb = fc.constantFrom('accepted', 'failed', 'ambiguous', 'suppressed');
 
-test.each([
-	{ WELCOME_EMAIL_ENABLED: 'false' }, { MODERATY_DEPLOYMENT: 'self-hosted' },
-	{ MODERATY_DEPLOYMENT: undefined }, { DRY_RUN: 'true' }, { DRY_RUN: undefined }
-])('disabled, dry-run and self-hosted sweeps leave no enrollment or mail: %o', async settings => {
-	Object.assign(mocks.env, settings);
-	await seedUser('existing');
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 0, queued: 0, accepted: 0 });
-	expect(await rows()).toHaveLength(0);
-	expect(mocks.send).not.toHaveBeenCalled();
-});
-
-test('overlapping discovery, signup enrollment and repeated cron have only one campaign record and send', async () => {
-	await seedUser('one');
-	let release!: () => void;
-	let started!: () => void;
-	const ready = new Promise<void>(resolve => { started = resolve; });
-	const pending = new Promise<void>(resolve => { release = resolve; });
-	mocks.send.mockImplementationOnce(async () => { started(); await pending; return { messageId: '<fixture-accepted@moderaty.com>' }; });
-	const first = sweepWelcomeEmails(budget());
-	try {
-		await ready;
-		await Promise.all([sweepWelcomeEmails(budget()), enqueueWelcome(testDb().db, 'one', 'signup')]);
-		expect(await row('one')).toMatchObject({ state: 'in_flight', attempts: 1 });
-		expect(await rows()).toHaveLength(1);
-	} finally { release(); await first; }
-	await sweepWelcomeEmails(budget());
-	expect(await row('one')).toMatchObject({ state: 'accepted', attempts: 1 });
-	expect(mocks.send).toHaveBeenCalledTimes(1);
-});
-
-test('concurrent candidate reads converge on one durable enrollment', async () => {
-	await pauseDelivery(); await seedUser('one');
-	await Promise.all([sweepWelcomeEmails(budget()), sweepWelcomeEmails(budget())]);
-	expect(await rows()).toHaveLength(1);
-	expect(await row('one')).toMatchObject({ state: 'queued', attempts: 0 });
-	expect(mocks.send).not.toHaveBeenCalled();
-});
-
-test('a failed enrollment preserves successful rows, continues the page, and resumes next sweep', async () => {
-	await pauseDelivery();
-	for (const id of ['one', 'two', 'three']) await seedUser(id);
-	const original = testDb().db.transaction.bind(testDb().db);
-	let calls = 0;
-	const interrupted = vi.spyOn(testDb().db, 'transaction').mockImplementation((async (callback, ...rest) => {
-		if (++calls === 2) throw new Error('fixture interrupted enrollment');
-		return original(callback, ...rest);
-	}) as typeof original);
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 3, queued: 2, enrollmentErrors: 1 });
-	interrupted.mockRestore();
-	expect(await rows()).toHaveLength(2);
-	const first = (await rows())[0];
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 3, queued: 1, enrollmentErrors: 0 });
-	expect(await rows()).toHaveLength(3);
-	expect(await row(first.userId)).toEqual(first);
-});
-
-test('persistent enrollment failure after busy retries cannot block other accounts or queued delivery', async () => {
-	for (const id of ['a-bad', 'b-good', 'c-good', 'z-ready']) await seedUser(id);
-	await enqueueWelcome(testDb().db, 'z-ready', 'signup');
-	await testDb().db.update(welcomeEmails).set({ nextRetryAt: new Date(0).toISOString() }).where(eq(welcomeEmails.userId, 'z-ready'));
-	const enrollment = await import('./welcomeEnrollment');
-	const original = enrollment.enqueueWelcome;
-	let failuresLeft = 3;
-	const failure = Object.assign(new Error('private-query-fixture private-recipient-fixture'), { code: 'SQLITE_BUSY' });
-	const interrupted = vi.spyOn(enrollment, 'enqueueWelcome').mockImplementation(async (handle, userId, source) => {
-		if (userId === 'a-bad' && failuresLeft > 0) { failuresLeft--; throw failure; }
-		return original(handle, userId, source);
-	});
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 4, queued: 2, enrollmentErrors: 1, accepted: 1, errors: 0 });
-		expect(await row('a-bad')).toBeUndefined();
-		expect(await row('z-ready')).toMatchObject({ state: 'accepted', attempts: 1 });
-		for (const id of ['b-good', 'c-good']) {
-			failuresLeft = 3;
-			await testDb().db.update(welcomeCampaigns).set({ nextAttemptAt: new Date(0).toISOString() });
-			expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 4, queued: 0, enrollmentErrors: 1, accepted: 1 });
-			expect(await row(id)).toMatchObject({ state: 'accepted', attempts: 1 });
-		}
-		expect(await rows()).toHaveLength(3);
-		expect(mocks.send.mock.calls.map(call => call[0].toEmail).sort()).toEqual(['b-good@example.com', 'c-good@example.com', 'z-ready@example.com']);
-		expect(log).toHaveBeenCalledWith(expect.stringContaining('[welcome]'), { category: 'database_busy' });
-		expect(JSON.stringify(log.mock.calls)).not.toMatch(/private-query-fixture|private-recipient-fixture/);
-	} finally { interrupted.mockRestore(); log.mockRestore(); }
-});
-
-test('queued welcomes keep making progress when every discovery run exhausts its deadline', async () => {
-	for (const id of ['one', 'two']) {
-		await seedUser(id);
-		await enqueueWelcome(testDb().db, id, 'signup');
-	}
-	await seedUser('unenrolled');
-	const now = Date.now();
-	const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-	const discovery = vi.spyOn(await import('./welcomeBackfill'), 'enrollWelcomeCandidates').mockImplementation(async deadline => {
-		// Model a discovery query that returns only after the shared budget is spent.
-		clock.mockReturnValue(deadline + 1);
-		return { scanned: 0, queued: 0, enrollmentErrors: 0 };
-	});
-	for (const id of ['one', 'two']) {
-		clock.mockReturnValue(now);
-		await testDb().db.update(welcomeCampaigns).set({ nextAttemptAt: new Date(0).toISOString() });
-		expect(await sweepWelcomeEmails(now + 10_000)).toMatchObject({ accepted: 1, scanned: 0, queued: 0 });
-		expect(await row(id)).toMatchObject({ state: 'accepted', attempts: 1 });
-	}
-	expect(discovery).toHaveBeenCalledTimes(2);
-	expect(mocks.send.mock.calls.map(call => call[0].toEmail)).toEqual(['one@example.com', 'two@example.com']);
-	expect(await row('unenrolled')).toBeUndefined();
-	clock.mockReturnValue(now);
-	await sweepWelcomeEmails(now + 10_000);
-	expect(mocks.send).toHaveBeenCalledTimes(2);
-});
-
-test('enrollment stops between accounts when the shared deadline expires, then resumes', async () => {
-	await pauseDelivery(); await seedUser('one'); await seedUser('two');
-	const now = Date.now();
-	const enrollment = await import('./welcomeEnrollment');
-	const original = enrollment.enqueueWelcome;
-	const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-	const interrupted = vi.spyOn(enrollment, 'enqueueWelcome').mockImplementation(async (...args) => {
-		const result = await original(...args);
-		clock.mockReturnValue(now + 10_001);
-		return result;
-	});
-	expect(await sweepWelcomeEmails(now + 10_000)).toMatchObject({ scanned: 1, queued: 1, accepted: 0 });
-	interrupted.mockRestore(); clock.mockRestore();
-	expect(await rows()).toHaveLength(1);
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 1, queued: 1 });
-	expect(await rows()).toHaveLength(2);
-	expect(mocks.send).not.toHaveBeenCalled();
-});
-
-test('an already spent deadline makes no enrollment', async () => {
-	await seedUser('one');
-	expect(await sweepWelcomeEmails(Date.now() - 1)).toMatchObject({ scanned: 0, queued: 0 });
-	expect(await rows()).toHaveLength(0);
-	expect(mocks.send).not.toHaveBeenCalled();
-});
-
-test.each(['deleted', 'accepted', 'suppressed'] as const)('discovery rechecks a concurrent %s account change transactionally', async change => {
-	await pauseDelivery(); await historical('one', 'historical_unknown');
-	const original = testDb().db.transaction.bind(testDb().db);
-	let changed = false;
-	const race = vi.spyOn(testDb().db, 'transaction').mockImplementation((async (callback, ...rest) => {
-		if (!changed) {
-			changed = true;
-			if (change === 'deleted') {
-				const { deleteUserRecords } = await import('./deletion'); await deleteUserRecords('one');
-			} else {
-				await testDb().db.update(welcomeEmails).set(change === 'accepted'
-					? { acceptedAt: '2026-01-01T00:00:00.000Z' } : { suppressionReason: 'operator' })
-					.where(eq(welcomeEmails.userId, 'one'));
+test('a run frees what dead workers left, sends the longest-waiting welcome, and reports it all', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(foundArb, { maxLength: 5 }), resultArb, fc.boolean(), async (found, drawn, paused) => {
+			await wipeTables(WELCOME_TABLES);
+			vi.mocked(console.error).mockClear();
+			const accounts = found.map((record, index) => ({ ...record, id: `user-${index}`, kind: 'no record' }));
+			await seedAccounts(accounts);
+			if (paused) await paceCampaign(iso(START + 1)!);
+			for (const { id, state, minutes, marked } of accounts) {
+				if (state === 'no record') continue;
+				await enqueueWelcome(testDb().db, id, 'signup');
+				const at = iso(START - minutes * MINUTE);
+				const held = state === 'claimed' || state === 'in_flight';
+				const waits = state === 'queued' || state === 'retryable_failure';
+				await change(id, { state, nextRetryAt: waits ? at : iso(START - 9 * MINUTE), claimToken: held ? 'worker' : null, leaseExpiresAt: held ? at : null, ...(waits ? marked : {}) });
 			}
-		}
-		return original(callback, ...rest);
-	}) as typeof original);
-	try { expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 1, queued: 0 }); }
-	finally { race.mockRestore(); }
-	if (change === 'deleted') expect(await row('one')).toBeUndefined();
-	else expect(await row('one')).toMatchObject({ state: 'historical_unknown', attempts: 0 });
-	expect(mocks.send).not.toHaveBeenCalled();
+			const expired = accounts.filter(({ state, minutes }) => (state === 'claimed' || state === 'in_flight') && minutes >= 0);
+			const free = expired.filter(({ state }) => state === 'claimed').map(({ id }) => ({ id, minutes: 0 }));
+			const waiting = accounts.filter(({ state, minutes, marked }) => (state === 'queued' || state === 'retryable_failure') && minutes >= 0 && Object.keys(marked).length === 0);
+			const next = [...waiting, ...free].sort((a, b) => b.minutes - a.minutes || a.id.localeCompare(b.id))[0];
+			const fresh = accounts.filter(({ state }) => state === 'no record');
+			// An empty queue leaves time to welcome someone this same run has just found.
+			const target = paused ? undefined : (next ?? fresh[0]);
+			// An account this run finds itself is checked as it is queued, not again when it is sent.
+			const result = drawn === 'suppressed' && !next ? 'accepted' : drawn;
+			if (target && result === 'suppressed') await testDb().client.execute({ sql: `UPDATE users SET email = 'nobody' WHERE id = ?`, args: [target.id] });
+			mocks.send.mockReset().mockImplementation(async () => {
+				if (result === 'accepted') return accept();
+				throw result === 'failed' ? new ProtonMailSubmissionError('permanent', 'rejected', 'private') : new Error('private');
+			});
+			const before = await welcomes();
+
+			const counts = await sweepWelcomeEmails(START + BUDGET);
+
+			const abandoned = expired.filter(({ state }) => state === 'in_flight').length;
+			const doubt = accounts.some(({ state }) => state === 'ambiguous') || abandoned > 0 || (target !== undefined && result === 'ambiguous');
+			expect(counts).toEqual({
+				scanned: accounts.length,
+				queued: fresh.length,
+				enrollmentErrors: 0,
+				accepted: target && result === 'accepted' ? 1 : 0,
+				errors: target && result === 'failed' ? 1 : 0,
+				ambiguous: doubt ? 1 : 0,
+				suppressed: target && result === 'suppressed' ? 1 : 0
+			} satisfies typeof NOTHING);
+			expect(sentTo()).toEqual(target && result !== 'suppressed' ? [target.id] : []);
+
+			const now = await welcomes();
+			for (const { id, state } of expired) {
+				if (state === 'in_flight') expect(now.get(id)).toMatchObject({ state: 'ambiguous', lastError: 'abandoned_submission', nextRetryAt: null, claimToken: null, leaseExpiresAt: null });
+				else if (id !== target?.id) expect(now.get(id)).toMatchObject({ state: 'queued', lastError: 'abandoned_claim', nextRetryAt: iso(START), claimToken: null, leaseExpiresAt: null });
+			}
+			const touched = new Set([...expired, ...fresh, ...(target ? [target] : [])].map(({ id }) => id));
+			for (const { id } of accounts) if (!touched.has(id)) expect(now.get(id)).toEqual(before.get(id));
+			expect(vi.mocked(console.error).mock.calls.filter(([line]) => String(line).includes('abandoned'))).toHaveLength(abandoned);
+			expectInformativeLogs(console.error);
+			expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('private');
+		}),
+		{ numRuns: 250 }
+	);
 });
 
-test('a fresh uncertain automatic send is held through repeated discovery and an expired lease', async () => {
-	await seedUser('one');
-	mocks.send.mockRejectedValueOnce(new ProtonMailSubmissionError('unknown', 'timeout', 'fixture timeout'));
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ queued: 1, ambiguous: 1 });
-	await testDb().db.update(welcomeCampaigns).set({ nextAttemptAt: new Date(0).toISOString() });
-	await testDb().db.update(welcomeEmails).set({ acceptedAt: null, leaseExpiresAt: new Date(0).toISOString() }).where(eq(welcomeEmails.userId, 'one'));
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 1, queued: 0, ambiguous: 1 });
-	expect(await row('one')).toMatchObject({ state: 'ambiguous', nextRetryAt: null, attempts: 1 });
-	expect(mocks.send).toHaveBeenCalledTimes(1);
+test('a run frees at most twenty-five dead claims, and the rest follow', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 40 }), async (count) => {
+			await wipeTables(WELCOME_TABLES);
+			await seedAccounts(Array.from({ length: count }, (_, index) => ({ id: `user-${index}`, kind: 'in_flight' })));
+			await testDb().db.update(welcomeEmails).set({ claimToken: 'worker', leaseExpiresAt: iso(START) });
+			const left = async () => [...(await welcomes()).values()].filter((row) => row.state === 'in_flight').length;
+			for (let run = 1; run <= 2; run++) {
+				await sweepWelcomeEmails(START + BUDGET);
+				expect(await left()).toBe(Math.max(0, count - 25 * run));
+			}
+			expect(mocks.send).not.toHaveBeenCalled();
+		}),
+		{ numRuns: 10 }
+	);
 });
 
-test('a new template version cannot reenroll an already accepted campaign', async () => {
-	await historical('one', 'accepted', { templateVersion: 1, acceptedAt: '2026-01-01T00:00:00.000Z', attempts: 1 });
-	const accepted = await row('one');
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 1, queued: 0, accepted: 0 });
-	expect(await enqueueWelcome(testDb().db, 'one', 'signup')).toBe(false);
-	expect(await row('one')).toEqual(accepted);
-	expect(mocks.send).not.toHaveBeenCalled();
+test('run after run, every account that may be welcomed gets one mail, and no other account gets any', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(kindArb, { maxLength: 6 }), fc.integer({ min: 1, max: 3 }), fc.constantFrom(undefined, '', 'true'), async (kinds, overlapping, enabled) => {
+			await wipeTables(WELCOME_TABLES);
+			mocks.env.WELCOME_EMAIL_ENABLED = enabled;
+			mocks.send.mockClear();
+			// These records are already due, so they are sent too.
+			const accounts = kinds.map((kind, index) => ({ id: `user-${index}`, kind }));
+			await seedAccounts(accounts);
+			for (let run = 0; run <= accounts.length + 1; run++) {
+				vi.setSystemTime(START + run * MINUTE);
+				const results = await Promise.all(Array.from({ length: overlapping }, () => sweepWelcomeEmails(START + run * MINUTE + BUDGET)));
+				expect(results.reduce((sum, counts) => sum + counts.accepted, 0)).toBeLessThanOrEqual(1);
+				expect(mocks.send.mock.calls.length).toBeLessThanOrEqual(run + 1);
+			}
+			expect(sentTo().sort()).toEqual(accounts.filter(({ kind }) => isOpen(kind)).map(({ id }) => id));
+		}),
+		{ numRuns: 40 }
+	);
 });
 
-test('unclassified historical cohorts and another campaign do not exclude this welcome', async () => {
-	await pauseDelivery();
-	await historical('blank-cohort', 'historical_unknown', { cohort: '' });
-	await seedUser('other-campaign');
-	await testDb().db.insert(welcomeEmails).values({ userId: 'other-campaign', campaign: 'other-fixture-campaign',
-		templateVersion: 1, state: 'accepted', source: 'fixture', messageId: '<other-fixture@moderaty.com>' });
-	expect(await sweepWelcomeEmails(budget())).toMatchObject({ scanned: 2, queued: 2 });
-	expect(await row('blank-cohort')).toMatchObject({ state: 'queued', cohort: 'official-hosted' });
-	expect(await row('other-campaign')).toMatchObject({ state: 'queued' });
-	expect(await rows()).toHaveLength(3);
+test('with sending off, in a dry run, self-hosted, or out of time, a run does nothing at all', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(kindArb, { minLength: 1, maxLength: 4 }), fc.oneof(fc.constantFrom(...SWITCHED_OFF).map((settings) => ({ settings, budget: BUDGET })), fc.integer({ min: -5, max: 0 }).map((budget) => ({ settings: {}, budget }))), async (kinds, { settings, budget }) => {
+			await wipeTables(WELCOME_TABLES);
+			Object.assign(mocks.env, HOSTED, settings);
+			await seedAccounts(kinds.map((kind, index) => ({ id: `user-${index}`, kind })));
+			const before = await welcomes();
+			const { value, count } = await countDbStatements(testDb().db, () => sweepWelcomeEmails(START + budget));
+			expect([value, count]).toEqual([NOTHING, 0]);
+			expect(await welcomes()).toEqual(before);
+			expect(mocks.send).not.toHaveBeenCalled();
+		}),
+		{ numRuns: 40 }
+	);
+});
+
+test('a send switch that is neither on nor off is an error that names it', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.string({ minLength: 1 }).filter((value) => value !== 'true' && value !== 'false'), async (value) => {
+			mocks.env.WELCOME_EMAIL_ENABLED = value;
+			await expect(backfill.enrollWelcomeCandidates(START + BUDGET)).rejects.toThrow(/^WELCOME_EMAIL_ENABLED /);
+		}),
+		{ numRuns: 20 }
+	);
+});
+
+test('a run cut off at any point loses nobody and mails nobody twice', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 0, max: 30 }), fc.array(fc.constantFrom('no record', 'queued', 'claimed', 'ambiguous'), { minLength: 1, maxLength: 3 }), async (survives, kinds) => {
+			await wipeTables(WELCOME_TABLES);
+			vi.setSystemTime(START);
+			mocks.send.mockClear();
+			const accounts = kinds.map((kind, index) => ({ id: `user-${index}`, kind: 'no record', state: kind }));
+			await seedAccounts(accounts);
+			for (const { id, state } of accounts) {
+				if (state === 'no record') continue;
+				await enqueueWelcome(testDb().db, id, 'signup');
+				await change(id, { state, claimToken: state === 'claimed' ? 'worker' : null, leaseExpiresAt: state === 'claimed' ? iso(START) : null, nextRetryAt: state === 'queued' ? iso(START) : null });
+			}
+			// The time runs out after this many statements.
+			let statements = 0;
+			const late: string[] = [];
+			const client = testDb().client;
+			const execute = client.execute.bind(client);
+			const transaction = client.transaction.bind(client);
+			const spend = () => {
+				if (++statements > survives) vi.setSystemTime(START + BUDGET);
+			};
+			const spies = [
+				vi.spyOn(client, 'execute').mockImplementation(async (statement, args) => {
+					if (Date.now() >= START + BUDGET) late.push(statementSql(statement));
+					const result = await execute(statement, args);
+					spend();
+					return result;
+				}),
+				vi.spyOn(client, 'transaction').mockImplementation(async (...args) => {
+					if (Date.now() >= START + BUDGET) late.push('transaction');
+					const tx = await transaction(...args);
+					spend();
+					return tx;
+				})
+			];
+			const counts = await sweepWelcomeEmails(START + BUDGET);
+			for (const spy of spies) spy.mockRestore();
+			// Past its time a run only finishes the step it was on: it puts back what it holds and starts nothing new.
+			expect(late.length).toBeLessThanOrEqual(4);
+			expect(mocks.send.mock.calls.length).toBe(counts.accepted);
+			if (kinds.includes('ambiguous')) expect(counts.ambiguous).toBe(1);
+
+			for (let run = 1; run <= 2 * kinds.length + 2; run++) {
+				vi.setSystemTime(START + run * 2 * MINUTE);
+				await sweepWelcomeEmails(Date.now() + BUDGET);
+			}
+			expect(sentTo().sort()).toEqual(accounts.filter(({ state }) => state !== 'ambiguous').map(({ id }) => id));
+		}),
+		{ numRuns: 150 }
+	);
+});
+
+test('waiting welcomes still go out one a run, however long looking for new accounts takes', async () => {
+	await fc.assert(
+		// A walk may use up the run, or only outlast the pause between mails.
+		fc.asyncProperty(fc.integer({ min: 1, max: 4 }), fc.constantFrom(BUDGET, 5 * MINUTE), async (count, budget) => {
+			await wipeTables(WELCOME_TABLES);
+			vi.setSystemTime(START);
+			mocks.send.mockClear();
+			const ids = Array.from({ length: count }, (_, index) => `user-${index}`);
+			await seedAccounts(ids.map((id) => ({ id, kind: 'no record' })));
+			for (const id of ids) await enqueueWelcome(testDb().db, id, 'signup');
+			const slow = vi.spyOn(backfill, 'enrollWelcomeCandidates').mockImplementation(async (deadline) => {
+				vi.setSystemTime(Math.min(deadline, Date.now() + MINUTE));
+				return { scanned: 0, queued: 0, enrollmentErrors: 0 };
+			});
+			for (let run = 0; run <= count; run++) {
+				vi.setSystemTime(START + 2 * run * MINUTE);
+				expect(await sweepWelcomeEmails(Date.now() + budget)).toEqual({ ...NOTHING, accepted: run < count ? 1 : 0 });
+			}
+			slow.mockRestore();
+			expect(sentTo()).toEqual(ids);
+		}),
+		{ numRuns: 10 }
+	);
+});
+
+test('a mail the provider took but the database could not record is never sent again', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 4 }), async (runs) => {
+			await wipeTables(WELCOME_TABLES);
+			vi.setSystemTime(START);
+			mocks.send.mockClear();
+			vi.mocked(console.error).mockClear();
+			await seedAccounts([{ id: 'one', kind: 'no record' }]);
+			await testDb().client.execute(`CREATE TRIGGER acceptance_fails BEFORE UPDATE ON welcome_emails
+				WHEN NEW.state = 'accepted' BEGIN SELECT RAISE(ABORT, 'private trigger text'); END`);
+			try {
+				expect(await sweepWelcomeEmails(START + BUDGET)).toMatchObject({ accepted: 0, errors: 1 });
+			} finally {
+				await testDb().client.execute('DROP TRIGGER acceptance_fails');
+			}
+			expect((await welcomes()).get('one')).toMatchObject({ state: 'in_flight', acceptedAt: null });
+			expectInformativeLogs(console.error);
+			expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('private');
+			for (let run = 1; run <= runs; run++) {
+				vi.setSystemTime(START + run * MINUTE);
+				expect(await sweepWelcomeEmails(Date.now() + BUDGET)).toMatchObject({ accepted: 0, ambiguous: 1 });
+			}
+			expect((await welcomes()).get('one')).toMatchObject({ state: 'ambiguous' });
+			expect(mocks.send).toHaveBeenCalledTimes(1);
+		}),
+		{ numRuns: 8 }
+	);
+});
+
+test('an account whose team role makes no sense is set aside with its reason, and the next one is welcomed', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.string().filter((role) => !['owner', 'admin', 'member'].includes(role)), async (role) => {
+			await wipeTables(WELCOME_TABLES);
+			vi.setSystemTime(START);
+			mocks.send.mockClear();
+			vi.mocked(console.error).mockClear();
+			await seedAccounts([{ id: 'one', kind: 'no record' }, { id: 'two', kind: 'no record' }]);
+			for (const id of ['one', 'two']) await enqueueWelcome(testDb().db, id, 'signup');
+			await testDb().db.insert(organizations).values({ id: 'team', name: 'Team' });
+			await testDb().db.insert(memberships).values({ userId: 'one', orgId: 'team', role });
+			expect(await sweepWelcomeEmails(START + BUDGET)).toMatchObject({ errors: 1, accepted: 0 });
+			expect((await welcomes()).get('one')).toMatchObject({ state: 'suppressed', suppressionReason: 'invalid_membership', lastError: 'invalid_membership', attempts: 0, nextRetryAt: null, claimToken: null, leaseExpiresAt: null });
+			expect(vi.mocked(console.error).mock.calls).toEqual([[expect.stringMatching(/^\[welcome\] \S/), { category: 'invalid_membership' }]]);
+			vi.setSystemTime(START + MINUTE);
+			expect(await sweepWelcomeEmails(Date.now() + BUDGET)).toMatchObject({ errors: 0, accepted: 1 });
+			expect(sentTo()).toEqual(['two']);
+		}),
+		{ numRuns: 15 }
+	);
+});
+
+test('a database failure stops the run with an error that says nothing private, and claims stay as they were', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('select', 'update'), fc.constantFrom(['SQLITE_BUSY', 'database_busy'], ['SQLITE_ERROR', 'database_schema_or_query'], ['OTHER', 'unexpected_preparation_or_persistence']), fc.string({ minLength: 3 }), async (stage, [code, category], text) => {
+			await wipeTables(WELCOME_TABLES);
+			vi.mocked(console.error).mockClear();
+			await seedAccounts([{ id: 'one', kind: 'in_flight' }]);
+			await change('one', { claimToken: 'worker', leaseExpiresAt: iso(START) });
+			const before = await welcomes();
+			const secret = `private ${text}`;
+			const operation = vi.spyOn(testDb().db, stage as 'select').mockImplementationOnce(() => {
+				throw new DrizzleQueryError(`SELECT ${secret}`, [secret], Object.assign(new Error(secret), { code }));
+			});
+			const failure = (await sweepWelcomeEmails(START + BUDGET).catch((error: unknown) => error)) as Error;
+			operation.mockRestore();
+			expect(failure).toBeInstanceOf(Error);
+			expect(failure.message).toMatch(/^Welcome .*failed/);
+			expect(failure.cause).toBeUndefined();
+			expect(vi.mocked(console.error).mock.calls).toEqual([[expect.stringMatching(/^\[welcome\] \S/), { category }]]);
+			expect(`${failure.stack} ${JSON.stringify(vi.mocked(console.error).mock.calls)}`).not.toContain(secret);
+			expect(await welcomes()).toEqual(before);
+			expect(mocks.send).not.toHaveBeenCalled();
+		}),
+		{ numRuns: 20 }
+	);
 });

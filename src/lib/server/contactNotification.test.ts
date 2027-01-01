@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import fc from 'fast-check';
 import { eq } from 'drizzle-orm';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock('./protonMail', async (importOriginal) => ({
@@ -7,169 +8,196 @@ vi.mock('./protonMail', async (importOriginal) => ({
 	sendProtonMailEmail: mocks.send
 }));
 
-import { setupTestDb, testDb } from './testdb';
+import { setupTestDb, testDb, wipeTables } from './testdb';
+import './testarbitraries';
+import { expectInformativeLogs } from './testlogs';
+import { contactInputArb, markupArb, visibleText } from './testmail';
 import { contactSubmissions } from './db/schema';
 import { DeadlineExceededError } from './http';
-import { ProtonMailConfigurationError } from './protonMail';
-import { CONTACT_OPT_IN_TEXT, createOrReusePendingSubmission, verifyContactToken } from './contact';
+import { ProtonMailConfigurationError, type ProtonMailMessage } from './protonMail';
+import { createOrReusePendingSubmission, verifyContactToken } from './contact';
 import { buildContactNotification, deliverContactNotification, retryContactNotifications } from './contactNotification';
 
-setupTestDb(['contact_submissions']);
-const INPUT = { verificationToken: 'a'.repeat(64), name: '<Fan & friends>', email: 'fan@example.com', message: 'First line\n<script>bad()</script> & text', consentText: CONTACT_OPT_IN_TEXT, ip: '127.0.0.1', userAgent: 'test' };
+const TABLES = ['contact_submissions'];
+setupTestDb(TABLES);
+
+const START = Date.UTC(2030, 0, 1);
+const MINUTE = 60_000;
+const SECRET = 'provider reply naming someone';
+
+const stored = () => testDb().db.select().from(contactSubmissions).orderBy(contactSubmissions.id).all();
+const change = (id: number, values: Partial<typeof contactSubmissions.$inferInsert>) => testDb().db.update(contactSubmissions).set(values).where(eq(contactSubmissions.id, id));
+
 beforeEach(() => {
+	vi.useFakeTimers({ toFake: ['Date'] });
+	vi.setSystemTime(START);
 	mocks.send.mockReset();
-	mocks.send.mockResolvedValue({ messageId: '<accepted@example.com>' });
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+	vi.spyOn(console, 'info').mockImplementation(() => {});
 });
-afterEach(() => vi.restoreAllMocks());
-const row = (id: number) => testDb().db.select().from(contactSubmissions).where(eq(contactSubmissions.id, id)).get();
-async function due(id: number) {
-	await testDb().db.update(contactSubmissions).set({ notificationDueAt: new Date(Date.now() - 1).toISOString() }).where(eq(contactSubmissions.id, id));
-}
-
-describe('verified contact notifications', () => {
-	test('builds safe text and escaped multiline HTML with a fixed recipient and reply address', () => {
-		const mail = buildContactNotification({ ...INPUT, id: 42 });
-		expect(mail).toMatchObject({ toEmail: 'contact@moderaty.com', replyTo: 'fan@example.com', messageId: expect.stringMatching(/^<moderaty-contact-[a-f0-9]{64}@moderaty\.com>$/), subject: 'Verified contact request — Moderaty' });
-		expect(mail.textPart).toContain(INPUT.message);
-		expect(mail.htmlPart).toContain('&lt;Fan &amp; friends&gt;');
-		expect(mail.htmlPart).toContain('First line<br>&lt;script&gt;bad()&lt;/script&gt; &amp; text');
-		expect(mail.htmlPart).not.toContain('<script>');
-		expect(mail.textPart).not.toContain(INPUT.ip);
-	});
-	test('renders the no-message case explicitly', () => {
-		const mail = buildContactNotification({ ...INPUT, id: 1, message: null });
-		expect(mail.textPart).toContain('No message provided.');
-		expect(mail.htmlPart).toContain('No message provided.');
-	});
-	test('queues durably before SMTP and sends only once after verification', async () => {
-		const submission = await createOrReusePendingSubmission(INPUT);
-		expect(mocks.send).not.toHaveBeenCalled();
-		mocks.send.mockImplementationOnce(async () => {
-			expect(await row(submission.id)).toMatchObject({ status: 'verified', message: INPUT.message, notificationDueAt: expect.any(String), notificationClaim: expect.any(String), notificationSentAt: null });
-			return { messageId: '<accepted@example.com>' };
-		});
-		expect(await verifyContactToken(submission.verificationToken)).toMatchObject({ status: 'verified' });
-		const stored = await row(submission.id);
-		expect(stored).toMatchObject({ notificationSentAt: expect.any(String), notificationDueAt: null, notificationClaim: null });
-		await verifyContactToken(submission.verificationToken);
-		await retryContactNotifications(Date.now() + 1000);
-		expect(mocks.send).toHaveBeenCalledTimes(1);
-	});
-	test('concurrent verification and cron attempts have one active sender', async () => {
-		const submission = await createOrReusePendingSubmission(INPUT);
-		let release!: () => void;
-		let started!: () => void;
-		const sending = new Promise<void>((resolve) => { started = resolve; });
-		mocks.send.mockImplementationOnce(async () => {
-			started();
-			await new Promise<void>((resolve) => { release = resolve; });
-			return { messageId: '<accepted@example.com>' };
-		});
-		const first = verifyContactToken(submission.verificationToken);
-		await sending;
-		expect(await verifyContactToken(submission.verificationToken)).toMatchObject({ status: 'delivery_pending' });
-		expect(await retryContactNotifications(Date.now() + 1000)).toEqual({ sent: 0, errors: 0 });
-		expect(mocks.send).toHaveBeenCalledTimes(1);
-		release();
-		await first;
-		expect(await verifyContactToken(submission.verificationToken)).toMatchObject({ status: 'already_verified' });
-	});
-	test('SMTP failure leaves a verified retryable request and cron recovers without another click', async () => {
-		const submission = await createOrReusePendingSubmission(INPUT);
-		mocks.send.mockRejectedValueOnce(new Error('SMTP unavailable'));
-		expect(await verifyContactToken(submission.verificationToken)).toMatchObject({ status: 'delivery_pending' });
-		expect(await row(submission.id)).toMatchObject({ status: 'verified', notificationDueAt: expect.any(String), notificationSentAt: null, notificationClaim: null });
-		await due(submission.id);
-		const deadline = Date.now() + 1000;
-		expect(await retryContactNotifications(deadline)).toEqual({ sent: 1, errors: 0 });
-		expect(mocks.send.mock.calls[1][1]).toBe(deadline);
-		expect(mocks.send.mock.calls[1][0].messageId).toBe(mocks.send.mock.calls[0][0].messageId);
-		expect((await row(submission.id))?.notificationSentAt).toEqual(expect.any(String));
-	});
-	test('reopening a due failed request recovers it and reports already verified', async () => {
-		const submission = await createOrReusePendingSubmission(INPUT);
-		mocks.send.mockRejectedValueOnce(new Error('SMTP unavailable'));
-		await verifyContactToken(submission.verificationToken);
-		await due(submission.id);
-		expect(await verifyContactToken(submission.verificationToken)).toMatchObject({ status: 'already_verified' });
-		expect(mocks.send).toHaveBeenCalledTimes(2);
-	});
-	test('never queues invalid, expired, or historical verified submissions', async () => {
-		const submission = await createOrReusePendingSubmission(INPUT);
-		await testDb().db.update(contactSubmissions).set({ expiresAt: new Date(0).toISOString() }).where(eq(contactSubmissions.id, submission.id));
-		expect(await verifyContactToken(submission.verificationToken)).toMatchObject({ status: 'expired' });
-		expect(await verifyContactToken('unknown')).toMatchObject({ status: 'invalid' });
-		await testDb().db.update(contactSubmissions).set({ status: 'verified' }).where(eq(contactSubmissions.id, submission.id));
-		expect(await verifyContactToken(submission.verificationToken)).toMatchObject({ status: 'already_verified' });
-		await retryContactNotifications(Date.now() + 1000);
-		expect(mocks.send).not.toHaveBeenCalled();
-	});
-	test('expired delivery claims recover, while fresh claims and spent budgets defer', async () => {
-		const submission = await createOrReusePendingSubmission(INPUT);
-		await testDb().db.update(contactSubmissions).set({ status: 'verified', notificationClaim: 'crashed-worker', notificationDueAt: new Date(Date.now() + 60_000).toISOString() }).where(eq(contactSubmissions.id, submission.id));
-		expect(await deliverContactNotification(submission.id)).toBe('deferred');
-		await due(submission.id);
-		expect(await retryContactNotifications(Date.now() - 1)).toEqual({ sent: 0, errors: 0 });
-		expect(mocks.send).not.toHaveBeenCalled();
-		expect(await retryContactNotifications(Date.now() + 1000)).toEqual({ sent: 1, errors: 0 });
-	});
-	test('cron retries one oldest due request and surfaces failure counts without dropping either request', async () => {
-		for (const email of ['first@example.com', 'second@example.com']) {
-			const submission = await createOrReusePendingSubmission({ ...INPUT, email });
-			await testDb().db.update(contactSubmissions).set({ status: 'verified', notificationDueAt: new Date(0).toISOString() }).where(eq(contactSubmissions.id, submission.id));
-		}
-		mocks.send.mockRejectedValueOnce(new Error('SMTP unavailable'));
-		expect(await retryContactNotifications(Date.now() + 1000)).toEqual({ sent: 0, errors: 1 });
-		expect(mocks.send).toHaveBeenCalledTimes(1);
-		expect(mocks.send.mock.calls[0][0].replyTo).toBe('first@example.com');
-		expect(await retryContactNotifications(Date.now() + 1000)).toEqual({ sent: 1, errors: 0 });
-		expect(mocks.send.mock.calls[1][0].replyTo).toBe('second@example.com');
-	});
-	test('uses the refreshed message at verification time', async () => {
-		const submission = await createOrReusePendingSubmission(INPUT);
-		await createOrReusePendingSubmission({ ...INPUT, message: 'Newest\nrequest' });
-		await verifyContactToken(submission.verificationToken);
-		expect(mocks.send.mock.calls[0][0].textPart).toContain('Newest\nrequest');
-		expect(mocks.send.mock.calls[0][0].textPart).not.toContain(INPUT.message);
-	});
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
 });
 
+test('the notice goes to the contact inbox, answers go to the sender, and both parts say the same with no live markup', () => {
+	const token = fc.stringMatching(/^[a-f0-9]{64}$/);
+	const requestArb = fc.record({
+		// The id is escaped too, even if something other than a number reaches it.
+		id: fc.oneof(fc.nat(), markupArb.map((id) => id as unknown as number)),
+		verificationToken: token,
+		name: markupArb,
+		email: fc.emailAddress(),
+		message: fc.option(markupArb, { freq: 3 })
+	});
+	fc.assert(
+		fc.property(requestArb, requestArb, (request, other) => {
+			const mail = buildContactNotification(request);
+			expect(mail).toMatchObject({ toEmail: 'contact@moderaty.com', replyTo: request.email, subject: expect.stringMatching(/\S/) });
+			for (const value of [String(request.id), request.name, request.email, request.message ?? 'No message']) expect(mail.textPart).toContain(value);
+			expect(visibleText(mail.htmlPart)).toBe(mail.textPart);
+			expect(mail.htmlPart.replace(/<\/?p>|<br>/g, '')).not.toMatch(/[<>\n]/);
 
-test('stable notification IDs distinguish independent databases with the same row ID', () => {
-	const first = { ...INPUT, id: 1, verificationToken: 'a'.repeat(64) };
-	const second = { ...INPUT, id: 1, verificationToken: 'b'.repeat(64) };
-	expect(buildContactNotification(first).messageId).toBe(buildContactNotification(first).messageId);
-	expect(buildContactNotification(first).messageId).not.toBe(buildContactNotification(second).messageId);
-	expect(buildContactNotification(first).messageId).not.toContain(first.verificationToken);
+			// One message id per request, whatever its row number, and never the link's secret.
+			expect(mail.messageId).toMatch(/^<moderaty-contact-[a-f0-9]{64}@moderaty\.com>$/);
+			expect(mail.messageId).not.toContain(request.verificationToken);
+			expect(buildContactNotification({ ...other, verificationToken: request.verificationToken }).messageId).toBe(mail.messageId);
+			expect(buildContactNotification({ ...request, verificationToken: other.verificationToken }).messageId === mail.messageId).toBe(request.verificationToken === other.verificationToken);
+		})
+	);
 });
 
-test('escapes the entire notification body even if a malformed request ID crosses the runtime boundary', () => {
-	const id = '<img src=x onerror=alert(1)>' as unknown as number;
-	const mail = buildContactNotification({ ...INPUT, id });
-	expect(mail.htmlPart).not.toContain('<img');
-	expect(mail.htmlPart).toContain('&lt;img src=x onerror=alert(1)&gt;');
-	expect(mail.textPart).toContain('<img src=x onerror=alert(1)>');
+type Outcome = 'sent' | 'refused' | 'misconfigured' | 'deadline' | 'stolen';
+
+const stepArb = fc.record({
+	advance: fc.constantFrom(0, 1, MINUTE - 1, MINUTE, 2 * MINUTE),
+	/** The cron run, a click on one request's link, or a direct delivery of it. */
+	by: fc.constantFrom<'cron' | 'click' | 'direct'>('cron', 'cron', 'click', 'direct'),
+	who: fc.nat({ max: 2 }),
+	outcome: fc.constantFrom<Outcome>('sent', 'refused', 'misconfigured', 'deadline', 'stolen'),
+	budget: fc.constantFrom(-1, 0, 5_000)
+});
+/** `historical` requests were confirmed before notices were tracked, `crashed` ones were claimed by a worker that died. */
+const requestArb = fc.record({ state: fc.constantFrom('waiting', 'queued', 'crashed', 'historical'), age: fc.integer({ min: -MINUTE, max: 3 }), input: contactInputArb });
+
+test('each confirmed request is announced once: the oldest due first, failures a minute later, and nothing else ever', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(requestArb, { minLength: 1, maxLength: 3 }), fc.array(stepArb, { minLength: 1, maxLength: 8 }), async (requests, steps) => {
+			await wipeTables(TABLES);
+			let now = START;
+			vi.setSystemTime(now);
+			const model: { id: number; token: string; verified: boolean; dueAt: number | null; claim: string | null; sentAt: number | null }[] = [];
+			for (const [index, { state, age, input }] of requests.entries()) {
+				const { id, verificationToken } = await createOrReusePendingSubmission({ ...input, email: `fan${index}@example.com` });
+				const tracked = state === 'queued' || state === 'crashed';
+				const dueAt = tracked ? now - age : null;
+				if (state !== 'waiting') await change(id, { status: 'verified', notificationDueAt: dueAt === null ? null : new Date(dueAt).toISOString(), notificationClaim: state === 'crashed' ? 'crashed' : null });
+				model.push({ id, token: verificationToken, verified: state !== 'waiting', dueAt, claim: state === 'crashed' ? 'crashed' : null, sentAt: null });
+			}
+
+			for (const { advance, by, who, outcome, budget } of steps) {
+				now += advance;
+				vi.setSystemTime(now);
+				for (const spy of [console.error, console.info]) vi.mocked(spy).mockClear();
+				const isDue = (request: (typeof model)[number]) => request.verified && request.sentAt === null && request.dueAt !== null && request.dueAt <= now;
+				const clicked = model[who % model.length];
+				const fresh = by === 'click' && !clicked.verified;
+				if (fresh) Object.assign(clicked, { verified: true, dueAt: now });
+				const candidate = by === 'cron' ? model.filter(isDue).sort((a, b) => a.dueAt! - b.dueAt! || a.id - b.id)[0] : clicked;
+				const target = candidate && isDue(candidate) && (by === 'click' || budget > 0) ? candidate : undefined;
+
+				const mails: [ProtonMailMessage, number | undefined][] = [];
+				mocks.send.mockReset();
+				mocks.send.mockImplementation(async (mail: ProtonMailMessage, deadline?: number) => {
+					mails.push([mail, deadline]);
+					// The request is already stored as claimed, with its retry queued, before anything is sent.
+					const row = (await stored()).find(({ id }) => id === target?.id);
+					expect(row).toMatchObject({ status: 'verified', notificationSentAt: null, notificationClaim: expect.stringMatching(/^[a-f0-9]{32}$/), notificationDueAt: new Date(now + MINUTE).toISOString() });
+					if (outcome === 'refused') throw new Error(SECRET);
+					if (outcome === 'misconfigured') throw new ProtonMailConfigurationError('token is not configured');
+					if (outcome === 'deadline') throw new DeadlineExceededError();
+					if (outcome === 'stolen') await change(target!.id, { notificationClaim: 'newer' });
+				});
+
+				const failed = target !== undefined && ['refused', 'misconfigured', 'stolen'].includes(outcome);
+				const delivered = target !== undefined && outcome === 'sent';
+				const row = (await stored()).find(({ id }) => id === target?.id)!;
+				if (by === 'cron') {
+					expect(await retryContactNotifications(now + budget)).toEqual({ sent: delivered ? 1 : 0, errors: failed ? 1 : 0 });
+				} else if (by === 'direct') {
+					const delivery = deliverContactNotification(clicked.id, now + budget);
+					if (failed) await expect(delivery).rejects.toThrow(/^Contact notification delivery failed; retry queued\.$/);
+					else expect(await delivery).toBe(delivered ? 'sent' : 'deferred');
+				} else {
+					const owed = clicked.dueAt !== null && !delivered;
+					expect(await verifyContactToken(clicked.token)).toMatchObject({ status: owed ? 'delivery_pending' : fresh ? 'verified' : 'already_verified' });
+				}
+				expect(mails).toEqual(target ? [[buildContactNotification(row), by === 'click' ? undefined : now + budget]] : []);
+
+				if (target) {
+					if (delivered) Object.assign(target, { sentAt: now, dueAt: null, claim: null });
+					// A worker that lost its claim leaves the request to the one that holds it.
+					else Object.assign(target, { dueAt: now + MINUTE, claim: outcome === 'stolen' ? 'newer' : null });
+				}
+				const said = JSON.stringify(vi.mocked(console.error).mock.calls);
+				expect(vi.mocked(console.error).mock.calls.length > 0).toBe(failed);
+				expect(vi.mocked(console.info).mock.calls).toHaveLength(target && outcome === 'deadline' ? 1 : 0);
+				expectInformativeLogs(console.error, console.info);
+				if (failed) expect(said).toContain(`"id":${target!.id}`);
+				expect(said).not.toContain(SECRET);
+				expect(said.includes('token is not configured')).toBe(failed && outcome === 'misconfigured');
+				const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString());
+				expect(await stored()).toMatchObject(
+					model.map(({ id, verified, dueAt, claim, sentAt }) => ({ id, status: verified ? 'verified' : 'pending', notificationDueAt: iso(dueAt), notificationClaim: claim, notificationSentAt: iso(sentAt) }))
+				);
+			}
+		}),
+		{ numRuns: 300 }
+	);
 });
 
-
-test('shared-deadline exhaustion defers delivery without an SMTP error or lost retry', async () => {
-	const submission = await createOrReusePendingSubmission(INPUT);
-	await testDb().db.update(contactSubmissions).set({ status: 'verified', notificationDueAt: new Date(0).toISOString() }).where(eq(contactSubmissions.id, submission.id));
-	mocks.send.mockRejectedValueOnce(new DeadlineExceededError());
-	const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-	expect(await retryContactNotifications(Date.now() + 1000)).toEqual({ sent: 0, errors: 0 });
-	expect(await row(submission.id)).toMatchObject({ notificationClaim: null, notificationDueAt: expect.any(String), notificationSentAt: null });
-	expect(errors).not.toHaveBeenCalled();
+test('clicks and cron runs that overlap send one notice', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.boolean(), { minLength: 1, maxLength: 5 }), contactInputArb, async (others, input) => {
+			await wipeTables(TABLES);
+			const { verificationToken } = await createOrReusePendingSubmission({ ...input, email: 'ann@example.com' });
+			let release = () => {};
+			const held = new Promise<void>((resolve) => (release = resolve));
+			let begin = () => {};
+			const started = new Promise<void>((resolve) => (begin = resolve));
+			mocks.send.mockReset();
+			mocks.send.mockImplementation(async () => {
+				begin();
+				await held;
+			});
+			const first = verifyContactToken(verificationToken);
+			await started;
+			for (const click of others) {
+				if (click) expect(await verifyContactToken(verificationToken)).toMatchObject({ status: 'delivery_pending' });
+				else expect(await retryContactNotifications(START + 1_000)).toEqual({ sent: 0, errors: 0 });
+			}
+			release();
+			expect(await first).toMatchObject({ status: 'verified' });
+			expect(await verifyContactToken(verificationToken)).toMatchObject({ status: 'already_verified' });
+			expect(mocks.send).toHaveBeenCalledTimes(1);
+		}),
+		{ numRuns: 30 }
+	);
 });
 
-test('preserves safe SMTP configuration diagnostics without exposing arbitrary provider errors', async () => {
-	const submission = await createOrReusePendingSubmission(INPUT);
-	const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-	mocks.send.mockRejectedValueOnce(new ProtonMailConfigurationError('PROTON_SMTP_TOKEN is not configured'));
-	await verifyContactToken(submission.verificationToken);
-	expect(JSON.stringify(errors.mock.calls)).toContain('PROTON_SMTP_TOKEN is not configured');
-	await due(submission.id);
-	mocks.send.mockRejectedValueOnce(new Error('raw provider secret and message content'));
-	await verifyContactToken(submission.verificationToken);
-	expect(JSON.stringify(errors.mock.calls)).not.toContain('raw provider secret');
+test('the notice carries the details as they stand when the request is confirmed', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(contactInputArb, { minLength: 1, maxLength: 3 }), async (edits) => {
+			await wipeTables(TABLES);
+			mocks.send.mockReset();
+			let token = '';
+			for (const input of edits) ({ verificationToken: token } = await createOrReusePendingSubmission({ ...input, email: 'ann@example.com' }));
+			expect(mocks.send).not.toHaveBeenCalled();
+			await verifyContactToken(token);
+			const [{ id }] = await stored();
+			const { name, message } = edits.at(-1)!;
+			expect(mocks.send.mock.calls).toEqual([[buildContactNotification({ id, verificationToken: token, email: 'ann@example.com', name, message }), undefined]]);
+		}),
+		{ numRuns: 30 }
+	);
 });

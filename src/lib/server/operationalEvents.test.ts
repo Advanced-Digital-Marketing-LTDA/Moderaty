@@ -1,121 +1,142 @@
-import { afterEach, expect, test, vi } from 'vitest';
+import fc from 'fast-check';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import './testarbitraries';
+
 const configuration = vi.hoisted(() => ({ env: {} as Record<string, string> }));
 vi.mock('$env/dynamic/private', () => ({ get env() { return configuration.env; } }));
+
 import { emitOperationalEvent } from './operationalEvents';
 
-afterEach(() => { vi.restoreAllMocks(); configuration.env = {}; });
-const requestId = '11111111-1111-4111-8111-111111111111';
+const SECRET = 'synthetic-private-value';
+const CHANNELS = { info: 'info', warn: 'warn', error: 'error' } as const;
+beforeEach(() => { for (const channel of Object.values(CHANNELS)) vi.spyOn(console, channel).mockImplementation(() => {}); });
+afterEach(() => vi.restoreAllMocks());
 
-test('emits stable allowlisted JSON fields and validated environment/release', () => {
-	configuration.env = { MODERATY_ENVIRONMENT: 'production', MODERATY_RELEASE: '496565f' };
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	emitOperationalEvent({ type: 'session_lookup_failed', severity: 'error', category: 'database', route: '/(app)/channels/[id]', requestId });
-	expect(log).toHaveBeenCalledTimes(1);
-	expect(JSON.parse(log.mock.calls[0][0])).toEqual({ version: 1, type: 'session_lookup_failed', severity: 'error', category: 'database', route: '/(app)/channels/[id]', requestId, environment: 'production', release: '496565f' });
+/** Emits one event and returns the single record it wrote and the log level it used. */
+function emit(event: unknown) {
+	for (const channel of Object.values(CHANNELS)) vi.mocked(console[channel]).mockClear();
+	emitOperationalEvent(event as never);
+	const written = Object.values(CHANNELS).flatMap((level) => vi.mocked(console[level]).mock.calls.map(([line]) => ({ level, line: line as string })));
+	expect(written).toHaveLength(1);
+	expect(written[0].line).not.toContain(SECRET);
+	return { level: written[0].level, record: JSON.parse(written[0].line) };
+}
+
+const eventArb = fc.record({
+	type: fc.constantFrom('migration_check_failed', 'session_lookup_failed', 'unexpected_server_error', 'request_disconnected', 'request_not_found'),
+	severity: fc.constantFrom('info', 'warn', 'error'),
+	category: fc.constantFrom('database', 'deployment', 'integrity', 'unexpected', 'client_disconnect', 'not_found', 'unknown'),
+	route: fc.constantFrom('/', '/(app)/channels/[id]', '/api/cron', '/invite/[token]', '/contact/verify'),
+	requestId: fc.uuid({ version: 4 })
+});
+const identityArb = fc.record({ environment: fc.constantFrom('development', 'test', 'staging', 'production'), release: fc.oneof(fc.stringMatching(/^[0-9a-f]{7,40}$/), fc.stringMatching(/^v?\d{1,4}\.\d{1,4}\.\d{1,4}$/)) });
+const unsafeArb = fc.oneof(fc.constantFrom<unknown>(SECRET, undefined, null, 7, { toString: () => SECRET }), fc.string().map((text) => `${SECRET}${text}`));
+
+test('an event is written once, at its own level, with exactly its reviewed fields', () => {
+	fc.assert(
+		fc.property(eventArb, identityArb, fc.boolean(), (event, { environment, release }, fallsBack) => {
+			configuration.env = { MODERATY_RELEASE: release, ...(fallsBack ? { NODE_ENV: environment } : { MODERATY_ENVIRONMENT: environment, NODE_ENV: 'development' }) };
+			expect(emit({ ...event, error: new Error(SECRET), url: `https://private.invalid/?secret=${SECRET}`, headers: { cookie: SECRET } })).toEqual({ level: event.severity, record: { version: 1, ...event, environment, release } });
+		})
+	);
 });
 
-test('drops raw fields and rejects unsafe values rather than serializing them', () => {
-	const secret = 'synthetic-private-value';
-	configuration.env = { MODERATY_ENVIRONMENT: secret, MODERATY_RELEASE: 'https://private.invalid/?token=' + secret };
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	emitOperationalEvent({ type: secret, severity: secret, category: secret, route: '/channels/' + secret + '?email=person@example.invalid', requestId: secret,
-		error: new Error(secret), url: 'https://private.invalid/?secret=' + secret, headers: { cookie: secret }, email: 'person@example.invalid', payment: secret, commentBody: secret } as never);
-	const output = log.mock.calls[0][0];
-	expect(output).not.toContain(secret);
-	expect(output).not.toContain('person@example.invalid');
-	expect(JSON.parse(output)).toEqual({ version: 1, type: 'unexpected_server_error', severity: 'error', category: 'unknown', route: null, requestId: null, environment: 'unknown', release: null });
+test('a value that is not on the reviewed list is replaced, and the rest of the event still gets through', () => {
+	const replaced = { type: 'unexpected_server_error', severity: 'error', category: 'unknown', route: null, requestId: null };
+	const nearMissArb = fc.constantFrom(['route', `/channels/${SECRET}?email=a@b.invalid`], ['route', '/invite/abc'], ['requestId', '11111111-1111-1111-8111-111111111111'], ['requestId', `11111111-1111-4111-8111-111111111111${SECRET}`], ['requestId', `${SECRET}11111111-1111-4111-8111-111111111111`]);
+	fc.assert(
+		fc.property(eventArb, fc.oneof(fc.tuple(fc.constantFrom(...Object.keys(replaced)), unsafeArb), nearMissArb), (event, [field, value]) => {
+			configuration.env = {};
+			const expected = { ...event, [field as string]: replaced[field as keyof typeof replaced] };
+			expect(emit({ ...event, [field as string]: value })).toEqual({ level: expected.severity, record: { version: 1, ...expected, environment: 'unknown', release: null } });
+		}),
+		{ numRuns: 200 }
+	);
+	fc.assert(
+		fc.property(eventArb, fc.string(), fc.constantFrom('abcdef', `496565f${SECRET}`, `${SECRET}496565f`, '1.2', '1.2.3.4', `v1.2.3-${SECRET}`, 'a'.repeat(41), 'ABCDEF1'), (event, text, release) => {
+			configuration.env = { MODERATY_ENVIRONMENT: SECRET + text, NODE_ENV: 'production', MODERATY_RELEASE: release };
+			expect(emit(event).record).toMatchObject({ environment: 'unknown', release: null });
+		})
+	);
 });
 
-test('a throwing event getter cannot leak or prevent a request outcome', () => {
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	const event = Object.defineProperty({}, 'type', { get() { throw new Error('synthetic-private-value'); } });
-	expect(() => emitOperationalEvent(event as never)).not.toThrow();
-	expect(JSON.stringify(log.mock.calls)).not.toContain('synthetic-private-value');
+test('a value is read once, so it cannot change after it was checked', () => {
+	fc.assert(
+		fc.property(eventArb, identityArb, (event, { environment, release }) => {
+			const once = <T extends object>(source: T) => {
+				const seen = new Set<unknown>();
+				return new Proxy(source, { get: (target, key) => (seen.has(key) ? SECRET : (seen.add(key), Reflect.get(target, key))) });
+			};
+			configuration.env = once({ MODERATY_ENVIRONMENT: environment, MODERATY_RELEASE: release });
+			expect(emit(once(event)).record).toEqual({ version: 1, ...event, environment, release });
+		})
+	);
 });
 
-test('a failed output sink emits a fixed stderr warning and never throws', () => {
-	vi.spyOn(console, 'error').mockImplementation(() => { throw new Error('synthetic-private-value'); });
-	const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-	expect(() => emitOperationalEvent({ type: 'session_lookup_failed', severity: 'error', category: 'database', requestId, route: '/' })).not.toThrow();
-	expect(stderr).toHaveBeenCalledWith('operational logging failed\n');
+const KINDS = { TypeError, RangeError, ReferenceError, SyntaxError, URIError, EvalError, Error };
+const CODES = ['SQLITE_BUSY', 'SQLITE_CONSTRAINT', 'ECONNREFUSED', 'ETIMEDOUT', 'UND_ERR_SOCKET'];
+const causeArb = fc.record({ kind: fc.constantFrom(...(Object.keys(KINDS) as (keyof typeof KINDS)[])), code: fc.oneof(fc.constantFrom<unknown>(...CODES), fc.constantFrom<unknown>(SECRET, undefined, 7)), httpStatus: fc.oneof(fc.constantFrom<unknown>(400, 503, 599), fc.constantFrom<unknown>(399, 600, 500.5, '503', SECRET, undefined)) });
+
+test('a failure is described by the kinds, known codes and error statuses of its causes, at most five, never by its text', () => {
+	fc.assert(
+		fc.property(eventArb, fc.array(causeArb, { minLength: 1, maxLength: 8, size: 'max' }), fc.boolean(), (event, chain, circular) => {
+			configuration.env = {};
+			const errors = chain.map(({ kind, code, httpStatus }) => Object.assign(new KINDS[kind](SECRET), { code, httpStatus }) as Error);
+			for (const [index, error] of errors.entries()) error.cause = errors[index + 1] ?? (circular ? errors[0] : SECRET);
+			const { record } = emit({ ...event, diagnosticError: errors[0] });
+			expect(record).toMatchObject(event);
+			expect(record.errorKind).toBe(chain[0].kind);
+			expect(record.errorCauses).toEqual(chain.slice(0, 5).map(({ kind, code, httpStatus }) => ({ kind, code: CODES.includes(code as string) ? code : null, httpStatus: [400, 503, 599].includes(httpStatus as number) ? httpStatus : null })));
+		})
+	);
 });
 
-test('warn and info use their own channels without logging a healthy request', () => {
-	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	const info = vi.spyOn(console, 'info').mockImplementation(() => {});
-	emitOperationalEvent({ type: 'request_disconnected', severity: 'warn', category: 'client_disconnect', requestId, route: '/' });
-	emitOperationalEvent({ type: 'request_not_found', severity: 'info', category: 'not_found', requestId, route: null });
-	expect(JSON.parse(warn.mock.calls[0][0]).severity).toBe('warn');
-	expect(JSON.parse(info.mock.calls[0][0]).severity).toBe('info');
+test('failures from one call site share a fingerprint that other sites do not, whatever their message', () => {
+	const stackOf = (message: string, sites: number[]) => [message, ...sites.map((site) => `    at work (/private/${SECRET}.ts:${site}:9)`)].join('\n');
+	const sitesArb = fc.array(fc.nat({ max: 50 }), { minLength: 1, maxLength: 12, size: 'max' });
+	fc.assert(
+		fc.property(eventArb, sitesArb, sitesArb, fc.string(), (event, here, there, message) => {
+			configuration.env = {};
+			const fingerprint = (text: string, sites: number[]) => emit({ ...event, diagnosticError: Object.assign(new Error(), { stack: stackOf(text, sites) }) }).record.errorFingerprint;
+			const first = fingerprint(SECRET, here);
+			expect(first).toMatch(/^[0-9a-f]{64}$/);
+			expect(fingerprint(`other ${message.replaceAll('\n', ' ')}`, here)).toBe(first);
+			// The innermost eight calls identify the site.
+			expect(fingerprint(SECRET, there) === first).toBe(String(here.slice(0, 8)) === String(there.slice(0, 8)));
+		})
+	);
 });
 
-test('changing accessors cannot swap validated values for private data', () => {
-	let routeReads = 0;
-	let requestReads = 0;
-	let releaseReads = 0;
-	const privateValue = 'synthetic-private-value';
-	configuration.env = { MODERATY_ENVIRONMENT: 'test', get MODERATY_RELEASE() { return ++releaseReads <= 2 ? '496565f' : privateValue; } };
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	emitOperationalEvent({ type: 'session_lookup_failed', severity: 'error', category: 'database',
-		get route() { return ++routeReads <= 2 ? '/' : '/private?token=' + privateValue; },
-		get requestId() { return ++requestReads <= 2 ? requestId : privateValue; } });
-	expect(JSON.stringify(log.mock.calls)).not.toContain(privateValue);
-	expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({ route: '/', requestId, release: '496565f' });
-	expect([routeReads, requestReads, releaseReads]).toEqual([1, 1, 1]);
+test('whatever a failure is made of, the event is still written, without a fingerprint when none can be had', () => {
+	const hostile = () => { throw new Error(SECRET); };
+	const brokenArb = fc.constantFrom<() => unknown>(
+		() => Object.defineProperty(new Error(), 'stack', { get: hostile }),
+		() => new Proxy({}, { getPrototypeOf: hostile }),
+		() => Object.assign(new Error(), { stack: `    at ${'x'.repeat(65_536)}` }),
+		() => Object.assign(new Error(), { stack: SECRET }),
+		() => Object.assign(new Error(), { stack: undefined }),
+		() => SECRET, () => null, () => 7, () => ({ stack: `    at ${SECRET}` })
+	);
+	fc.assert(
+		fc.property(eventArb, brokenArb, (event, build) => {
+			configuration.env = {};
+			expect(emit({ ...event, diagnosticError: build() }).record).toMatchObject({ ...event, errorFingerprint: null });
+		})
+	);
+	expect(emit({ type: 'request_not_found', severity: 'info', category: 'not_found', route: null, requestId: undefined, diagnosticError: SECRET }).record).toMatchObject({ errorKind: 'unknown', errorCauses: [] });
 });
 
-test('both output and stderr failures stay contained', () => {
-	vi.spyOn(console, 'error').mockImplementation(() => { throw new Error('synthetic-private-value'); });
-	const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => { throw new Error('synthetic-private-value'); });
-	expect(() => emitOperationalEvent({ type: 'session_lookup_failed', severity: 'error', category: 'database', route: '/', requestId })).not.toThrow();
-	expect(stderr).toHaveBeenCalledWith('operational logging failed\n');
-});
-
-
-test('diagnostics distinguish error classes and call sites without revealing messages or stack text', () => {
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	const send = (message: string, site: number) => {
-		const failure = new TypeError(message);
-		failure.stack = `${message}\n    at work (/private/synthetic-private-value.ts:${site}:9)`;
-		emitOperationalEvent({ type: 'unexpected_server_error', severity: 'error', category: 'unexpected', route: '/', requestId, diagnosticError: failure } as never);
-		return JSON.parse(log.mock.calls.at(-1)![0]);
-	};
-	const first = send('synthetic-private-value', 1);
-	const sameSite = send('a different private message', 1);
-	const otherSite = send('synthetic-private-value', 2);
-	expect(first.errorKind).toBe('TypeError');
-	expect(first.errorFingerprint).toMatch(/^[a-f0-9]{64}$/);
-	expect(sameSite.errorFingerprint).toBe(first.errorFingerprint);
-	expect(otherSite.errorFingerprint).not.toBe(first.errorFingerprint);
-	expect(JSON.stringify(log.mock.calls)).not.toContain('synthetic-private-value');
-	expect(JSON.stringify(log.mock.calls)).not.toContain('a different private message');
-});
-
-test('hostile diagnostic metadata stays contained and oversized stacks are not processed', () => {
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	const hostile = Object.defineProperty(new Error(), 'stack', { get() { throw new Error('synthetic-private-value'); } });
-	for (const diagnosticError of [hostile, new Proxy({}, { getPrototypeOf() { throw new Error('synthetic-private-value'); } })]) {
-		expect(() => emitOperationalEvent({ type: 'unexpected_server_error', severity: 'error', category: 'unexpected', route: '/', requestId, diagnosticError } as never)).not.toThrow();
-		expect(JSON.parse(log.mock.calls.at(-1)![0]).errorFingerprint).toBeNull();
-	}
-	const oversized = new Error();
-	oversized.stack = 'at '.repeat(30_000);
-	emitOperationalEvent({ type: 'unexpected_server_error', severity: 'error', category: 'unexpected', route: '/', requestId, diagnosticError: oversized } as never);
-	expect(JSON.parse(log.mock.calls.at(-1)![0]).errorFingerprint).toBeNull();
-	expect(JSON.stringify(log.mock.calls)).not.toContain('synthetic-private-value');
-});
-
-test('structured diagnostics preserve known provider causes without exposing private text', () => {
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	const send = (code: string) => {
-		const cause = Object.assign(new Error('synthetic-private-provider-message'), {code, httpStatus:503});
-		const failure = new Error('synthetic-private-wrapper-message', {cause});
-		emitOperationalEvent({type:'unexpected_server_error', severity:'error', category:'database', route:'/', requestId, diagnosticError:failure});
-		return JSON.parse(log.mock.calls.at(-1)![0]);
-	};
-	const busy = send('SQLITE_BUSY');
-	const unavailable = send('ECONNREFUSED');
-	expect(busy.errorCauses).toEqual([{kind:'Error', code:null, httpStatus:null}, {kind:'Error', code:'SQLITE_BUSY', httpStatus:503}]);
-	expect(unavailable.errorCauses[1].code).toBe('ECONNREFUSED');
-	expect(JSON.stringify(log.mock.calls)).not.toContain('synthetic-private');
+test('broken logging never reaches the request: a fixed line goes to stderr, or nothing if that fails too', () => {
+	fc.assert(
+		fc.property(eventArb, fc.constantFrom('output', 'event'), fc.boolean(), (event, broken, stderrFails) => {
+			const fail = () => { throw new Error(SECRET); };
+			configuration.env = {};
+			for (const channel of Object.values(CHANNELS)) vi.mocked(console[channel]).mockReset().mockImplementation(broken === 'output' ? fail : () => {});
+			const stderr = vi.spyOn(process.stderr, 'write').mockReset().mockImplementation(stderrFails ? fail : () => true);
+			emitOperationalEvent((broken === 'event' ? Object.defineProperty({ ...event }, 'type', { get: fail }) : event) as never);
+			const lines = stderr.mock.calls;
+			stderr.mockRestore();
+			expect(lines).toEqual([[expect.stringMatching(/^operational logging failed\n$/)]]);
+		})
+	);
 });
