@@ -16,6 +16,238 @@
 			"rule": "ASSERTION_NARROWED",
 			"file": "src/routes/blogs/blogs.test.ts",
 			"review_basis": "Maintainer instruction prohibits website-copy assertions; the exact patch retains structural preview-link checks."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_NARROWED:src/lib/server/channelConnect.test.ts:147",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/lib/server/channelConnect.test.ts",
+			"review_basis": "One check over fixed examples now runs over generated inputs; planted faults confirm the new test catches what the old one did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_NARROWED:src/lib/server/feedbackDigest.test.ts:161",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/lib/server/feedbackDigest.test.ts",
+			"review_basis": "One check over fixed examples now runs over generated inputs; planted faults confirm the new test catches what the old one did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_NARROWED:src/lib/server/feedbackDigest.test.ts:180",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/lib/server/feedbackDigest.test.ts",
+			"review_basis": "One check over fixed examples now runs over generated inputs; planted faults confirm the new test catches what the old one did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_NARROWED:src/lib/server/feedbackDigest.test.ts:286",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/lib/server/feedbackDigest.test.ts",
+			"review_basis": "One check over fixed examples now runs over generated inputs; planted faults confirm the new test catches what the old one did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_NARROWED:src/lib/server/feedbackDigest.test.ts:292",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/lib/server/feedbackDigest.test.ts",
+			"review_basis": "One check over fixed examples now runs over generated inputs; planted faults confirm the new test catches what the old one did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_NARROWED:src/lib/server/feedbackDigest.test.ts:290",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/lib/server/feedbackDigest.test.ts",
+			"review_basis": "One check over fixed examples now runs over generated inputs; planted faults confirm the new test catches what the old one did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_NARROWED:src/lib/server/feedbackDigest.test.ts:344",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/lib/server/feedbackDigest.test.ts",
+			"review_basis": "One check over fixed examples now runs over generated inputs; planted faults confirm the new test catches what the old one did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_NARROWED:src/lib/server/feedbackDigest.test.ts:411",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/lib/server/feedbackDigest.test.ts",
+			"review_basis": "One check over fixed examples now runs over generated inputs; planted faults confirm the new test catches what the old one did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_NARROWED:src/lib/server/feedbackDigestGate.test.ts:36",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/lib/server/feedbackDigestGate.test.ts",
+			"review_basis": "One check over fixed examples now runs over generated inputs; planted faults confirm the new test catches what the old one did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_NARROWED:src/lib/server/feedbackDigestGate.test.ts:40",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/lib/server/feedbackDigestGate.test.ts",
+			"review_basis": "One check over fixed examples now runs over generated inputs; planted faults confirm the new test catches what the old one did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_NARROWED:src/lib/server/feedbackHistory.test.ts:56",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/lib/server/feedbackHistory.test.ts",
+			"review_basis": "One check over fixed examples now runs over generated inputs; planted faults confirm the new test catches what the old one did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_NARROWED:src/routes/(app)/channels/[id]/feedback/feedback-page.test.ts:94",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/routes/(app)/channels/[id]/feedback/feedback-page.test.ts",
+			"review_basis": "One check over fixed examples now runs over generated inputs; planted faults confirm the new test catches what the old one did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_NARROWED:src/routes/(app)/channels/[id]/log/actions.test.ts:270",
+			"rule": "ASSERTION_NARROWED",
+			"file": "src/routes/(app)/channels/[id]/log/actions.test.ts",
+			"review_basis": "One check over fixed examples now runs over generated inputs; planted faults confirm the new test catches what the old one did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_REMOVED:src/lib/dryRunPreview.test.ts:8",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/lib/dryRunPreview.test.ts",
+			"review_basis": "4 example assertions replaced by property tests in the same file; planted faults confirm the new tests catch what the old ones did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_REMOVED:src/lib/server/channelConnect.test.ts:45",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/lib/server/channelConnect.test.ts",
+			"review_basis": "30 example assertions replaced by property tests in the same file; planted faults confirm the new tests catch what the old ones did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_REMOVED:src/lib/server/feedback.test.ts:31",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/lib/server/feedback.test.ts",
+			"review_basis": "17 example assertions replaced by property tests in the same file; planted faults confirm the new tests catch what the old ones did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_REMOVED:src/lib/server/feedbackCluster.test.ts:30",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/lib/server/feedbackCluster.test.ts",
+			"review_basis": "30 example assertions replaced by property tests in the same file; planted faults confirm the new tests catch what the old ones did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_REMOVED:src/lib/server/feedbackDigest.replies.test.ts:59",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/lib/server/feedbackDigest.replies.test.ts",
+			"review_basis": "8 example assertions replaced by property tests in the same file; planted faults confirm the new tests catch what the old ones did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_REMOVED:src/lib/server/feedbackDigest.test.ts:148",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/lib/server/feedbackDigest.test.ts",
+			"review_basis": "193 example assertions replaced by property tests in the same file; planted faults confirm the new tests catch what the old ones did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_REMOVED:src/lib/server/feedbackGroup.test.ts:30",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/lib/server/feedbackGroup.test.ts",
+			"review_basis": "30 example assertions replaced by property tests in the same file; planted faults confirm the new tests catch what the old ones did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_REMOVED:src/lib/server/feedbackSanitize.test.ts:12",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/lib/server/feedbackSanitize.test.ts",
+			"review_basis": "16 example assertions replaced by property tests in the same file; planted faults confirm the new tests catch what the old ones did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_REMOVED:src/routes/(app)/channels/[id]/actions.test.ts:49",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/(app)/channels/[id]/actions.test.ts",
+			"review_basis": "159 example assertions replaced by property tests in the same file; planted faults confirm the new tests catch what the old ones did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_REMOVED:src/routes/(app)/channels/[id]/feedback/actions.test.ts:112",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/(app)/channels/[id]/feedback/actions.test.ts",
+			"review_basis": "108 example assertions replaced by property tests in the same file; planted faults confirm the new tests catch what the old ones did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_REMOVED:src/routes/(app)/channels/[id]/feedback/feedback-page.test.ts:4",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/(app)/channels/[id]/feedback/feedback-page.test.ts",
+			"review_basis": "84 example assertions replaced by property tests in the same file; planted faults confirm the new tests catch what the old ones did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_REMOVED:src/routes/(app)/channels/[id]/feedback/load.test.ts:54",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/(app)/channels/[id]/feedback/load.test.ts",
+			"review_basis": "15 example assertions replaced by property tests in the same file; planted faults confirm the new tests catch what the old ones did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_REMOVED:src/routes/(app)/channels/[id]/log/actions.test.ts:87",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/(app)/channels/[id]/log/actions.test.ts",
+			"review_basis": "61 example assertions replaced by property tests in the same file; planted faults confirm the new tests catch what the old ones did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_REMOVED:src/routes/(app)/channels/[id]/queue/actions.test.ts:67",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/(app)/channels/[id]/queue/actions.test.ts",
+			"review_basis": "82 example assertions replaced by property tests in the same file; planted faults confirm the new tests catch what the old ones did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_REMOVED:src/routes/(app)/channels/[id]/replies-settings.test.ts:85",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/(app)/channels/[id]/replies-settings.test.ts",
+			"review_basis": "16 example assertions replaced by property tests in the same file; planted faults confirm the new tests catch what the old ones did."
+		},
+		{
+			"pull_request": 388,
+			"patch_sha256": "e88778e74787966e7b5ae0bcd20dcbfc29aa0b58502c031e105ee405a8eca3ac",
+			"finding_id": "ASSERTION_REMOVED:src/routes/(app)/channels/[id]/rules/actions.test.ts:46",
+			"rule": "ASSERTION_REMOVED",
+			"file": "src/routes/(app)/channels/[id]/rules/actions.test.ts",
+			"review_basis": "53 example assertions replaced by property tests in the same file; planted faults confirm the new tests catch what the old ones did."
 		}
 	]
 }
