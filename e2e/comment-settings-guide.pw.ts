@@ -11,6 +11,7 @@ test('the settings guide can be found, navigated and read at any width', async (
 			await page.locator(`a[href="${path}"]`).click();
 			await expect(page).toHaveURL(`${app.baseURL}${path}`);
 			await openPage(page, `${app.baseURL}${path}`, width);
+			await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', new RegExp(`^https://[^/]+${path}$`));
 			await expectSafeOutsideLinks(page.locator('article.blog-article a[href^="https://"]'));
 			await expectWorkingContents(page, picks);
 		}),
