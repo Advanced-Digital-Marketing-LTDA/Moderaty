@@ -439,3 +439,22 @@ export const unsafeRegexArb: fc.Arbitrary<string> = fc.oneof(
 	fc.constantFrom(String.raw`(spam)\1`, String.raw`(?<g>free)\k<g>`, '(foo|foo)', '(a+)+$'),
 	fc.string({ minLength: 257, maxLength: 280 })
 );
+
+// Alternatives whose pipes and parentheses must not be read as top-level ones.
+const alternativeArb = fc
+	.array(fc.constantFrom('a', 'b', 'aX', 'aY', '\\|a', '\\\\', '[|]', '[(]', '[)]', '[a|b]x', '(c|d)x', '((c)|d)', '\\d', '\\d<', '[\\1]', '.'), { minLength: 1, maxLength: 2 })
+	.map((atoms) => atoms.join(''));
+const groupPrefixArb = fc.oneof(fc.constantFrom('', '?:', '?=', '?!'), fc.constantFrom('n', '_a', '$a', 'é').map((name) => `?<${name}>`));
+
+/** A group, and whether two of its top-level alternatives are identical. */
+export const alternationArb = fc
+	.record({ alternatives: fc.array(alternativeArb, { minLength: 1, maxLength: 4 }), prefix: groupPrefixArb, lead: fc.constantFrom('', '[a]', 'x') })
+	.map(({ alternatives, prefix, lead }) => ({ pattern: `${lead}(${prefix}${alternatives.join('|')})`, unsafe: new Set(alternatives).size < alternatives.length }));
+
+const fillerArb = fc.array(fc.constantFrom('a', '\\d', '\\k', '\\\\k<', '[\\1]', '\\\\1', '(x)'), { minLength: 1, maxLength: 4 }).map((parts) => parts.join(''));
+const referenceArb = fc.oneof(fc.integer({ min: 1, max: 9 }).map((n) => `\\${n}`), fc.constantFrom('\\k<w>', '\\\\\\k<w>'));
+
+/** A pattern, and whether it refers back to a group. */
+export const backreferenceArb = fc
+	.tuple(fillerArb, fc.option(referenceArb, { nil: null }), fillerArb)
+	.map(([before, reference, after]) => ({ pattern: `${before}${reference ?? ''}${after}`, unsafe: reference !== null }));
