@@ -6,9 +6,10 @@ const ENTITIES: Record<string, string> = { lt: '<', gt: '>', quot: '"', '#39': "
 /** What a reader of an HTML part sees: line breaks and paragraphs become lines, entities become characters. */
 export const visibleText = (html: string): string =>
 	html
-		.replaceAll('<br>', '\n')
-		.replace(/<[^>]*>/g, '')
-		.replace(/&(lt|gt|quot|#39|amp);/g, (_, name: string) => ENTITIES[name]);
+		.split(/(<[^>]*>)/)
+		// Every second part is a tag.
+		.map((part, i) => (i % 2 ? (part === '<br>' ? '\n' : '') : part.replace(/&(lt|gt|quot|#39|amp);/g, (_, name: string) => ENTITIES[name])))
+		.join('');
 
 /** Text that is markup in HTML as often as not. */
 export const markupArb = fc.array(fc.constantFrom('a', 'B', '7', ' ', '\n', '&', '<', '>', '"', "'", '<script>', '&lt;', 'é', '💣'), { minLength: 1, maxLength: 12 }).map((parts) => parts.join(''));
