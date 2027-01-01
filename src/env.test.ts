@@ -125,7 +125,7 @@ describe('src/env.ts declarations', () => {
 			fc.property(fc.array(file, { maxLength: 5 }), (files) => {
 				const directory = mkdtempSync(join(tmpdir(), 'env-scan-'));
 				try {
-					files.forEach(({ read: { source }, ending }, index) => writeFileSync(join(directory, `f${index}${ending}`), source));
+					for (const [index, { read: { source }, ending }] of files.entries()) writeFileSync(join(directory, `f${index}${ending}`), source);
 					const scanned = files.filter(({ ending }) => !ending.startsWith('.test') && ending !== '.d.ts');
 					expect([...scan(directory).uses.keys()].sort()).toEqual([...new Set(scanned.map(({ read: { name } }) => name))].sort());
 				} finally {

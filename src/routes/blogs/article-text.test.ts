@@ -32,7 +32,7 @@ test('reading text leaves out the contents menus and keeps the rest of the artic
 test('comments are removed, even ones that only appear once another is gone, and an open one fails', () => {
 	const markup = fc.stringMatching(/^[a-z<>!\-/ ]{0,20}$/).filter((part) => !part.includes('<!--'));
 	// Markup that does not end in the start of a comment opener, which would join the comment after it.
-	const closed = markup.map((part) => part.replace(/(<!?-?)+$/, ''));
+	const closed = markup.map((part) => part.replace(/(?:<(?:!-?)?)+$/, ''));
 	const comment = fc.stringMatching(/^[a-z ]{0,8}$/).map((inner) => `<!--${inner}-->`);
 	// A stray "-->" in the text closes nothing.
 	const plain = fc.stringMatching(/^([a-z ]|-->){0,8}$/);

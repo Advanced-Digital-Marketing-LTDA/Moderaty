@@ -135,7 +135,10 @@ describe('sveltekit.options.js Content-Security-Policy', () => {
 				expect(csp.directives).toBeUndefined();
 				const named: Record<string, string[]> = {};
 				for (const [directive, sources] of Object.entries(csp.reportOnly)) {
-					for (const source of sources) (named[source] ??= []).push(directive);
+					for (const source of sources) {
+						named[source] ??= [];
+						named[source].push(directive);
+					}
 				}
 				for (const directives of Object.values(named)) directives.sort();
 				expect(named).toEqual(ALLOWED);
