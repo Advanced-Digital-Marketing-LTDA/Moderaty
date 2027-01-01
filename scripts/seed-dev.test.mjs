@@ -48,6 +48,8 @@ test('the demo channels are complete, inactive and nobody\'s, and a reset takes 
 
 			// More than one, so that an account with several channels can be tried out.
 			expect(added.channels.length).toBeGreaterThan(1);
+			// No real channel or comment has such an id, so demo rows are always told apart.
+			for (const { id } of [...added.channels, ...added.comments]) expect(id).toMatch(/^seed-./);
 			for (const channel of added.channels) {
 				expect(channel).toMatchObject({ active: 0, user_id: null, org_id: null });
 				const of = (table) => added[table].filter((row) => row.channel_id === channel.id);
