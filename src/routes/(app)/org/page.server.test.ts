@@ -144,14 +144,16 @@ const MINIMUM = {
 	leave: 'member'
 } as const;
 const RANK = { member: 0, admin: 1, owner: 2 };
+/** Every action with every caller it must turn away: signed out (null), or ranked below its minimum. */
+const TURNED_AWAY = (Object.keys(MINIMUM) as (keyof typeof MINIMUM)[]).flatMap((action) =>
+	[null, ...(Object.keys(RANK) as (keyof typeof RANK)[]).filter((role) => RANK[role] < RANK[MINIMUM[action]])].map((role) => ({ action, role }))
+);
 
 test('each team action is refused below its role, and signed out, before anything happens', async () => {
 	await fc.assert(
 		fc.asyncProperty(
-			fc.constantFrom(...(Object.keys(MINIMUM) as (keyof typeof MINIMUM)[])),
-			fc.option(roleArb, { nil: null }),
-			async (action, role) => {
-				fc.pre(role === null || RANK[role] < RANK[MINIMUM[action]]);
+			fc.constantFrom(...TURNED_AWAY),
+			async ({ action, role }) => {
 				await seedTeam({ role: role ?? 'owner', plan: 'lifetime' });
 				const before = await stored();
 				const fetchMock = vi.fn();

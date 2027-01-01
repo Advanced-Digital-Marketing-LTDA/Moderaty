@@ -184,7 +184,8 @@ test('a handle is protected only after YouTube confirms it for the channel’s c
 					if (outcome === 'transferred') await db.update(channels).set({ orgId: 'org-2' }).where(eq(channels.id, 'UC1'));
 					if (outcome === 'reconnected') await db.update(channels).set({ refreshTokenEnc: encrypt('newer-token') }).where(eq(channels.id, 'UC1'));
 					if (outcome === 'disconnected') await db.delete(channels).where(eq(channels.id, 'UC1'));
-					return 'verified-author';
+					const author = 'verified-author';
+					return author;
 				};
 				if (outcome in REFUSALS && REFUSALS[outcome].status === 409) provider.resolve.mockImplementation(change);
 				const broken = outcome === 'database fails' ? vi.spyOn(db, 'transaction').mockRejectedValue(new Error(SECRET)) : null;

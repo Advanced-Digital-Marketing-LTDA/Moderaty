@@ -52,8 +52,7 @@ test('the older-comments notice and its offer appear exactly when the preview re
 
 test('the layout load passes the deployment’s dry-run flag through, with the connect time rather than the scan cursor', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.boolean(), past, past, async (dryRun, connectedAt, cursor) => {
-			fc.pre(connectedAt !== cursor);
+		fc.asyncProperty(fc.boolean(), fc.uniqueArray(past, { minLength: 2, maxLength: 2 }), async (dryRun, [connectedAt, cursor]) => {
 			await wipeTables(TABLES);
 			testEnv.DRY_RUN = String(dryRun);
 			await testDb().db.insert(channels).values({ id: 'UC1', userId: TEST_OWNER.id, orgId: TEST_OWNER.orgId, title: 'Mine', refreshTokenEnc: 'enc', cursor, createdAt: connectedAt });
