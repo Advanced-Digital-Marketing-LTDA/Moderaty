@@ -116,32 +116,39 @@ test('every concurrent checkout of an org gets the one customer stored for it, a
 });
 
 test('no customer is handed out for an org that is missing or vanishes while Stripe answers', async () => {
-	await expect(getOrCreateStripeCustomer('org-1', owner())).rejects.toThrow('org not found');
-	expect(mocks.stripe.customers.create).not.toHaveBeenCalled();
-	await seedOrg();
-	mocks.stripe.customers.create.mockImplementation(async () => {
-		await testDb().db.delete(organizations);
-		return { id: 'cus_1' };
-	});
-	await expect(getOrCreateStripeCustomer('org-1', owner())).rejects.toThrow('org not found');
+	await fc.assert(
+		fc.asyncProperty(fc.stringMatching(/^cus_[A-Za-z0-9]{1,16}$/), fc.boolean(), async (customer, vanishes) => {
+			await reset();
+			if (vanishes) await seedOrg();
+			mocks.stripe.customers.create.mockReset().mockImplementation(async () => {
+				await testDb().db.delete(organizations);
+				return { id: customer };
+			});
+			await expect(getOrCreateStripeCustomer('org-1', owner())).rejects.toThrow('org not found');
+			expect(mocks.stripe.customers.create).toHaveBeenCalledTimes(vanishes ? 1 : 0);
+		}),
+		{ numRuns: 100 }
+	);
 });
 
 test('only an owner can reach Stripe', async () => {
-	await seedOrg();
-	for (const orgRole of ['admin', 'member'] as const) {
-		const user = owner({ orgRole });
-		for (const call of [
-			() => getOrCreateStripeCustomer('org-1', user),
-			() => createPlanCheckout('org-1', user, 'hosted'),
-			() => createPlanCheckout('org-1', user, 'lifetime'),
-			() => createCreditCheckout('org-1', user, PURCHASABLE[0].id),
-			() => createTestCheckout('org-1', user)
-		]) {
-			await expect(call()).rejects.toMatchObject({ status: 403 });
-		}
-	}
-	nothingSent();
-	expect(await attemptRows()).toEqual([]);
+	const calls = [
+		(user: SessionUser) => getOrCreateStripeCustomer('org-1', user),
+		(user: SessionUser) => createPlanCheckout('org-1', user, 'hosted'),
+		(user: SessionUser) => createPlanCheckout('org-1', user, 'lifetime'),
+		(user: SessionUser) => createCreditCheckout('org-1', user, PURCHASABLE[0].id),
+		(user: SessionUser) => createTestCheckout('org-1', user)
+	];
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('admin', 'member'), fc.constantFrom(...calls), fc.emailAddress(), async (orgRole, call, email) => {
+			await reset();
+			await seedOrg();
+			await expect(call(owner({ orgRole: orgRole as SessionUser['orgRole'], email }))).rejects.toMatchObject({ status: 403 });
+			nothingSent();
+			expect(await attemptRows()).toEqual([]);
+		}),
+		{ numRuns: 100 }
+	);
 });
 
 const planStateArb = fc.record({

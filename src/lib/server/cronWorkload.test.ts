@@ -37,8 +37,10 @@ async function arrange({ channels: rows, digests, turn }: Seed) {
 	if (digests.length) await testDb().db.insert(feedbackDigests).values(digests.map(({ on, status, attempted }, index) => ({ id: index + 1, channelId: `UC${on}`, windowStart: iso(-1e9), windowEnd: iso(0), status, attemptedAt: attempted === null ? null : iso(-attempted) })));
 	if (turn) await testDb().db.insert(cronWorkloadState).values({ id: 1, nextWorkload: turn });
 }
-/** Two channels, the first with a preview waiting: both kinds of work compete. */
-const contested: Seed = { channels: [{ active: 1, lease: null, ran: null }, { active: 1, lease: null, ran: null }], digests: [{ on: 0, status: 'dry-run-pending', attempted: null }], turn: undefined };
+/** Two free channels, one of them with a preview waiting: both kinds of work compete. */
+const rivalArb: fc.Arbitrary<Seed> = fc.tuple(fc.nat(1), fc.tuple(channelArb, channelArb)).map(([on, rows]) => ({
+	channels: rows.map((row) => ({ ...row, active: 1, lease: null })), digests: [{ on, status: 'dry-run-pending', attempted: null }], turn: undefined
+}));
 
 test('each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel', async () => {
 	await fc.assert(
@@ -82,76 +84,86 @@ test('each claim takes the oldest free work, alternating previews and live runs 
 });
 
 test('claims made at the same moment never share a channel or both spend the contested turn', async () => {
-	await arrange(contested);
-	const claims = await Promise.all([claimNow(), claimNow()]);
-	expect(claims.map(({ kind }) => kind).toSorted()).toEqual(['live', 'preview']);
-	expect(new Set(claims.map((claim) => ('channel' in claim ? claim.channel.id : null))).size).toBe(2);
-	// The second claim met live work alone, so the turn is still the one the first claim set.
-	expect((await world()).turn).toBe('live');
-	expect(await claimNow()).toEqual({ kind: 'none' });
+	await fc.assert(
+		fc.asyncProperty(rivalArb, async (world_) => {
+			await arrange(world_);
+			const claims = await Promise.all([claimNow(), claimNow()]);
+			expect(claims.map(({ kind }) => kind).toSorted()).toEqual(['live', 'preview']);
+			expect(new Set(claims.map((claim) => ('channel' in claim ? claim.channel.id : null))).size).toBe(2);
+			// The second claim met live work alone, so the turn is still the one the first claim set.
+			expect((await world()).turn).toBe('live');
+			expect(await claimNow()).toEqual({ kind: 'none' });
+		}),
+		{ numRuns: 100 }
+	);
 });
 
 test('a claim that fails at any write or loses its channel leaves everything as it was', async () => {
-	const fail = (table: string) => `BEFORE UPDATE ON ${table} BEGIN SELECT RAISE(ABORT, 'write refused'); END`;
-	for (const table of ['channels', 'feedback_digests', 'cron_workload_state']) {
-		await arrange(contested);
-		const before = await world();
-		await withTestTrigger('stop_claim', fail(table), async () => {
-			await expect(claimNow()).rejects.toMatchObject({ cause: { message: expect.stringContaining('write refused') } });
-		});
-		expect(await world()).toEqual(before);
-		expect((await claimNow()).kind).toBe('preview');
-	}
-
-	await arrange(contested);
-	const before = await world();
-	await withTestTrigger('stop_claim', 'BEFORE UPDATE ON channels BEGIN SELECT RAISE(IGNORE); END', async () => {
-		expect(await claimNow()).toEqual({ kind: 'claim-lost', channelId: 'UC0' });
-	});
-	expect(await world()).toEqual(before);
+	await fc.assert(
+		fc.asyncProperty(rivalArb, fc.constantFrom('channels', 'feedback_digests', 'cron_workload_state', 'lost'), async (world_, broken) => {
+			await arrange(world_);
+			const before = await world();
+			const trigger = broken === 'lost' ? 'BEFORE UPDATE ON channels BEGIN SELECT RAISE(IGNORE); END' : `BEFORE UPDATE ON ${broken} BEGIN SELECT RAISE(ABORT, 'write refused'); END`;
+			await withTestTrigger('stop_claim', trigger, async () => {
+				if (broken === 'lost') expect(await claimNow()).toMatchObject({ kind: 'claim-lost' });
+				else await expect(claimNow()).rejects.toMatchObject({ cause: { message: expect.stringContaining('write refused') } });
+			});
+			expect(await world()).toEqual(before);
+			expect((await claimNow()).kind).toBe('preview');
+		}),
+		{ numRuns: 100 }
+	);
 });
 
 test('a claim whose time runs out after any step before the lease is taken changes nothing', async () => {
 	const deadline = START + 20_000;
 	const { client } = testDb();
 	const begin = client.transaction.bind(client);
-	for (let steps = 0; ; steps++) {
-		await arrange(contested);
-		const before = await world();
-		vi.setSystemTime(steps === 0 ? deadline : START);
-		let [taken, leased] = [0, false];
-		const spy = vi.spyOn(client, 'transaction').mockImplementation(async (...args) => {
-			const tx = await begin(...args);
-			const execute = tx.execute.bind(tx);
-			tx.execute = async (statement) => {
-				if (/^update "channels"/.test(statementSql(statement))) {
-					expect(Date.now()).toBeLessThan(deadline);
-					leased = true;
-				}
-				const result = await execute(statement);
-				if (++taken === steps) vi.setSystemTime(deadline);
-				return result;
-			};
-			return tx;
-		});
-		const claim = await claimCronWorkload(deadline, () => {});
-		spy.mockRestore();
-		vi.setSystemTime(START);
-		if (leased) {
-			expect(claim.kind).toBe('preview');
-			expect(steps).toBeGreaterThan(1);
-			break;
-		}
-		expect(claim).toEqual({ kind: 'budget-exhausted' });
-		expect(await world()).toEqual(before);
-	}
+	const reached = new Set<boolean>();
+	await fc.assert(
+		// A claim runs far fewer statements than this, so the larger draws see it through.
+		fc.asyncProperty(fc.integer({ min: 0, max: 30 }), rivalArb, async (steps, world_) => {
+			vi.setSystemTime(START);
+			await arrange(world_);
+			const before = await world();
+			vi.setSystemTime(steps === 0 ? deadline : START);
+			let [taken, leased] = [0, false];
+			const spy = vi.spyOn(client, 'transaction').mockImplementation(async (...args) => {
+				const tx = await begin(...args);
+				const execute = tx.execute.bind(tx);
+				tx.execute = async (statement) => {
+					if (/^update "channels"/.test(statementSql(statement))) {
+						expect(Date.now()).toBeLessThan(deadline);
+						leased = true;
+					}
+					const result = await execute(statement);
+					if (++taken === steps) vi.setSystemTime(deadline);
+					return result;
+				};
+				return tx;
+			});
+			const claim = await claimCronWorkload(deadline, () => {});
+			spy.mockRestore();
+			vi.setSystemTime(START);
+			reached.add(leased);
+			if (leased) {
+				expect(claim.kind).toBe('preview');
+				expect(steps).toBeGreaterThan(1);
+			} else {
+				expect(claim).toEqual({ kind: 'budget-exhausted' });
+				expect(await world()).toEqual(before);
+			}
+		}),
+		{ numRuns: 300 }
+	);
+	expect(reached).toEqual(new Set([true, false]));
 });
 
 test('releasing a claim never frees a channel that has since been claimed again', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.constantFrom(null, 1, LEASE, 2 * LEASE), async (successor) => {
+		fc.asyncProperty(fc.constantFrom(null, 1, LEASE, 2 * LEASE), rivalArb, async (successor, world_) => {
 			vi.setSystemTime(START);
-			await arrange(contested);
+			await arrange(world_);
 			const claim = await claimNow();
 			await testDb().db.update(channels).set({ leaseExpiresAt: successor === null ? null : iso(LEASE + successor) });
 			const before = await world();

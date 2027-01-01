@@ -107,19 +107,26 @@ test('a claim takes the same number of statements however many teams are unpaid'
 });
 
 test('a claim repeated because the database was busy neither reads the gate again nor leaves a trace of the first try', async () => {
-	await arrange([{ funding: 'credits', draining: false, ran: 1 }, { funding: 'none', draining: false, ran: 2 }]);
-	mocks.env.UNLIMITED_ACCESS_EMAILS = 'private-entry';
-	const transact = testDb().db.transaction.bind(testDb().db);
-	const transaction = vi.spyOn(testDb().db, 'transaction').mockImplementationOnce((callback, config) =>
-		transact(async (tx) => {
-			await callback(tx);
-			throw Object.assign(new Error('database is busy'), { code: 'SQLITE_BUSY' });
-		}, config)
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom<Team['funding']>('credits', 'lifetime', 'paid period'), fc.integer({ min: 1, max: 3 }), fc.array(fc.integer({ min: 1, max: 3 }), { minLength: 1, maxLength: 3 }), async (funding, ran, older) => {
+			vi.restoreAllMocks();
+			// Every unpaid channel has waited longer than the paid one, so each would be picked first if it counted.
+			await arrange([{ funding, draining: false, ran }, ...older.map((extra) => ({ funding: 'none' as const, draining: false, ran: ran + extra }))]);
+			mocks.env.UNLIMITED_ACCESS_EMAILS = 'private-entry';
+			const transact = testDb().db.transaction.bind(testDb().db);
+			const transaction = vi.spyOn(testDb().db, 'transaction').mockImplementationOnce((callback, config) =>
+				transact(async (tx) => {
+					await callback(tx);
+					throw Object.assign(new Error('database is busy'), { code: 'SQLITE_BUSY' });
+				}, config)
+			);
+			const onGateError = vi.fn();
+			expect(await claimNow(onGateError)).toMatchObject({ kind: 'live', channel: { id: 'UC0', leaseExpiresAt: null } });
+			expect(transaction).toHaveBeenCalledTimes(2);
+			expect(onGateError).toHaveBeenCalledTimes(1);
+			const rows = await testDb().db.select().from(channels).orderBy(asc(channels.id));
+			expect(rows.map(({ leaseExpiresAt }) => leaseExpiresAt !== null)).toEqual([true, ...older.map(() => false)]);
+		}),
+		{ numRuns: 100 }
 	);
-	const onGateError = vi.fn();
-	expect(await claimNow(onGateError)).toMatchObject({ kind: 'live', channel: { id: 'UC0', leaseExpiresAt: null } });
-	expect(transaction).toHaveBeenCalledTimes(2);
-	expect(onGateError).toHaveBeenCalledTimes(1);
-	const rows = await testDb().db.select().from(channels).orderBy(asc(channels.id));
-	expect(rows.map(({ leaseExpiresAt }) => leaseExpiresAt !== null)).toEqual([true, false]);
 });
