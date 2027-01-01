@@ -1,7 +1,7 @@
 import type { Client } from '@libsql/client';
 import { is, SQL } from 'drizzle-orm';
 import { getTableConfig, SQLiteSyncDialect, SQLiteTable, type SQLiteColumn } from 'drizzle-orm/sqlite-core';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 
 import { closeMigratedDbs, latestDatabase } from './migrationTestUtils';
 
@@ -10,6 +10,13 @@ import { closeMigratedDbs, latestDatabase } from './migrationTestUtils';
 
 let client: Client;
 let tables: SQLiteTable[];
+
+// The database's DDL is built once and kept. Building it here, not in the first test's setup,
+// keeps that one-time work from being counted as covered by that test alone.
+beforeAll(async () => {
+	await latestDatabase();
+	closeMigratedDbs();
+});
 
 // The schema is loaded inside each test, so that planted faults in its module
 // body are attributed to every test that reads it.
