@@ -132,6 +132,8 @@ test('a missing or unsafe setting is a configuration error that names it, before
 			const error = (await failureOf(sendProtonMailEmail(message))) as Error;
 			expect(error).toBeInstanceOf(ProtonMailConfigurationError);
 			expect(error.message).toMatch(new RegExp(`^${setting} .`));
+			// Once the time is spent nothing else is looked at, so the send is put off rather than failed.
+			expect(await failureOf(sendProtonMailEmail(message, Date.now()))).toBeInstanceOf(ProtonMailPreSubmissionDeadlineError);
 			expect(mocks.createTransport).not.toHaveBeenCalled();
 		})
 	);

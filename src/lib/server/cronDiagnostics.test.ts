@@ -167,9 +167,12 @@ test('naming a phase changes neither the work, its result, nor the original erro
 });
 
 test('a run logs every failure but returns only the first twenty, giving up the last place to a stuck lease', () => {
-	const reportArb = fc.record({ label: fc.constantFrom('channel run', 'channel run', 'channel run', 'feedback digest', 'lease release'), code: pick(CODES) });
+	const runArb = fc.record({ label: fc.constantFrom('channel run', 'feedback digest'), code: pick(CODES) });
+	const reportArb = fc.record({ label: fc.constantFrom('channel run', 'feedback digest', 'lease release'), code: pick(CODES) });
 	fc.assert(
-		fc.property(fc.array(reportArb, { maxLength: 26, size: 'max' }), (reports) => {
+		// Half the runs fill every place before a lease can get stuck, which chance alone rarely does.
+		fc.property(fc.array(runArb, { maxLength: 21, size: 'max' }), fc.boolean(), fc.array(reportArb, { maxLength: 6 }), (runs, full, rest) => {
+			const reports = [...(full ? Array.from({ length: 20 }, (_, index) => runs[index] ?? { label: 'channel run', code: 'ETIMEDOUT' }) : runs), ...rest];
 			vi.mocked(console.error).mockClear();
 			const diagnostics = new CronDiagnostics();
 			const snapshots: [unknown[], string][] = [[diagnostics.failures, '[]']];

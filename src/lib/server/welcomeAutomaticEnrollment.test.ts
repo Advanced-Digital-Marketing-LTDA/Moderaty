@@ -225,9 +225,10 @@ test('a run cut off at any point loses nobody and mails nobody twice', async () 
 	);
 });
 
-test('waiting welcomes still go out when looking for new accounts always takes up the rest of the run', async () => {
+test('waiting welcomes still go out one a run, however long looking for new accounts takes', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.integer({ min: 1, max: 4 }), async (count) => {
+		// A walk may use up the run, or only outlast the pause between mails.
+		fc.asyncProperty(fc.integer({ min: 1, max: 4 }), fc.constantFrom(BUDGET, 5 * MINUTE), async (count, budget) => {
 			await wipeTables(WELCOME_TABLES);
 			vi.setSystemTime(START);
 			mocks.send.mockClear();
@@ -235,12 +236,12 @@ test('waiting welcomes still go out when looking for new accounts always takes u
 			await seedAccounts(ids.map((id) => ({ id, kind: 'no record' })));
 			for (const id of ids) await enqueueWelcome(testDb().db, id, 'signup');
 			const slow = vi.spyOn(backfill, 'enrollWelcomeCandidates').mockImplementation(async (deadline) => {
-				vi.setSystemTime(deadline);
+				vi.setSystemTime(Math.min(deadline, Date.now() + MINUTE));
 				return { scanned: 0, queued: 0, enrollmentErrors: 0 };
 			});
 			for (let run = 0; run <= count; run++) {
-				vi.setSystemTime(START + run * MINUTE);
-				expect(await sweepWelcomeEmails(Date.now() + BUDGET)).toEqual({ ...NOTHING, accepted: run < count ? 1 : 0 });
+				vi.setSystemTime(START + 2 * run * MINUTE);
+				expect(await sweepWelcomeEmails(Date.now() + budget)).toEqual({ ...NOTHING, accepted: run < count ? 1 : 0 });
 			}
 			slow.mockRestore();
 			expect(sentTo()).toEqual(ids);

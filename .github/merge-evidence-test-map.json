@@ -25330,7 +25330,7 @@
 				"name": "queued welcomes keep making progress when every discovery run exhausts its deadline"
 			},
 			"to": null,
-			"reason": "Covered by \"waiting welcomes still go out when looking for new accounts always takes up the rest of the run\" in the same file."
+			"reason": "Covered by \"waiting welcomes still go out one a run, however long looking for new accounts takes\" in the same file."
 		},
 		{
 			"from": {
@@ -26362,7 +26362,7 @@
 				"name": "a failed turn write rolls back the channel lease and first preview attempt without advancing the turn"
 			},
 			"to": null,
-			"reason": "Covered by \"a claim that fails at any write, loses its channel, or runs out of time leaves everything as it was\" in the same file."
+			"reason": "Covered by \"a claim that fails at any write or loses its channel leaves everything as it was\" in the same file."
 		},
 		{
 			"from": {
@@ -26370,7 +26370,7 @@
 				"name": "a failed first-attempt write rolls back the channel lease and first preview attempt without advancing the turn"
 			},
 			"to": null,
-			"reason": "Covered by \"a claim that fails at any write, loses its channel, or runs out of time leaves everything as it was\" in the same file."
+			"reason": "Covered by \"a claim that fails at any write or loses its channel leaves everything as it was\" in the same file."
 		},
 		{
 			"from": {
@@ -26378,7 +26378,7 @@
 				"name": "a zero-row channel claim does not spend the turn or mark the preview attempted"
 			},
 			"to": null,
-			"reason": "Covered by \"a claim that fails at any write, loses its channel, or runs out of time leaves everything as it was\" in the same file."
+			"reason": "Covered by \"a claim that fails at any write or loses its channel leaves everything as it was\" in the same file."
 		},
 		{
 			"from": {
@@ -26386,7 +26386,7 @@
 				"name": "budget exhausted during selection never leases a channel or spends the turn"
 			},
 			"to": null,
-			"reason": "Covered by \"a claim that fails at any write, loses its channel, or runs out of time leaves everything as it was\" in the same file."
+			"reason": "Covered by \"a claim whose time runs out after any step before the lease is taken changes nothing\" in the same file."
 		},
 		{
 			"from": {

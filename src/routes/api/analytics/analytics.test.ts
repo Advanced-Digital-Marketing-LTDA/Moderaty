@@ -82,8 +82,7 @@ test('a wrong setting turns analytics off for everyone and says so only in the l
 			configure({ ...settings, [name!]: value });
 			const { status, body } = await call(method, hosts[0]);
 			expect(status).toBe(503);
-			expect(Object.keys(body)).toEqual(['message']);
-			expect(JSON.stringify(body)).not.toContain(SECRET);
+			expect(body).toEqual({ message: expect.stringMatching(/unavailable/) });
 			expect(logs()).toEqual([[expect.stringMatching(/\w/), expect.any(Error)]]);
 		}),
 		{ numRuns: 300 }

@@ -1,7 +1,7 @@
 import fc from 'fast-check';
 import { asc } from 'drizzle-orm';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { setupTestDb, testDb, wipeTables } from './testdb';
+import { setupTestDb, statementSql, testDb, wipeTables } from './testdb';
 import { channels, cronWorkloadState, feedbackDigests } from './db/schema';
 import { claimCronWorkload, PREVIEW_PENDING_STALE_MS, releaseCronWorkload } from './cronWorkload';
 import { withTestTrigger } from './cronTestSupport';
@@ -91,7 +91,7 @@ test('claims made at the same moment never share a channel or both spend the con
 	expect(await claimNow()).toEqual({ kind: 'none' });
 });
 
-test('a claim that fails at any write, loses its channel, or runs out of time leaves everything as it was', async () => {
+test('a claim that fails at any write or loses its channel leaves everything as it was', async () => {
 	const fail = (table: string) => `BEFORE UPDATE ON ${table} BEGIN SELECT RAISE(ABORT, 'write refused'); END`;
 	for (const table of ['channels', 'feedback_digests', 'cron_workload_state']) {
 		await seed(contested);
@@ -109,19 +109,40 @@ test('a claim that fails at any write, loses its channel, or runs out of time le
 		expect(await claimNow()).toEqual({ kind: 'claim-lost', channelId: 'UC0' });
 	});
 	expect(await world()).toEqual(before);
+});
 
-	// The budget may end at any point before the lease is taken.
+test('a claim whose time runs out after any step before the lease is taken changes nothing', async () => {
 	const deadline = START + 20_000;
-	const clock = vi.spyOn(Date, 'now');
-	for (let checks = 0; ; checks++) {
-		clock.mockReset().mockReturnValue(deadline);
-		for (let call = 0; call < checks; call++) clock.mockReturnValueOnce(START);
+	const { client } = testDb();
+	const begin = client.transaction.bind(client);
+	for (let steps = 0; ; steps++) {
+		await seed(contested);
+		const before = await world();
+		vi.setSystemTime(steps === 0 ? deadline : START);
+		let [taken, leased] = [0, false];
+		const spy = vi.spyOn(client, 'transaction').mockImplementation(async (...args) => {
+			const tx = await begin(...args);
+			const execute = tx.execute.bind(tx);
+			tx.execute = async (statement) => {
+				if (/^update "channels"/.test(statementSql(statement))) {
+					expect(Date.now()).toBeLessThan(deadline);
+					leased = true;
+				}
+				const result = await execute(statement);
+				if (++taken === steps) vi.setSystemTime(deadline);
+				return result;
+			};
+			return tx;
+		});
 		const claim = await claimCronWorkload(deadline, () => {});
-		clock.mockReset().mockReturnValue(START);
-		if (claim.kind !== 'budget-exhausted') {
-			expect(checks).toBeGreaterThan(1);
-			break;
+		spy.mockRestore();
+		vi.setSystemTime(START);
+		if (leased) {
+			expect(claim.kind).toBe('preview');
+			expect(steps).toBeGreaterThan(1);
+			return;
 		}
+		expect(claim).toEqual({ kind: 'budget-exhausted' });
 		expect(await world()).toEqual(before);
 	}
 });
