@@ -120,6 +120,6 @@ test('self-hosted never reads the list; an unknown deployment or an unset hosted
 			mocks.env.UNLIMITED_ACCESS_EMAILS = undefined;
 			await expect(orgHasUnlimitedAccess(testDb().db, 'org-a')).rejects.toThrow('UNLIMITED_ACCESS_EMAILS is not set');
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });

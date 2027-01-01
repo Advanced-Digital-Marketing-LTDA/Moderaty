@@ -200,28 +200,28 @@ test('connecting takes over a channel only inside the same team, and spends the 
 					expect(result).toBeInstanceOf(Error);
 					expect(readPendingStates(cookies as never)).toContain(state);
 					expect(await channelRows()).toEqual(before);
-					return;
+				} else {
+					expect(readPendingStates(cookies as never)).toEqual(pending);
+					if (count === 2) {
+						expect(result.status).toBe(302);
+						expect(await channelRows()).toEqual(before);
+					} else {
+						const after = await channelRows();
+						if (owner === 'another team') {
+							expect(result.status).toBe(409);
+							expect(result.body?.message).toMatch(/\S/);
+							expect(after).toEqual(before);
+						} else {
+							expect(result).toMatchObject({ status: 302, location: '/dashboard' });
+							const row = after.find((channel) => channel.id === 'UC')!;
+							expect(row).toMatchObject({ userId: TEST_OWNER.id, orgId: TEST_OWNER.orgId, title, active: 1 });
+							expect(decrypt(row.refreshTokenEnc)).toBe(grant.refreshToken);
+							// A new connection scans from now on; taking over an old one keeps its place.
+							expect(row.cursor).toBe(owner === 'nobody' ? row.createdAt : stored.cursor);
+							expect(after.find((channel) => channel.id === 'bystander')).toEqual(before.find((c) => c.id === 'bystander'));
+						}
+					}
 				}
-				expect(readPendingStates(cookies as never)).toEqual(pending);
-				if (count === 2) {
-					expect(result.status).toBe(302);
-					expect(await channelRows()).toEqual(before);
-					return;
-				}
-				const after = await channelRows();
-				if (owner === 'another team') {
-					expect(result.status).toBe(409);
-					expect(result.body?.message).toMatch(/\S/);
-					expect(after).toEqual(before);
-					return;
-				}
-				expect(result).toMatchObject({ status: 302, location: '/dashboard' });
-				const row = after.find((channel) => channel.id === 'UC')!;
-				expect(row).toMatchObject({ userId: TEST_OWNER.id, orgId: TEST_OWNER.orgId, title, active: 1 });
-				expect(decrypt(row.refreshTokenEnc)).toBe(grant.refreshToken);
-				// A new connection scans from now on; taking over an old one keeps its place.
-				expect(row.cursor).toBe(owner === 'nobody' ? row.createdAt : stored.cursor);
-				expect(after.find((channel) => channel.id === 'bystander')).toEqual(before.find((c) => c.id === 'bystander'));
 			}
 		)
 	);

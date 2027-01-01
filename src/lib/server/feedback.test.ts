@@ -46,7 +46,7 @@ test('comment and video text reach the model only inside a fresh data marker, on
 			expect(first.system.startsWith(FEEDBACK_PROMPT)).toBe(true);
 			expect(first.tag).not.toBe(second.tag);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 

@@ -181,7 +181,7 @@ test('clicks and cron runs that overlap send one notice', async () => {
 			expect(await verifyContactToken(verificationToken)).toMatchObject({ status: 'already_verified' });
 			expect(mocks.send).toHaveBeenCalledTimes(1);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -198,6 +198,6 @@ test('the notice carries the details as they stand when the request is confirmed
 			const { name, message } = edits.at(-1)!;
 			expect(mocks.send.mock.calls).toEqual([[buildContactNotification({ id, verificationToken: token, email: 'ann@example.com', name, message }), undefined]]);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });

@@ -23,6 +23,6 @@ test('the stored-comment lookup returns exactly the asked ids that have a row', 
 			expect(await testDb().db.select().from(comments).all()).toHaveLength(stored.length);
 			expect(await storedCommentIds(asked)).toEqual(new Set(asked.filter((id) => stored.includes(id))));
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });

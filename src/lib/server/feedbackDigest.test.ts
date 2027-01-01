@@ -162,37 +162,37 @@ test('a run digests exactly the uncovered comments, pays once for each, and leav
 				expect(after).toEqual({ ...start, channel: after.channel, channels: after.channels });
 				expect(after.channel).toEqual({ ...before, feedbackLastDigestAt: expect.any(String) });
 				expect(classifier.fetch.mock.calls).toEqual([]);
-				return;
-			}
-			const since = prior.filter((row) => row.status === 'complete' && row.channelId === 'UC1').map((row) => row.windowEnd).sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? EPOCH;
-			const window = { windowStart: Date.parse(since) <= Date.parse(batch[0].publishedAt) ? since : batch[0].publishedAt, windowEnd: batch.at(-1)!.publishedAt };
-			const analysis = analysisOf(batch, settings);
-			const paid = pays ? batch.length : 0;
-			if (short || analysis.classified === 0) {
-				const outcome = short ? { status: 'deferred', reason: 'credits' } : { status: 'failed', reason: 'error' };
-				expect(result).toEqual(outcome);
-				expect(added).toEqual([expect.objectContaining({ ...window, status: outcome.status, error: outcome.reason, channelId: 'UC1' })]);
-				expect(after).toMatchObject({ channels: start.channels, comments: start.comments, findings: [], evidence: [] });
-				if (short) expect(classifier.fetch).not.toHaveBeenCalled();
-				expect(stopped()).toEqual([{ channelId: 'UC1', phase: short ? 'billing' : 'classification', elapsedMs: expect.any(Number), remainingMs: null, batchSize: batch.length }]);
 			} else {
-				expect(added).toEqual([expect.objectContaining({ ...window, status: 'complete', channelId: 'UC1', creditsUsed: pays ? paid : null })]);
-				expect(result).toEqual(resultOf(analysis, added[0].id, paid));
-				expectStoredAnalysis(after, added[0].id, analysis);
-				const covered = new Set(batch.map(({ id }) => id));
-				expect(after.comments).toEqual(start.comments.map((row) => (covered.has(row.id) ? { ...row, feedbackDigestedAt: expect.any(String) } : row)));
-				expect(after.channel).toEqual({ ...before, feedbackLastDigestAt: expect.any(String) });
-				expect(classifier.classified.toSorted()).toEqual(batch.map(({ text }) => text).toSorted());
-				// A category that cannot reach a finding is never worth a merge request.
-				expect(classifier.merged).toHaveLength(analysis.merges);
-				const key = org.plan === 'lifetime' ? 'decrypted:org' : 'deployment-key';
-				for (const [, init] of classifier.fetch.mock.calls) expect(init.headers).toMatchObject({ Authorization: `Bearer ${key}` });
-				expect(stopped()).toEqual([]);
+				const since = prior.filter((row) => row.status === 'complete' && row.channelId === 'UC1').map((row) => row.windowEnd).sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? EPOCH;
+				const window = { windowStart: Date.parse(since) <= Date.parse(batch[0].publishedAt) ? since : batch[0].publishedAt, windowEnd: batch.at(-1)!.publishedAt };
+				const analysis = analysisOf(batch, settings);
+				const paid = pays ? batch.length : 0;
+				if (short || analysis.classified === 0) {
+					const outcome = short ? { status: 'deferred', reason: 'credits' } : { status: 'failed', reason: 'error' };
+					expect(result).toEqual(outcome);
+					expect(added).toEqual([expect.objectContaining({ ...window, status: outcome.status, error: outcome.reason, channelId: 'UC1' })]);
+					expect(after).toMatchObject({ channels: start.channels, comments: start.comments, findings: [], evidence: [] });
+					if (short) expect(classifier.fetch).not.toHaveBeenCalled();
+					expect(stopped()).toEqual([{ channelId: 'UC1', phase: short ? 'billing' : 'classification', elapsedMs: expect.any(Number), remainingMs: null, batchSize: batch.length }]);
+				} else {
+					expect(added).toEqual([expect.objectContaining({ ...window, status: 'complete', channelId: 'UC1', creditsUsed: pays ? paid : null })]);
+					expect(result).toEqual(resultOf(analysis, added[0].id, paid));
+					expectStoredAnalysis(after, added[0].id, analysis);
+					const covered = new Set(batch.map(({ id }) => id));
+					expect(after.comments).toEqual(start.comments.map((row) => (covered.has(row.id) ? { ...row, feedbackDigestedAt: expect.any(String) } : row)));
+					expect(after.channel).toEqual({ ...before, feedbackLastDigestAt: expect.any(String) });
+					expect(classifier.classified.toSorted()).toEqual(batch.map(({ text }) => text).toSorted());
+					// A category that cannot reach a finding is never worth a merge request.
+					expect(classifier.merged).toHaveLength(analysis.merges);
+					const key = org.plan === 'lifetime' ? 'decrypted:org' : 'deployment-key';
+					for (const [, init] of classifier.fetch.mock.calls) expect(init.headers).toMatchObject({ Authorization: `Bearer ${key}` });
+					expect(stopped()).toEqual([]);
+				}
+				expect(after.charges).toEqual(short || paid === 0 ? [] : batch.map(({ id }) => id).sort());
+				expect(after.chargedFor).toEqual(after.charges.length ? ['feedback'] : []);
+				expect(after.credits).toBe(start.credits === null ? null : start.credits! - after.charges.length);
+				expect((await testDb().db.select().from(stripeSubscriptionPeriods).all()).map(({ consumedCredits }) => consumedCredits)).toEqual(period ? [after.charges.length] : []);
 			}
-			expect(after.charges).toEqual(short || paid === 0 ? [] : batch.map(({ id }) => id).sort());
-			expect(after.chargedFor).toEqual(after.charges.length ? ['feedback'] : []);
-			expect(after.credits).toBe(start.credits === null ? null : start.credits! - after.charges.length);
-			expect((await testDb().db.select().from(stripeSubscriptionPeriods).all()).map(({ consumedCredits }) => consumedCredits)).toEqual(period ? [after.charges.length] : []);
 		}),
 		{ numRuns: 250 }
 	);
@@ -214,7 +214,7 @@ test('a charge that cannot be recorded takes nothing, even from a caller that ca
 			}
 			expect(await held()).toEqual(before);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -253,7 +253,7 @@ test('a backlog drains oldest first in capped batches, at a constant query cost,
 			const { count: clearing } = await countDbStatements(testDb().db, () => generateFeedbackDigest('UC1', { force: true }));
 			expect(clearing).toBeGreaterThan([...costs][0]);
 		}),
-		{ numRuns: 4 }
+		{ numRuns: 100 }
 	);
 }, 60_000);
 
@@ -301,7 +301,7 @@ test('retries never pay twice, and keep a single status row at its first window 
 			expect(digests.filter(({ channelId }) => channelId === 'UC2')).toMatchObject([other]);
 			expect(charges).toEqual(batch.map(({ id }) => (history ? `${id}#scan` : id)));
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -336,30 +336,30 @@ test('a history scan rereads the requested page, pays per scan, and keeps the sn
 			if (batch.length > 0 && analysis.classified === 0) {
 				expect(result).toEqual({ status: 'failed', reason: 'error', historyRemaining: true });
 				expect(after).toMatchObject({ channels: start.channels, comments: start.comments, history: start.history });
-				return;
+			} else {
+				const checkpoint = nextPageToken ? { feedbackHistoryPageToken: nextPageToken } : { feedbackHistoryBoundary: null, feedbackHistoryPageToken: null, feedbackHistoryScanId: null };
+				expect(after.channel).toEqual({ ...before, ...checkpoint });
+				if (batch.length === 0) {
+					expect(result).toEqual({ status: 'empty', historyRemaining: nextPageToken !== null });
+					expect(after).toEqual({ ...start, channel: after.channel, channels: after.channels });
+				} else {
+					expect(result).toEqual({ ...resultOf(analysis, after.digests[0].id, batch.length), historyRemaining: nextPageToken !== null });
+					expect(after.digests).toMatchObject([{ status: 'complete', windowStart: batch[0].publishedAt, windowEnd: batch.at(-1)!.publishedAt }]);
+					expectStoredAnalysis(after, after.digests[0].id, analysis);
+					expect(after.charges).toEqual(batch.map(({ id }) => (scanId ? `${id}#${scanId}` : id)).sort());
+					// Moderation outcomes stand; only the coverage marker moves.
+					const ids = new Set(batch.map(({ id }) => id));
+					expect(after.comments.map(({ feedbackDigestedAt, ...row }) => row)).toEqual(start.comments.map(({ feedbackDigestedAt, ...row }) => row));
+					for (const [index, row] of after.comments.entries()) expect(row.feedbackDigestedAt === start.comments[index].feedbackDigestedAt).toBe(!ids.has(row.id));
+					expect(after.history.map(({ id, channelId, text, publishedAt, scanId: scan }) => ({ id, channelId, text, publishedAt, scan }))).toEqual(
+						read.flatMap((source) => {
+							const old = start.history.find(({ id }) => id === source.id);
+							const refreshed = ids.has(source.id) || scanId === null;
+							return refreshed ? [{ ...source, channelId: old?.channelId ?? 'UC1', scan: scanId }] : [{ ...source, text: old!.text, publishedAt: old!.publishedAt, channelId: old!.channelId, scan: old!.scanId }];
+						})
+					);
+				}
 			}
-			const checkpoint = nextPageToken ? { feedbackHistoryPageToken: nextPageToken } : { feedbackHistoryBoundary: null, feedbackHistoryPageToken: null, feedbackHistoryScanId: null };
-			expect(after.channel).toEqual({ ...before, ...checkpoint });
-			if (batch.length === 0) {
-				expect(result).toEqual({ status: 'empty', historyRemaining: nextPageToken !== null });
-				expect(after).toEqual({ ...start, channel: after.channel, channels: after.channels });
-				return;
-			}
-			expect(result).toEqual({ ...resultOf(analysis, after.digests[0].id, batch.length), historyRemaining: nextPageToken !== null });
-			expect(after.digests).toMatchObject([{ status: 'complete', windowStart: batch[0].publishedAt, windowEnd: batch.at(-1)!.publishedAt }]);
-			expectStoredAnalysis(after, after.digests[0].id, analysis);
-			expect(after.charges).toEqual(batch.map(({ id }) => (scanId ? `${id}#${scanId}` : id)).sort());
-			// Moderation outcomes stand; only the coverage marker moves.
-			const ids = new Set(batch.map(({ id }) => id));
-			expect(after.comments.map(({ feedbackDigestedAt, ...row }) => row)).toEqual(start.comments.map(({ feedbackDigestedAt, ...row }) => row));
-			for (const [index, row] of after.comments.entries()) expect(row.feedbackDigestedAt === start.comments[index].feedbackDigestedAt).toBe(!ids.has(row.id));
-			expect(after.history.map(({ id, channelId, text, publishedAt, scanId: scan }) => ({ id, channelId, text, publishedAt, scan }))).toEqual(
-				read.flatMap((source) => {
-					const old = start.history.find(({ id }) => id === source.id);
-					const refreshed = ids.has(source.id) || scanId === null;
-					return refreshed ? [{ ...source, channelId: old?.channelId ?? 'UC1', scan: scanId }] : [{ ...source, text: old!.text, publishedAt: old!.publishedAt, channelId: old!.channelId, scan: old!.scanId }];
-				})
-			);
 		}),
 		{ numRuns: 200 }
 	);
@@ -378,7 +378,7 @@ test('an unreadable history page leaves the checkpoint alone and never repeats t
 			expect(after).toEqual({ ...start, digests: [expect.objectContaining({ status: outcome.status, error: outcome.reason, windowStart: BOUNDARY })] });
 			expect(logs[2].mock.calls).toEqual(Array(attempts).fill([expect.any(String), 'UC1', cause]));
 		}),
-		{ numRuns: 12 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -460,15 +460,16 @@ test('a run that would reach the write without its reserve stops first, and one 
 			const completes = merges ? left > 5_000 : left >= 5_000;
 			expect(outcome === 'complete').toBe(completes);
 			expect(classifier.merged).toHaveLength(merges && left > 5_000 ? 1 : 0);
-			if (completes) return;
-			const after = await world();
-			expect(after).toMatchObject({ channels: start.channels, comments: start.comments, history: [], findings: [], evidence: [] });
-			if (mode === 'preview') {
-				expect(after.digests).toEqual(start.digests);
-				return;
+			if (!completes) {
+				const after = await world();
+				expect(after).toMatchObject({ channels: start.channels, comments: start.comments, history: [], findings: [], evidence: [] });
+				if (mode === 'preview') {
+					expect(after.digests).toEqual(start.digests);
+				} else {
+					expect(after.digests).toMatchObject([{ status: 'deferred', error: 'deadline' }]);
+					expect(stopped()).toEqual([{ channelId: 'UC1', phase: merges ? 'clustering' : 'write-reserve', elapsedMs: 20_000 - left, remainingMs: left, batchSize: 3 }]);
+				}
 			}
-			expect(after.digests).toMatchObject([{ status: 'deferred', error: 'deadline' }]);
-			expect(stopped()).toEqual([{ channelId: 'UC1', phase: merges ? 'clustering' : 'write-reserve', elapsedMs: 20_000 - left, remainingMs: left, batchSize: 3 }]);
 		}),
 		{ numRuns: 120 }
 	);
@@ -485,13 +486,13 @@ test('a paused, disabled, dry-run or not-yet-due channel is left untouched, and 
 			const expected = envDry || forceDry ? { status: 'dry-run' } : !active ? { status: 'skipped', reason: 'inactive' } : feedbackEnabled !== 1 ? { status: 'skipped', reason: 'disabled' } : force || history ? null : { status: 'skipped', reason: 'cadence' };
 			if (!expected) {
 				expect(result).toMatchObject({ status: 'empty' });
-				return;
+			} else {
+				expect(result).toEqual(expected);
+				expect(await world()).toEqual(start);
+				expect(mocks.fetchNewComments).not.toHaveBeenCalled();
+				expect(logs[0]).toHaveBeenCalledTimes(expected.status === 'dry-run' ? 1 : 0);
+				expect(stopped()).toEqual([]);
 			}
-			expect(result).toEqual(expected);
-			expect(await world()).toEqual(start);
-			expect(mocks.fetchNewComments).not.toHaveBeenCalled();
-			expect(logs[0]).toHaveBeenCalledTimes(expected.status === 'dry-run' ? 1 : 0);
-			expect(stopped()).toEqual([]);
 		})
 	);
 });
@@ -579,15 +580,15 @@ test('a preview stores what it found as its own row, and spends no credits, cove
 			if (batch.length > 0 && analysis.classified === 0) {
 				expect(outcome).toEqual(new Error(`classification failed for all ${batch.length} preview comments`));
 				expect(after).toMatchObject({ findings: [], digests: [{ id: digestId, status: 'dry-run-failed', error: 'preview' }, {}] });
-				return;
+			} else {
+				expect(after.digests[0]).toMatchObject({ status: 'dry-run', windowStart: BOUNDARY, windowEnd: batch.at(-1)?.publishedAt ?? start.digests[0].windowEnd, creditsUsed: null });
+				expectStoredAnalysis(after, digestId, analysis);
+				// The page shows exactly what was stored.
+				expect(outcome).toEqual({
+					commentsClassified: analysis.classified, commentsFailed: analysis.failed, pooled: analysis.pooled, hasMore: nextPageToken !== null, ...(analysis.degraded ? { clusteringDegraded: true } : {}),
+					findings: after.findings.map(({ id, category, summary, supporterCount }) => ({ category, summary, supporterCount, evidence: after.evidence.filter(({ findingId }) => findingId === id).map(({ sanitizedExcerpt, hasAbuse }) => ({ sanitizedExcerpt, hasAbuse })) }))
+				});
 			}
-			expect(after.digests[0]).toMatchObject({ status: 'dry-run', windowStart: BOUNDARY, windowEnd: batch.at(-1)?.publishedAt ?? start.digests[0].windowEnd, creditsUsed: null });
-			expectStoredAnalysis(after, digestId, analysis);
-			// The page shows exactly what was stored.
-			expect(outcome).toEqual({
-				commentsClassified: analysis.classified, commentsFailed: analysis.failed, pooled: analysis.pooled, hasMore: nextPageToken !== null, ...(analysis.degraded ? { clusteringDegraded: true } : {}),
-				findings: after.findings.map(({ id, category, summary, supporterCount }) => ({ category, summary, supporterCount, evidence: after.evidence.filter(({ findingId }) => findingId === id).map(({ sanitizedExcerpt, hasAbuse }) => ({ sanitizedExcerpt, hasAbuse })) }))
-			});
 		}),
 		{ numRuns: 150 }
 	);
@@ -673,7 +674,7 @@ test('the per-100 cadence is due at one hundred uncovered comments, however old 
 			await store(Array.from({ length: pending + digested }, (_, index) => ({ ...plain(index, publishedAt), feedbackDigestedAt: index < pending ? null : EPOCH })));
 			expect(await digestDue(channel)).toBe(pending >= 100);
 		}),
-		{ numRuns: 12 }
+		{ numRuns: 100 }
 	);
 });
 

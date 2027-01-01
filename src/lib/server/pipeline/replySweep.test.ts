@@ -176,13 +176,13 @@ test('a gate that applies skips the check, the first in order giving the reason,
 				expect(result).not.toHaveProperty('reason');
 				expect(callsWhenAsked).toEqual([0]);
 				expect(youtube.requests.map(({ route }) => route)).toEqual(['threads']);
-				return;
+			} else {
+				expect(result).toMatchObject({ status: 'skipped', reason, fetched: 0 });
+				expect(callsWhenAsked).toEqual([]);
+				expect(youtube.requests).toEqual([]);
+				expect(await row()).toEqual(before);
+				if (reason === 'quota-exhausted-today') expect(warn.mock.calls).toEqual([[`reply recheck skipped for channel ${CHANNEL}: YouTube quota was exhausted today`]]);
 			}
-			expect(result).toMatchObject({ status: 'skipped', reason, fetched: 0 });
-			expect(callsWhenAsked).toEqual([]);
-			expect(youtube.requests).toEqual([]);
-			expect(await row()).toEqual(before);
-			if (reason === 'quota-exhausted-today') expect(warn.mock.calls).toEqual([[`reply recheck skipped for channel ${CHANNEL}: YouTube quota was exhausted today`]]);
 		})
 	);
 });
@@ -247,18 +247,18 @@ test('a pass resumes while young, restarts when stale or unrecorded, waits an ho
 					expect(callsWhenAsked).toEqual([]);
 					expect(youtube.requests).toEqual([]);
 					expect(await position()).toEqual(prior);
-					return;
+				} else {
+					const finished = world.reachesOlder || world.nextToken === null;
+					const shortfall = pass.shortfall + world.unreachable;
+					expect(callsWhenAsked).toEqual([0]);
+					expect(youtube.requests[0].params.get('pageToken')).toBe(pass.token);
+					expect(result).toMatchObject({ status: finished ? 'finished' : 'advanced', shortfall });
+					expect(await position()).toEqual(
+						finished ? { boundary: null, token: null, lastAt: iso(NOW + world.fetchTakes), shortfall } : { boundary: pass.boundary, token: world.nextToken, lastAt: pass.lastAt, shortfall }
+					);
+					const unrecorded = prior.boundary !== null && prior.lastAt === null;
+					expect(warn.mock.calls.filter(([message]) => String(message).includes('no recorded start'))).toHaveLength(unrecorded ? 1 : 0);
 				}
-				const finished = world.reachesOlder || world.nextToken === null;
-				const shortfall = pass.shortfall + world.unreachable;
-				expect(callsWhenAsked).toEqual([0]);
-				expect(youtube.requests[0].params.get('pageToken')).toBe(pass.token);
-				expect(result).toMatchObject({ status: finished ? 'finished' : 'advanced', shortfall });
-				expect(await position()).toEqual(
-					finished ? { boundary: null, token: null, lastAt: iso(NOW + world.fetchTakes), shortfall } : { boundary: pass.boundary, token: world.nextToken, lastAt: pass.lastAt, shortfall }
-				);
-				const unrecorded = prior.boundary !== null && prior.lastAt === null;
-				expect(warn.mock.calls.filter(([message]) => String(message).includes('no recorded start'))).toHaveLength(unrecorded ? 1 : 0);
 			}
 		)
 	);

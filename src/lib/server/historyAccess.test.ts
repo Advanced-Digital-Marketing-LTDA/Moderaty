@@ -39,11 +39,12 @@ test('history needs a listed owner, a usable organization key on lifetime, or cr
 				const { value, count } = await countDbStatements(testDb().db, () => historyAccessError('org-1'));
 				expect(value).toBe(listed ? null : expected);
 				// With nobody listed the answer is the same as for a stranger, without looking up the owners.
-				if (listed) return;
-				mocks.env.UNLIMITED_ACCESS_EMAILS = '';
-				const unlisted = await countDbStatements(testDb().db, () => historyAccessError('org-1'));
-				expect(unlisted.value).toBe(expected);
-				expect(unlisted.count).toBeLessThan(count);
+				if (!listed) {
+					mocks.env.UNLIMITED_ACCESS_EMAILS = '';
+					const unlisted = await countDbStatements(testDb().db, () => historyAccessError('org-1'));
+					expect(unlisted.value).toBe(expected);
+					expect(unlisted.count).toBeLessThan(count);
+				}
 			}
 		)
 	);

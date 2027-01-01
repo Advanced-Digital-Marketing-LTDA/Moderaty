@@ -56,7 +56,7 @@ test('the text is screened with the given key and configured model, and flagged 
 			expect('temperature' in body).toBe(!isReasoningModel(used));
 			expect(body.reasoning_effort).toBe(isReasoningModel(used) ? 'low' : undefined);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -68,7 +68,7 @@ test('a provider error reaches the caller with its status, and a reply that is n
 			stubProvider(() => chat(content));
 			await expect(detectJailbreak('text', 'sk-org')).rejects.toThrow();
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 

@@ -186,15 +186,15 @@ test('a search reaches YouTube only when the video, text and page token are well
 					expect(result).toEqual({ kind: badId ? 'invalid_link' : 'invalid_query' });
 					if (badId) expect(await outcome(() => fetchSearchVideo(videoId, 'key', 7))).toEqual({ kind: 'invalid_link' });
 					expect(fetchWithRetry).not.toHaveBeenCalled();
-					return;
+				} else {
+					const url = fetchWithRetry.mock.calls[0][0];
+					expect(url.origin + url.pathname).toBe('https://www.googleapis.com/youtube/v3/commentThreads');
+					expect(Object.fromEntries(url.searchParams)).toEqual({
+						part: 'snippet,replies', videoId, searchTerms: text, order: 'time', textFormat: 'plainText', maxResults: '20', key: 'key',
+						...(pageToken ? { pageToken } : {})
+					});
+					expect(result).toEqual({ value: { comments: [], nextPageToken: null, skipped: 0 } });
 				}
-				const url = fetchWithRetry.mock.calls[0][0];
-				expect(url.origin + url.pathname).toBe('https://www.googleapis.com/youtube/v3/commentThreads');
-				expect(Object.fromEntries(url.searchParams)).toEqual({
-					part: 'snippet,replies', videoId, searchTerms: text, order: 'time', textFormat: 'plainText', maxResults: '20', key: 'key',
-					...(pageToken ? { pageToken } : {})
-				});
-				expect(result).toEqual({ value: { comments: [], nextPageToken: null, skipped: 0 } });
 			}
 		)
 	);
@@ -230,35 +230,35 @@ test('each well-formed comment becomes a card, replies only when they contain th
 
 			if (next === 'bad token!') {
 				expect(result).toEqual({ kind: 'failed' });
-				return;
-			}
-			const good = (spec: CommentSpec) => !spec.broken && typeof spec.text === 'object' && spec.publishedAt === '2026-12-06T10:00:00Z' && spec.likeCount !== -1 && spec.likeCount !== 'many';
-			const card = (spec: CommentSpec, id: string, isReply: boolean, replyCount: number | null) => ({
-				id, isReply, replyCount,
-				author: spec.author ?? 'Unknown author',
-				avatarUrl: allowed('yt3.ggpht.com', spec.avatar),
-				publishedAt: spec.publishedAt,
-				text: `1 ${(spec.text as { matches: boolean }).matches ? needle.toUpperCase() : '2'} 3`,
-				likeCount: spec.likeCount ?? null,
-				url: `https://www.youtube.com/watch?v=${videoId}&lc=${id}`
-			});
-			const cards: unknown[] = [];
-			let skipped = 0;
-			for (const [i, thread] of threads.entries()) {
-				const total = thread.total;
-				if (thread.broken || total === -2 || total === 'x' || !good(thread.top)) {
-					skipped++;
-					continue;
-				}
-				cards.push(card(thread.top, `t${i}`, false, (total as number | undefined) ?? null));
-				thread.replies.forEach((reply, j) => {
-					if (!good(reply)) skipped++;
-					else if ((reply.text as { matches: boolean }).matches) cards.push(card(reply, `t${i}.r${j}`, true, null));
+			} else {
+				const good = (spec: CommentSpec) => !spec.broken && typeof spec.text === 'object' && spec.publishedAt === '2026-12-06T10:00:00Z' && spec.likeCount !== -1 && spec.likeCount !== 'many';
+				const card = (spec: CommentSpec, id: string, isReply: boolean, replyCount: number | null) => ({
+					id, isReply, replyCount,
+					author: spec.author ?? 'Unknown author',
+					avatarUrl: allowed('yt3.ggpht.com', spec.avatar),
+					publishedAt: spec.publishedAt,
+					text: `1 ${(spec.text as { matches: boolean }).matches ? needle.toUpperCase() : '2'} 3`,
+					likeCount: spec.likeCount ?? null,
+					url: `https://www.youtube.com/watch?v=${videoId}&lc=${id}`
 				});
+				const cards: unknown[] = [];
+				let skipped = 0;
+				for (const [i, thread] of threads.entries()) {
+					const total = thread.total;
+					if (thread.broken || total === -2 || total === 'x' || !good(thread.top)) {
+						skipped++;
+						continue;
+					}
+					cards.push(card(thread.top, `t${i}`, false, (total as number | undefined) ?? null));
+					thread.replies.forEach((reply, j) => {
+						if (!good(reply)) skipped++;
+						else if ((reply.text as { matches: boolean }).matches) cards.push(card(reply, `t${i}.r${j}`, true, null));
+					});
+				}
+				expect(result).toEqual({ value: { comments: cards, nextPageToken: next ?? null, skipped } });
+				expect(warn.mock.calls).toHaveLength(skipped > 0 ? 1 : 0);
+				if (skipped > 0) expect(warn.mock.calls[0][0]).toContain(`skipped ${skipped} malformed item(s)`);
 			}
-			expect(result).toEqual({ value: { comments: cards, nextPageToken: next ?? null, skipped } });
-			expect(warn.mock.calls).toHaveLength(skipped > 0 ? 1 : 0);
-			if (skipped > 0) expect(warn.mock.calls[0][0]).toContain(`skipped ${skipped} malformed item(s)`);
 		})
 	);
 });

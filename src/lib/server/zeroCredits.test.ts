@@ -416,7 +416,7 @@ test('overlapping sweeps send each warning once', async () => {
 			expect(results.reduce((sum, r) => sum + r.warned, 0)).toBe(1);
 			expect(mails()).toHaveLength(1);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -569,12 +569,13 @@ test('an unresolved or refund-owed checkout of any age holds the account and its
 
 				expect(await sweepZeroCreditAccounts()).toMatchObject({ deleted: held ? 0 : 1, errors: 0 });
 				expect(mocks.sessionsRetrieve).not.toHaveBeenCalled();
-				if (!held) return;
-				expect(await stampsOf('u')).toEqual(before);
-				expect(mails()).toEqual([]);
+				if (held) {
+					expect(await stampsOf('u')).toEqual(before);
+					expect(mails()).toEqual([]);
 
-				await testDb().db.update(stripeCheckoutAttempts).set({ status: 'expired' });
-				expect(await sweepZeroCreditAccounts()).toMatchObject({ deleted: 1, errors: 0 });
+					await testDb().db.update(stripeCheckoutAttempts).set({ status: 'expired' });
+					expect(await sweepZeroCreditAccounts()).toMatchObject({ deleted: 1, errors: 0 });
+				}
 			}
 		)
 	);
@@ -735,7 +736,7 @@ test('each sweep takes the least recently checked live accounts up to its limit,
 				for (const row of waiting.slice(0, size)) expect(await checked()).toContain(row.id);
 			}
 		),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 

@@ -123,14 +123,14 @@ test('only the configured secret starts a tick, as a bearer token or, with no he
 			if (allowed) {
 				expect(await (outcome as Response).json()).toMatchObject({ ok: true, results: {} });
 				expect(mocks.contact).toHaveBeenCalledTimes(1);
-				return;
+			} else {
+				expect(outcome).toMatchObject({ status: 401, body: { message: 'bad secret' } });
+				// Nothing runs, and the refusal says which kind of mistake the caller made.
+				for (const mock of [...NAMES.map((name) => mocks[name]), mocks.runChannel, mocks.flush]) expect(mock).not.toHaveBeenCalled();
+				const mistake = header ? (authorization!.startsWith('Bearer ') ? 'secret mismatch' : 'malformed Authorization header') : query === undefined ? 'no credentials' : 'secret mismatch';
+				expect(log.warn.mock.calls).toEqual([[`cron: rejected request — ${mistake}`]]);
+				expect(log.info.mock.calls.concat(log.error.mock.calls)).toEqual([]);
 			}
-			expect(outcome).toMatchObject({ status: 401, body: { message: 'bad secret' } });
-			// Nothing runs, and the refusal says which kind of mistake the caller made.
-			for (const mock of [...NAMES.map((name) => mocks[name]), mocks.runChannel, mocks.flush]) expect(mock).not.toHaveBeenCalled();
-			const mistake = header ? (authorization!.startsWith('Bearer ') ? 'secret mismatch' : 'malformed Authorization header') : query === undefined ? 'no credentials' : 'secret mismatch';
-			expect(log.warn.mock.calls).toEqual([[`cron: rejected request — ${mistake}`]]);
-			expect(log.info.mock.calls.concat(log.error.mock.calls)).toEqual([]);
 		}),
 		{ numRuns: 300 }
 	);
@@ -434,7 +434,7 @@ test('channels take turns: each gets one run per round, however many of the othe
 			}
 			for (const round of rounds) expect(round.toSorted()).toEqual(failing.map((_, index) => `UC${index}`));
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 

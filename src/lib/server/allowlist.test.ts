@@ -63,7 +63,7 @@ test('each channel keeps its own handles, once each and newest first, through an
 				expect(await loadHandleSet(channel)).toEqual(new Set(model[channel]));
 			}
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -76,7 +76,7 @@ test('an unusable handle or row id changes nothing', async () => {
 			await expect(removeHandle('UC1', id)).rejects.toThrow('Invalid handle ID');
 			expect(await rows()).toEqual([row]);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -110,7 +110,7 @@ test('the cap holds against adds that wait for verification at the same time, an
 			// No channel identity is ever written.
 			expect(JSON.stringify(stored)).not.toContain('verified-author');
 		}),
-		{ numRuns: 12 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -143,6 +143,6 @@ test('what happens while the provider is asked decides whether the handle is sto
 				if (existed || meanwhile === 'added') expect(await rows()).toEqual(during);
 			}
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });

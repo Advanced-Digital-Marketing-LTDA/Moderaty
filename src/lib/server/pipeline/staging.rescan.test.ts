@@ -107,7 +107,7 @@ test('each scan charges a billable comment once however often it is retried, and
 			expect((await testDb().db.select().from(organizations).get())!.creditsRemaining).toBe(1000 - billable.length * (1 + scoped.length));
 			expect((await rowsById()).comments.size).toBe(decisions.length);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -125,7 +125,7 @@ test('a page of only claimed comments is stamped, unless the channel was reconne
 			expect(stored.scanId).toBe(released || reconnected ? null : 'scan');
 			expect(await charges()).toEqual([]);
 		}),
-		{ numRuns: 16 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -144,23 +144,23 @@ test('protection that overrides a verdict after scoring still charges the AI cal
 			if (broke && billable.length) {
 				await expect(stage()).rejects.toThrow('credit charge failed');
 				expect(await rowsById()).toEqual({ comments: new Map(), actions: new Map() });
-				return;
-			}
-			await stage();
-			await stage();
-			expect(await charges()).toEqual(billable.map((id) => `${id}#scan`).sort());
-			const after = await rowsById();
-			for (const d of decisions) {
-				const isProtected = kind === 'verified' && d.comment.authorChannelId === author;
-				if (isProtected) {
-					expect(after.comments.get(d.comment.id)).toMatchObject({ status: 'approved', decidedBy: 'allowlist' });
-					expect(after.actions.get(d.comment.id)).toBeUndefined();
-				} else if (kind === 'unresolved') {
-					expect(after.comments.get(d.comment.id)).toMatchObject({ status: 'pending', decidedBy: 'none' });
-					expect(after.actions.get(d.comment.id)).toMatchObject({ action: 'hold' });
+			} else {
+				await stage();
+				await stage();
+				expect(await charges()).toEqual(billable.map((id) => `${id}#scan`).sort());
+				const after = await rowsById();
+				for (const d of decisions) {
+					const isProtected = kind === 'verified' && d.comment.authorChannelId === author;
+					if (isProtected) {
+						expect(after.comments.get(d.comment.id)).toMatchObject({ status: 'approved', decidedBy: 'allowlist' });
+						expect(after.actions.get(d.comment.id)).toBeUndefined();
+					} else if (kind === 'unresolved') {
+						expect(after.comments.get(d.comment.id)).toMatchObject({ status: 'pending', decidedBy: 'none' });
+						expect(after.actions.get(d.comment.id)).toMatchObject({ action: 'hold' });
+					}
 				}
 			}
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });

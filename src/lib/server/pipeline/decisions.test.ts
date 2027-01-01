@@ -103,7 +103,7 @@ test('a flagged jailbreak goes to a person unscored', async () => {
 			expect(mocks.scoreComment).not.toHaveBeenCalled();
 			expect(mocks.scoreTone).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -186,6 +186,7 @@ test('protection beats rules, rules beat AI, and only unmatched comments spend t
 				let ai = 0;
 				decisions.forEach((decision, i) => {
 					const { author, word } = subjects[i];
+					let billed = false;
 					const ruleIndex = ruled.indexOf(word);
 					if (protection.protectedAuthors.includes(author)) {
 						expect(outcome(decision)).toEqual(['approved', 'approve', null]);
@@ -201,12 +202,12 @@ test('protection beats rules, rules beat AI, and only unmatched comments spend t
 						available -= 1;
 						ai += 1;
 						expect(decision).toMatchObject({ decidedBy: 'ai', billable: true });
-						return;
+						billed = true;
 					} else {
 						expect(outcome(decision)).toEqual(['pending', null, null]);
 						expect(decision).toMatchObject({ deferred: true, decidedBy: 'none' });
 					}
-					expect(decision.billable).toBeUndefined();
+					expect(decision.billable).toBe(billed ? true : undefined);
 				});
 				expect(mocks.scoreComment).toHaveBeenCalledTimes(ai);
 				expect(budget.remaining).toBe(Number.isNaN(credit) ? Number.NaN : credit - ai);
@@ -310,6 +311,6 @@ test('a failed or partial handle lookup is reported, protected handles are honor
 			expect(result.protection.byChannelId).toEqual(new Map([[holder, 'kept']]));
 			expect(result.decisions.map((d) => d.decidedBy)).toEqual([holder === 'viewer' ? 'allowlist' : 'ai']);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });

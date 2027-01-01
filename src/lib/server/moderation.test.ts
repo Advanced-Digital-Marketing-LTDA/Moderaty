@@ -70,7 +70,7 @@ test('a failed request or a body without category scores is an error, never a ze
 			stubReply(reply(scores), status);
 			await expect(scoreComment('text', undefined, 'sk-key')).rejects.toThrow(`moderation failed: ${status}`);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 

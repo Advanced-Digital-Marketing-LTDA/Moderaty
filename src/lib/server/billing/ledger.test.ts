@@ -183,7 +183,7 @@ test('an allowance that cannot be taken as it was read aborts the whole charge',
 			expect(await rows()).toEqual([]);
 			expect((await orgRow()).creditsRemaining).toBe(credits);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -200,7 +200,7 @@ test('the number of statements does not grow with the batch', async () => {
 		fc.asyncProperty(fc.integer({ min: 2, max: 300 }), async (size) => {
 			expect(await statements(size)).toBe(one);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 	await expect(countDbStatements(testDb().db, () => consumeCreditsBulk(db, 'no-org', 'comment', []))).resolves.toMatchObject({ count: 0 });
 });
@@ -215,7 +215,7 @@ test('every ledger operation on a missing org is an error', async () => {
 			await expect(consumeCredit(db, orgId, 'c')).rejects.toThrow(missing);
 			await expect(applyLedgerDelta(db, { orgId, delta: 1, reason: 'purchase', refType: 'charge', refId: 'ch' })).rejects.toThrow(missing);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -227,7 +227,7 @@ test('only an unlimited plan is refused a credit purchase', async () => {
 			if (account.plan === 'lifetime') await expect(purchase).rejects.toThrow(UNMETERED_CREDIT_PURCHASE_ERROR);
 			else await expect(purchase).resolves.toBeUndefined();
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -291,7 +291,7 @@ test('a refund that fails half way changes neither the ledger, the balance nor a
 			expect(await rows()).toEqual([]);
 			expect(await orgRow()).toMatchObject({ creditsRemaining: credits, autoTopupEnabled: 1 });
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -352,7 +352,7 @@ test('usage counts only consumption, this month and ever, without fetching the r
 			}
 			for (const statement of executed.filter((text) => /from [`"]credit_transactions[`"]/.test(text))) expect(statement).toContain('SUM(');
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -375,7 +375,7 @@ test('history is the newest rows first, capped at the limit', async () => {
 			const newest = ages.map((age, n) => ({ age, n })).sort((a, b) => a.age - b.age || b.n - a.n).map(({ n }) => `r-${n}`);
 			expect((await listCreditTransactions('org-1', limit)).map((row) => row.refId)).toEqual(newest.slice(0, limit));
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -397,7 +397,7 @@ test('a queued reversal is one per charge and reason, and keeps the first facts 
 				expect(row.occurredAt).toBe(same.find((call) => call.occurredAt)?.occurredAt ?? null);
 			}
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -457,7 +457,7 @@ test('once the grant lands, every queued reversal applies exactly once', async (
 				expect(await db.select().from(stripeDisputeReversals).get()).toMatchObject({ source: 'credits', status: owed.dispute === 'won' ? 'restored' : 'reversed' });
 			}
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -482,7 +482,7 @@ test('a stop part way through keeps what is still owed, and a retry ends in the 
 			expect(await db.select().from(stripePendingReversals)).toEqual([]);
 			expect(await orgRow()).toMatchObject(settled(owed));
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -501,7 +501,7 @@ test('the sweep drops only reversals older than two weeks, at most one batch at 
 			expect(left.filter((row) => row.createdAt <= at(-TWO_WEEKS - 1))).toHaveLength(stale - dropped);
 			expect(vi.mocked(console.error).mock.calls.length > 0).toBe(dropped > 0);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -542,7 +542,7 @@ test('whatever order refund events arrive in, the newest refund decides and repl
 			await pauseForObservedStripeRefund(db, 'org-1', 'ch', total);
 			expect((await orgRow()).autoTopupPausedAt).toBe(version);
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -561,7 +561,7 @@ test('each new refund moves the pause version forward, and a repeated one keeps 
 				seen.add(charge);
 			}
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -573,7 +573,7 @@ test('a refund seen before its grant landed stops charging when the grant lands,
 			await applyLedgerDelta(db, { orgId: 'org-1', delta, reason, refType: 'charge', refId: 'ref', chargeId: 'ch' });
 			expect((await orgRow()).autoTopupEnabled).toBe(delta > 0 && reason !== 'auto_topup' ? 0 : 1);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -597,7 +597,7 @@ test('every other top-up granted since the refund is queued for recovery once, w
 			expect(await queued()).toEqual(owed(first));
 			for (const row of await recoveries()) expect(row.refundOccurredAt).toBe(minutes(first));
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -620,7 +620,7 @@ test('a pause while a charge is being made records it for recovery, closed only 
 				(inFlight || claimed) && refunded !== 'this attempt' ? [[minutes(claimed ? 2 : 1), 'cus_1', claimed && !submitted]] : []
 			);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -634,6 +634,6 @@ test('a refund that reaches us after its organization was erased writes nothing'
 			await pauseForObservedStripeRefund(db, undefined, 'ch', 100, at(0), named ? { id: paymentIntent, metadata: null } : undefined);
 			expect(await db.select().from(stripeRefundObservations)).toHaveLength(erased && named ? 0 : 1);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });

@@ -69,7 +69,7 @@ test('an unpaid team’s channel is never picked for a live run unless it has a 
 				if (asked) expect(onGateError.mock.calls[0][0].message).not.toMatch(/private-entry|example\.test/);
 			}
 		}),
-		{ numRuns: 80 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -91,7 +91,7 @@ test('an unpaid team’s leftover preview is picked once, reads nothing from You
 			expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('UC0'));
 			expect(await claimNow()).toEqual({ kind: 'none' });
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -103,7 +103,7 @@ test('a claim takes the same number of statements however many teams are unpaid'
 	const one = await statements(1);
 	await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 20 }), async (teams) => {
 		expect(await statements(teams)).toBe(one);
-	}), { numRuns: 6 });
+	}), { numRuns: 100 });
 });
 
 test('a claim repeated because the database was busy neither reads the gate again nor leaves a trace of the first try', async () => {

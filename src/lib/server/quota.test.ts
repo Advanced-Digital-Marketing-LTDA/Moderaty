@@ -88,7 +88,7 @@ test('however calls and flushes interleave, each day holds the price of its own 
 			expect(await totals()).toEqual(expected);
 			await expect(readYoutubeUnitsToday(testDb().db, now)).resolves.toBe(expected.get(pacificDate(now)));
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -107,7 +107,7 @@ test('a flush with nothing pending writes nothing, and a failed flush keeps the 
 			await flushYoutubeUnits(testDb().db);
 			expect(await totals()).toEqual(new Map([[pacificDate(instant), units]]));
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -126,7 +126,7 @@ test('a quota refusal holds for the rest of its Pacific day only, is logged, and
 			const row = await testDb().db.select().from(youtubeQuotaUsage).where(eq(youtubeQuotaUsage.day, pacificDate(refused))).get();
 			expect(row).toEqual({ day: pacificDate(refused), units: units ?? 0, exhaustedAt: new Date(refused).toISOString() });
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 

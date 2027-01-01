@@ -121,7 +121,7 @@ test('a run frees at most twenty-five dead claims, and the rest follow', async (
 			}
 			expect(mocks.send).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -142,7 +142,7 @@ test('run after run, every account that may be welcomed gets one mail, and no ot
 			}
 			expect(sentTo().sort()).toEqual(accounts.filter(({ kind }) => isOpen(kind)).map(({ id }) => id));
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -158,7 +158,7 @@ test('with sending off, in a dry run, self-hosted, or out of time, a run does no
 			expect(await welcomes()).toEqual(before);
 			expect(mocks.send).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -168,7 +168,7 @@ test('a send switch that is neither on nor off is an error that names it', async
 			mocks.env.WELCOME_EMAIL_ENABLED = value;
 			await expect(backfill.enrollWelcomeCandidates(START + BUDGET)).rejects.toThrow(/^WELCOME_EMAIL_ENABLED /);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -246,7 +246,7 @@ test('waiting welcomes still go out one a run, however long looking for new acco
 			slow.mockRestore();
 			expect(sentTo()).toEqual(ids);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -275,7 +275,7 @@ test('a mail the provider took but the database could not record is never sent a
 			expect((await welcomes()).get('one')).toMatchObject({ state: 'ambiguous' });
 			expect(mocks.send).toHaveBeenCalledTimes(1);
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -297,7 +297,7 @@ test('an account whose team role makes no sense is set aside with its reason, an
 			expect(await sweepWelcomeEmails(Date.now() + BUDGET)).toMatchObject({ errors: 0, accepted: 1 });
 			expect(sentTo()).toEqual(['two']);
 		}),
-		{ numRuns: 15 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -323,6 +323,6 @@ test('a database failure stops the run with an error that says nothing private, 
 			expect(await welcomes()).toEqual(before);
 			expect(mocks.send).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });

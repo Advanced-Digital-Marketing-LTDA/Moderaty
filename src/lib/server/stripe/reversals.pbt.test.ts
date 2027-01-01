@@ -108,9 +108,10 @@ test('a refunded and disputed charge takes its credits exactly once, in either o
 			await dispute();
 			if (refunded === 'during it') await refund();
 			const close = async () => {
-				if (!closed) return;
-				mocks.dispute.mockResolvedValue({ id: 'du_1', charge: 'ch_1', status: closed });
-				await restoreWonDispute('du_1');
+				if (closed) {
+					mocks.dispute.mockResolvedValue({ id: 'du_1', charge: 'ch_1', status: closed });
+					await restoreWonDispute('du_1');
+				}
 			};
 			if (refunded === 'after it closed') {
 				await close();
@@ -220,7 +221,7 @@ test('a dispute holds the purchase until it closes: a win or a closed inquiry gi
 			if (!early) await grant();
 			await holds(outcome === 'lost');
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 

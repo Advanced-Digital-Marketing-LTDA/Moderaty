@@ -62,7 +62,7 @@ test('a live run stores each comment without its author, one pending action per 
 			expect(after.charges.map((row) => row.refId).sort()).toEqual(billed.map((d) => d.comment.id));
 			expect(after.balance).toBe(credits === null ? null : credits - billed.length);
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -76,7 +76,7 @@ test('a dry run writes only audit rows, one per decision, with the text cut to 5
 			const sorted = byId(decisions, (d) => d.comment.id);
 			expect(byId(audits, (row) => row.commentId).map((row) => pick(row, [...AUDIT_KEYS, 'text']))).toEqual(sorted.map((d) => ({ ...audit(d, 'dry-run'), text: d.comment.text.slice(0, 500) })));
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -91,7 +91,7 @@ test('a balance that runs out during the run stages nothing at all', async () =>
 			expect(failure).toContain(`comment ${billable[balance].comment.id}`);
 			expect(await written()).toEqual({ comments: [], actions: [], audits: [], charges: [], balance });
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -103,7 +103,7 @@ test('a channel paused, reconnected or taken over during the run takes no writes
 			await expect(stageOrAuditDecisions('UC1', decisions, dryRun, { orgId: 'org', expected: IDENTITY })).rejects.toThrow('UC1');
 			expect(await written()).toEqual({ comments: [], actions: [], audits: [], charges: [], balance: 100 });
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -121,6 +121,6 @@ test('the number of database statements does not grow with the batch', async () 
 			expect(large.count).toBe(small.count);
 			expect((await written()).charges).toHaveLength(size + 2);
 		}),
-		{ numRuns: 4 }
+		{ numRuns: 100 }
 	);
 });

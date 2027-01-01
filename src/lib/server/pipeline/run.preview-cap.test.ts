@@ -53,7 +53,7 @@ test('a claimed preview of an unpaid organization reads one page and audits ever
 			expect(mocks.fetchNewComments.mock.calls[0][3]).toMatchObject({ maxPages: 1 });
 			expect(await testDb().db.select().from(auditLog).where(eq(auditLog.action, 'dry-run')).all()).toHaveLength(size);
 		}),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 });
 

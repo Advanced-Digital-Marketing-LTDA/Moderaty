@@ -98,12 +98,13 @@ test('usable themes relabel their claims, equal claims never split, distinct one
 			expect(await clusterClaims(rows, undefined, KEY)).toEqual({ assignments, degraded: problems.size > 0 });
 
 			expect(warn).toHaveBeenCalledTimes(problems.size > 0 ? 1 : 0);
-			if (problems.size === 0) return;
-			const [message, details] = warn.mock.calls[0];
-			expect(message).toMatch(/\w/);
-			expect(details).toEqual({ category: rows[0].category, reasons: expect.any(Array), fallbackComments: assignments.filter(({ groupingSource }) => groupingSource === 'original').length, inputComments: rows.length });
-			expect(new Set(details.reasons).size).toBe(problems.size);
-			for (const reason of details.reasons) expect(reason).toMatch(/^[a-z]+(-[a-z]+)*$/);
+			if (problems.size !== 0) {
+				const [message, details] = warn.mock.calls[0];
+				expect(message).toMatch(/\w/);
+				expect(details).toEqual({ category: rows[0].category, reasons: expect.any(Array), fallbackComments: assignments.filter(({ groupingSource }) => groupingSource === 'original').length, inputComments: rows.length });
+				expect(new Set(details.reasons).size).toBe(problems.size);
+				for (const reason of details.reasons) expect(reason).toMatch(/^[a-z]+(-[a-z]+)*$/);
+			}
 		}),
 		{ numRuns: 1500 }
 	);
@@ -180,7 +181,7 @@ test('claims reach the model only inside a fresh data marker, on the configured 
 			expect(first.system.startsWith(FEEDBACK_CLUSTER_PROMPT)).toBe(true);
 			expect(first.tag).not.toBe(second.tag);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 

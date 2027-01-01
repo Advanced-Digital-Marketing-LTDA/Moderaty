@@ -49,7 +49,7 @@ test('a migrated database holds its seed, checks references, and is closed with 
 			await expect((await databaseBefore(CONTRACT)).execute('SELECT 1')).resolves.toBeDefined();
 			closeMigratedDbs();
 		}),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -73,7 +73,7 @@ test('the checks used on migrations refuse a database without the contract, and 
 			expect((await expectOnlyAdds(CONTRACT, existing, {})).created).toEqual(['fresh']);
 			closeMigratedDbs();
 		}),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -88,7 +88,7 @@ test('a unique rule written inside a table is part of its state', async () => {
 			expect(indexes[0]).toContain(columns[0]);
 			closeMigratedDbs();
 		}),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -105,7 +105,7 @@ test('a rebuilt table that loses a CHECK rule or a reference is refused', async 
 			madeUp.sql = [bare, `DROP TABLE ${table}`, `ALTER TABLE t_${word} RENAME TO ${table}`].join(';\n--> statement-breakpoint\n');
 			await expect(expectOnlyAdds(latest, {}, {})).rejects.toThrow(complaint);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 

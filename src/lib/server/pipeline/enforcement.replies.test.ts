@@ -82,10 +82,11 @@ test('a refused reply write parks just the replies for the owner, who keeps any 
 			const replies = idsWhere(rows, (row) => row.reply);
 			const claimed = claim ? replies[0] : undefined;
 			remote.intercept = async (write) => {
-				if (!isReply(rows)(write.ids)) return;
-				// The owner's claim commits after the run read the comment, while the write is in flight.
-				if (claimed && write.ids.includes(claimed)) await testDb().db.update(comments).set(claim!).where(eq(comments.id, claimed));
-				return refusal(status, reason);
+				if (isReply(rows)(write.ids)) {
+					// The owner's claim commits after the run read the comment, while the write is in flight.
+					if (claimed && write.ids.includes(claimed)) await testDb().db.update(comments).set(claim!).where(eq(comments.id, claimed));
+					return refusal(status, reason);
+				}
 			};
 			await expect(enforce()).resolves.toEqual({ acted: rows.length - replies.length, outOfCredits: false, replyActionFailures: replies.length });
 			const after = await stored();
@@ -104,7 +105,7 @@ test('a refused reply write parks just the replies for the owner, who keeps any 
 			await enforce();
 			expect(remote.writes).toHaveLength(writes);
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -114,9 +115,10 @@ test('a failure a later run can clear stops the run and parks nothing', async ()
 			fc.pre(rows.some((row) => row.reply));
 			const remote = await arrange(rows);
 			remote.intercept = async (write) => {
-				if (!isReply(rows)(write.ids)) return;
-				if (fault === 'deadline') throw new DeadlineExceededError();
-				return refusal(...fault);
+				if (isReply(rows)(write.ids)) {
+					if (fault === 'deadline') throw new DeadlineExceededError();
+					return refusal(...fault);
+				}
 			};
 			const failure = await enforce().catch((error: Error) => error);
 			expect(failure).toBeInstanceOf(Error);
@@ -130,7 +132,7 @@ test('a failure a later run can clear stops the run and parks nothing', async ()
 			}
 			expect(after.audits.filter((entry) => entry.action === 'failed')).toEqual([]);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -146,7 +148,7 @@ test('a refused top-level write stops the run before any reply is written', asyn
 			expect([...after.actions.values()].filter((action) => action.state === 'completed' || action.state === 'failed')).toEqual([]);
 			expect(after.audits).toEqual([]);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -165,7 +167,7 @@ test('the owner’s decision on a parked reply reaches YouTube and replaces the 
 			expect(after.actions.get(idOf(0))!.state).toBe('superseded');
 			expect(after.comments.get(idOf(0))).toMatchObject({ status, decidedBy: 'human' });
 		}),
-		{ numRuns: 16 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -186,7 +188,7 @@ test('replies are written only while reply moderation is on and quota remains, w
 			const after = await stored();
 			for (const id of idsWhere(rows, (row) => row.reply)) expect(after.actions.get(id)!.state).toBe(sent.has(id) ? 'completed' : 'pending');
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -203,24 +205,24 @@ test('without a usable protected identity, a pending removal becomes a hold, a s
 				expect(failure).toContain('Protected identity is unavailable');
 				expect(remote.writes).toEqual([]);
 				expect(rows.map((_, index) => after.actions.get(idOf(index))!.state)).toEqual(rows.map((row) => row.state));
-				return;
-			}
-			expect(failure).toBeNull();
-			for (const [index, row] of rows.entries()) {
-				const id = idOf(index);
-				expect(after.comments.get(id)).toMatchObject({ status: 'pending', decidedBy: 'none' });
-				if (row.state === 'pending') {
-					expect(after.actions.get(id)).toMatchObject({ action: 'hold', reason: 'protected identity unresolved', state: 'completed' });
-					expect(remote.comments.get(id)).toEqual({ state: 'heldForReview', banned: false });
-					expect(after.audits.filter((entry) => entry.commentId === id).map((entry) => entry.action).sort()).toEqual(['hold', 'queue']);
-				} else {
-					expect(after.actions.get(id)).toMatchObject({ action: row.verb, state: 'failed' });
-					expect(remote.comments.get(id)!.state).toBe('published');
-					expect(after.audits.filter((entry) => entry.commentId === id)).toEqual([expect.objectContaining({ action: 'failed', reason: `reply ${row.verb} not sent: protected identity unavailable` })]);
+			} else {
+				expect(failure).toBeNull();
+				for (const [index, row] of rows.entries()) {
+					const id = idOf(index);
+					expect(after.comments.get(id)).toMatchObject({ status: 'pending', decidedBy: 'none' });
+					if (row.state === 'pending') {
+						expect(after.actions.get(id)).toMatchObject({ action: 'hold', reason: 'protected identity unresolved', state: 'completed' });
+						expect(remote.comments.get(id)).toEqual({ state: 'heldForReview', banned: false });
+						expect(after.audits.filter((entry) => entry.commentId === id).map((entry) => entry.action).sort()).toEqual(['hold', 'queue']);
+					} else {
+						expect(after.actions.get(id)).toMatchObject({ action: row.verb, state: 'failed' });
+						expect(remote.comments.get(id)!.state).toBe('published');
+						expect(after.audits.filter((entry) => entry.commentId === id)).toEqual([expect.objectContaining({ action: 'failed', reason: `reply ${row.verb} not sent: protected identity unavailable` })]);
+					}
 				}
 			}
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -236,7 +238,7 @@ test('the protection guard costs the same number of statements however many acti
 			};
 			expect(await cost(size)).toBe(await cost(1));
 		}),
-		{ numRuns: 5 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -254,6 +256,6 @@ test('a run reports how many replies it parked, and parking never moves the scan
 				pageToken ? { cursor: SINCE, scanCursor: '2026-02-01T00:00:00.000Z', nextPageToken: pageToken } : { cursor: '2026-02-01T00:00:00.000Z', scanCursor: null, nextPageToken: null }
 			);
 		}),
-		{ numRuns: 16 }
+		{ numRuns: 100 }
 	);
 });

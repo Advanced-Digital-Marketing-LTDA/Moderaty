@@ -74,27 +74,27 @@ test('a session signs its person in at the right team until it expires, and only
 				if (dead) {
 					expect(await resolving).toBeNull();
 					expect(await rows()).toEqual(bystander);
-					return;
+				} else {
+					if (joins.length === 0) {
+						// A person with no team is broken data: said loudly, never treated as signed out.
+						await expect(resolving).rejects.toMatchObject({ status: 500, body: { message: expect.stringMatching(/\S/) } });
+						expect(await rows()).toEqual(before);
+					} else {
+						const oldest = joins.toSorted((a, b) => a.day - b.day || (a.orgId < b.orgId ? -1 : 1))[0];
+						const team = joins.find((one) => one.orgId === active) ?? oldest;
+						const renewed = remaining < HALF;
+						const repaired = active !== null && team.orgId !== active;
+						expect(await resolving).toEqual({
+							user: { id: 'user-a', email: 'user-a@example.com', displayName: 'name-user-a', plan: team.plan, orgId: team.orgId, orgName: team.name, orgRole: team.role },
+							expiresAt: renewed ? at(SESSION_TTL_MS) : expiresAt,
+							renewed
+						});
+						const own = (await rows()).find((row) => row.id === 'token-a')!;
+						expect([own.userId, own.activeOrgId, own.expiresAt]).toEqual(['user-a', repaired ? team.orgId : active, renewed ? at(SESSION_TTL_MS) : expiresAt]);
+						expect((await rows()).filter((row) => row.id !== 'token-a')).toEqual(bystander);
+						expect(info.mock.calls.length).toBe(repaired ? 1 : 0);
+					}
 				}
-				if (joins.length === 0) {
-					// A person with no team is broken data: said loudly, never treated as signed out.
-					await expect(resolving).rejects.toMatchObject({ status: 500, body: { message: expect.stringMatching(/\S/) } });
-					expect(await rows()).toEqual(before);
-					return;
-				}
-				const oldest = joins.toSorted((a, b) => a.day - b.day || (a.orgId < b.orgId ? -1 : 1))[0];
-				const team = joins.find((one) => one.orgId === active) ?? oldest;
-				const renewed = remaining < HALF;
-				const repaired = active !== null && team.orgId !== active;
-				expect(await resolving).toEqual({
-					user: { id: 'user-a', email: 'user-a@example.com', displayName: 'name-user-a', plan: team.plan, orgId: team.orgId, orgName: team.name, orgRole: team.role },
-					expiresAt: renewed ? at(SESSION_TTL_MS) : expiresAt,
-					renewed
-				});
-				const own = (await rows()).find((row) => row.id === 'token-a')!;
-				expect([own.userId, own.activeOrgId, own.expiresAt]).toEqual(['user-a', repaired ? team.orgId : active, renewed ? at(SESSION_TTL_MS) : expiresAt]);
-				expect((await rows()).filter((row) => row.id !== 'token-a')).toEqual(bystander);
-				expect(info.mock.calls.length).toBe(repaired ? 1 : 0);
 			}
 		),
 		{ numRuns: 300 }
@@ -161,17 +161,17 @@ test('rotating gives the same person a new token with the same expiry, and refus
 			if (old?.userId !== 'user-a') {
 				await expect(rotating).rejects.toMatchObject({ status: 401, body: { message: expect.stringMatching(/\S/) } });
 				expect(await rows()).toEqual(before);
-				return;
+			} else {
+				const next = await rotating;
+				expect(next).toEqual({ token: expect.stringMatching(/^[0-9a-f]{64}$/), expiresAt: old.expiresAt });
+				expect(next.token).not.toBe(old.id);
+				const after = await rows();
+				expect(after.filter((row) => row.id !== next.token)).toEqual(before.filter((row) => row.id !== old.id));
+				expect(after.find((row) => row.id === next.token)).toMatchObject({ userId: 'user-a', expiresAt: old.expiresAt, activeOrgId: active });
+				vi.spyOn(console, 'info').mockImplementation(() => {});
+				const resolved = await getSessionUser(next.token);
+				expect(resolved?.user.id).toBe(Date.parse(old.expiresAt) > Date.now() ? 'user-a' : undefined);
 			}
-			const next = await rotating;
-			expect(next).toEqual({ token: expect.stringMatching(/^[0-9a-f]{64}$/), expiresAt: old.expiresAt });
-			expect(next.token).not.toBe(old.id);
-			const after = await rows();
-			expect(after.filter((row) => row.id !== next.token)).toEqual(before.filter((row) => row.id !== old.id));
-			expect(after.find((row) => row.id === next.token)).toMatchObject({ userId: 'user-a', expiresAt: old.expiresAt, activeOrgId: active });
-			vi.spyOn(console, 'info').mockImplementation(() => {});
-			const resolved = await getSessionUser(next.token);
-			expect(resolved?.user.id).toBe(Date.parse(old.expiresAt) > Date.now() ? 'user-a' : undefined);
 		})
 	);
 });

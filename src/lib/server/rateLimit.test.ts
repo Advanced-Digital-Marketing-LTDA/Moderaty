@@ -68,7 +68,7 @@ test('one call clears a bounded batch of ended windows, and a returning visitor 
 			await consumeRateLimit(testDb().db, ruleOf('tool-a', 1), 'newcomer', START);
 			expect(await rows()).toHaveLength(1 + Math.max(0, ended - 50));
 		}),
-		{ numRuns: 15 }
+		{ numRuns: 100 }
 	);
 });
 

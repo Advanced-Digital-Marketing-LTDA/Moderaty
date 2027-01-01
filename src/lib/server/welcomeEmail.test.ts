@@ -142,7 +142,7 @@ test('an account that may no longer be welcomed is passed over at the last momen
 			if (now.reason) expect(await rowOf('one')).toMatchObject({ state: 'suppressed', suppressionReason: now.reason, attempts: 0, nextRetryAt: null, claimToken: null, leaseExpiresAt: null });
 			else expect(await rowOf('one')).toEqual(before);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -246,7 +246,7 @@ test('a longer pause already set for the campaign is not cut short by an outage'
 			expect(await deliverWelcome('one', START + BUDGET)).toBe('failed');
 			expect(await pace()).toBe(iso(START + Math.max(15, minutes) * MINUTE));
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -268,7 +268,7 @@ test('however many deliveries overlap, one mail goes out a minute, even if its a
 			const rows = await welcomes();
 			expect(rows.size).toBe(deleted ? 2 : 3);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -284,7 +284,7 @@ test('a deleted account loses its welcome record and never gets another', async 
 			expect((await welcomes()).size).toBe(0);
 			expect(mocks.send).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -307,7 +307,7 @@ test('an address the app cannot be opened at stops the send before the account i
 			expect(await welcomes()).toEqual(before);
 			expect(mocks.send).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -405,6 +405,6 @@ test('the advice follows the teams and channels of the moment, and only the read
 			spy?.mockRestore();
 			expect(mocks.send.mock.calls.at(-1)![0].textPart).toBe(buildWelcomeEmail({ ...base, displayName: 'one', teams: own }).textPart);
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });

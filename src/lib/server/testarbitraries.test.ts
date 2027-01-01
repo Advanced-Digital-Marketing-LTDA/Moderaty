@@ -289,7 +289,7 @@ test('valid commentThreads responses: every generated item is processed by the r
 });
 
 test('malformItem breaks exactly the field each malformation names', () => {
-	const [base] = fc.sample(commentThreadItemArb, { numRuns: 1, seed: 42 });
+	const [base] = fc.sample(commentThreadItemArb, { numRuns: 100, seed: 42 });
 	const broken: Record<Malformation, (item: CommentThreadItem) => boolean> = {
 		id: (item) => item.snippet.topLevelComment.id === undefined,
 		threadId: (item) => item.id === undefined,
@@ -333,7 +333,7 @@ test('mixed responses: the parser never aborts and outputs are well-formed (I1)'
 
 test('mixed mode can actually produce parser-skipped items (not a disguised valid mode)', async () => {
 	let sawSkipped = false;
-	for (const response of fc.sample(commentThreadsResponseArb('mixed'), { numRuns: 20, seed: 42 })) {
+	for (const response of fc.sample(commentThreadsResponseArb('mixed'), { numRuns: 100, seed: 42 })) {
 		const body = { ...(response as { items: unknown[] }), nextPageToken: undefined };
 		stubYouTube(body);
 		const page = await fetchNewComments('UCchan', 'token', null, { maxPages: 1 });

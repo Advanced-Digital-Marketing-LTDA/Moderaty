@@ -107,9 +107,10 @@ test('every reply a thread reports is returned once, skipped as the channel’s 
 				const looked = lookups.filter((call) => call.t === t).length * thread.pageSize;
 				expected.push({ id: parentId(t), threadId: `thread-${t}`, videoId: 'reply-video' });
 				thread.replies.forEach((reply, r) => {
-					if (r >= Math.max(thread.embedded, looked)) return;
-					if (reply.kind === 'own') own += 1;
-					if (reply.kind === 'other') expected.push({ id: replyId(t, r), parentId: parentId(t), threadId: `thread-${t}`, videoId: `video-${t}` });
+					if (!(r >= Math.max(thread.embedded, looked))) {
+						if (reply.kind === 'own') own += 1;
+						if (reply.kind === 'other') expected.push({ id: replyId(t, r), parentId: parentId(t), threadId: `thread-${t}`, videoId: `video-${t}` });
+					}
 				});
 			}
 			expect(result.comments.map(({ id, parentId: parent, threadId, videoId }) => (parent === undefined ? { id, threadId, videoId } : { id, parentId: parent, threadId, videoId }))).toEqual(expected);
@@ -148,14 +149,14 @@ test('with no usable total or reply list nothing is looked up, and what cannot b
 				expect(result.comments).toEqual([]);
 				expect(result.replyShortfall ?? 0).toBe(known ? (total as number) : 0);
 				expect(console.warn).toHaveBeenCalledTimes(2);
-				return;
+			} else {
+				const kept = usable ? replies.flatMap((reply, r) => (reply.kind === 'other' ? [replyId(0, r)] : [])) : [];
+				const unchecked = usable ? replies.filter((reply) => reply.kind === 'malformed').length : known ? (total as number) : 1;
+				expect(result.comments.map((comment) => comment.id)).toEqual([parentId(0), ...kept]);
+				expect(result.replyShortfall ?? 0).toBe(unchecked);
+				expect(result.overflow).toBeUndefined();
+				if (!known || !usable) expect(console.warn).toHaveBeenCalled();
 			}
-			const kept = usable ? replies.flatMap((reply, r) => (reply.kind === 'other' ? [replyId(0, r)] : [])) : [];
-			const unchecked = usable ? replies.filter((reply) => reply.kind === 'malformed').length : known ? (total as number) : 1;
-			expect(result.comments.map((comment) => comment.id)).toEqual([parentId(0), ...kept]);
-			expect(result.replyShortfall ?? 0).toBe(unchecked);
-			expect(result.overflow).toBeUndefined();
-			if (!known || !usable) expect(console.warn).toHaveBeenCalled();
 		})
 	);
 });
@@ -180,7 +181,7 @@ test('without includeReplies only top-level comments are asked for and returned'
 			expect(result.comments.filter((comment) => 'parentId' in comment)).toEqual([]);
 			expect(Object.keys(result).sort()).toEqual(['comments', 'nextPageToken', 'reachedCursor']);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -193,6 +194,6 @@ test('an unusable lookup budget or reply list page fails the call', async () => 
 			vi.stubGlobal('fetch', async (input: string) => Response.json(new URL(input).pathname.endsWith('/comments') ? page : { items: [item(0, CURSOR, false, 1, undefined)] }));
 			await expect(fetchNewComments(CHANNEL, 'token', null, { includeReplies: true })).rejects.toThrow('comments.list');
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });

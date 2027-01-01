@@ -168,7 +168,7 @@ test('an unmetered or card-disabled org is skipped without asking Stripe anythin
 			for (const call of [mocks.stripe.paymentIntents.list, mocks.stripe.paymentIntents.retrieve, mocks.stripe.paymentIntents.create]) expect(call).not.toHaveBeenCalled();
 			expect(await orgRow()).toEqual(before);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -204,12 +204,12 @@ test('the saved card is charged exactly when every guard allows it, once, for th
 			if (ready && !charged) expect(logged()).toContain('bundle');
 			if (!charged) {
 				expect(await orgRow()).toEqual(before);
-				return;
+			} else {
+				const [params, options] = mocks.stripe.paymentIntents.create.mock.calls[0];
+				expect(params).toEqual({ amount: bundleById(setup.bundle!).priceCents, currency: 'usd', customer: 'cus_org-1', payment_method: 'pm_org-1', off_session: true, confirm: true, metadata: { type: 'auto_topup', org_id: 'org-1', bundle: setup.bundle, auto_topup_attempt_day: iso(now).slice(0, 10), auto_topup_attempt_at: iso(now) } });
+				expect(options).toEqual({ idempotencyKey: `autotopup:cus_org-1:${iso(now)}` });
+				expect(await orgRow()).toMatchObject({ autoTopupState: 'in_flight', autoTopupAttemptAt: iso(now), autoTopupLastAttemptAt: iso(now), autoTopupSubmittedAt: iso(now) });
 			}
-			const [params, options] = mocks.stripe.paymentIntents.create.mock.calls[0];
-			expect(params).toEqual({ amount: bundleById(setup.bundle!).priceCents, currency: 'usd', customer: 'cus_org-1', payment_method: 'pm_org-1', off_session: true, confirm: true, metadata: { type: 'auto_topup', org_id: 'org-1', bundle: setup.bundle, auto_topup_attempt_day: iso(now).slice(0, 10), auto_topup_attempt_at: iso(now) } });
-			expect(options).toEqual({ idempotencyKey: `autotopup:cus_org-1:${iso(now)}` });
-			expect(await orgRow()).toMatchObject({ autoTopupState: 'in_flight', autoTopupAttemptAt: iso(now), autoTopupLastAttemptAt: iso(now), autoTopupSubmittedAt: iso(now) });
 		}),
 		{ numRuns: 250 }
 	);
@@ -358,11 +358,11 @@ test('a payment_failed webhook counts once, and only against the claim it belong
 			const counted = setup.ours === 'ours' && setup.state === 'in_flight' && !(setup.drift !== null && setup.claimed && Math.abs(setup.drift) > 60_000);
 			if (!counted) {
 				expect(await orgRow()).toEqual(before);
-				return;
+			} else {
+				const code = setup.declineCode ?? setup.code ?? 'payment_failed';
+				const needsAuth = ['authentication_required', 'authentication_not_handled', 'requires_action'].includes(code);
+				expect(await orgRow()).toMatchObject({ autoTopupFailures: setup.failures + 1, autoTopupState: needsAuth || setup.failures + 1 >= 2 ? 'disabled' : 'idle', autoTopupAttemptAt: null, autoTopupSubmittedAt: null });
 			}
-			const code = setup.declineCode ?? setup.code ?? 'payment_failed';
-			const needsAuth = ['authentication_required', 'authentication_not_handled', 'requires_action'].includes(code);
-			expect(await orgRow()).toMatchObject({ autoTopupFailures: setup.failures + 1, autoTopupState: needsAuth || setup.failures + 1 >= 2 ? 'disabled' : 'idle', autoTopupAttemptAt: null, autoTopupSubmittedAt: null });
 		}),
 		{ numRuns: 200 }
 	);
@@ -380,7 +380,7 @@ test('a failure cannot clear a claim that replaced the one it read', async () =>
 			restore();
 			expect(await orgRow()).toMatchObject({ autoTopupState: 'in_flight', autoTopupLastAttemptAt: next, autoTopupAttemptAt: next, autoTopupFailures: 0 });
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -434,25 +434,25 @@ test('a payment grants its bundle once and releases only its own claim; an unmet
 			if (!valid) {
 				expect(results).not.toContain(true);
 				expect(await orgRow()).toEqual(before);
-				return;
+			} else {
+				const granted = !setup.alreadyGranted && setup.plan !== 'lifetime';
+				const refunded = !setup.alreadyGranted && setup.plan === 'lifetime';
+				expect(results).toEqual([granted, ...Array(setup.deliveries - 1).fill(false)]);
+				expect(await getCredits('org-1')).toBe(7 + (granted ? bundleById(setup.bundle!).credits : 0));
+				expect(refundedIds()).toEqual(refunded ? Array(setup.deliveries).fill('pi_1') : []);
+				for (const [params, options] of mocks.stripe.refunds.create.mock.calls) {
+					expect(params).toEqual({ payment_intent: 'pi_1', metadata: { reason: 'ungrantable', org_id: 'org-1' } });
+					expect(options).toEqual({ idempotencyKey: 'refund:ungrantable:pi_1' });
+				}
+				const own = setup.link === 'same attempt' || setup.link === 'created nearby';
+				// A redelivery of an already-granted payment leaves an idle org alone.
+				const released = granted ? own || setup.state === 'idle' : own && (refunded || setup.state !== 'idle');
+				expect(await orgRow()).toMatchObject(
+					released
+						? { autoTopupState: setup.state === 'disabled' ? 'disabled' : 'idle', autoTopupFailures: 0, autoTopupAttemptAt: null, autoTopupSubmittedAt: null }
+						: { autoTopupState: setup.state, autoTopupFailures: 1, autoTopupAttemptAt: claimedAt, autoTopupSubmittedAt: claimedAt }
+				);
 			}
-			const granted = !setup.alreadyGranted && setup.plan !== 'lifetime';
-			const refunded = !setup.alreadyGranted && setup.plan === 'lifetime';
-			expect(results).toEqual([granted, ...Array(setup.deliveries - 1).fill(false)]);
-			expect(await getCredits('org-1')).toBe(7 + (granted ? bundleById(setup.bundle!).credits : 0));
-			expect(refundedIds()).toEqual(refunded ? Array(setup.deliveries).fill('pi_1') : []);
-			for (const [params, options] of mocks.stripe.refunds.create.mock.calls) {
-				expect(params).toEqual({ payment_intent: 'pi_1', metadata: { reason: 'ungrantable', org_id: 'org-1' } });
-				expect(options).toEqual({ idempotencyKey: 'refund:ungrantable:pi_1' });
-			}
-			const own = setup.link === 'same attempt' || setup.link === 'created nearby';
-			// A redelivery of an already-granted payment leaves an idle org alone.
-			const released = granted ? own || setup.state === 'idle' : own && (refunded || setup.state !== 'idle');
-			expect(await orgRow()).toMatchObject(
-				released
-					? { autoTopupState: setup.state === 'disabled' ? 'disabled' : 'idle', autoTopupFailures: 0, autoTopupAttemptAt: null, autoTopupSubmittedAt: null }
-					: { autoTopupState: setup.state, autoTopupFailures: 1, autoTopupAttemptAt: claimedAt, autoTopupSubmittedAt: claimedAt }
-			);
 		}),
 		{ numRuns: 250 }
 	);
@@ -963,7 +963,7 @@ test('an earlier refund arriving during the lookup, or a charge time Stripe cann
 			expect(refundedIds()).toEqual(['pi_0']);
 			expect(await getCredits('org-1')).toBe(0);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -981,7 +981,7 @@ test('a refund seen before its own top-up is granted spares that top-up and take
 			expect((await recoveries()).map((row) => row.paymentIntentId)).toEqual(Array.from({ length: replacements }, (_, i) => `pi_replacement_${i}`));
 			expect(await orgRow()).toMatchObject({ autoTopupEnabled: 0, autoTopupState: 'disabled' });
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -1047,21 +1047,21 @@ test('the paused payment is found across pages, and nothing else is ever refunde
 				expect(row).toMatchObject({ lastError: 'ambiguous_payment', resolvedAt: null });
 				expect(refundedIds()).toEqual([]);
 				expect(await sweepPausedTopups(1)).toBe(0);
-				return;
-			}
-			const onLastPage = targets.length === 1 && Number(targets[0].slice(3)) >= (pages - 1) * setup.pageSize;
-			if (targets.length === 1 && (onLastPage || !setup.swapsOnRetrieve)) {
-				expect(refundedIds()).toEqual(targets);
-				expect(row).toMatchObject({ paymentIntentId: targets[0], lastError: null, resolvedAt: expect.any(String) });
-				return;
-			}
-			expect(refundedIds()).toEqual([]);
-			expect(row).toMatchObject({ paymentIntentId: null, resolvedAt: null, lastError: 'refund_or_cancellation_failed' });
-			if (targets.length === 0) {
-				// Nothing yet: the next tick starts over from the first page.
-				expect(row).toMatchObject({ paymentLookupCursor: null, lookupCandidateId: null });
-				await sweepPausedTopups(1);
-				expect(list.mock.calls.at(-1)![0]).not.toHaveProperty('starting_after');
+			} else {
+				const onLastPage = targets.length === 1 && Number(targets[0].slice(3)) >= (pages - 1) * setup.pageSize;
+				if (targets.length === 1 && (onLastPage || !setup.swapsOnRetrieve)) {
+					expect(refundedIds()).toEqual(targets);
+					expect(row).toMatchObject({ paymentIntentId: targets[0], lastError: null, resolvedAt: expect.any(String) });
+				} else {
+					expect(refundedIds()).toEqual([]);
+					expect(row).toMatchObject({ paymentIntentId: null, resolvedAt: null, lastError: 'refund_or_cancellation_failed' });
+					if (targets.length === 0) {
+						// Nothing yet: the next tick starts over from the first page.
+						expect(row).toMatchObject({ paymentLookupCursor: null, lookupCandidateId: null });
+						await sweepPausedTopups(1);
+						expect(list.mock.calls.at(-1)![0]).not.toHaveProperty('starting_after');
+					}
+				}
 			}
 		}),
 		{ numRuns: 200 }
@@ -1154,15 +1154,15 @@ test('every recovery request gets only the time left, without retries, and none 
 			if (budget === null) {
 				expect(await sweepPausedTopups(1)).toBe(1);
 				expect((await recoveries())[0].resolvedAt).not.toBeNull();
-				return;
+			} else {
+				if (budget <= 0 && bound) await expect(recoverPausedTopup((await recoveries())[0], intent, start + budget)).rejects.toThrow('shared deadline expired');
+				const attempted = await sweepPausedTopups(1, start + budget);
+				expect(attempted).toBe(budget > 0 ? 1 : 0);
+				// Lookup, charge, then either a new refund or the existing ones.
+				expect(options).toHaveLength(Math.max(0, Math.min(3, Math.ceil(budget / 100))));
+				for (const [elapsed, sent] of options) expect(sent).toMatchObject({ timeout: budget - elapsed, maxNetworkRetries: 0 });
+				expect((await recoveries())[0].resolvedAt !== null).toBe(budget > 200);
 			}
-			if (budget <= 0 && bound) await expect(recoverPausedTopup((await recoveries())[0], intent, start + budget)).rejects.toThrow('shared deadline expired');
-			const attempted = await sweepPausedTopups(1, start + budget);
-			expect(attempted).toBe(budget > 0 ? 1 : 0);
-			// Lookup, charge, then either a new refund or the existing ones.
-			expect(options).toHaveLength(Math.max(0, Math.min(3, Math.ceil(budget / 100))));
-			for (const [elapsed, sent] of options) expect(sent).toMatchObject({ timeout: budget - elapsed, maxNetworkRetries: 0 });
-			expect((await recoveries())[0].resolvedAt !== null).toBe(budget > 200);
 		})
 	);
 });
@@ -1198,7 +1198,7 @@ test('a payment charged before a refund keeps its credits and one charged after 
 			expect(refundedIds()).toEqual(kept ? [] : ['pi_1']);
 			expect((await recoveries()).map((row) => [row.resolvedAt !== null, row.lastError])).toEqual([[true, kept ? 'payment_precedes_refund' : null]]);
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 

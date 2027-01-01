@@ -64,7 +64,7 @@ test('while the page names its authors no handle is looked up, and protected one
 			expect(remote.writes.every((write) => write.ban)).toBe(true);
 			expect((await actions()).map((action) => action.commentId).sort()).toEqual(banned);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -103,7 +103,7 @@ test('a failed handle lookup never stops moderation, and every record of it says
 				if (preview) expect(row.reason).toContain(WARNING);
 			}
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -118,6 +118,6 @@ test('a deadline during the handle lookup stops the run before any write', async
 			expect(remote.writes).toEqual([]);
 			expect(await actions()).toEqual([]);
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
 });

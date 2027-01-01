@@ -127,7 +127,7 @@ test('a reconnected channel takes no scan mark, even on a page that is all claim
 			await expect(stage(batch)).rejects.toThrow(/deactivated/);
 			expect([...(await rows()).values()].map((row) => row.scanId)).toEqual(items.map(() => null));
 		}),
-		{ numRuns: 12 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -145,6 +145,6 @@ test('a dry-run preview scores claimed comments too, and changes no row and no c
 			expect(await testDb().db.select().from(creditTransactions).all()).toEqual([]);
 			expect((await testDb().db.select().from(auditLog).all()).map((row) => row.action)).toEqual(items.map(() => 'dry-run'));
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });

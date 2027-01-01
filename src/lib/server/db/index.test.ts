@@ -39,7 +39,7 @@ test('a missing setting stops the first query, never the build, and is named', a
 				expect(openClient).not.toHaveBeenCalled();
 			}
 		),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -55,7 +55,7 @@ test('the database named in the settings is opened once, on first use, with its 
 			expect(all[table]()).toContain(`"${table}"`);
 			expect(openClient.mock.calls).toEqual([[{ url, authToken: token || undefined }]]);
 		}),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 });
 

@@ -56,23 +56,23 @@ test('starting a connection asks Google for offline YouTube access, with a state
 				if (missing) {
 					expect(result).toMatchObject({ status: 500, body: { message: `${missing} is not configured` } });
 					expect(cookies.setCalls).toHaveLength(seeded);
-					return;
+				} else {
+					expect(result.status).toBe(302);
+					const target = new URL(result.location!);
+					expect(target.origin + target.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
+					const state = target.searchParams.get('state')!;
+					expect(Object.fromEntries(target.searchParams)).toEqual({
+						client_id: clientId,
+						redirect_uri: `${appUrl}/api/auth/google/callback`,
+						response_type: 'code',
+						scope: 'https://www.googleapis.com/auth/youtube.force-ssl',
+						access_type: 'offline',
+						prompt: 'consent select_account',
+						state
+					});
+					expect(decodeChannelState(state)).toEqual(userId ? { userId } : null);
+					expect(readPendingStates(cookies as never)).toEqual([...pending, state].slice(-5));
 				}
-				expect(result.status).toBe(302);
-				const target = new URL(result.location!);
-				expect(target.origin + target.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
-				const state = target.searchParams.get('state')!;
-				expect(Object.fromEntries(target.searchParams)).toEqual({
-					client_id: clientId,
-					redirect_uri: `${appUrl}/api/auth/google/callback`,
-					response_type: 'code',
-					scope: 'https://www.googleapis.com/auth/youtube.force-ssl',
-					access_type: 'offline',
-					prompt: 'consent select_account',
-					state
-				});
-				expect(decodeChannelState(state)).toEqual(userId ? { userId } : null);
-				expect(readPendingStates(cookies as never)).toEqual([...pending, state].slice(-5));
 			}
 		)
 	);

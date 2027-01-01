@@ -94,7 +94,7 @@ test('protection added after scoring replaces the stale verdict before anything 
 				}
 			}
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -126,7 +126,7 @@ test('a protection that cannot be resolved, or is removed, after scoring leaves 
 				expect(after.audits.filter((row) => row.commentId === id)).toEqual([expect.objectContaining({ action: 'queue', authorHandle: null })]);
 			}
 		}),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -165,7 +165,7 @@ test('protection added after staging stops every removal of that author, and und
 				expect(writes.map((write) => write.state)).toEqual(entry.sent && entry.verb !== 'delete' ? ['published'] : []);
 			}
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -184,6 +184,6 @@ test('when authors cannot be looked up, holds still go out and every removal wai
 				expect(remote.comments.get(idOf(index))!.state).toBe(entry.verb === 'hold' ? 'heldForReview' : 'published');
 			}
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });

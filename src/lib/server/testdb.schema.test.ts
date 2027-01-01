@@ -107,7 +107,7 @@ describe('test database schema', () => {
 			for (const part of ['default=', 'check ']) {
 				expect(changed.filter((line) => line.includes(part))).not.toEqual(original.filter((line) => line.includes(part)));
 			}
-		}), { numRuns: 40 });
+		}), { numRuns: 100 });
 	});
 
 	test('every table the tests use has the columns, keys and checks the migrations build', async () => {

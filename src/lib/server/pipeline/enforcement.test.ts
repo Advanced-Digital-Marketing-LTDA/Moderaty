@@ -100,7 +100,7 @@ test('a run applies every outstanding action once, in batches YouTube accepts, a
 			expect(remote.writes).toHaveLength(writes);
 			expect((await stored()).audits).toHaveLength(live.length);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -200,7 +200,7 @@ test('a comment already gone from YouTube never blocks the rest, and is recorded
 			await enforce();
 			expect(remote.writes).toHaveLength(writes);
 		}),
-		{ numRuns: 80 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -213,11 +213,12 @@ test('a decision that lands during a write keeps its action open, and a raced ho
 			const remote = await arrange([...laters.map(() => row), ...(oneMissing ? [{ ...row, remote: 'deleted' as const }] : [])]);
 			const due = new Map(laters.map((later, index) => [idOf(index), later]));
 			remote.intercept = async (write) => {
-				if (oneMissing && write.ids.length > 1) return;
-				for (const id of write.ids) {
-					const later = due.get(id);
-					due.delete(id);
-					if (later) await testDb().db.update(comments).set({ status: later }).where(eq(comments.id, id));
+				if (!(oneMissing && write.ids.length > 1)) {
+					for (const id of write.ids) {
+						const later = due.get(id);
+						due.delete(id);
+						if (later) await testDb().db.update(comments).set({ status: later }).where(eq(comments.id, id));
+					}
 				}
 			};
 
@@ -235,7 +236,7 @@ test('a decision that lands during a write keeps its action open, and a raced ho
 				} else expect(state).toBe('cancelling');
 			}
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -273,7 +274,7 @@ test('a correction that fails, or that the owner overtakes, stays open without s
 				expect(remote.comments.get(idOf(index))!.state).toBe(DECIDED[status]);
 			}
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -302,7 +303,7 @@ test('a refused or failed write stops the run, keeps what succeeded and leaves t
 			expect(byComment(after.audits)).toEqual(rows.map(auditOf));
 			expect([...after.actions.values()].every((action) => action.state === 'completed')).toBe(true);
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -335,7 +336,7 @@ test('a channel paused, reconnected, taken over or removed takes no further YouT
 				expect(audited.every((id) => earlier.has(id))).toBe(true);
 			}
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -367,7 +368,7 @@ test('an action another worker claims or settles first is neither written, compl
 			expect(after.audits).toHaveLength(free);
 			if (!duringWrite) expect(remote.writes.flatMap((write) => write.ids).filter((id) => taken.includes(id))).toEqual([]);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -387,7 +388,7 @@ test('a hold is not dropped when its comment returns to review before the drop c
 			expect((await stored()).actions.get(idOf(0))!.state).toBe('dispatched');
 			await expect(enforce().then(acted)).resolves.toBe(1);
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -398,7 +399,7 @@ test('an unknown stored action stops the run by name before anything is written'
 			await expect(enforce()).rejects.toThrow(`invalid: ${word}`);
 			expect(remote.writes).toEqual([]);
 		}),
-		{ numRuns: 15 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -412,6 +413,6 @@ test('each run for an organization offers it one automatic top-up, whose failure
 			await expect(runEnforcement('UC1', 'token', undefined, org, deferred, EXPECTED)).resolves.toEqual({ acted: rows.length, outOfCredits: deferred > 0, replyActionFailures: 0 });
 			expect(topUp.mock.calls).toEqual(org ? [[org]] : []);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });

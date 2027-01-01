@@ -71,7 +71,7 @@ test('discovery walks every account in order, a page at a time, queues each one 
 			expect(await discover()).toEqual({ scanned: Math.min(PAGE, accounts.length), queued: 0, enrollmentErrors: 0 });
 			expect(await welcomes()).toEqual(done);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -90,7 +90,7 @@ test('accounts that appear during a walk are reached by the end of the next one,
 			}
 			expect((await welcomes()).get(late)).toMatchObject({ state: 'queued' });
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -105,7 +105,7 @@ test('nothing is looked at while sending is off or the time is spent', async () 
 			expect(await welcomes()).toEqual(before);
 			expect(await checkpoint()).toBeUndefined();
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -138,7 +138,7 @@ test('accounts that cannot be enrolled never hold up the others, and are tried a
 			for (let seen = 0; seen < accounts.length; seen += PAGE) await discover();
 			expect((await welcomes()).size).toBe(accounts.length);
 		}),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -165,7 +165,7 @@ test('a walk that runs out of time stops after the account it was on, even a fai
 			if (!last) expect(await discover()).toEqual({ scanned: count - stop - 1, queued: count - stop - 1, enrollmentErrors: 0 });
 			expect([...(await welcomes()).keys()]).toEqual(accounts.map(({ id }) => id).filter((id) => !fails || id !== accounts[stop].id));
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -211,7 +211,7 @@ test('two walks never share a page: a second one waits out the first one\'s minu
 			gate.restore();
 			expect((await welcomes()).size).toBe(page);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -243,7 +243,7 @@ test('a worker that lost its turn while an enrollment failed leaves its successo
 			failing.mockRestore();
 			expect(await checkpoint()).toMatchObject(successor);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -270,7 +270,7 @@ test('an account that is deleted, welcomed or suppressed just before its turn is
 			if (change === 'delete') expect(now).toBeUndefined();
 			else expect(now).toMatchObject({ state: expect.stringMatching(/^(historical_unknown|never_sent)$/), attempts: 0 });
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -318,7 +318,7 @@ test('one page costs the same however many accounts were already welcomed', asyn
 			expect(scans).toBeLessThan(PAGE);
 			expect(steps).toBeLessThan(2_500);
 		}),
-		{ numRuns: 5 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -355,7 +355,7 @@ test('the operator preview counts exactly what batches of any size then queue, a
 			expect(await welcomeQueueStatus()).toEqual(counts);
 			expect(await previewWelcomeBackfill()).toMatchObject({ eligible: 0 });
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -366,7 +366,7 @@ test('the preview counts past its own page size', async () => {
 			await seedAccounts(named(Array<string>(count).fill('no record')));
 			expect(await previewWelcomeBackfill()).toEqual({ total: count, eligible: count, excluded: 0, historicalUnknown: count });
 		}),
-		{ numRuns: 5, examples: [[250], [500]] }
+		{ numRuns: 100, examples: [[250], [500]] }
 	);
 });
 
@@ -379,6 +379,6 @@ test('the operator commands refuse a batch that is not one to twenty-five accoun
 			mocks.env.MODERATY_DEPLOYMENT = deployment;
 			for (const command of [() => backfillWelcomeBatch({ limit: 1 }), previewWelcomeBackfill, welcomeQueueStatus]) await expect(command()).rejects.toThrow(/official-hosted/);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });

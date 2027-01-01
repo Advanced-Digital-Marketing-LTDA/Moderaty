@@ -192,7 +192,7 @@ test('a role change that cannot sign the member out does not happen at all', asy
 			expect(await storedMemberships()).toEqual(sorted(rows));
 			expect(await storedSessions()).toEqual(sorted(live));
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -425,14 +425,14 @@ test('teams, rosters and open invites come oldest first, and only to the people 
 
 			if (!roleOf(rows, caller, orgId)) {
 				expect(await status(listMembers(caller, orgId))).toBe(404);
-				return;
+			} else {
+				expect(await listMembers(caller, orgId)).toEqual(
+					rows
+						.filter((row) => row.orgId === orgId)
+						.sort(byAge('userId'))
+						.map((row) => ({ userId: row.userId, displayName: row.userId, role: row.role, isYou: row.userId === caller }))
+				);
 			}
-			expect(await listMembers(caller, orgId)).toEqual(
-				rows
-					.filter((row) => row.orgId === orgId)
-					.sort(byAge('userId'))
-					.map((row) => ({ userId: row.userId, displayName: row.userId, role: row.role, isYou: row.userId === caller }))
-			);
 		}),
 		{ numRuns: 400 }
 	);
@@ -459,7 +459,7 @@ test('a role the app does not know fails loudly wherever it is read', async () =
 				}
 			}
 		),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -477,6 +477,6 @@ test('a person gets exactly one personal team however often it is asked for', as
 			]);
 			expect(await testDb().db.select().from(memberships).all()).toMatchObject([{ userId: 'u1', orgId, role: 'owner' }]);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });

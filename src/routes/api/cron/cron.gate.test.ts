@@ -48,7 +48,7 @@ test('YouTube use waiting to be written is written by the next live tick, once, 
 			await tick();
 			expect(await written()).toEqual([row]);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -73,7 +73,7 @@ test('ticks go only to channels whose organization can pay, and an unreadable co
 			const paying = teams.flatMap(({ credits }, index) => (credits === null ? [] : [`UC${index}`]));
 			expect([...new Set(mocks.runChannel.mock.calls.map(([id]) => id))].toSorted()).toEqual(paying);
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -100,6 +100,6 @@ test('personal details past their retention period are erased by a live tick, wh
 				actionRows.map((row, index) => (!dry && actionAges[index] ? { ...row, authorHandle: null } : row))
 			]);
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });

@@ -66,7 +66,7 @@ test('a database as new as the code, or newer, lets every request through and is
 			expect(queries).toHaveBeenCalledTimes(1);
 			expect(console.error).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -88,7 +88,7 @@ test('a database behind the code turns requests away with the numbers in the log
 			await migrateTo(upgraded);
 			expect(await requests(count)).toEqual(Array.from({ length: count }, () => ({ status: 'fulfilled', value: undefined })));
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -104,7 +104,7 @@ test('a database that cannot answer is an error, and the next request asks again
 			ask.mockRestore();
 			expect((await requests(count)).every(({ status }) => status === 'fulfilled')).toBe(true);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -118,6 +118,6 @@ test('the build never asks for a database', async () => {
 			environmentMock.building = false;
 			expect((await requests(count)).every(({ status }) => status === 'rejected')).toBe(true);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });

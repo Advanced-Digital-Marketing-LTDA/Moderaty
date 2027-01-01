@@ -51,7 +51,7 @@ test('each configured handle protects whoever holds it now, the newest handle na
 			const stored = await testDb().db.select().from(channelAllowedHandles).all();
 			expect(JSON.stringify(stored)).not.toMatch(/id-(ann|bob|cat)/);
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -66,7 +66,7 @@ test('a later snapshot asks again only about failed, new or re-added handles', a
 			const asked = [...entries.filter(([, answer]) => failed(answer)).map(([handle]) => handle), added];
 			expect(resolve.mock.calls.map(([handle]) => handle).sort()).toEqual(asked.sort());
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -78,7 +78,7 @@ test('without a way to look handles up every configured channel is unresolved, a
 			const expired = new DeadlineExceededError();
 			await expect(loadProtectedIdentities('mine', undefined, async () => { throw expired; })).rejects.toBe(expired);
 		}),
-		{ numRuns: 15 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -88,6 +88,6 @@ test('a configuration over the supported size fails instead of protecting part o
 			await arrange(Array.from({ length: MAX_HANDLES_PER_CHANNEL + extra }, (_, i) => `handle-${i}`));
 			await expect(loadProtectedIdentities('mine', undefined, async () => 'id-ann')).rejects.toThrow('limit');
 		}),
-		{ numRuns: 3 }
+		{ numRuns: 100 }
 	);
 });

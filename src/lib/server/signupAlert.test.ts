@@ -218,6 +218,6 @@ test('runs that overlap send one alert once', async () => {
 			expect(counts.every((run) => run.errors === 0)).toBe(true);
 			expect(await rows()).toMatchObject([{ claim: null, sentAt: expect.any(String) }]);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });

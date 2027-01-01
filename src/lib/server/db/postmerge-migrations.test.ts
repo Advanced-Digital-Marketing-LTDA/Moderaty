@@ -106,6 +106,6 @@ test('whatever release a database stopped at, upgrading ends with the same table
 				client.close();
 			}
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });

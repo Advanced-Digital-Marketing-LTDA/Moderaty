@@ -78,6 +78,7 @@ test('requests, previews, comments and handles from any earlier release survive 
 				rmSync(dir, { recursive: true, force: true });
 			}
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
-});
+	// Each case migrates a database and runs the deploy check as its own process.
+}, 180_000);

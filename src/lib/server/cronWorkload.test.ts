@@ -57,7 +57,7 @@ test('each claim takes the oldest free work, alternating previews and live runs 
 				if (!live) {
 					expect(claim).toEqual({ kind: 'none' });
 					expect(await world()).toEqual(before);
-					return;
+					break;
 				}
 				const kind = digest && before.turn === 'preview' ? 'preview' : 'live';
 				const channel = kind === 'preview' ? before.channels.find(({ id }) => id === digest!.channelId)! : live;
@@ -140,7 +140,7 @@ test('a claim whose time runs out after any step before the lease is taken chang
 		if (leased) {
 			expect(claim.kind).toBe('preview');
 			expect(steps).toBeGreaterThan(1);
-			return;
+			break;
 		}
 		expect(claim).toEqual({ kind: 'budget-exhausted' });
 		expect(await world()).toEqual(before);
@@ -158,6 +158,6 @@ test('releasing a claim never frees a channel that has since been claimed again'
 			await releaseCronWorkload(claim as never);
 			expect(await world()).toEqual(before);
 		}),
-		{ numRuns: 12 }
+		{ numRuns: 100 }
 	);
 });

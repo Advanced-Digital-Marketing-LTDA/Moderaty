@@ -61,16 +61,16 @@ test('a claim is granted once per feature to an active, free channel of the call
 				expect(channelMatchesClaim(after!, claim.identity)).toBe(true);
 				expect(claim.identity).toEqual({ orgId: 'org-1', refreshTokenEnc: world.refreshTokenEnc, leaseExpiresAt: claim.lease });
 				expect(warn).not.toHaveBeenCalled();
-				return;
+			} else {
+				expect(after).toEqual(before);
+				expect(claim).toMatchObject({ status: visible ? 409 : 404 });
+				if (!('error' in claim)) throw new Error('expected the claim to be refused');
+				// The owner learns which of the reasons applies, most lasting first.
+				if (visible) expect(claim.error).toMatch(used ? new RegExp(`${world.feature} dry run per channel`) : world.active === 1 ? /busy/ : /paused/);
+				else expect(claim.error).toMatch(/not found/);
+				expectInformativeLogs(warn);
+				expect(warn.mock.calls).toEqual([[expect.any(String), { channelId: 'UC1', feature: world.feature, status: claim.status }]]);
 			}
-			expect(after).toEqual(before);
-			expect(claim).toMatchObject({ status: visible ? 409 : 404 });
-			if (!('error' in claim)) throw new Error('expected the claim to be refused');
-			// The owner learns which of the reasons applies, most lasting first.
-			if (visible) expect(claim.error).toMatch(used ? new RegExp(`${world.feature} dry run per channel`) : world.active === 1 ? /busy/ : /paused/);
-			else expect(claim.error).toMatch(/not found/);
-			expectInformativeLogs(warn);
-			expect(warn.mock.calls).toEqual([[expect.any(String), { channelId: 'UC1', feature: world.feature, status: claim.status }]]);
 		})
 	);
 });
@@ -85,7 +85,7 @@ test('any number of concurrent claimants produces exactly one winner', async () 
 			expect(claims.filter((claim) => 'lease' in claim)).toHaveLength(1);
 			expect(claims.filter((claim) => 'status' in claim && claim.status === 409)).toHaveLength(claimants - 1);
 		}),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 });
 

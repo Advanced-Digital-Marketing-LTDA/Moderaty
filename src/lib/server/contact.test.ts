@@ -237,7 +237,7 @@ test('a link nobody was sent is invalid and changes nothing', async () => {
 			expect(await verifyContactToken(token)).toEqual({ status: 'invalid' });
 			expect(await stored()).toEqual(before);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -260,7 +260,7 @@ test('requests sent at the same moment, even while the link is being confirmed, 
 				await expect(testDb().db.insert(contactSubmissions).values({ ...copy, verificationToken: 'another' })).rejects.toThrow();
 			}
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -324,7 +324,7 @@ test('a request is stored before its link is mailed, and a failed mail is retrie
 			}
 			expect(new Set(links).size).toBe(1);
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -336,6 +336,6 @@ test('without a public address nothing is stored or sent, and the error names th
 			expect(await stored()).toEqual([]);
 			expect(mocks.send).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });

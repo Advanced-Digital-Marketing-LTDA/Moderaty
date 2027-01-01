@@ -175,24 +175,24 @@ test('a plan is sold exactly when the org does not already hold it and a slot is
 				expect(error.message).toContain(refusal);
 				expect(checkoutRejectionMessage(error)).toEqual(expect.any(String));
 				nothingSent();
-				return;
+			} else {
+				expect(await createPlanCheckout('org-1', owner(), plan)).toBe(sessions[0].url);
+				const metadata = { org_id: 'org-1', product: plan };
+				expect(sessionParams()).toMatchObject({
+					mode: plan === 'hosted' ? 'subscription' : 'payment',
+					customer: await storedCustomer('org-1'),
+					client_reference_id: 'org-1',
+					metadata,
+					line_items: [{ quantity: 1, price_data: { currency: 'usd', unit_amount: PLAN_PRICES[plan].cents, product_data: { name: PLAN_PRICES[plan].name } } }],
+					billing_address_collection: 'required',
+					tax_id_collection: { enabled: true },
+					customer_update: { name: 'auto', address: 'auto' }
+				});
+				expect(sessionParams().line_items[0].price_data.recurring).toEqual(plan === 'hosted' ? { interval: 'month' } : undefined);
+				// A renewal grants what the subscription itself declares.
+				expect(sessionParams().subscription_data).toEqual(plan === 'hosted' ? { metadata: { ...metadata, [INCLUDED_CREDITS_METADATA_KEY]: String(HOSTED_INCLUDED_CREDITS) } } : undefined);
+				expect(sessionParams().payment_intent_data).toBeUndefined();
 			}
-			expect(await createPlanCheckout('org-1', owner(), plan)).toBe(sessions[0].url);
-			const metadata = { org_id: 'org-1', product: plan };
-			expect(sessionParams()).toMatchObject({
-				mode: plan === 'hosted' ? 'subscription' : 'payment',
-				customer: await storedCustomer('org-1'),
-				client_reference_id: 'org-1',
-				metadata,
-				line_items: [{ quantity: 1, price_data: { currency: 'usd', unit_amount: PLAN_PRICES[plan].cents, product_data: { name: PLAN_PRICES[plan].name } } }],
-				billing_address_collection: 'required',
-				tax_id_collection: { enabled: true },
-				customer_update: { name: 'auto', address: 'auto' }
-			});
-			expect(sessionParams().line_items[0].price_data.recurring).toEqual(plan === 'hosted' ? { interval: 'month' } : undefined);
-			// A renewal grants what the subscription itself declares.
-			expect(sessionParams().subscription_data).toEqual(plan === 'hosted' ? { metadata: { ...metadata, [INCLUDED_CREDITS_METADATA_KEY]: String(HOSTED_INCLUDED_CREDITS) } } : undefined);
-			expect(sessionParams().payment_intent_data).toBeUndefined();
 		})
 	);
 });
@@ -222,7 +222,7 @@ test('each reason a purchase is refused gets its own explanation', async () => {
 		fc.asyncProperty(fc.uniqueArray(fc.nat(refusals.length - 1), { minLength: 2, maxLength: 2 }), async ([one, other]) => {
 			expect(await explain(refusals[one])).not.toBe(await explain(refusals[other]));
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -244,27 +244,27 @@ test('a bundle is sold at its own price and size; a hidden one only resumes, and
 				expect(checkoutRejectionMessage(error)).toEqual(expect.any(String));
 				nothingSent();
 				expect(await attemptRows()).toEqual(before);
-				return;
+			} else {
+				const url = await createCreditCheckout('org-1', owner(), bundle.id, attemptId);
+				if (started) {
+					expect(url).toBe(sessions[0].url);
+					expect(mocks.stripe.checkout.sessions.create).not.toHaveBeenCalled();
+				} else {
+					expect(url).toBe(sessions[0].url);
+					expect(sessionParams()).toMatchObject({
+						mode: 'payment',
+						customer: await storedCustomer('org-1'),
+						client_reference_id: 'org-1',
+						metadata: { org_id: 'org-1', bundle: bundle.id, credits: String(bundle.credits) },
+						line_items: [{ quantity: 1, price_data: { currency: 'usd', unit_amount: bundle.priceCents, product_data: { name: `Moderaty: ${bundle.label}` } } }],
+						// The card is saved so auto top-up can charge it later.
+						payment_intent_data: { setup_future_usage: 'off_session' },
+						billing_address_collection: 'required',
+						tax_id_collection: { enabled: true },
+						customer_update: { name: 'auto', address: 'auto' }
+					});
+				}
 			}
-			const url = await createCreditCheckout('org-1', owner(), bundle.id, attemptId);
-			if (started) {
-				expect(url).toBe(sessions[0].url);
-				expect(mocks.stripe.checkout.sessions.create).not.toHaveBeenCalled();
-				return;
-			}
-			expect(url).toBe(sessions[0].url);
-			expect(sessionParams()).toMatchObject({
-				mode: 'payment',
-				customer: await storedCustomer('org-1'),
-				client_reference_id: 'org-1',
-				metadata: { org_id: 'org-1', bundle: bundle.id, credits: String(bundle.credits) },
-				line_items: [{ quantity: 1, price_data: { currency: 'usd', unit_amount: bundle.priceCents, product_data: { name: `Moderaty: ${bundle.label}` } } }],
-				// The card is saved so auto top-up can charge it later.
-				payment_intent_data: { setup_future_usage: 'off_session' },
-				billing_address_collection: 'required',
-				tax_id_collection: { enabled: true },
-				customer_update: { name: 'auto', address: 'auto' }
-			});
 		})
 	);
 	expect(HIDDEN.length).toBeGreaterThan(0);
@@ -436,12 +436,12 @@ test('the test checkout serves only the configured operator, whatever the letter
 				expect(isTestCheckoutOperator(user)).toBe(allowed);
 				if (allowed) {
 					expect(await createTestCheckout('org-1', user)).toBe(sessions[0].url);
-					return;
+				} else {
+					await expect(createTestCheckout('org-1', user)).rejects.toMatchObject({ status: 403 });
+					nothingSent();
+					expect(mocks.stripe.prices.retrieve).not.toHaveBeenCalled();
+					expect(await attemptRows()).toEqual([]);
 				}
-				await expect(createTestCheckout('org-1', user)).rejects.toMatchObject({ status: 403 });
-				nothingSent();
-				expect(mocks.stripe.prices.retrieve).not.toHaveBeenCalled();
-				expect(await attemptRows()).toEqual([]);
 			}
 		)
 	);
@@ -507,26 +507,26 @@ test('STRIPE_TEST_PRODUCT resolves to one price that decides the mode; a bad set
 				}
 				nothingSent();
 				expect(await attemptRows()).toEqual([]);
-				return;
+			} else {
+				expect(await createTestCheckout('org-1', owner())).toBe(sessions[0].url);
+				const metadata = { org_id: 'org-1', product: 'test' };
+				const params = sessionParams();
+				expect(params).toMatchObject({
+					mode: setup.recurring ? 'subscription' : 'payment',
+					customer: await storedCustomer('org-1'),
+					client_reference_id: 'org-1',
+					metadata,
+					line_items: [{ price: resolved, quantity: 1 }]
+				});
+				// A subscription is tagged so it is never taken for the hosted plan; a payment saves the card.
+				expect(params.subscription_data).toEqual(setup.recurring ? { metadata } : undefined);
+				expect(params.payment_intent_data).toEqual(setup.recurring ? undefined : { setup_future_usage: 'off_session' });
+				// A smoke test is not a sale: no fiscal data is collected.
+				expect(params).not.toHaveProperty('billing_address_collection');
+				expect(params).not.toHaveProperty('tax_id_collection');
+				// The session is opened under the attempt's own key, so a retry after a lost answer gets the same one.
+				expect((await attemptRows())[0]).toMatchObject({ product: 'test', status: 'open', stripeSessionId: sessions[0].id, idempotencyKey: sessions[0].key });
 			}
-			expect(await createTestCheckout('org-1', owner())).toBe(sessions[0].url);
-			const metadata = { org_id: 'org-1', product: 'test' };
-			const params = sessionParams();
-			expect(params).toMatchObject({
-				mode: setup.recurring ? 'subscription' : 'payment',
-				customer: await storedCustomer('org-1'),
-				client_reference_id: 'org-1',
-				metadata,
-				line_items: [{ price: resolved, quantity: 1 }]
-			});
-			// A subscription is tagged so it is never taken for the hosted plan; a payment saves the card.
-			expect(params.subscription_data).toEqual(setup.recurring ? { metadata } : undefined);
-			expect(params.payment_intent_data).toEqual(setup.recurring ? undefined : { setup_future_usage: 'off_session' });
-			// A smoke test is not a sale: no fiscal data is collected.
-			expect(params).not.toHaveProperty('billing_address_collection');
-			expect(params).not.toHaveProperty('tax_id_collection');
-			// The session is opened under the attempt's own key, so a retry after a lost answer gets the same one.
-			expect((await attemptRows())[0]).toMatchObject({ product: 'test', status: 'open', stripeSessionId: sessions[0].id, idempotencyKey: sessions[0].key });
 		})
 	);
 });

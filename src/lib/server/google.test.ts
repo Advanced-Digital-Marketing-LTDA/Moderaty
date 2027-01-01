@@ -110,18 +110,18 @@ test('revoking posts the token once and fails unless Google accepts it, within t
 				if (left !== undefined && left <= 0) {
 					expect(outcome).toBeInstanceOf(DeadlineExceededError);
 					expect(fetch).not.toHaveBeenCalled();
-					return;
+				} else {
+					const [url, init] = fetch.mock.calls[0];
+					expect(url).toBe('https://oauth2.googleapis.com/revoke');
+					expect(form(init)).toEqual({ token });
+					expect(timeout).toHaveBeenCalledWith(Math.min(10_000, left ?? 10_000));
+					if (reply === 200 || reply === 204) {
+						expect(outcome).toBe('revoked');
+					} else {
+						expect(outcome).toEqual(new Error('Google token revocation failed'));
+						expect(error.mock.calls).toEqual([[reply === 'network' ? `${account} revocation request failed: connection reset` : `${account} revocation failed: ${reply} no error detail`]]);
+					}
 				}
-				const [url, init] = fetch.mock.calls[0];
-				expect(url).toBe('https://oauth2.googleapis.com/revoke');
-				expect(form(init)).toEqual({ token });
-				expect(timeout).toHaveBeenCalledWith(Math.min(10_000, left ?? 10_000));
-				if (reply === 200 || reply === 204) {
-					expect(outcome).toBe('revoked');
-					return;
-				}
-				expect(outcome).toEqual(new Error('Google token revocation failed'));
-				expect(error.mock.calls).toEqual([[reply === 'network' ? `${account} revocation request failed: connection reset` : `${account} revocation failed: ${reply} no error detail`]]);
 			}
 		)
 	);

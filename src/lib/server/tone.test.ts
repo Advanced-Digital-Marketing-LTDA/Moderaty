@@ -61,7 +61,7 @@ test('comment and video text reach the model only inside a fresh data marker, wi
 			});
 			expect(tags[0]).not.toBe(tags[1]);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
