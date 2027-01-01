@@ -14,7 +14,7 @@ export function stubChat(answer: (init: RequestInit) => Response | Promise<Respo
 
 /** The one-time marker, instructions and untrusted payload of a request, once its fence is proven intact. */
 export function readChat(init: RequestInit) {
-	const { messages, ...body } = JSON.parse(String(init.body)) as { messages: { role: string; content: string }[] } & Record<string, unknown>;
+	const { messages, ...body } = JSON.parse(init.body as string) as { messages: { role: string; content: string }[] } & Record<string, unknown>;
 	expect(messages.map(({ role }) => role)).toEqual(['system', 'user']);
 	const [system, user] = messages.map(({ content }) => content);
 	const tag = /<(data-[0-9a-f]{16})>/.exec(system)![1];
