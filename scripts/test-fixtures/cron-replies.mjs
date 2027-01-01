@@ -18,8 +18,18 @@ const COUNTERS = ['zeroCreditItemErrors', 'contactNotificationErrors', 'welcomeE
 const channelId = (key) => `private-channel-${key}`;
 
 /** Something only the operator can fix: where it stands in the reply, and what the alert must say. */
-const sweepProblem = fc.record({ sweep: fc.constantFrom(...SWEEPS), value: fc.constantFrom(SECRET, true), code: fc.option(fc.constantFrom('EAI_AGAIN', 'SQLITE_BUSY', 'ECONNRESET')) })
-	.map(({ sweep, value, code }) => ({ key: sweep, fields: { [sweep]: value }, diagnostics: code ? [{ sweep, code, category: 'unknown', message: SECRET }] : [], says: code ? [`${sweep}: `, `code=${code}`] : [`${sweep}: failure`] }));
+const codeArb = fc.option(fc.constantFrom('EAI_AGAIN', 'SQLITE_BUSY', 'ECONNRESET'));
+/** What a sweep knows about its failure: each part is there or not on its own, and each one there must reach the alert. */
+const detailArb = fc.record({
+	code: codeArb, httpStatus: fc.option(fc.integer({ min: 400, max: 599 })), provider: fc.option(fc.constantFrom('stripe', 'google', 'proton')), service: fc.option(fc.constantFrom('mail', 'youtube')),
+	causes: fc.array(fc.record({ code: codeArb, name: fc.constantFrom('TypeError', 'LibsqlError', SECRET) }), { maxLength: 3, size: 'max' })
+});
+const detailWords = ({ causes, ...parts }) => [
+	...Object.entries(parts).filter(([, value]) => value !== null).map(([name, value]) => `${name}=${value}`),
+	...(causes.length > 0 ? [`causes=${causes.map(({ code, name }) => code ?? (name === SECRET ? 'unknown' : name)).join('>')}`] : [])
+];
+const sweepProblem = fc.record({ sweep: fc.constantFrom(...SWEEPS), value: fc.constantFrom(SECRET, true), detail: fc.option(detailArb) })
+	.map(({ sweep, value, detail }) => ({ key: sweep, fields: { [sweep]: value }, diagnostics: detail ? [{ sweep, ...detail, category: 'unknown', message: SECRET }] : [], says: detail ? [`${sweep}: `, ...detailWords(detail)] : [`${sweep}: failure`] }));
 const jobProblem = fc.constantFrom(...JOBS).map((job) => ({ key: job, fields: { [job]: { error: SECRET } }, says: [`${job}: failure`] }));
 const counterProblem = fc.record({ counter: fc.constantFrom(...COUNTERS), count: fc.integer({ min: 1, max: 999 }) })
 	.map(({ counter, count }) => ({ key: counter, fields: { [counter]: count }, says: [counter === 'welcomeEmailAmbiguous' ? `${counter}: reconciliation` : `${counter}: ${count} `] }));
