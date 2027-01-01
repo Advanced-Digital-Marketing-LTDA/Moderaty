@@ -15,7 +15,7 @@ vi.mock('$app/env', () => ({
 }));
 
 const expected = (journal as { entries: unknown[] }).entries.length;
-const retryLater = { status: 503, body: expect.objectContaining({ message: expect.not.stringMatching(/migrat|database|\d/i) }) };
+const retryLater = { status: 503, body: expect.objectContaining({ message: expect.stringMatching(/^(?!.*(?:migrat|database|\d)).*retry/i) }) };
 const behindArb = fc.integer({ min: 0, max: expected - 1 });
 const currentArb = fc.integer({ min: expected, max: expected + 3 });
 const callsArb = fc.integer({ min: 1, max: 6 });

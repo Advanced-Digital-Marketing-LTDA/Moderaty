@@ -2,14 +2,12 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import fc from 'fast-check';
-import { afterEach, expect, test } from 'vitest';
+import { expect, onTestFinished, test } from 'vitest';
 
 import { closeMigratedDbs, expectOnlyAdds, expectServedBy, insertRow, rowsIn, rowsOf, textArb } from './migrationTestUtils';
 
 const MIGRATION = '0057_review_refund_observations.sql';
 const recoveries = await rowsOf(MIGRATION, 'stripe_auto_topup_recoveries');
-
-afterEach(closeMigratedDbs);
 
 test('restores the exact dev-applied refund migration and its original ordering', () => {
 	const journal = JSON.parse(readFileSync(new URL('../../../../drizzle/meta/_journal.json', import.meta.url), 'utf8'));
@@ -20,6 +18,7 @@ test('restores the exact dev-applied refund migration and its original ordering'
 });
 
 test('refunds owed keep their place in the search, and each charge has one observed refund, its team known or not', async () => {
+	onTestFinished(closeMigratedDbs);
 	await fc.assert(
 		fc.asyncProperty(recoveries, textArb, fc.nat(), fc.option(textArb), async (stored, charge, cents, team) => {
 			const { client, created } = await expectOnlyAdds(MIGRATION, { stripe_auto_topup_recoveries: stored }, { stripe_auto_topup_recoveries: { lookup_cursor: null, lookup_candidate_id: null } });
