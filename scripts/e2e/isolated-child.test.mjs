@@ -34,6 +34,6 @@ test('a fixture process gets its own environment and none of the hooks its paren
 				expect(Object.fromEntries(Object.entries(child.env).filter(([name]) => name.startsWith('FIXTURE_')))).toEqual(env);
 			}
 		),
-		{ numRuns: 12 }
+		{ numRuns: 100 }
 	);
 }, 60_000);

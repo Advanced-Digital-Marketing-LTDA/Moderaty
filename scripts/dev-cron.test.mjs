@@ -204,7 +204,7 @@ test('ticks never overlap: the next one is armed, at the same interval, only whe
 				await vi.waitFor(() => expect(armed).toHaveLength(round + 1), { interval: 1 });
 			}
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -228,7 +228,7 @@ test('--once exits 1 on anything for the operator, and pings the monitor wheneve
 			for (const line of run.output.split('\n')) expectClean(line);
 			expect(/cron tick failed: \S/.test(run.stderr)).toBe(run.code === 1);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -241,9 +241,9 @@ test('without --once the driver keeps ticking after any verdict, and wrong argum
 			expect(wrong.code).toBe(1);
 			expect(wrong.stderr).toMatch(/Usage.*fixture-requests=0/s);
 		}),
-		{ numRuns: 2 }
+		{ numRuns: 100 }
 	);
-});
+}, 470_000);
 
 test('the fixture takes only a real status, so a reply can never run as code', async () => {
 	await fc.assert(
@@ -253,7 +253,7 @@ test('the fixture takes only a real status, so a reply can never run as code', a
 			expect(run.stderr).toContain('Invalid cron fixture status');
 			expect(run.stderr).not.toMatch(/^ran$|fixture-requests=/m);
 		}),
-		{ numRuns: 3 }
+		{ numRuns: 100 }
 	);
 });
 

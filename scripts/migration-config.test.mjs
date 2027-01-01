@@ -83,6 +83,6 @@ test('a journal is read as written; a missing or damaged one stops the script an
 			// The two causes need different repairs.
 			expect(missing.printed).not.toBe(damaged.printed);
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });

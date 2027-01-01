@@ -74,9 +74,9 @@ test('the demo channels are complete, inactive and nobody\'s, and a reset takes 
 			expect(await seed(url, '--reset')).toMatchObject({ code: 0, stderr: '' });
 			expect(await everyRow(url)).toEqual(before);
 		}),
-		{ numRuns: 4 }
+		{ numRuns: 100 }
 	);
-});
+}, 230_000);
 
 test('a seed that meets existing demo data, or fails halfway, changes nothing', async () => {
 	const full = await migrated();
@@ -88,9 +88,9 @@ test('a seed that meets existing demo data, or fails halfway, changes nothing', 
 			await expectRefused(await databaseWith({ ...own, channels: [...own.channels, channel] }), [], /--reset/);
 			await expectRefused(await databaseWith({ ...own, comments: [...own.comments, { ...comment, channel_id: 'other', matched_rule_id: null }] }), [], /UNIQUE/);
 		}),
-		{ numRuns: 3 }
+		{ numRuns: 100 }
 	);
-});
+}, 130_000);
 
 test('a reset that fails on any table deletes nothing', async () => {
 	const url = await migrated();
@@ -101,9 +101,9 @@ test('a reset that fails on any table deletes nothing', async () => {
 			await expectRefused(url, ['--reset'], new RegExp(`kept ${table}`));
 			await withDatabase(url, (client) => client.execute(`DROP TRIGGER stop_${table}`));
 		}),
-		{ numRuns: 4 }
+		{ numRuns: 100 }
 	);
-});
+}, 70_000);
 
 test('anything but a local, migrated database and a known argument is refused', async () => {
 	await fc.assert(
@@ -117,6 +117,6 @@ test('anything but a local, migrated database and a known argument is refused', 
 			await withDatabase(url, (client) => client.execute(`DROP TABLE ${table}`));
 			await expectRefused(url, [], new RegExp(`${table}.*missing`));
 		}),
-		{ numRuns: 2 }
+		{ numRuns: 100 }
 	);
-});
+}, 250_000);

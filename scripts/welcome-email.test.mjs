@@ -57,7 +57,7 @@ test('a refused command line ends with a failure that says why and sends nothing
 			expect(result.stdout).toBe('');
 			expect(() => parseWelcomeArgs(args)).toThrow(result.stderr.trim().split('performed by this command. ')[1]);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 

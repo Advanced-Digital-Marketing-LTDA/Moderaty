@@ -55,7 +55,7 @@ test('the checked-out commit is found in a plain repository and in a worktree, l
 			expect(find({ packed: [[branch, sha], ...neighbours] })).toBe(sha);
 			expect(find({ loose: sha.slice(1), packed: [[branch, sha]] })).toBe(sha);
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -76,7 +76,7 @@ test('an unreadable repository gives "unknown", never a part of a commit or anot
 			write(join(noPointer, '.git'), `${junk}\n`);
 			for (const root of [...broken, noPointer]) expect(resolveCommit({}, root)).toBe('unknown');
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -89,7 +89,7 @@ test('the marker holds exactly the commit, whatever was there before', () => {
 				expect(readFileSync(join(target, '__moderaty_commit.txt'), 'utf8')).toBe(sha);
 			}
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -104,6 +104,6 @@ test('the build step writes the marker into the static folder beside scripts/, f
 			expect(run, run.output).toMatchObject({ code: 0 });
 			expect(readFileSync(join(root, 'static/__moderaty_commit.txt'), 'utf8')).toBe(sha);
 		}),
-		{ numRuns: 3 }
+		{ numRuns: 100 }
 	);
 });

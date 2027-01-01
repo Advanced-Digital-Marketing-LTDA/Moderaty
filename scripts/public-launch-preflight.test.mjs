@@ -124,7 +124,7 @@ test('an endless reply is cut off and its stream closed', async () => {
 			expect(cancel).toHaveBeenCalledTimes(2);
 			expect(sent).toBeLessThanOrEqual(2 * (LIMIT + size));
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -160,6 +160,6 @@ test('the command ends with a failure and keeps what it was given to itself when
 			expect(result.stderr.trim()).not.toBe('');
 			expect(result.output).not.toContain(CANARY);
 		}),
-		{ numRuns: 12 }
+		{ numRuns: 100 }
 	);
 });

@@ -240,7 +240,7 @@ test('every number matches the stored rows, all read from one snapshot, and noth
 			expect(Date.parse(observedAt)).toBeLessThanOrEqual(firstRead);
 			expect(seen).toMatchObject({ modes: ['read'], ended: ['commit'] });
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -289,7 +289,7 @@ test('a database without all the tables is refused before any count, naming exac
 			expect(error.message.split(/: | — /)[2].split(', ').sort()).toEqual([...missing].sort());
 			expect(seen.reads).toHaveLength(1);
 		}),
-		{ numRuns: 15 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -359,6 +359,6 @@ test('the command prints that same report, changes nothing, and tells a wrong ar
 			await withDatabase(url, (client) => client.execute('DROP TABLE stripe_events'));
 			expect(await run(window)).toMatchObject({ code: 1, stdout: '', stderr: expect.stringContaining('stripe_events') });
 		}),
-		{ numRuns: 2 }
+		{ numRuns: 100 }
 	);
-});
+}, 230_000);

@@ -108,6 +108,6 @@ test('a run ends before Netlify stops it, wherever the app stalls, and not while
 			expect(vi.getTimerCount()).toBe(0);
 			vi.useRealTimers();
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
