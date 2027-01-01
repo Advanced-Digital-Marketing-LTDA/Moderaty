@@ -1,4 +1,4 @@
-import { test as base, expect } from '@playwright/test';
+import { test as base } from '@playwright/test';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
@@ -80,4 +80,4 @@ export const test = base.extend<object, { site: string }>({
 		{ scope: 'worker', timeout: 240_000 }
 	]
 });
-export { expect };
+export { expect } from '@playwright/test';
