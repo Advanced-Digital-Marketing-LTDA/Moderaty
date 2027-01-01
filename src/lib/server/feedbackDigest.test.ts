@@ -75,7 +75,7 @@ async function world() {
 		db.select().from(organizations).get()
 	]);
 	const [channelRows, stored, history, digests, findings, evidence, charges, org] = all;
-	return { channel: channelRows.find(({ id }) => id === 'UC1'), channels: channelRows, comments: stored, history, digests, findings, evidence, charges: charges.map(({ refId }) => refId).sort(), credits: org?.creditsRemaining };
+	return { channel: channelRows.find(({ id }) => id === 'UC1'), channels: channelRows, comments: stored, history, digests, findings, evidence, charges: charges.map(({ refId }) => refId).sort(), chargedFor: [...new Set(charges.map(({ refType }) => refType))], credits: org?.creditsRemaining };
 }
 const stopped = () => logs[0].mock.calls.filter(([message]) => message === 'feedback digest stopped:').map(([, details]) => details);
 
@@ -176,6 +176,7 @@ test('a run digests exactly the uncovered comments, pays once for each, and leav
 				expect(stopped()).toEqual([]);
 			}
 			expect(after.charges).toEqual(short || paid === 0 ? [] : batch.map(({ id }) => id).sort());
+			expect(after.chargedFor).toEqual(after.charges.length ? ['feedback'] : []);
 			expect(after.credits).toBe(start.credits === null ? null : start.credits! - after.charges.length);
 		}),
 		{ numRuns: 200 }
@@ -210,6 +211,12 @@ test('a backlog drains oldest first in capped batches, at a constant query cost,
 			const { digests, charges } = await world();
 			expect(digests.map(({ status }) => status)).toEqual(Array(Math.ceil(size / DIGEST_COMMENT_CAP)).fill('complete'));
 			expect(charges).toHaveLength(size);
+			// Only a failed attempt that has to be cleared costs more.
+			await store([plain(size)]);
+			await testDb().db.insert(feedbackDigests).values({ channelId: 'UC1', windowStart: BOUNDARY, windowEnd: BOUNDARY, status: 'failed' });
+			stubClassifier();
+			const { count: clearing } = await countDbStatements(testDb().db, () => generateFeedbackDigest('UC1', { force: true }));
+			expect(clearing).toBeGreaterThan([...costs][0]);
 		}),
 		{ numRuns: 4 }
 	);

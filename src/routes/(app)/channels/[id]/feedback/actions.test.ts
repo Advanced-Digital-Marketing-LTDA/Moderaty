@@ -43,6 +43,8 @@ const rowOf = async (id: string) => (await testDb().db.select().from(channels).w
 
 async function seed({ channel = {}, org = {} }: { channel?: Partial<typeof channels.$inferInsert>; org?: Partial<typeof organizations.$inferInsert> } = {}) {
 	await wipeTables(TABLES);
+	// Clearing the spies would hide what earlier inputs logged from the check after the test.
+	expectInformativeLogs(logs.error, logs.warn);
 	logs.error.mockClear();
 	logs.warn.mockClear();
 	mocks.startFeedbackPreview.mockReset().mockImplementation(mocks.real.startFeedbackPreview);
@@ -117,10 +119,10 @@ const envArb = fc.constantFrom('false', 'false', 'false', 'false', 'true', 'ture
 
 test('a history scan is queued from the chosen window only when it can run, is paid for and none is running', async () => {
 	const payerArb = fc.constantFrom({ org: { creditsRemaining: 1 }, denied: null }, { org: {}, denied: null }, { org: { creditsRemaining: null }, denied: 'purchase' }, { org: { plan: 'lifetime' }, denied: 'key' }, { org: { plan: 'lifetime', openaiKeyEnc: 'not-ciphertext' }, denied: 'unknown' });
-	const stateArb = fc.record({ active: fc.constantFrom(1, 1, 1, 0), feedbackEnabled: fc.constantFrom(1, 1, 1, 0, null), feedbackHistoryBoundary: fc.option(isoTimestampArb, { nil: null, freq: 1 }), feedbackHistoryPageToken: fc.option(idArb, { nil: null }), feedbackHistoryScanId: fc.option(idArb, { nil: null }), cursor: isoTimestampArb, nextPageToken: idArb });
+	const stateArb = fc.record({ active: fc.constantFrom(1, 1, 1, 0), feedbackEnabled: fc.constantFrom(1, 1, 1, 0, null), feedbackHistoryBoundary: fc.option(isoTimestampArb, { nil: null, freq: 2 }), feedbackHistoryPageToken: fc.option(idArb, { nil: null }), feedbackHistoryScanId: fc.option(idArb, { nil: null }), cursor: isoTimestampArb, nextPageToken: idArb });
 	await fc.assert(
 		fc.asyncProperty(
-			fc.record({ state: stateArb, dryRun: envArb, months: fc.oneof({ weight: 4, arbitrary: presetArb.map(String) }, badMonthsArb, fc.constantFrom('all', null)), payer: payerArb, busyUntil: fc.option(futureIsoArb(NOW + 60_000), { nil: null, freq: 1 }), lease: fc.option(pastIsoArb(NOW), { nil: null }) }),
+			fc.record({ state: stateArb, dryRun: envArb, months: fc.oneof({ weight: 4, arbitrary: presetArb.map(String) }, badMonthsArb, fc.constantFrom('all', null)), payer: payerArb, busyUntil: fc.option(futureIsoArb(NOW + 60_000), { nil: null, freq: 2 }), lease: fc.option(pastIsoArb(NOW), { nil: null }) }),
 			async ({ state, dryRun, months, payer, busyUntil, lease }) => {
 				await seed({ channel: { ...state, leaseExpiresAt: busyUntil ?? lease }, org: payer.org });
 				mocks.env.DRY_RUN = dryRun;
@@ -146,7 +148,7 @@ test('a history scan is queued from the chosen window only when it can run, is p
 					return;
 				}
 				if (payer.denied) {
-					await refused(402, payer.denied === 'key' ? /OpenAI API key/ : /purchase credits/, { historyAccess: payer.denied });
+					await refused(402, payer.denied === 'key' ? /requires your own OpenAI API key/ : /purchase credits/, { historyAccess: payer.denied });
 					expect(logs.warn.mock.calls).toEqual([[expect.any(String), { channelId: 'UC1', orgId: 'org-1', reason: payer.denied }]]);
 					return;
 				}
@@ -195,7 +197,7 @@ test('a preview starts once on a usable channel and answers before it finishes, 
 					else if (dryRun !== 'true' && dryRun !== 'false') await expect(request).rejects.toMatchObject({ status: 500, body: { message: expect.stringContaining('DRY_RUN') } });
 					else if (refusal === 'paused') await refused(409, /Resume/);
 					else if (spent) await refused(402, /one free dry run/);
-					else await refused(409, refusal === 'used' ? /already used/ : /busy/);
+					else await refused(409, refusal === 'used' ? /one free feedback|1 free feedback/ : /busy/);
 					expect(await everything()).toEqual(before);
 					expect(mocks.runFeedbackPreview).not.toHaveBeenCalled();
 					return;

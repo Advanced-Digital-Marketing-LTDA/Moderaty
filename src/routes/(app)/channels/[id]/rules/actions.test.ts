@@ -37,6 +37,8 @@ const roleArb = fc.constantFrom('member', 'admin', 'owner');
 const channelRow = (id: string, orgId = 'org-1', refreshTokenEnc = CIPHERTEXT) => ({ id, userId: 'user-1', orgId, title: `Channel ${id}`, refreshTokenEnc });
 async function seed(orgId = 'org-1', refreshTokenEnc = CIPHERTEXT) {
 	await wipeTables(TABLES);
+	// Clearing the spies would hide what earlier inputs logged from the check after the test.
+	expectInformativeLogs(error);
 	error.mockClear();
 	provider.resolve.mockReset().mockResolvedValue('verified-author');
 	provider.refresh.mockReset().mockResolvedValue('access-token');

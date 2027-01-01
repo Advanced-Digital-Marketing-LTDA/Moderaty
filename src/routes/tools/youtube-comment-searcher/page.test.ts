@@ -24,7 +24,7 @@ const comments = fc.uniqueArray(word, { maxLength: 3 }).map((words) => words.map
 })));
 const results = fc.record({ comments, nextPageToken: fc.option(word) });
 
-const withVideo = fc.record({ video, query: fc.option(word), results: fc.option(results), failure: fc.option(failureOf(Object.keys(FAILURE_COPY).filter((kind) => kind !== 'no_match' && !WITHOUT_VIDEO.includes(kind as SearchFailureKind)) as SearchFailureKind[]), { freq: 1 }) })
+const withVideo = fc.record({ video, query: fc.option(word), results: fc.option(results), failure: fc.option(failureOf(Object.keys(FAILURE_COPY).filter((kind) => kind !== 'no_match' && !WITHOUT_VIDEO.includes(kind as SearchFailureKind)) as SearchFailureKind[]), { freq: 2 }) })
 	.map((state): SearchState => ({ ...state, input: state.video.id, results: state.failure || !state.query ? null : state.results }));
 const withoutVideo = fc.record({ input: word, query: fc.option(word), failure: failureOf([...WITHOUT_VIDEO, 'rate_limited', 'failed']) })
 	.map((state): SearchState => ({ ...state, video: null, results: null }));

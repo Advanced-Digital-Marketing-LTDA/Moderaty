@@ -24,7 +24,7 @@ const SECRET = 'raw provider detail';
 
 const channelArb = fc.record({
 	feedbackEnabled: fc.constantFrom(1, 1, 1, 1, 0, null), feedbackCadence: fc.constantFrom('weekly', 'per_100', 'manual', 'manual', null),
-	feedbackHistoryBoundary: fc.option(isoTimestampArb, { nil: null, freq: 1 }), lease: fc.option(pastIsoArb(NOW), { nil: null }), busyUntil: fc.option(futureIsoArb(NOW + 60_000), { nil: null, freq: 3 })
+	feedbackHistoryBoundary: fc.option(isoTimestampArb, { nil: null, freq: 2 }), lease: fc.option(pastIsoArb(NOW), { nil: null }), busyUntil: fc.option(futureIsoArb(NOW + 60_000), { nil: null, freq: 3 })
 });
 const resultArb = fc.oneof(
 	fc.record({ status: fc.constant('complete'), findings: fc.integer({ min: 100, max: 199 }), commentsClassified: fc.integer({ min: 200, max: 299 }), historyRemaining: fc.boolean() }),

@@ -104,6 +104,9 @@ test('a claim key ignores typing style and keeps different claims, in any script
 		fc.property(fc.constantFrom(...CLAIMS, '字幕を付けて'), fc.constantFrom(...CLAIMS, '字幕を付けて'), fc.constantFrom(...STYLES), (claim, other, style) => {
 			expect(normalizeClaimKey(style(claim))).toBe(normalizeClaimKey(claim));
 			expect(normalizeClaimKey(claim)).not.toBe('');
+			expect(normalizeClaimKey(claim)).toBe(normalizeClaimKey(claim).toLowerCase());
+			// Words stay words: running them together is another claim.
+			expect(normalizeClaimKey(claim).split(' ')).toHaveLength(claim.split(' ').length);
 			expect(normalizeClaimKey(claim) === normalizeClaimKey(other)).toBe(claim === other);
 		})
 	);

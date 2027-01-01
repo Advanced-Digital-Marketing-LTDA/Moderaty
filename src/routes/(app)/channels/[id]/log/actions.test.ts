@@ -14,7 +14,7 @@ import { auditLog, channels, comments, moderationActions } from '$lib/server/db/
 import { CLAIM_CHANNEL, commentRow, seedAudit, seedClaim, seedComment, seedOwnedChannel } from '$lib/server/pipeline/claim-fixtures';
 import { runEnforcement } from '$lib/server/pipeline/enforcement';
 import { createFakeYoutube, modelRemote, refusal } from '$lib/server/pipeline/fake-youtube';
-import { actions } from './+page.server';
+import { actions, load } from './+page.server';
 
 const TABLES = ['audit_log', 'moderation_actions', 'comments', 'channels', 'organizations', 'channel_allowed_handles'];
 setupTestDb(TABLES);
@@ -44,6 +44,8 @@ const recover = (commentId: string, expectedIntentId: string | null, over: Parti
 async function reset(dryRun = 'false') {
 	await wipeTables(TABLES);
 	youtube.reset();
+	// Clearing the spies would hide what earlier inputs logged from the check after the test.
+	expectInformativeLogs(console.warn, console.error);
 	vi.mocked(console.error).mockClear();
 	mocks.env.DRY_RUN = dryRun;
 	await seedOwnedChannel();
@@ -142,6 +144,9 @@ test('a comment left mid-restore is finished by Undo only on its own recorded re
 			const [before, history] = [await snapshot(TABLES), await audits()];
 			expectBoundRestore(remote);
 			const user = userOf(role);
+			// The log lists the comment as needing an owner exactly when Undo cannot finish it.
+			const page = (await load({ params: { id: CLAIM_CHANNEL }, url: new URL('http://localhost/log'), locals: { user } } as never)) as unknown as { recovery: { id: string }[] };
+			expect(page.recovery.map(({ id }) => id)).toEqual(broken ? ['c1'] : []);
 			const reply = name === 'undo' ? undo('c1', { user }) : recover('c1', String(intent ?? ''), { user });
 			const allowed = name === 'undo' ? binding === 'own restore' : broken && role === 'owner';
 			if (allowed) {
@@ -209,7 +214,8 @@ test('of any number of simultaneous restores exactly one is recorded and sent', 
 			const outcomes = await Promise.allSettled(Array.from({ length: clicks }, () => (name === 'undo' ? undo('c1') : recover('c1', ''))));
 			const statuses = outcomes.map((outcome) => (outcome.status === 'rejected' ? outcome.reason.status : (outcome.value.status ?? 200)));
 			expect(statuses.filter((status) => status === 200)).toHaveLength(1);
-			for (const status of statuses) expect([200, 404, 409]).toContain(status);
+			// The losers find the comment already taken: gone from Undo's reach, or out of date on a recovery form.
+			expect(statuses.filter((status) => status === (name === 'undo' ? 404 : 409))).toHaveLength(clicks - 1);
 			expect(await audits()).toHaveLength(1);
 			expect(remote.writes).toHaveLength(1);
 		}),

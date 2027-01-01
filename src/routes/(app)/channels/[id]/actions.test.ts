@@ -43,6 +43,8 @@ const everything = () => snapshot(TABLES);
 /** The caller's channel UC1 and its neighbour UC2, in an organization that can pay unless told otherwise. */
 async function seed({ channel = {}, org = {} }: { channel?: Partial<typeof channels.$inferInsert>; org?: Partial<typeof organizations.$inferInsert> } = {}) {
 	await wipeTables(TABLES);
+	// Clearing the spies would hide what earlier inputs logged from the check after the test.
+	expectInformativeLogs(...Object.values(logs));
 	for (const spy of Object.values(logs)) spy.mockClear();
 	mocks.runChannel.mockReset();
 	mocks.env.DRY_RUN = 'false';
@@ -194,7 +196,7 @@ test('a history scan restarts from the chosen window when it can run and is paid
 				// A scan planted on a dry-run deployment could never advance.
 				if (dryRun === 'true') return refused(409, /DRY_RUN=false/);
 				if (payer.denied) {
-					await refused(402, payer.denied === 'key' ? /OpenAI API key/ : /purchase credits/, { historyAccess: payer.denied });
+					await refused(402, payer.denied === 'key' ? /requires your own OpenAI API key/ : /purchase credits/, { historyAccess: payer.denied });
 					expect(logs.warn.mock.calls).toEqual([[expect.any(String), { channelId: 'UC1', orgId: 'org-1', reason: payer.denied }]]);
 					return;
 				}

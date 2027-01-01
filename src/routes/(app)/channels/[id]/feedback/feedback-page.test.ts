@@ -198,7 +198,7 @@ test('a refused history scan links to where the owner can fix it', () => {
 });
 
 test('the history lists every run, links only the ones with a result, and keeps the chosen digest while paging', () => {
-	const cursorArb = fc.option(fc.integer({ min: 1, max: 99 }), { nil: null, freq: 1 });
+	const cursorArb = fc.option(fc.integer({ min: 1, max: 99 }), { nil: null, freq: 2 });
 	const digestsArb = fc.uniqueArray(digestArb('complete', 'complete', 'dry-run', 'dry-run-pending', 'dry-run-failed', 'failed', 'deferred'), { selector: ({ id }) => id, maxLength: 3 });
 	fc.assert(
 		fc.property(digestsArb, fc.option(fc.nat(4)), cursorArb, cursorArb, (digests, pick, historyCursor, historyNext) => {

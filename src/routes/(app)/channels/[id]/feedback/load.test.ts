@@ -41,7 +41,7 @@ async function seed(channel: Partial<typeof channels.$inferInsert> = {}, org: Pa
 async function addDigests(rows: { status: Status; channelId?: string }[]): Promise<number[]> {
 	if (!rows.length) return [];
 	// The same creation time everywhere: only the order of recording can sort them.
-	const values = rows.map(({ status, channelId = 'UC1' }) => ({ channelId, windowStart: '2025-01-01', windowEnd: '2026-01-01', status, createdAt: '2026-01-01T00:00:00.000Z' }));
+	const values = rows.map(({ status, channelId = 'UC1' }, index) => ({ id: index + 1, channelId, windowStart: '2025-01-01', windowEnd: '2026-01-01', status, createdAt: '2026-01-01T00:00:00.000Z' }));
 	return (await testDb().db.insert(feedbackDigests).values(values).returning({ id: feedbackDigests.id })).map(({ id }) => id);
 }
 
