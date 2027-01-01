@@ -59,12 +59,19 @@ const okStatusArb = fc.constantFrom(200, 201);
 const failedStatusArb = fc.constantFrom(400, 404, 500, 502, 503);
 const runIdArb = fc.constantFrom({}, { cronRunId: RUN_ID });
 
+/** A recovery that went wrong without failing the tick: nothing to alert on, but the log must keep it. */
+const recoveryArb = fc.option(fc.integer({ min: 400, max: 599 }), { nil: undefined }).map((httpStatus) =>
+	httpStatus === undefined ? { fields: {}, logs: [] } : {
+		fields: { failureDiagnostics: [{ sweep: 'autoTopupSweepError', operation: 'auto_topup.paused_recovery', category: 'http', httpStatus, provider: 'stripe', service: 'payments', message: SECRET }] },
+		logs: [`httpStatus=${httpStatus}`, 'operation=auto_topup.paused_recovery']
+	});
+
 /** A healthy tick, whatever the channel owners still have to do. */
-const healthyArb = fc.record({ status: okStatusArb, quiet: quietFieldsArb, results: fc.oneof(quietResultsArb, ownerErrorsArb), id: runIdArb })
-	.map(({ status, quiet, results, id }) => ({ verdict: 'healthy', status, payload: { ...quiet, ...id, ok: true, results }, says: [] }));
+const healthyArb = fc.record({ status: okStatusArb, quiet: quietFieldsArb, results: fc.oneof(quietResultsArb, ownerErrorsArb), id: runIdArb, recovery: recoveryArb })
+	.map(({ status, quiet, results, id, recovery }) => ({ verdict: 'healthy', status, payload: { ...quiet, ...id, ...recovery.fields, ok: true, results }, says: [], logs: recovery.logs }));
 /** A failed run that only the channel owner can fix, so it must not alert the operator. */
-const ownerArb = fc.record({ status: failedStatusArb, quiet: quietFieldsArb, results: ownerErrorsArb, id: runIdArb })
-	.map(({ status, quiet, results, id }) => ({ verdict: 'owner', status, payload: { ...quiet, ...id, ok: false, results }, says: [] }));
+const ownerArb = fc.record({ status: failedStatusArb, quiet: quietFieldsArb, results: ownerErrorsArb, id: runIdArb, recovery: recoveryArb })
+	.map(({ status, quiet, results, id, recovery }) => ({ verdict: 'owner', status, payload: { ...quiet, ...id, ...recovery.fields, ok: false, results }, says: [], logs: recovery.logs }));
 /** A reply with at least one problem for the operator, among any number of harmless or owner-side things. */
 const problemReplyArb = fc.record({ status: fc.oneof(okStatusArb, failedStatusArb), ok: fc.boolean(), quiet: quietFieldsArb, results: fc.oneof(quietResultsArb, ownerErrorsArb), id: runIdArb, problems: problemsArb(1) })
 	.map(({ status, ok, quiet, results, id, problems }) => {
@@ -113,6 +120,7 @@ export async function expectVerdict(run, reply, { log, warn }) {
 	expect(log).toHaveBeenCalledTimes(1);
 	const lines = [...log.mock.calls, ...warn.mock.calls].map((words) => words.join(' '));
 	for (const line of lines) expectClean(line);
+	for (const said of reply.logs ?? []) expect(lines[0]).toContain(said);
 	const alert = outcome.error?.message ?? '';
 	expectClean(alert);
 	for (const said of reply.says) {

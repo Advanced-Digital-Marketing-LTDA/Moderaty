@@ -43,7 +43,7 @@ test('a tick fails exactly when the reply holds something for the operator, and 
 			if (outcome.error) expect(outcome.error instanceof CronTickProblemsError).toBe(reply.verdict === 'problems');
 			else expect(outcome.value).toEqual(reply.payload);
 			// The tick's log line carries a problem summary exactly when there is something to name.
-			const named = reply.verdict === 'problems' && !reply.says.includes('no safe diagnostic');
+			const named = (reply.verdict === 'problems' && !reply.says.includes('no safe diagnostic')) || Boolean(reply.logs?.length);
 			const { problems } = JSON.parse(log.mock.calls[0][0].split(' tick → ')[1]);
 			expect(problems === undefined).toBe(!named);
 			if (named) expect(problems).toEqual(expect.stringMatching(/\S/));
