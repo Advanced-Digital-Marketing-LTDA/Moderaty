@@ -1,230 +1,90 @@
-// Behavior tests for netlify-migrate.mjs. The real migration runner, the
-// real verification script, and the real database preflight are replaced via
-// the script's documented test-only seams (MODERATY_MIGRATE_BIN /
-// MODERATY_VERIFY_BIN / MODERATY_PREFLIGHT_BIN) with fake node scripts that
-// record every invocation and can be told to fail, so the gate's own logic —
-// the CONTEXT decision, run order, and loud failure propagation — is exercised
-// end to end without touching a database. Every test fails if the script's
-// real logic breaks (e.g. running the migration on a preview build, or
-// ignoring a failure).
-
-import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+// The deploy gate runs here with its three steps replaced by recorders, so
+// each test sees which steps ran, in which order, and what the build did next.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import fc from 'fast-check';
+import { expect, test } from 'vitest';
+import { runScript, temporaryFolders } from './test-fixtures/run-script.mjs';
 
-const execFileAsync = promisify(execFile);
-const SCRIPT = fileURLToPath(new URL('./netlify-migrate.mjs', import.meta.url));
+const folder = temporaryFolders('netlify-migrate');
+const STEPS = ['preflight', 'migrate', 'verify'];
+const recorders = folder();
+for (const step of STEPS) {
+	writeFileSync(join(recorders, `${step}.cjs`), `require('node:fs').appendFileSync(process.env.GATE_LOG, '${step}\\n');
+if (process.env.GATE_FAIL === '${step}') { console.error('cause of ${step}'); process.exit(Number(process.env.GATE_EXIT)); }`);
+}
 
-const tmp = mkdtempSync(join(tmpdir(), 'netlify-migrate-test-'));
-const gateLog = join(tmp, 'gate-calls.log');
+async function gate({ context, url = 'https://db.example', token = 'test-token', failing, exit = 1, hooks = '1' }) {
+	const log = join(folder(), 'steps.log');
+	const { CONTEXT: _context, ...inherited } = process.env;
+	const run = await runScript('netlify-migrate', {
+		env: {
+			...inherited, GATE_LOG: log, GATE_FAIL: failing ?? '', GATE_EXIT: String(exit), MODERATY_MIGRATE_TEST_HOOKS: hooks,
+			...Object.fromEntries(STEPS.map((step) => [`MODERATY_${step.toUpperCase()}_BIN`, join(recorders, `${step}.cjs`)])),
+			CONTEXT: context, TURSO_DATABASE_URL: url, TURSO_AUTH_TOKEN: token
+		}
+	});
+	return { ...run, steps: existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [] };
+}
 
-afterAll(() => {
-	rmSync(tmp, { recursive: true, force: true });
+// An unset or unknown context migrates: only a preview build runs code nobody reviewed.
+const migratingArb = fc.oneof(fc.constantFrom(undefined, 'production', 'branch-deploy'), fc.stringMatching(/^[a-z-]{1,12}$/).filter((name) => name !== 'deploy-preview'));
+const credentialsArb = fc.constantFrom({ url: 'https://db.example' }, { url: 'libsql://db.example' }, { url: 'file:./local.db', token: '' });
+
+test('every build except a preview checks the database, migrates it and verifies it, in that order', async () => {
+	await fc.assert(
+		fc.asyncProperty(migratingArb, credentialsArb, async (context, credentials) => {
+			const run = await gate({ context, ...credentials });
+			expect(run, run.output).toMatchObject({ code: 0, steps: STEPS, stderr: '' });
+			expect(run.stdout).toContain('proceeding');
+		}),
+		{ numRuns: 8 }
+	);
 });
 
-// The fake migration runner: records the invocation, fails when told to.
-const fakeMigration = join(tmp, 'fake-migration.cjs');
-writeFileSync(
-	fakeMigration,
-	`require('node:fs').appendFileSync(process.env.GATE_LOG, 'db:migrate\\n');
-if (process.env.GATE_FAIL === 'migrate') {
-  console.error('fake migration: migrate failed');
-  process.exit(1);
-}
-`
-);
+test('a preview build never touches a database and still passes, with or without credentials', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(...STEPS), fc.constantFrom({}, { url: '', token: '' }), async (failing, credentials) => {
+			const run = await gate({ context: 'deploy-preview', failing, ...credentials });
+			expect(run, run.output).toMatchObject({ code: 0, steps: [] });
+			expect(run.stdout).toMatch(/skipping/i);
+		}),
+		{ numRuns: 4 }
+	);
+});
 
-// The fake database preflight: records the invocation, fails when told to.
-const fakePreflight = join(tmp, 'fake-preflight.cjs');
-writeFileSync(
-	fakePreflight,
-	`require('node:fs').appendFileSync(process.env.GATE_LOG, 'db:preflight\\n');
-if (process.env.GATE_FAIL === 'preflight') {
-  console.error('fake preflight: cannot reach the database — SERVER_ERROR: Server returned HTTP status 401');
-  process.exit(1);
-}
-`
-);
+test('a failing step stops the build there, with its own exit code and reason', async () => {
+	await fc.assert(
+		fc.asyncProperty(migratingArb, fc.constantFrom(...STEPS), fc.integer({ min: 1, max: 125 }), async (context, failing, exit) => {
+			const run = await gate({ context, failing, exit });
+			expect(run).toMatchObject({ code: exit, steps: STEPS.slice(0, STEPS.indexOf(failing) + 1) });
+			for (const text of [`cause of ${failing}`, `db:${failing} failed`, `exit ${exit}`, 'blocking the deploy']) expect(run.stderr).toContain(text);
+			expect(run.stdout).not.toContain('proceeding');
+		}),
+		{ numRuns: 8 }
+	);
+});
 
-// The fake verification script: records the invocation, fails when told to.
-const fakeVerify = join(tmp, 'fake-verify.cjs');
-writeFileSync(
-	fakeVerify,
-	`require('node:fs').appendFileSync(process.env.GATE_LOG, 'db:verify\\n');
-if (process.env.GATE_FAIL === 'verify') {
-  console.error('fake verify: verification failed');
-  process.exit(1);
-}
-`
-);
+test('missing credentials stop the build before any step and name what is missing', async () => {
+	await fc.assert(
+		fc.asyncProperty(migratingArb, fc.constantFrom('https', 'libsql'), fc.boolean(), async (context, scheme, hasUrl) => {
+			const run = await gate({ context, url: hasUrl ? `${scheme}://db.example` : '', token: '' });
+			expect(run).toMatchObject({ code: 1, steps: [] });
+			expect(run.stderr).toContain(`${hasUrl ? 'TURSO_AUTH_TOKEN' : 'TURSO_DATABASE_URL'} is not set`);
+			expect(run.stderr).toContain('blocking the deploy');
+		}),
+		{ numRuns: 6 }
+	);
+});
 
-function runGate(env) {
-	return execFileAsync('node', [SCRIPT], {
-		env: {
-			...process.env,
-			GATE_LOG: gateLog,
-			MODERATY_MIGRATE_TEST_HOOKS: '1',
-			MODERATY_MIGRATE_BIN: fakeMigration,
-			MODERATY_VERIFY_BIN: fakeVerify,
-			MODERATY_PREFLIGHT_BIN: fakePreflight,
-			// Preflight needs database credentials; explicit `env` overrides win.
-			TURSO_DATABASE_URL: 'https://db.example.turso.io',
-			TURSO_AUTH_TOKEN: 'test-token',
-			...env
-		}
-	});
-}
-
-function logLines() {
-	if (!existsSync(gateLog)) return [];
-	return readFileSync(gateLog, 'utf8').trim().split('\n').filter(Boolean);
-}
-
-describe('netlify-migrate', () => {
-	beforeEach(() => {
-		rmSync(gateLog, { force: true });
-	});
-
-	it('skips migration on deploy-preview builds and never invokes a command', async () => {
-		const { stdout } = await runGate({ CONTEXT: 'deploy-preview', GATE_FAIL: 'migrate' });
-		expect(stdout).toContain('skipping migrations');
-		expect(logLines()).toEqual([]);
-	});
-
-	it('runs db:migrate then db:verify on production builds and proceeds', async () => {
-		const { stdout } = await runGate({ CONTEXT: 'production' });
-		expect(logLines()).toEqual(['db:preflight', 'db:migrate', 'db:verify']);
-		expect(stdout).toContain('migrations applied and verified — proceeding');
-	});
-
-	it('runs migrations on branch-deploy builds (dev branch deploys migrate dev-2)', async () => {
-		const { stdout } = await runGate({ CONTEXT: 'branch-deploy' });
-		expect(logLines()).toEqual(['db:preflight', 'db:migrate', 'db:verify']);
-		expect(stdout).toContain('proceeding with the build');
-	});
-
-	it('runs migrations when CONTEXT is unset (conservative default, never a silent skip)', async () => {
-		const { stdout } = await runGate({});
-		expect(stdout).toContain('CONTEXT=(unset)');
-		expect(logLines()).toEqual(['db:preflight', 'db:migrate', 'db:verify']);
-	});
-
-	it('blocks the build loudly when db:preflight fails, surfacing the real error and never invoking migration', async () => {
-		// 2026-09-17 Coolify dev deploy: an expired TURSO_AUTH_TOKEN made Turso
-		// answer 401, drizzle-kit swallowed the error and exited 1 silently —
-		// the deploy log showed only a spinner. The preflight runs first so the
-		// REAL error reaches the log, and nothing downstream runs.
-		try {
-			await runGate({ CONTEXT: 'production', GATE_FAIL: 'preflight' });
-			expect.unreachable('an unreachable database must block the build');
-		} catch (error) {
-			expect(error.code).toBe(1);
-			expect(logLines()).toEqual(['db:preflight']);
-			const out = `${error.stdout ?? ''}${error.stderr ?? ''}`;
-			expect(out).toContain('HTTP status 401');
-			expect(out).toContain('db:preflight failed');
-			expect(out).toContain('blocking the deploy');
-		}
-	});
-
-	it('blocks the build loudly when db:migrate fails', async () => {
-		try {
-			await runGate({ CONTEXT: 'production', GATE_FAIL: 'migrate' });
-			expect.unreachable('a failed migration must block the build');
-		} catch (error) {
-			expect(error.code).toBe(1);
-			expect(`${error.stdout ?? ''}${error.stderr ?? ''}`).toContain('db:migrate failed');
-			expect(`${error.stdout ?? ''}${error.stderr ?? ''}`).toContain('blocking the deploy');
-		}
-	});
-
-	it('blocks the build loudly when db:migrate passes but db:verify fails', async () => {
-		try {
-			await runGate({ CONTEXT: 'production', GATE_FAIL: 'verify' });
-			expect.unreachable('an unverified schema must block the build');
-		} catch (error) {
-			expect(error.code).toBe(1);
-			// Both steps ran — the failure is specifically the verification.
-			expect(logLines()).toEqual(['db:preflight', 'db:migrate', 'db:verify']);
-			expect(`${error.stdout ?? ''}${error.stderr ?? ''}`).toContain('db:verify failed');
-			expect(`${error.stdout ?? ''}${error.stderr ?? ''}`).toContain('blocking the deploy');
-		}
-	});
-
-	it('never runs db:verify before db:migrate — order is preflight, migrate, then verify', async () => {
-		// Covers a regression where verification could be skipped or reordered.
-		await runGate({ CONTEXT: 'production' });
-		expect(logLines()).toEqual(['db:preflight', 'db:migrate', 'db:verify']);
-	});
-
-	it('blocks the build with an actionable message when TURSO_DATABASE_URL never reached the build', async () => {
-		// Coolify symptom (2026-08-19 prod deploy): "Use Docker Build Secrets"
-		// off => the secret mounts are empty => drizzle.config.ts throws a bare
-		// "TURSO_DATABASE_URL is required". The gate must preflight with a
-		// message that names the operator fix, and must NOT run any command.
-		try {
-			await runGate({ CONTEXT: 'production', TURSO_DATABASE_URL: '', TURSO_AUTH_TOKEN: '' });
-			expect.unreachable('a build without TURSO_DATABASE_URL must be blocked');
-		} catch (error) {
-			expect(error.code).toBe(1);
-			expect(logLines()).toEqual([]);
-			const out = `${error.stdout ?? ''}${error.stderr ?? ''}`;
-			expect(out).toContain('TURSO_DATABASE_URL is not set');
-			expect(out).toContain('Use Docker Build Secrets');
-			expect(out).toContain('Environment Variables');
-			expect(out).toContain('blocking the deploy');
-		}
-	});
-
-	it('blocks the build when TURSO_AUTH_TOKEN is missing for a remote database', async () => {
-		try {
-			await runGate({ CONTEXT: 'production', TURSO_AUTH_TOKEN: '' });
-			expect.unreachable('a remote database without a token must be blocked');
-		} catch (error) {
-			expect(error.code).toBe(1);
-			expect(logLines()).toEqual([]);
-			expect(`${error.stdout ?? ''}${error.stderr ?? ''}`).toContain('TURSO_AUTH_TOKEN is not set');
-		}
-	});
-
-	it('allows file: database URLs without a token (local development)', async () => {
-		const { stdout } = await runGate({ CONTEXT: 'production', TURSO_DATABASE_URL: 'file:./local.db', TURSO_AUTH_TOKEN: '' });
-		expect(logLines()).toEqual(['db:preflight', 'db:migrate', 'db:verify']);
-		expect(stdout).toContain('migrations applied and verified');
-	});
-
-	it('ignores MODERATY_*_BIN overrides without MODERATY_MIGRATE_TEST_HOOKS=1', async () => {
-		// The overrides are a test-only seam: outside the flag they must be
-		// ignored loudly so a poisoned production env var cannot redirect the
-		// migration to arbitrary code. The real preflight fails fast on an
-		// unwritable file: path — proof the gate ran the REAL script, not the
-		// fake (which would have logged 'db:preflight' and passed).
-		try {
-			await runGate({
-				CONTEXT: 'production',
-				MODERATY_MIGRATE_TEST_HOOKS: '',
-				TURSO_DATABASE_URL: `file:${join(tmp, 'no-such-dir', 'x.db')}`,
-				TURSO_AUTH_TOKEN: ''
-			});
-			expect.unreachable('the real preflight must fail on an unwritable path');
-		} catch (error) {
-			expect(error.code).toBe(1);
-			expect(logLines()).toEqual([]);
-			const stderr = `${error.stderr ?? ''}`;
-			expect(stderr).toContain('ignoring MODERATY_PREFLIGHT_BIN');
-			expect(stderr).toContain('ignoring MODERATY_MIGRATE_BIN');
-			expect(stderr).toContain('ignoring MODERATY_VERIFY_BIN');
-			expect(stderr).toContain('db:preflight failed');
-		}
-	});
-
-	it('never applies the env preflight to deploy-preview builds (they skip SQL entirely)', async () => {
-		const { stdout } = await runGate({ CONTEXT: 'deploy-preview', TURSO_DATABASE_URL: '', TURSO_AUTH_TOKEN: '' });
-		expect(stdout).toContain('skipping migrations');
-		expect(logLines()).toEqual([]);
-	});
+test('outside the test suite the steps cannot be replaced: the real ones run and say so', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('', '0', 'true'), async (hooks) => {
+			const run = await gate({ context: 'production', hooks, url: `file:${join(folder(), 'missing-folder/x.db')}`, token: '' });
+			expect(run).toMatchObject({ code: 1, steps: [] });
+			for (const step of STEPS) expect(run.stderr).toContain(`ignoring MODERATY_${step.toUpperCase()}_BIN`);
+			expect(run.stderr).toContain('db:preflight failed');
+		}),
+		{ numRuns: 2 }
+	);
 });

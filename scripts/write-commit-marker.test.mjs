@@ -1,107 +1,109 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, describe, expect, test } from 'vitest';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import fc from 'fast-check';
+import { expect, test } from 'vitest';
 import { resolveCommit, writeCommitMarker } from './write-commit-marker.mjs';
+import { runNode, temporaryFolders } from './test-fixtures/run-script.mjs';
 
-const tempDirs = [];
+const folder = temporaryFolders('moderaty-marker');
+const shaArb = fc.stringMatching(/^[0-9a-f]{40}$/);
+const branchArb = fc.stringMatching(/^[a-z][a-z0-9_-]{0,8}(\/[a-z0-9_-]{1,8}){0,2}$/);
+const SOURCES = ['SOURCE_COMMIT_SHA', 'SOURCE_COMMIT', 'COMMIT_REF'];
 
-function tempStaticDir() {
-	const dir = mkdtempSync(join(tmpdir(), 'moderaty-marker-'));
-	tempDirs.push(dir);
-	return dir;
+function write(path, text) {
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, text);
 }
 
-afterEach(() => {
-	for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+/** Makes a repository whose .git is a folder, or a file that points at a worktree's folder. */
+function repository({ worktree, branch, loose, packed, head }) {
+	const root = folder();
+	const common = worktree ? join(root, 'elsewhere/git') : join(root, '.git');
+	const gitDir = worktree ? join(common, 'worktrees/one') : common;
+	if (worktree) {
+		write(join(root, '.git'), `gitdir: ${worktree === 'relative' ? 'elsewhere/git/worktrees/one' : gitDir}\n`);
+		write(join(gitDir, 'commondir'), '../..\n');
+	}
+	write(join(gitDir, 'HEAD'), `${head ?? `ref: refs/heads/${branch}`}\n`);
+	if (loose) write(join(common, 'refs/heads', branch), `${loose}\n`);
+	if (packed) write(join(common, 'packed-refs'), ['# pack-refs with: peeled fully-peeled sorted', ...packed.map(([name, sha]) => `${sha} refs/heads/${name}`), ''].join('\n'));
+	return root;
+}
+
+const worktreeArb = fc.constantFrom(false, 'absolute', 'relative');
+
+test('the deploy platform names the commit, in a fixed order, and the repository only when none does', () => {
+	fc.assert(
+		fc.property(fc.uniqueArray(shaArb, { minLength: 4, maxLength: 4 }), fc.subarray(SOURCES), fc.subarray(SOURCES), (shas, set, blank) => {
+			const root = repository({ worktree: false, head: shas[3] });
+			const env = { ...Object.fromEntries(blank.map((name) => [name, ''])), ...Object.fromEntries(set.map((name) => [name, shas[SOURCES.indexOf(name)]])) };
+			const named = SOURCES.findIndex((name) => set.includes(name));
+			expect(resolveCommit(env, root)).toBe(shas[named === -1 ? 3 : named]);
+		})
+	);
 });
 
-describe('resolveCommit', () => {
-	test('prefers a custom SOURCE_COMMIT_SHA over everything (legacy/custom setups)', () => {
-		expect(resolveCommit({ SOURCE_COMMIT_SHA: 'abc123', SOURCE_COMMIT: 'cdef', COMMIT_REF: 'def456' })).toBe('abc123');
-	});
-
-	test('uses Coolify\'s real build-time variable SOURCE_COMMIT', () => {
-		// Coolify passes the deployed commit as SOURCE_COMMIT (its predefined
-		// build variable) — as a BuildKit secret with "Use Docker Build
-		// Secrets" on, or as --build-arg SOURCE_COMMIT otherwise.
-		expect(resolveCommit({ SOURCE_COMMIT: 'c0ffee'.padEnd(40, '0'), COMMIT_REF: 'def456' })).toBe('c0ffee'.padEnd(40, '0'));
-	});
-
-	test('falls back to the Netlify COMMIT_REF', () => {
-		expect(resolveCommit({ COMMIT_REF: 'def456' })).toBe('def456');
-	});
-
-	test('falls back to git rev-parse HEAD (full sha) when no provider variable is set', () => {
-		const sha = resolveCommit({});
-		expect(sha).toMatch(/^[0-9a-f]{40}$/);
-	});
-
-	test('never falls back silently to a truncated or empty value', () => {
-		expect(resolveCommit({})).not.toBe('');
-	});
+test('the checked-out commit is found in a plain repository and in a worktree, loose, packed or detached', () => {
+	fc.assert(
+		fc.property(worktreeArb, fc.uniqueArray(branchArb, { minLength: 2, maxLength: 4, selector: (name) => name.split('/')[0] }), fc.uniqueArray(shaArb, { minLength: 5, maxLength: 5 }), (worktree, [branch, ...others], [sha, old, ...rest]) => {
+			const neighbours = others.map((name, i) => [name, rest[i]]);
+			const find = (repo) => resolveCommit({}, repository({ worktree, branch, ...repo }));
+			expect(find({ head: sha, packed: neighbours })).toBe(sha);
+			expect(find({ loose: sha, packed: [...neighbours, [branch, old]] })).toBe(sha);
+			expect(find({ packed: [...neighbours, [branch, sha]] })).toBe(sha);
+			expect(find({ packed: [[branch, sha], ...neighbours] })).toBe(sha);
+			expect(find({ loose: sha.slice(1), packed: [[branch, sha]] })).toBe(sha);
+		}),
+		{ numRuns: 50 }
+	);
 });
 
-describe('resolveCommit without a git subprocess (S4036)', () => {
-	// A synthetic repo root: resolveCommit must read HEAD straight from .git —
-	// the old `git rev-parse HEAD` implementation ignored the root and spawned
-	// git in the test process cwd, so these all fail against the real repo.
-	const SHA = 'a'.repeat(40);
-
-	test('reads HEAD from a plain repo .git (branch ref)', () => {
-		const root = mkdtempSync(join(tmpdir(), 'moderaty-git-plain-'));
-		tempDirs.push(root);
-		mkdirSync(join(root, '.git/refs/heads'), { recursive: true });
-		writeFileSync(join(root, '.git/HEAD'), 'ref: refs/heads/main\n');
-		writeFileSync(join(root, '.git/refs/heads/main'), SHA + '\n');
-		expect(resolveCommit({}, root)).toBe(SHA);
-	});
-
-	test('reads HEAD through a worktree .git gitdir file', () => {
-		const root = mkdtempSync(join(tmpdir(), 'moderaty-git-wt-'));
-		tempDirs.push(root);
-		const gitDir = join(root, 'actual-git');
-		mkdirSync(join(gitDir, 'refs/heads'), { recursive: true });
-		writeFileSync(join(root, '.git'), `gitdir: ${gitDir}\n`);
-		writeFileSync(join(gitDir, 'HEAD'), 'ref: refs/heads/dev\n');
-		writeFileSync(join(gitDir, 'refs/heads/dev'), SHA + '\n');
-		expect(resolveCommit({}, root)).toBe(SHA);
-	});
-
-	test('reads a detached HEAD SHA', () => {
-		const root = mkdtempSync(join(tmpdir(), 'moderaty-git-detached-'));
-		tempDirs.push(root);
-		mkdirSync(join(root, '.git'), { recursive: true });
-		writeFileSync(join(root, '.git/HEAD'), SHA + '\n');
-		expect(resolveCommit({}, root)).toBe(SHA);
-	});
-
-	test('reads a packed ref when the loose ref file is absent', () => {
-		const root = mkdtempSync(join(tmpdir(), 'moderaty-git-packed-'));
-		tempDirs.push(root);
-		mkdirSync(join(root, '.git'), { recursive: true });
-		writeFileSync(join(root, '.git/HEAD'), 'ref: refs/heads/main\n');
-		writeFileSync(join(root, '.git/packed-refs'), `# pack-refs with: peeled fully-peeled sorted\n${SHA} refs/heads/main\n`);
-		expect(resolveCommit({}, root)).toBe(SHA);
-	});
-
-	test("returns 'unknown' when the root has no .git instead of resolving git from PATH", () => {
-		const root = mkdtempSync(join(tmpdir(), 'moderaty-git-none-'));
-		tempDirs.push(root);
-		expect(resolveCommit({}, root)).toBe('unknown');
-	});
+test('an unreadable repository gives "unknown", never a part of a commit or another branch', () => {
+	fc.assert(
+		fc.property(worktreeArb, branchArb, branchArb, shaArb, fc.integer({ min: 0, max: 39 }), fc.stringMatching(/^[g-z ]{1,8}$/), (worktree, branch, other, sha, length, junk) => {
+			fc.pre(branch !== other);
+			const broken = [
+				repository({ worktree, branch }),
+				repository({ worktree, branch, packed: [[other, sha], [`${branch}x`, sha]] }),
+				repository({ worktree, branch, loose: sha.slice(0, length) + junk }),
+				repository({ worktree, head: sha.slice(0, length) }),
+				repository({ worktree, head: sha + junk.trim() + 'z' }),
+				repository({ worktree, head: `z${sha}` }),
+				folder()
+			];
+			const noPointer = folder();
+			write(join(noPointer, '.git'), `${junk}\n`);
+			for (const root of [...broken, noPointer]) expect(resolveCommit({}, root)).toBe('unknown');
+		}),
+		{ numRuns: 50 }
+	);
 });
 
-describe('writeCommitMarker', () => {
-	test('writes the marker file with the full commit', () => {
-		const dir = tempStaticDir();
-		writeCommitMarker(dir, '0123456789abcdef0123456789abcdef01234567');
-		expect(readFileSync(join(dir, '__moderaty_commit.txt'), 'utf8')).toBe('0123456789abcdef0123456789abcdef01234567');
-	});
+test('the marker holds exactly the commit, whatever was there before', () => {
+	fc.assert(
+		fc.property(shaArb, shaArb, fc.array(fc.stringMatching(/^[a-z]{1,6}$/), { maxLength: 3 }), (before, commit, path) => {
+			const target = join(folder(), ...path);
+			for (const sha of [before, commit]) {
+				writeCommitMarker(target, sha);
+				expect(readFileSync(join(target, '__moderaty_commit.txt'), 'utf8')).toBe(sha);
+			}
+		}),
+		{ numRuns: 30 }
+	);
+});
 
-	test('creates the directory when missing', () => {
-		const dir = join(tempStaticDir(), 'nested', 'static');
-		writeCommitMarker(dir, 'sha');
-		expect(readFileSync(join(dir, '__moderaty_commit.txt'), 'utf8')).toBe('sha');
-	});
+test('the build step writes the marker into the static folder beside scripts/, from any working folder', async () => {
+	const root = folder();
+	const script = join(root, 'scripts/write-commit-marker.mjs');
+	mkdirSync(join(root, 'scripts'));
+	copyFileSync(fileURLToPath(new URL('./write-commit-marker.mjs', import.meta.url)), script);
+	await fc.assert(
+		fc.asyncProperty(shaArb, async (sha) => {
+			const run = await runNode([script], { cwd: folder(), env: { SOURCE_COMMIT_SHA: sha } });
+			expect(run, run.output).toMatchObject({ code: 0 });
+			expect(readFileSync(join(root, 'static/__moderaty_commit.txt'), 'utf8')).toBe(sha);
+		}),
+		{ numRuns: 3 }
+	);
 });

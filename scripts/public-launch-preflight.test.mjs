@@ -1,124 +1,165 @@
-import assert from 'node:assert/strict';
-import { test } from 'vitest';
+import fc from 'fast-check';
+import { expect, test, vi } from 'vitest';
+import '../src/lib/server/testarbitraries';
 import { runPreflight } from './public-launch-preflight.mjs';
+import { runScript } from './test-fixtures/run-script.mjs';
 
-const SHA = 'a'.repeat(40);
-const BASE = 'https://launch.example.test';
-const goodHealth = () => new Response('{"status":"ok"}', { status: 200 });
-const goodCommit = () => new Response(`${SHA}\n`, { status: 200 });
+const LIMIT = 4096;
+const CANARY = 'canary-value';
+const shaArb = fc.stringMatching(/^[a-f0-9]{40}$/);
+const originArb = fc.stringMatching(/^[a-z]{1,10}\.example(:8443)?$/).map((host) => `https://${host}`);
+const mixedCase = (text, upper) => (upper ? text.toUpperCase() : text);
 
-function fakeResponses(responses, calls = []) {
-	return async (url, options) => {
-		calls.push({ url: new URL(url), options });
-		const next = responses.shift();
-		if (next instanceof Error) throw next;
-		assert.ok(next, 'unexpected extra request');
-		return next;
-	};
-}
-
-test('passes only after healthy database response and the exact expected commit', async () => {
-	const calls = [];
-	const result = await runPreflight(BASE, SHA, fakeResponses([goodHealth(), goodCommit()], calls));
-	assert.equal(result.ok, true);
-	assert.equal(result.checks.length, 2);
-	assert.deepEqual(calls.map(({ url }) => url.pathname), ['/api/health', '/__moderaty_commit.txt']);
-	assert.ok(calls[1].url.searchParams.has('preflight'));
-	for (const { options } of calls) {
-		assert.equal(options.method, 'GET');
-		assert.equal(options.redirect, 'error');
-		assert.equal(options.credentials, 'omit');
-		assert.equal(options.headers.Authorization, undefined);
-		assert.ok(options.signal instanceof AbortSignal);
-	}
-});
-
-test('reports database failure but still verifies the release without leaking the body', async () => {
-	const result = await runPreflight(BASE, SHA, fakeResponses([new Response('secret-body', { status: 503 }), goodCommit()]));
-	assert.equal(result.ok, false);
-	assert.equal(result.checks[0].httpStatus, 503);
-	assert.equal(result.checks[0].ok, false);
-	assert.equal(result.checks[1].ok, true);
-	assert.ok(!JSON.stringify(result).includes('secret-body'));
-});
-
-for (const body of ['<html>proxy error</html>', '{}', '[]', '{"status":"degraded"}']) {
-	test(`rejects a false-positive health body: ${body}`, async () => {
-		const result = await runPreflight(BASE, SHA, fakeResponses([new Response(body), goodCommit()]));
-		assert.equal(result.ok, false);
-		assert.equal(result.checks[0].ok, false);
-	});
-}
-
-for (const body of ['unknown', 'b'.repeat(40), '<html>login</html>']) {
-	test(`rejects an unknown, stale or non-release commit marker: ${body.slice(0, 10)}`, async () => {
-		const result = await runPreflight(BASE, SHA, fakeResponses([goodHealth(), new Response(body)]));
-		assert.equal(result.ok, false);
-		assert.equal(result.checks[1].ok, false);
-	});
-}
-
-test('does not print a failed fetch exception that might contain a secret', async () => {
-	const result = await runPreflight(BASE, SHA, fakeResponses([new Error('sensitive-url-token'), goodCommit()]));
-	assert.equal(result.ok, false);
-	assert.ok(!JSON.stringify(result).includes('sensitive-url-token'));
-	assert.equal(result.checks[0].detail, 'Request failed or timed out');
-});
-
-test('rejects credentialed URLs, query strings, HTTP and non-root paths before any request', async () => {
-	for (const base of ['https://user:password@example.test', `${BASE}?secret=value`, 'http://example.test', `${BASE}/api/cron`, `${BASE}#fragment`]) {
-		await assert.rejects(runPreflight(base, SHA, async () => assert.fail('network must not run')), /plain HTTPS origin/);
-	}
-});
-
-test('requires a complete expected SHA before any request', async () => {
-	for (const expected of ['', 'unknown', 'f717d70']) {
-		await assert.rejects(runPreflight(BASE, expected, async () => assert.fail('network must not run')), /40-character commit SHA/);
-	}
-});
-
-test('rejects oversized response bodies without printing them', async () => {
-	const body = 'sensitive'.repeat(1000);
-	const result = await runPreflight(BASE, SHA, fakeResponses([new Response(body), goodCommit()]));
-	assert.equal(result.ok, false);
-	assert.ok(!JSON.stringify(result).includes('sensitive'));
-});
-
-test('stops and cancels an oversized response stream before buffering the rest', async () => {
-	let cancelled = false;
-	let pulls = 0;
-	const body = new ReadableStream({
-		pull(controller) {
-			pulls++;
-			if (pulls <= 3) controller.enqueue(new Uint8Array(4097));
-			else controller.close();
+/** Serves the text in pieces of the given size and notes whether the reader stopped early. */
+function streamOf(text, step) {
+	const bytes = new TextEncoder().encode(text);
+	const seen = { sent: 0, cancelled: false };
+	const body = new ReadableStream(
+		{
+			pull(controller) {
+				if (seen.sent >= bytes.length) return controller.close();
+				controller.enqueue(bytes.slice(seen.sent, seen.sent + step));
+				seen.sent += step;
+			},
+			cancel: () => {
+				seen.cancelled = true;
+			}
 		},
-		cancel() { cancelled = true; }
-	});
+		{ highWaterMark: 0 }
+	);
+	return { body, seen };
+}
 
-	const result = await runPreflight(BASE, SHA, fakeResponses([new Response(body), goodCommit()]));
+/** How one endpoint answers, and what the check must then say. `good` builds the body that passes. */
+const answerArb = (good, wrong) =>
+	fc.oneof(
+		fc.record({ kind: fc.constant('good'), status: fc.constant(200), text: good }),
+		fc.record({ kind: fc.constant('wrong'), status: fc.constant(200), text: wrong }),
+		fc.record({ kind: fc.constant('status'), status: fc.integer({ min: 201, max: 599 }).filter((status) => ![204, 205, 304].includes(status)), text: good.map((text) => text + CANARY) }),
+		fc.record({ kind: fc.constant('silent'), status: fc.constant(0), text: fc.constant(CANARY) }),
+		// Too large by bytes: a passing body with padding, in letters of one or two bytes.
+		fc.record({ kind: fc.constant('large'), status: fc.constant(200), text: fc.tuple(good, fc.constantFrom(' ', 'é'), fc.integer({ min: LIMIT + 1, max: LIMIT * 4 })).map(([text, letter, size]) => text + letter.repeat(Math.ceil(size / Buffer.byteLength(letter)))) })
+	);
 
-	assert.equal(result.checks[0].detail, 'Unexpected oversized response');
-	assert.equal(cancelled, true);
-	assert.ok(pulls <= 2, 'must stop consuming after the first oversized chunk');
-	assert.equal(result.checks[1].ok, true);
+const padding = fc.tuple(fc.constantFrom('', ' ', '\n'), fc.constantFrom('', '\n', ' \n'));
+const healthArb = answerArb(
+	fc.tuple(padding, fc.dictionary(fc.stringMatching(/^[a-r]{1,5}$/), fc.string({ maxLength: 20 }), { maxKeys: 3 }), fc.boolean()).map(([[before, after], extra, full]) => {
+		const text = `${before}${JSON.stringify({ ...extra, status: 'ok' })}${after}`;
+		return full ? text + ' '.repeat(LIMIT - Buffer.byteLength(text)) : text;
+	}),
+	fc.oneof(
+		fc.stringMatching(/^[a-z]{1,10}$/).filter((status) => status !== 'ok').map((status) => JSON.stringify({ status, detail: CANARY })),
+		fc.constantFrom('', '{}', '[]', 'null', '"ok"', '[{"status":"ok"}]', '{"status":true}', '{"status":"OK"}', `<html>${CANARY}</html>`, `{"status":"ok"}${CANARY}`)
+	)
+);
+const scenarioArb = fc.record({ origin: originArb, sha: shaArb, upper: fc.boolean(), step: fc.integer({ min: 1, max: 5000 }) }).chain((base) =>
+	fc.record({
+		...Object.fromEntries(Object.entries(base).map(([key, value]) => [key, fc.constant(value)])),
+		health: healthArb,
+		release: answerArb(
+			fc.tuple(padding, fc.boolean()).map(([[before, after], upper]) => `${before}${mixedCase(base.sha, upper)}${after}`),
+			fc.oneof(shaArb.filter((sha) => sha !== base.sha), fc.constantFrom('', 'unknown', base.sha.slice(1), `${base.sha}0`, `g${base.sha.slice(1)}`, `<html>${CANARY}</html>`))
+		)
+	})
+);
+
+test('a release passes only when its database is healthy and it serves the expected commit, and nothing it says is repeated', async () => {
+	await fc.assert(
+		fc.asyncProperty(scenarioArb, async ({ origin, sha, upper, step, ...answers }) => {
+			const streams = [];
+			const fetch = vi.fn(async (url) => {
+				const answer = new URL(url).pathname === '/api/health' ? answers.health : answers.release;
+				if (answer.kind === 'silent') throw new Error(CANARY);
+				const stream = streamOf(answer.text, step);
+				streams.push({ kind: answer.kind, seen: stream.seen });
+				return new Response(stream.body, { status: answer.status });
+			});
+			const report = await runPreflight(origin, mixedCase(sha, upper), fetch);
+
+			const passes = Object.fromEntries(Object.entries(answers).map(([name, answer]) => [name, answer.kind === 'good']));
+			expect(Object.fromEntries(report.checks.map((check) => [check.name, check.ok]))).toEqual(passes);
+			expect(report.ok).toBe(passes.health && passes.release);
+			expect(report).toMatchObject({ origin, expectedCommit: sha });
+			expect(JSON.stringify(report)).not.toContain(CANARY);
+			for (const check of report.checks) {
+				const answer = answers[check.name];
+				expect(check.httpStatus).toBe(answer.kind === 'silent' ? undefined : answer.status);
+				expect(check.detail.trim()).not.toBe('');
+				expect(check.elapsedMs).toBeGreaterThanOrEqual(0);
+			}
+			const served = answers.release.text.trim().toLowerCase();
+			expect(report.checks[1].observedCommit).toBe(answers.release.status === 200 && /^[a-f0-9]{40}$/.test(served) && answers.release.kind !== 'large' ? served : undefined);
+			for (const { kind, seen } of streams) {
+				if (kind === 'large' || kind === 'status') expect(seen.sent).toBeLessThanOrEqual(LIMIT + step);
+				if (kind === 'status') expect(seen.cancelled).toBe(true);
+			}
+
+			const requests = fetch.mock.calls.map(([url, options]) => ({ url: new URL(url), options }));
+			expect(requests.map(({ url }) => url.origin + url.pathname)).toEqual([`${origin}/api/health`, `${origin}/__moderaty_commit.txt`]);
+			// The commit marker is asked for past any cache.
+			const busters = [...requests[1].url.searchParams];
+			expect(busters).toHaveLength(1);
+			for (const part of busters[0]) expect(part).not.toBe('');
+			for (const { options } of requests) {
+				expect(options).toMatchObject({ method: 'GET', redirect: 'error', credentials: 'omit', cache: 'no-store' });
+				expect(Object.keys(options.headers).sort()).toEqual(['Accept', 'Cache-Control']);
+				expect(options.signal).toBeInstanceOf(AbortSignal);
+			}
+		}),
+		{ numRuns: 400 }
+	);
 });
 
-test('enforces the response limit in bytes rather than UTF-16 characters', async () => {
-	const body = 'é'.repeat(3000);
-	const result = await runPreflight(BASE, SHA, fakeResponses([new Response(body), goodCommit()]));
-	assert.equal(result.checks[0].detail, 'Unexpected oversized response');
+test('an endless reply is cut off and its stream closed', async () => {
+	await fc.assert(
+		fc.asyncProperty(shaArb, fc.integer({ min: 1, max: 9000 }), async (sha, size) => {
+			let sent = 0;
+			const cancel = vi.fn();
+			const endless = () => new Response(new ReadableStream({ pull: (controller) => {
+				sent += size;
+				controller.enqueue(new Uint8Array(size).fill(32));
+			}, cancel }, { highWaterMark: 0 }));
+			const report = await runPreflight('https://app.example', sha, async () => endless());
+			expect(report.ok).toBe(false);
+			expect(cancel).toHaveBeenCalledTimes(2);
+			expect(sent).toBeLessThanOrEqual(2 * (LIMIT + size));
+		}),
+		{ numRuns: 30 }
+	);
 });
 
-test('accepts valid JSON at the exact 4 KiB limit across streamed chunks', async () => {
-	const bytes = new TextEncoder().encode('{"status":"ok"}'.padEnd(4096, ' '));
-	const body = new ReadableStream({
-		start(controller) {
-			controller.enqueue(bytes.slice(0, 11));
-			controller.enqueue(bytes.slice(11));
-			controller.close();
-		}
-	});
-	const result = await runPreflight(BASE, SHA, fakeResponses([new Response(body), goodCommit()]));
-	assert.equal(result.ok, true);
+const badArgumentsArb = fc.oneof(
+	fc.tuple(
+		fc.oneof(
+			originArb.chain((origin) => fc.constantFrom(origin.replace('https', 'http'), `${origin}/${CANARY}`, `${origin}/?key=${CANARY}`, `${origin}#${CANARY}`, origin.replace('//', `//${CANARY}@`), origin.replace('//', `//:${CANARY}@`))),
+			fc.constantFrom('', 'app.example', '//app.example', 'file:///')
+		),
+		shaArb
+	),
+	fc.tuple(originArb, fc.oneof(fc.stringMatching(/^[a-f0-9]{0,39}$/), shaArb.map((sha) => `${sha}0`), shaArb.map((sha) => `${sha.slice(1)}${CANARY[2]}`)))
+);
+
+test('an address that is not a plain https origin and an incomplete commit are refused before anything is sent', async () => {
+	await fc.assert(
+		fc.asyncProperty(badArgumentsArb, async ([origin, sha]) => {
+			const fetch = vi.fn();
+			// The error says which of the two is wrong.
+			await expect(runPreflight(origin, sha, fetch)).rejects.toThrow(/^[a-f0-9]{40}$/.test(sha) ? /origin/ : /commit/);
+			expect(fetch).not.toHaveBeenCalled();
+		}),
+		{ numRuns: 200 }
+	);
+});
+
+test('the command ends with a failure and keeps what it was given to itself when the arguments are wrong', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.oneof(badArgumentsArb, fc.array(fc.constant(`https://${CANARY}.example`), { maxLength: 4 }).filter((args) => args.length !== 2)), async (args) => {
+			const result = await runScript('public-launch-preflight', { args });
+			expect(result.code).toBe(2);
+			expect(result.stdout).toBe('');
+			expect(result.stderr.trim()).not.toBe('');
+			expect(result.output).not.toContain(CANARY);
+		}),
+		{ numRuns: 12 }
+	);
 });

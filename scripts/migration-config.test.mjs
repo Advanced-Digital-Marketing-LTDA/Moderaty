@@ -1,62 +1,88 @@
-import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
-import { promisify } from 'node:util';
-import { describe, expect, test } from 'vitest';
-import { loadMigrationConfig } from './migration-config.mjs';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import fc from 'fast-check';
+import { afterEach, expect, test, vi } from 'vitest';
+import { loadMigrationConfig, readJournal } from './migration-config.mjs';
+import { temporaryFolders } from './test-fixtures/run-script.mjs';
 
-const execFileAsync = promisify(execFile);
-const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'reconcile-migrations.mjs');
+const folder = temporaryFolders('migration-config');
+const wordArb = fc.stringMatching(/^[a-z0-9-]{1,12}$/);
+const remoteArb = fc.tuple(fc.constantFrom('libsql', 'https', 'http', 'wss'), wordArb).map(([scheme, host]) => `${scheme}://${host}.example`);
+const localArb = wordArb.map((name) => `file:${name}.db`);
 
-describe('loadMigrationConfig (shared by the migration CLI scripts)', () => {
-	test('resolves the default meta dir and journal path for a remote DB', () => {
-		const cfg = loadMigrationConfig({ argv: [], env: { TURSO_DATABASE_URL: 'libsql://example.turso.io', TURSO_AUTH_TOKEN: 'tok' } });
-		expect(cfg.url).toBe('libsql://example.turso.io');
-		expect(cfg.journalPath.endsWith('drizzle/meta/_journal.json')).toBe(true);
-	});
+afterEach(() => vi.restoreAllMocks());
 
-	test('accepts an explicit meta dir and skips the token requirement for file: URLs', () => {
-		const cfg = loadMigrationConfig({ argv: ['custom/meta'], env: { TURSO_DATABASE_URL: 'file:local.db' } });
-		expect(cfg.metaDir).toBe('custom/meta');
-		expect(cfg.authToken).toBeUndefined();
-	});
+/** Runs a step that may end the process; returns its exit code and what it printed. */
+function refusal(step) {
+	const exit = vi.spyOn(process, 'exit').mockImplementation((code) => { throw Object.assign(new Error('exited'), { code }); });
+	const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+	error.mockClear();
+	try {
+		return { value: step() };
+	} catch (thrown) {
+		if (thrown.message !== 'exited') throw thrown;
+		return { code: thrown.code, printed: error.mock.calls.flat().join('\n') };
+	} finally {
+		exit.mockRestore();
+	}
+}
 
-	test('the CLI exits 1 with a loud message when TURSO_DATABASE_URL is missing', async () => {
-		const { TURSO_DATABASE_URL: _u, TURSO_AUTH_TOKEN: _t, ...rest } = process.env;
-		await expect(execFileAsync('node', [SCRIPT], { env: rest })).rejects.toThrow(/TURSO_DATABASE_URL is not set/);
-	});
+test('usable settings are passed on unchanged, and the journal is always inside the migration folder', () => {
+	fc.assert(
+		fc.property(fc.oneof(remoteArb, localArb), wordArb, fc.option(wordArb), (url, token, metaDir) => {
+			const config = loadMigrationConfig({ argv: metaDir ? [metaDir] : [], env: { TURSO_DATABASE_URL: url, TURSO_AUTH_TOKEN: token } });
+			expect(config).toMatchObject({ url, authToken: token, journalPath: join(config.metaDir, '_journal.json') });
+			if (metaDir) expect(config.metaDir).toBe(metaDir);
+			else expect(readJournal(config.journalPath).entries.length).toBeGreaterThan(0);
+		})
+	);
+});
 
-	test('the CLI exits 1 with a loud message when the journal is missing', async () => {
-		const { TURSO_DATABASE_URL: _u, TURSO_AUTH_TOKEN: _t, ...rest } = process.env;
-		const tmp = mkdtempSync(join(tmpdir(), 'reconcile-no-journal-'));
-		try {
-			await expect(
-				execFileAsync('node', [SCRIPT, tmp], { env: { ...rest, TURSO_DATABASE_URL: 'file:local.db' } })
-			).rejects.toThrow(/no journal at/);
-		} finally {
-			rmSync(tmp, { recursive: true, force: true });
-		}
-	});
+test('only a local database needs no token', () => {
+	fc.assert(
+		fc.property(fc.oneof(remoteArb, localArb), wordArb, fc.constantFrom({}, { TURSO_AUTH_TOKEN: '' }), (url, scriptName, noToken) => {
+			const result = refusal(() => loadMigrationConfig({ argv: [], env: { TURSO_DATABASE_URL: url, ...noToken }, scriptName }));
+			if (url.startsWith('file:')) expect(result.value).toMatchObject({ url });
+			else {
+				expect(result.code).toBe(1);
+				expect(result.printed).toContain(scriptName);
+				expect(result.printed).toContain('TURSO_AUTH_TOKEN');
+			}
+		})
+	);
+});
 
-	test('the CLI exits 1 with a loud message when the journal is malformed', async () => {
-		const { TURSO_DATABASE_URL: _u, TURSO_AUTH_TOKEN: _t, ...rest } = process.env;
-		const tmp = mkdtempSync(join(tmpdir(), 'reconcile-bad-journal-'));
-		try {
-			writeFileSync(join(tmp, '_journal.json'), '{ not json');
-			await expect(
-				execFileAsync('node', [SCRIPT, tmp], { env: { ...rest, TURSO_DATABASE_URL: 'file:local.db' } })
-			).rejects.toThrow(/cannot read journal/);
-		} finally {
-			rmSync(tmp, { recursive: true, force: true });
-		}
-	});
+test('a missing database address and extra arguments stop the script and say which', () => {
+	fc.assert(
+		fc.property(fc.array(wordArb, { minLength: 2, maxLength: 4 }), remoteArb, wordArb, wordArb, fc.constantFrom({}, { TURSO_DATABASE_URL: '' }), (argv, url, token, scriptName, noUrl) => {
+			const extra = refusal(() => loadMigrationConfig({ argv, env: { TURSO_DATABASE_URL: url, TURSO_AUTH_TOKEN: token }, scriptName }));
+			expect(extra.code).toBe(1);
+			expect(extra.printed).toContain(`${scriptName}.mjs [meta-dir]`);
+			const missing = refusal(() => loadMigrationConfig({ argv: argv.slice(0, 1), env: { ...noUrl, TURSO_AUTH_TOKEN: token }, scriptName }));
+			expect(missing.code).toBe(1);
+			expect(missing.printed).toContain(scriptName);
+			expect(missing.printed).toContain('TURSO_DATABASE_URL');
+		})
+	);
+});
 
-	test('the CLI exits 1 when more than one argv is supplied', async () => {
-		const { TURSO_DATABASE_URL: _u, TURSO_AUTH_TOKEN: _t, ...rest } = process.env;
-		await expect(
-			execFileAsync('node', [SCRIPT, 'meta', 'extra'], { env: { ...rest, TURSO_DATABASE_URL: 'libsql://x.turso.io', TURSO_AUTH_TOKEN: 'tok' } })
-		).rejects.toThrow(/Usage: node scripts\/reconcile-migrations\.mjs \[meta-dir\]/);
-	});
+test('a journal is read as written; a missing or damaged one stops the script and names the file', () => {
+	fc.assert(
+		fc.property(fc.jsonValue(), wordArb, (journal, scriptName) => {
+			const path = join(folder(), '_journal.json');
+			const missing = refusal(() => readJournal(path, scriptName));
+			writeFileSync(path, JSON.stringify(journal));
+			expect(JSON.stringify(readJournal(path, scriptName))).toBe(JSON.stringify(journal));
+			writeFileSync(path, `{${JSON.stringify(journal)}`);
+			const damaged = refusal(() => readJournal(path, scriptName));
+			for (const stopped of [missing, damaged]) {
+				expect(stopped.code).toBe(1);
+				expect(stopped.printed).toContain(scriptName);
+				expect(stopped.printed).toContain(path);
+			}
+			// The two causes need different repairs.
+			expect(missing.printed).not.toBe(damaged.printed);
+		}),
+		{ numRuns: 50 }
+	);
 });

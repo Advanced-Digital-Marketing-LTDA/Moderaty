@@ -1,6 +1,20 @@
-import { test, expect } from './support/fixture';
 import { writeFile } from 'node:fs/promises';
+import fc from 'fast-check';
+import type { Page } from '@playwright/test';
+import { test, expect } from './support/fixture';
 import { protectedHandle, protectedDisplayName, protectedAuthorId, controlAuthorId } from './support/youtube-fixtures.mjs';
+
+const bareHandle = protectedHandle.slice(1);
+/** The handle as an owner may type it: any casing, with or without the @, with spaces around it. */
+const writtenArb = fc
+	.tuple(fc.constantFrom('', ' ', '  '), fc.constantFrom('', '@'), fc.array(fc.boolean(), { minLength: bareHandle.length, maxLength: bareHandle.length }), fc.constantFrom('', ' '))
+	.map(([before, at, upper, after]) => before + at + [...bareHandle].map((letter, index) => (upper[index] ? letter.toUpperCase() : letter)).join('') + after);
+const removeButton = (page: Page) => page.getByRole('button', { name: `Remove protected handle ${bareHandle}`, exact: true });
+async function addHandle(page: Page, written: string) {
+	await page.getByRole('textbox', { name: 'Protected handle', exact: true }).fill(written);
+	await page.getByRole('button', { name: 'Add handle', exact: true }).click();
+	await expect(removeButton(page)).toBeVisible();
+}
 
 test('a UI-added protected handle survives reload and prevents a ban despite a different display name', async ({ app, page, context }, testInfo) => {
 	const browserErrors: string[] = [];
@@ -13,15 +27,24 @@ test('a UI-added protected handle survives reload and prevents a ban despite a d
 	});
 	await context.addCookies([{ name: 'moderaty_session', value: app.token, url: app.baseURL, httpOnly: true, sameSite: 'Lax' }]);
 	await page.goto(`${app.baseURL}/channels/${app.channelId}/rules`);
-	await expect(page.getByRole('heading', { name: 'Protected handles', exact: true })).toBeVisible();
-	await page.getByRole('textbox', { name: 'Protected handle', exact: true }).fill(protectedHandle);
-	await page.getByRole('button', { name: 'Add handle', exact: true }).click();
-	await expect(page.getByRole('button', { name: 'Remove protected handle protected_creator', exact: true })).toBeVisible();
-	await page.reload();
-	await expect(page.getByRole('button', { name: 'Remove protected handle protected_creator', exact: true })).toBeVisible();
-	await expect(page.locator('code').filter({ hasText: /^@protected_creator$/ })).toBeVisible();
+	await page.waitForLoadState('networkidle');
+	// Each way of writing the handle protects it and lasts; the last one stays for the run below.
+	await fc.assert(
+		fc.asyncProperty(writtenArb, async (written) => {
+			if (await removeButton(page).count()) {
+				await removeButton(page).click();
+				await expect(removeButton(page)).toHaveCount(0);
+			}
+			await addHandle(page, written);
+			await page.reload();
+			await page.waitForLoadState('networkidle');
+			await expect(removeButton(page)).toBeVisible();
+			await expect(page.locator('code').getByText(protectedHandle, { exact: true })).toBeVisible();
+		}),
+		{ numRuns: 4 }
+	);
 	expect((await app.state()).handles[0]).not.toHaveProperty('resolvedChannelId');
-	expect((await app.state()).handles).toEqual([expect.objectContaining({ channelId: app.channelId, handle: 'protected_creator' })]);
+	expect((await app.state()).handles).toEqual([expect.objectContaining({ channelId: app.channelId, handle: bareHandle })]);
 	const screenshotPath = testInfo.outputPath('protected-handle-persisted.png');
 	await page.screenshot({ path: screenshotPath, fullPage: true });
 	await testInfo.attach('protected-handle-after-reload', { path: screenshotPath, contentType: 'image/png' });
@@ -55,7 +78,7 @@ test('a UI-added protected handle survives reload and prevents a ban despite a d
 	expect.soft(observed.comments.find(row => row.id === 'protected-comment')).toMatchObject({ status: 'approved', decidedBy: 'allowlist' });
 	expect.soft(observed.actions.filter(row => row.commentId === 'protected-comment')).toEqual([]);
 	expect.soft(bannedIds).not.toContain('protected-comment');
-	expect.soft(observed.audits).toContainEqual(expect.objectContaining({ commentId: 'protected-comment', action: 'approve', reason: 'protected handle', authorHandle: 'protected_creator' }));
+	expect.soft(observed.audits).toContainEqual(expect.objectContaining({ commentId: 'protected-comment', action: 'approve', reason: 'protected handle', authorHandle: bareHandle }));
 	expect.soft(observed.result.acted).toBe(1);
 });
 
@@ -65,21 +88,18 @@ test('one customer\'s protection and pages never reach another customer', async 
 		await context.addCookies([{ name: 'moderaty_session', value: token, url: app.baseURL, httpOnly: true, sameSite: 'Lax' }]);
 	};
 	const rules = (channelId: string) => `${app.baseURL}/channels/${channelId}/rules`;
-	const added = page.getByRole('button', { name: 'Remove protected handle protected_creator', exact: true });
 
 	await signIn(app.token);
 	await page.goto(rules(app.channelId));
-	await page.getByRole('textbox', { name: 'Protected handle', exact: true }).fill(protectedHandle);
-	await page.getByRole('button', { name: 'Add handle', exact: true }).click();
-	await expect(added).toBeVisible();
+	await addHandle(page, protectedHandle);
 
 	// The second customer cannot open the first one's page and sees nothing of it on their own.
 	await signIn(app.otherToken);
 	expect((await page.goto(rules(app.channelId)))?.status()).toBe(404);
-	await expect(added).toHaveCount(0);
+	await expect(removeButton(page)).toHaveCount(0);
 	expect((await page.goto(rules(app.otherChannelId)))?.status()).toBe(200);
 	await expect(page.getByRole('heading', { name: 'Protected handles', exact: true })).toBeVisible();
-	await expect(added).toHaveCount(0);
+	await expect(removeButton(page)).toHaveCount(0);
 
 	await app.run(app.otherChannelId);
 	const observed = await app.run(app.channelId);

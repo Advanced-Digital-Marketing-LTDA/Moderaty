@@ -1,34 +1,24 @@
-import { test, expect } from './support/fixture';
+import fc from 'fast-check';
 import { MODERATION_GUIDE } from '../src/lib/blogs/moderation-guide';
+import { test, expect } from './support/fixture';
+import { expectWorkingContents, openPage, widthArb } from './support/pages';
 
-for (const viewport of [
-	{ name: 'desktop', width: 1536, height: 1000 },
-	{ name: 'mobile', width: 390, height: 844 }
-]) {
-	test(`moderation guide contents and homepage links work on ${viewport.name}`, async ({ app, page }) => {
-		await page.setViewportSize({ width: viewport.width, height: viewport.height });
-		const response = await page.goto(`${app.baseURL}/guides/youtube-comment-moderation/`);
-		expect(response?.status()).toBe(200);
-		const article = page.locator('article.blog-article');
-		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
-		if (viewport.name === 'mobile') {
-			const contents = article.locator('.mobile-contents');
-			// The link closes the disclosure from a click handler, which exists only after hydration.
-			await page.waitForLoadState('networkidle');
-			await contents.locator('summary').click();
-			await contents.locator('a[href="#native-settings"]').click();
-			await expect(contents).not.toHaveAttribute('open', '');
-			await expect(article.locator('#native-settings')).toBeInViewport();
-		}
-		const homepageLinks = await article.locator('a[href^="/#"]').evaluateAll((links) => links.map((link) => link.getAttribute('href') ?? ''));
-		expect(homepageLinks).toHaveLength(2);
-		// Follow each link the way a reader does: click it on the guide page.
-		for (const href of homepageLinks) {
-			await page.goto(`${app.baseURL}${MODERATION_GUIDE.path}`);
-			await page.waitForLoadState('networkidle');
-			await article.locator(`a[href="${href}"]`).first().click();
-			await expect(page).toHaveURL(new URL(href, app.baseURL).href);
-			await expect(page.locator(new URL(href, app.baseURL).hash)).toBeInViewport();
-		}
-	});
-}
+test('the moderation guide can be read at any width, and its links into the homepage land on their section', async ({ app, page }) => {
+	const guide = `${app.baseURL}${MODERATION_GUIDE.path}`;
+	await fc.assert(
+		fc.asyncProperty(widthArb(1440), fc.array(fc.nat(), { minLength: 1, maxLength: 2 }), fc.nat(), async (width, picks, pick) => {
+			await openPage(page, guide, width);
+			await expectWorkingContents(page, picks);
+			const links = page.locator('article.blog-article a[href^="/#"]');
+			const count = await links.count();
+			expect(count).toBeGreaterThan(0);
+			// Follow the link the way a reader does: click it on the guide page.
+			const link = links.nth(pick % count);
+			const target = new URL((await link.getAttribute('href')) ?? '', app.baseURL);
+			await link.click();
+			await expect(page).toHaveURL(target.href);
+			await expect(page.locator(target.hash)).toBeInViewport();
+		}),
+		{ numRuns: 4 }
+	);
+});

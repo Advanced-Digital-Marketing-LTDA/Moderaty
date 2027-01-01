@@ -1,75 +1,68 @@
-// Behavior tests for db-preflight.mjs. The script exists because drizzle-kit
-// exits 1 with no output on connection failures (2026-09-17: an expired Turso
-// token cost a full deploy-debug cycle on a silent spinner). These tests pin
-// the contract: a usable database exits 0, and ANY failure exits non-zero with
-// the underlying driver error on stderr — never silently.
-
-import { execFile } from 'node:child_process';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+// drizzle-kit exits 1 with no output when it cannot connect, so this script
+// runs first: a usable database passes, and every other one stops the deploy
+// with the driver's own error.
+import { chmodSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
-import { afterAll, describe, expect, it } from 'vitest';
+import fc from 'fast-check';
+import { expect, test } from 'vitest';
+import { runScript, temporaryDatabases, temporaryFolders, withDatabase } from './test-fixtures/run-script.mjs';
 
-const execFileAsync = promisify(execFile);
-const SCRIPT = fileURLToPath(new URL('./db-preflight.mjs', import.meta.url));
-
-const tmp = mkdtempSync(join(tmpdir(), 'db-preflight-test-'));
-
-afterAll(() => {
-	rmSync(tmp, { recursive: true, force: true });
+const database = temporaryDatabases('db-preflight');
+const folder = temporaryFolders('db-preflight-files');
+const wordArb = fc.stringMatching(/^[a-z]{1,8}$/);
+const preflight = (url, token = '') => runScript('db-preflight', { env: { TURSO_DATABASE_URL: url, TURSO_AUTH_TOKEN: token } });
+const contents = (url) => withDatabase(url, async (client) => {
+	const tables = (await client.execute('SELECT name, sql FROM sqlite_master ORDER BY name')).rows;
+	return Promise.all(tables.map(async ({ name, sql }) => [name, sql, (await client.execute(`SELECT * FROM "${name}"`)).rows]));
 });
 
-function runPreflight(env) {
-	return execFileAsync('node', [SCRIPT], { env: { ...process.env, ...env } });
+/** Fails unless the deploy stops and the reason is on stderr, where the deploy log shows it. */
+function expectBlocked(run, reason) {
+	expect(run.code).toBe(1);
+	expect(run.stderr).toMatch(reason);
+	expect(run.stderr).toContain('blocking the deploy');
+	expect(run.stdout).toBe('');
 }
 
-describe('db-preflight', () => {
-	it('exits 0 against a reachable database (file: URL)', async () => {
-		const { stdout } = await runPreflight({
-			TURSO_DATABASE_URL: `file:${join(tmp, 'preflight.db')}`,
-			TURSO_AUTH_TOKEN: ''
-		});
-		expect(stdout).toContain('credentials accepted');
-	});
-
-	it('exits non-zero and prints the real driver error when the URL is malformed', async () => {
-		try {
-			await runPreflight({ TURSO_DATABASE_URL: 'not-a-url', TURSO_AUTH_TOKEN: '' });
-			expect.unreachable('a malformed database URL must fail loudly');
-		} catch (error) {
-			expect(error.code).not.toBe(0);
-			const stderr = `${error.stderr ?? ''}`;
-			expect(stderr).toContain('db-preflight:');
-			expect(stderr).toContain('URL_INVALID');
-			expect(stderr).toContain('blocking the deploy');
-			const stdout = `${error.stdout ?? ''}`;
-			expect(stdout).not.toContain('db-preflight:');
-		}
-	});
-
-	it('exits non-zero when reads work but writes are denied', async () => {
-		// The write probe exists because a valid-but-read-only credential
-		// passes SELECT 1 yet fails the migration's first write — the same
-		// silent exit 1 this preflight was built to diagnose.
-		const roPath = join(tmp, 'readonly.db');
-		writeFileSync(roPath, '');
-		chmodSync(roPath, 0o444);
-		try {
-			await runPreflight({
-				TURSO_DATABASE_URL: `file:${roPath}`,
-				TURSO_AUTH_TOKEN: ''
+test('a writable database passes and keeps exactly what it held', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.uniqueArray(wordArb, { maxLength: 3 }), fc.array(fc.string(), { maxLength: 3 }), async (tables, values) => {
+			const url = database();
+			await withDatabase(url, async (client) => {
+				for (const table of tables) {
+					await client.execute(`CREATE TABLE "t_${table}" (value TEXT)`);
+					for (const value of values) await client.execute({ sql: `INSERT INTO "t_${table}" VALUES (?)`, args: [value] });
+				}
 			});
-			expect.unreachable('a read-only database must fail the write probe');
-		} catch (error) {
-			expect(error.code).not.toBe(0);
-			const stderr = `${error.stderr ?? ''}`;
-			expect(stderr).toContain('db-preflight:');
-			expect(stderr).toContain('blocking the deploy');
-			expect(stderr).toMatch(/read.only|READONLY/i);
-		} finally {
-			chmodSync(roPath, 0o644); // let rmSync remove it
-		}
-	});
+			const before = await contents(url);
+			const run = await preflight(url);
+			expect(run, run.output).toMatchObject({ code: 0, stderr: '' });
+			expect(run.stdout).not.toBe('');
+			expect(await contents(url)).toEqual(before);
+		}),
+		{ numRuns: 4 }
+	);
+});
+
+test('an address that is no database, or that nobody answers, stops the deploy with the real error', async () => {
+	await fc.assert(
+		fc.asyncProperty(wordArb, fc.integer({ min: 1, max: 9 }), async (word, port) => {
+			expectBlocked(await preflight(word), /URL_INVALID/);
+			expectBlocked(await preflight(`http://127.0.0.1:${port}`, word), /fetch failed|ECONNREFUSED|bad port/i);
+		}),
+		{ numRuns: 3 }
+	);
+});
+
+test('a database that can be read but not written stops the deploy', async () => {
+	await fc.assert(
+		fc.asyncProperty(wordArb, async (name) => {
+			const path = join(folder(), `${name}.db`);
+			writeFileSync(path, '');
+			expect((await preflight(`file:${path}`)).code).toBe(0);
+			chmodSync(path, 0o444);
+			expectBlocked(await preflight(`file:${path}`), /read.?only/i);
+		}),
+		{ numRuns: 2 }
+	);
 });

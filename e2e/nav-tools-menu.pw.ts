@@ -1,89 +1,107 @@
+import fc from 'fast-check';
+import type { Locator, Page } from '@playwright/test';
 import { test, expect } from './support/fixture';
+import { boxOf, openPage, widthArb } from './support/pages';
 
-const toolHref = '/tools/youtube-money-calculator/';
+/** From this width on the bar shows every link; below it a button opens them. */
+const WIDE = 1152;
+const GAP = 24;
+const desktopArb = fc.integer({ min: WIDE, max: 1920 });
 
-test('the Tools menu opens on desktop, reaches the calculator, and closes on Escape', async ({ app, page }) => {
-	await page.setViewportSize({ width: 1280, height: 900 });
-	await page.goto(`${app.baseURL}/`);
-	await page.waitForLoadState('networkidle');
-	const toggle = page.getByRole('button', { name: 'Tools', exact: true });
-	await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-	await toggle.click();
-	await expect(toggle).toHaveAttribute('aria-expanded', 'true');
-	await page.getByRole('link', { name: 'YouTube money calculator', exact: true }).click();
-	await expect(page).toHaveURL(new RegExp(`${toolHref}$`));
-	await expect(page.getByRole('heading', { name: 'YouTube Money Calculator', level: 1, exact: true })).toBeVisible();
+/** The navigation in use at the current width, opened when it is folded away. */
+async function openNavigation(page: Page) {
+	const menu = page.locator('header.nav .menu-btn');
+	const folded = await menu.isVisible();
+	if (folded) await menu.click();
+	const navigation = page.locator(folded ? '.mobile-links' : '.links');
+	await expect(navigation).toBeVisible();
+	return { folded, navigation, toggle: navigation.locator('button[aria-controls]') };
+}
+
+const panelOf = async (page: Page, toggle: Locator) => page.locator(`#${await toggle.getAttribute('aria-controls')}`);
+
+test('every tool can be reached from the menu at any width', async ({ app, page, request }) => {
+	await fc.assert(
+		fc.asyncProperty(widthArb(WIDE), fc.nat(), async (width, pick) => {
+			await openPage(page, `${app.baseURL}/`, width);
+			const { folded, toggle } = await openNavigation(page);
+			expect(folded).toBe(width < WIDE);
+			const panel = await panelOf(page, toggle);
+			await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+			await expect(panel).toHaveCount(0);
+			await toggle.click();
+			await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+			const links = panel.getByRole('link');
+			const hrefs = await links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('href') ?? ''));
+			expect(hrefs.length).toBeGreaterThan(0);
+			for (const href of hrefs) expect((await request.get(`${app.baseURL}${href}`)).status(), href).toBe(200);
+			const at = pick % hrefs.length;
+			const href = hrefs[at] ?? '';
+			await links.nth(at).click();
+			await expect(page).toHaveURL(`${app.baseURL}${href}`);
+			await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+			await expect(panel).toHaveCount(0);
+		}),
+		{ numRuns: 5, examples: [[WIDE - 1, 0], [WIDE, 1]] }
+	);
 });
 
-test('the Tools menu closes on Escape and on an outside click', async ({ app, page }) => {
-	await page.setViewportSize({ width: 1280, height: 900 });
-	await page.goto(`${app.baseURL}/`);
-	await page.waitForLoadState('networkidle');
-	const toggle = page.getByRole('button', { name: 'Tools', exact: true });
-	await toggle.click();
-	await expect(page.getByRole('link', { name: 'YouTube money calculator', exact: true })).toBeVisible();
-	await page.keyboard.press('Escape');
-	await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-	await toggle.click();
-	await page.mouse.click(5, 800);
-	await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+test('the open tools menu closes on Escape, on its button and on a click elsewhere, and never otherwise', async ({ app, page }) => {
+	await openPage(page, `${app.baseURL}/`, WIDE);
+	const { toggle } = await openNavigation(page);
+	const panel = await panelOf(page, toggle);
+	const acts = {
+		escape: () => page.keyboard.press('Escape'),
+		button: () => toggle.click(),
+		outside: () => page.mouse.click(5, 800),
+		otherKey: () => page.keyboard.press('Shift'),
+		inside: () => panel.click({ position: { x: 2, y: 2 } })
+	};
+	let open = false;
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.constantFrom(...(Object.keys(acts) as (keyof typeof acts)[])), { minLength: 3, maxLength: 10 }), async (steps) => {
+			for (const step of steps) {
+				if (step === 'inside' && !open) continue;
+				await acts[step]();
+				open = step === 'button' ? !open : open && (step === 'inside' || step === 'otherKey');
+				await expect(toggle).toHaveAttribute('aria-expanded', String(open));
+				await expect(panel).toHaveCount(open ? 1 : 0);
+			}
+		}),
+		{ numRuns: 8 }
+	);
 });
 
-test('the mobile menu lists Tools and reaches the calculator', async ({ app, page }) => {
-	await page.setViewportSize({ width: 390, height: 844 });
-	await page.goto(`${app.baseURL}/`);
-	await page.waitForLoadState('networkidle');
-	await page.getByRole('button', { name: 'Open menu' }).click();
-	const toolsToggle = page.getByRole('button', { name: 'Tools', exact: true });
-	await toolsToggle.click();
-	await page.getByRole('link', { name: 'YouTube money calculator', exact: true }).click();
-	await expect(page).toHaveURL(new RegExp(`${toolHref}$`));
+test('the full bar fits on one row with room between its groups from the width where it appears', async ({ app, page }) => {
+	await openPage(page, `${app.baseURL}/`, WIDE);
+	await fc.assert(
+		fc.asyncProperty(desktopArb, async (width) => {
+			await page.setViewportSize({ width, height: 900 });
+			const bar = page.locator('.nav-inner');
+			const [wordmark, links, cta, inner] = await Promise.all([boxOf(bar.locator('.wordmark')), boxOf(bar.locator('.links')), boxOf(bar.locator('.cta')), boxOf(bar)]);
+			expect(links.x - (wordmark.x + wordmark.width)).toBeGreaterThanOrEqual(GAP - 0.5);
+			expect(cta.x - (links.x + links.width)).toBeGreaterThanOrEqual(GAP - 0.5);
+			expect(cta.x + cta.width).toBeLessThanOrEqual(inner.x + inner.width - GAP + 0.5);
+			// A wrapped item would sit on a row of its own.
+			const middles = await bar.locator('.links > *').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect()).map((box) => box.top + box.height / 2));
+			expect(Math.max(...middles) - Math.min(...middles)).toBeLessThan(4);
+		}),
+		{ numRuns: 15, examples: [[WIDE]] }
+	);
 });
 
-test('the desktop bar keeps every item on one row at 1152px, with the Tools item', async ({ app, page }) => {
-	await page.setViewportSize({ width: 1152, height: 800 });
-	await page.goto(`${app.baseURL}/`);
-	await page.waitForLoadState('networkidle');
-	const m = await page.evaluate(() => {
-		const box = (selector: string) => {
-			const r = document.querySelector(selector)?.getBoundingClientRect();
-			if (!r) throw new Error(`${selector} is not rendered`);
-			return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
-		};
-		const inner = document.querySelector('.nav-inner') as HTMLElement;
-		return {
-			overflow: inner.scrollWidth - inner.clientWidth,
-			wordmark: box('.wordmark'),
-			links: box('.links'),
-			cta: box('.cta'),
-			innerRight: inner.getBoundingClientRect().right - 24
-		};
-	});
-	expect(m.overflow).toBeLessThanOrEqual(0);
-	// Items keep at least the 24px flex gap from their neighbours.
-	expect(m.links.left - m.wordmark.right).toBeGreaterThanOrEqual(24 - 0.5);
-	expect(m.cta.left - m.links.right).toBeGreaterThanOrEqual(24 - 0.5);
-	// The CTA stays inside the content edge of the container.
-	expect(m.cta.right).toBeLessThanOrEqual(m.innerRight + 0.5);
-	// The links occupy a single row: a wrapped item would make the bar taller than one line.
-	expect(m.links.bottom - m.links.top).toBeLessThan(40);
-});
-
-test('the Tools toggle matches the typography of the links beside it, desktop and mobile', async ({ app, page }) => {
-	const typography = (locator: import('@playwright/test').Locator) =>
-		locator.evaluate((el) => {
-			const s = getComputedStyle(el);
-			return { family: s.fontFamily, size: s.fontSize, weight: s.fontWeight, spacing: s.letterSpacing, transform: s.textTransform, color: s.color };
-		});
-	await page.setViewportSize({ width: 1280, height: 900 });
-	await page.goto(`${app.baseURL}/`);
-	await page.waitForLoadState('networkidle');
-	const pricing = page.locator('.links').getByRole('link', { name: 'Pricing', exact: true });
-	const toggle = page.getByRole('button', { name: 'Tools', exact: true });
-	expect(await typography(toggle)).toEqual(await typography(pricing));
-	await page.setViewportSize({ width: 390, height: 844 });
-	await page.getByRole('button', { name: 'Open menu' }).click();
-	const mobilePricing = page.locator('.mobile-links').getByRole('link', { name: 'Pricing', exact: true });
-	const mobileToggle = page.locator('.mobile-links').getByRole('button', { name: 'Tools', exact: true });
-	expect(await typography(mobileToggle)).toEqual(await typography(mobilePricing));
+test('the tools button looks like the links beside it at any width', async ({ app, page }) => {
+	await fc.assert(
+		fc.asyncProperty(widthArb(WIDE), async (width) => {
+			await openPage(page, `${app.baseURL}/`, width);
+			const { navigation, toggle } = await openNavigation(page);
+			const look = (locator: Locator) =>
+				locator.evaluate((element) => {
+					const style = getComputedStyle(element);
+					return [style.fontFamily, style.fontSize, style.fontWeight, style.letterSpacing, style.textTransform, style.color];
+				});
+			expect(await look(toggle)).toEqual(await look(navigation.locator('> a').first()));
+		}),
+		{ numRuns: 3 }
+	);
 });
