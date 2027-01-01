@@ -84,9 +84,15 @@ test('a body that is not a report of the announced kind is refused', () => {
 });
 
 test('a field at the length limit is still read', () => {
-	const filled = (prefix: string) => prefix + 'x'.repeat(MAX_FIELD - prefix.length);
-	const report = { directive: filled('img-src '), blocked: filled('https://a.example/'), page: filled('https://moderaty.com/pricing?'), disposition: 'report' };
-	expect(parseCspReports(LEGACY, JSON.stringify(legacyOf(report))).violations).toEqual([{ directive: 'img-src', blocked: 'https://a.example', route: '/pricing', disposition: 'report' }]);
+	const filled = (value: string) => value + 'x'.repeat(MAX_FIELD - value.length);
+	fc.assert(
+		fc.property(violationArb, ({ expected, sent }) => {
+			// A keyword such as `inline` is the whole field; anything with a scheme can carry more detail.
+			const blocked = sent.blocked.includes(':') ? filled(sent.blocked) : sent.blocked;
+			const report = { ...sent, directive: filled(`${sent.directive} `), blocked, page: filled(sent.page) };
+			expect(parseCspReports(LEGACY, JSON.stringify(legacyOf(report)))).toEqual({ violations: [expected], skipped: 0 });
+		})
+	);
 });
 
 test('anything that is not a web address is reduced to its scheme, or to a fixed word', () => {

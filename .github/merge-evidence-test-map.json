@@ -32835,6 +32835,302 @@
 			},
 			"to": null,
 			"reason": "Covered by \"a value is a level exactly when it is one of the listed levels, never something that only looks like one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "blockedSource > reduces data:image/png;base64,AAAA to data:"
+			},
+			"to": null,
+			"reason": "Covered by \"anything that is not a web address is reduced to its scheme, or to a fixed word\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "blockedSource > reduces eval to eval"
+			},
+			"to": null,
+			"reason": "Covered by \"a report keeps only the directive, blocked origin, page template and disposition, and no address detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "blockedSource > reduces https://cdn.example:8443/a/b?c=d to https://cdn.example:8443"
+			},
+			"to": null,
+			"reason": "Covered by \"a report keeps only the directive, blocked origin, page template and disposition, and no address detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "blockedSource > reduces inline to inline"
+			},
+			"to": null,
+			"reason": "Covered by \"a report keeps only the directive, blocked origin, page template and disposition, and no address detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "blockedSource > reduces not a url to unparseable"
+			},
+			"to": null,
+			"reason": "Covered by \"anything that is not a web address is reduced to its scheme, or to a fixed word\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "blockedSource > reduces wss://socket.example/path to wss://socket.example"
+			},
+			"to": null,
+			"reason": "Covered by \"a report keeps only the directive, blocked origin, page template and disposition, and no address detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "createReportLogger > writes at most perMinute lines a minute, then reports the dropped count"
+			},
+			"to": null,
+			"reason": "Covered by \"the log takes a limited number of lines a minute and accounts for every dropped one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (Reporting API format) > reads csp-violation items and counts malformed ones as skipped"
+			},
+			"to": null,
+			"reason": "Covered by \"a batch keeps every readable violation in order and counts the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (Reporting API format) > rejects a body that is not an array"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > falls back to violated-directive when effective-directive is absent"
+			},
+			"to": null,
+			"reason": "Covered by \"a report keeps only the directive, blocked origin, page template and disposition, and no address detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > keeps only directive, blocked origin, document path and disposition"
+			},
+			"to": null,
+			"reason": "Covered by \"a report keeps only the directive, blocked origin, page template and disposition, and no address detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects a report that is missing blocked-uri"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects a report that is no csp-report key"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects a report that is non-directive name"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects a report that is not JSON"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects a report that is not an object"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects a report that is oversized field"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects a report that is relative document-uri"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects a report that is unknown disposition"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects an unsupported content type"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "readBodyWithin > returns the text when it fits and null when it exceeds the limit"
+			},
+			"to": null,
+			"reason": "Covered by \"a body is read in full up to the byte limit and not at all beyond it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > builds matchers from route ids, dropping (group) segments and preferring static segments"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > keeps an invite token out of the parsed report"
+			},
+			"to": null,
+			"reason": "Covered by \"a report keeps only the directive, blocked origin, page template and disposition, and no address detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > reports / as /"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > reports /blogs/not-a-post as unmatched"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > reports /channels/UCsecretChannel123 as /channels/[id]"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > reports /channels/UCsecretChannel123/queue as /channels/[id]/queue"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > reports /invite/9f2c1d0b8e7a6f5c4d3b2a1908f7e6d5 as /invite/[token]"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > reports /invite/9f2c1d0b8e7a6f5c4d3b2a1908f7e6d5/ as /invite/[token]"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > reports /invite/a/b as unmatched"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > reports /pricing/ as /pricing"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/csp-report/csp-report.test.ts",
+				"name": "POST /api/csp-report > logs a valid report without its query strings and answers 204"
+			},
+			"to": null,
+			"reason": "Covered by \"accepted reports are logged without private parts, and unreadable items are counted\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/csp-report/csp-report.test.ts",
+				"name": "POST /api/csp-report > logs an invite page violation without the invite token (review)"
+			},
+			"to": null,
+			"reason": "Covered by \"accepted reports are logged without private parts, and unreadable items are counted\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/csp-report/csp-report.test.ts",
+				"name": "POST /api/csp-report > rejects a declared oversized body with 413 before reading it"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong type, an oversized body and a malformed report each get their own refusal, and only the last is logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/csp-report/csp-report.test.ts",
+				"name": "POST /api/csp-report > rejects a malformed report with 400 and logs the rejection"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong type, an oversized body and a malformed report each get their own refusal, and only the last is logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/csp-report/csp-report.test.ts",
+				"name": "POST /api/csp-report > rejects a streamed body over 8 KB with 413"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong type, an oversized body and a malformed report each get their own refusal, and only the last is logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/csp-report/csp-report.test.ts",
+				"name": "POST /api/csp-report > rejects other content types with 415"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong type, an oversized body and a malformed report each get their own refusal, and only the last is logged\" in the same file."
 		}
 	]
 }
