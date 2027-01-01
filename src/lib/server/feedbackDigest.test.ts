@@ -59,6 +59,15 @@ async function seedChannel(over: Partial<Channel> = {}): Promise<Channel> {
 async function store(rows: Array<Source & Partial<typeof comments.$inferInsert>>): Promise<void> {
 	if (rows.length) await testDb().db.insert(comments).values(rows.map((row) => ({ channelId: 'UC1', status: 'held', decidedBy: 'human', ...row })));
 }
+/** An organization per way to pay, and whether a comment costs it anything. */
+const PERIOD = { orgId: 'org-1', subscriptionId: 'sub', invoiceId: 'in', periodKey: 'p', periodStart: '2020-01-01T00:00:00.000Z', periodEnd: '2099-01-01T00:00:00.000Z' };
+const FUNDING = {
+	credits: { org: { plan: 'free', creditsRemaining: 50 }, pays: true },
+	'hosted plan': { org: { plan: 'hosted', creditsRemaining: null }, pays: true },
+	subscription: { org: { plan: 'free', creditsRemaining: null, stripeSubscriptionId: 'sub' }, pays: true },
+	lifetime: { org: { plan: 'lifetime', creditsRemaining: null, openaiKeyEnc: 'org', stripeSubscriptionId: 'sub' }, pays: false },
+	'never billed': { org: { plan: 'free', creditsRemaining: null }, pays: false }
+} as const;
 const servePage = (sources: Source[], nextPageToken: string | null = null) => mocks.fetchNewComments.mockResolvedValue({ comments: sources, nextPageToken, reachedCursor: nextPageToken === null });
 
 /** Everything a run can leave behind. */
@@ -127,12 +136,16 @@ test('a run digests exactly the uncovered comments, pays once for each, and leav
 	const storedArb = fc.record({ entry: entryArb, state: fc.constantFrom('pending', 'pending', 'pending', 'pending', 'digested', 'reply', 'foreign') });
 	const priorArb = fc.record({ windowEnd: instantArb, status: fc.constantFrom('complete', 'complete', 'dry-run'), channelId: fc.constantFrom('UC1', 'UC1', 'UC2') });
 	await fc.assert(
-		fc.asyncProperty(fc.array(storedArb, { maxLength: 8 }), fc.array(priorArb, { maxLength: 3 }), settingsArb, fc.constantFrom('metered', 'metered', 'short', 'lifetime'), async (stored, prior, settings, funding) => {
+		fc.asyncProperty(fc.array(storedArb, { maxLength: 8 }), fc.array(priorArb, { maxLength: 3 }), settingsArb, fc.constantFrom(...(Object.keys(FUNDING) as (keyof typeof FUNDING)[])), fc.constantFrom(false, false, true), async (stored, prior, settings, funding, tight) => {
 			const { mergeBroken, ...preferences } = settings;
 			const sources = stored.map(({ entry }, index) => sourceOf(entry, index));
 			const batch = oldestFirst(sources.filter((_, index) => stored[index].state === 'pending'));
-			const short = funding === 'short' && batch.length > 1;
-			const before = await reset(preferences, funding === 'lifetime' ? { plan: 'lifetime', openaiKeyEnc: 'org', creditsRemaining: null } : { creditsRemaining: short ? batch.length - 1 : 50 });
+			const { org, pays } = FUNDING[funding];
+			const short = tight && pays && batch.length > 1;
+			const budget = short ? batch.length - 1 : 50;
+			const before = await reset(preferences, funding === 'credits' ? { ...org, creditsRemaining: budget } : org);
+			// Everyone but the buyer of credits has a paid period; only a subscriber may spend its allowance.
+			if (funding !== 'credits') await testDb().db.insert(stripeSubscriptionPeriods).values({ ...PERIOD, includedCredits: budget });
 			await store(sources.map((source, index) => ({ ...source, ...(stored[index].state === 'foreign' ? { channelId: 'UC2' } : {}), parentId: stored[index].state === 'reply' ? 'parent' : null, feedbackDigestedAt: stored[index].state === 'digested' ? EPOCH : null })));
 			if (prior.length) await testDb().db.insert(feedbackDigests).values(prior.map((row) => ({ ...row, windowStart: EPOCH })));
 			const start = await world();
@@ -153,7 +166,7 @@ test('a run digests exactly the uncovered comments, pays once for each, and leav
 			const since = prior.filter((row) => row.status === 'complete' && row.channelId === 'UC1').map((row) => row.windowEnd).sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? EPOCH;
 			const window = { windowStart: Date.parse(since) <= Date.parse(batch[0].publishedAt) ? since : batch[0].publishedAt, windowEnd: batch.at(-1)!.publishedAt };
 			const analysis = analysisOf(batch, settings);
-			const paid = funding === 'lifetime' ? 0 : batch.length;
+			const paid = pays ? batch.length : 0;
 			if (short || analysis.classified === 0) {
 				const outcome = short ? { status: 'deferred', reason: 'credits' } : { status: 'failed', reason: 'error' };
 				expect(result).toEqual(outcome);
@@ -162,7 +175,7 @@ test('a run digests exactly the uncovered comments, pays once for each, and leav
 				if (short) expect(classifier.fetch).not.toHaveBeenCalled();
 				expect(stopped()).toEqual([{ channelId: 'UC1', phase: short ? 'billing' : 'classification', elapsedMs: expect.any(Number), remainingMs: null, batchSize: batch.length }]);
 			} else {
-				expect(added).toEqual([expect.objectContaining({ ...window, status: 'complete', channelId: 'UC1', creditsUsed: funding === 'lifetime' ? null : paid })]);
+				expect(added).toEqual([expect.objectContaining({ ...window, status: 'complete', channelId: 'UC1', creditsUsed: pays ? paid : null })]);
 				expect(result).toEqual(resultOf(analysis, added[0].id, paid));
 				expectStoredAnalysis(after, added[0].id, analysis);
 				const covered = new Set(batch.map(({ id }) => id));
@@ -178,8 +191,29 @@ test('a run digests exactly the uncovered comments, pays once for each, and leav
 			expect(after.charges).toEqual(short || paid === 0 ? [] : batch.map(({ id }) => id).sort());
 			expect(after.chargedFor).toEqual(after.charges.length ? ['feedback'] : []);
 			expect(after.credits).toBe(start.credits === null ? null : start.credits! - after.charges.length);
+			expect((await testDb().db.select().from(stripeSubscriptionPeriods).all()).map(({ consumedCredits }) => consumedCredits)).toEqual(funding === 'credits' ? [] : [after.charges.length]);
 		}),
-		{ numRuns: 200 }
+		{ numRuns: 250 }
+	);
+});
+
+test('a charge that cannot be recorded takes nothing, even from a caller that carries on', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('credits', 'hosted plan', 'subscription'), fc.integer({ min: 1, max: 20 }), fc.boolean(), async (funding, size, nested) => {
+			await reset({}, FUNDING[funding].org);
+			await testDb().db.insert(stripeSubscriptionPeriods).values({ ...PERIOD, includedCredits: 10 });
+			const held = async () => [await testDb().db.select().from(organizations).all(), await testDb().db.select().from(stripeSubscriptionPeriods).all()];
+			const before = await held();
+			await testDb().client.execute(`CREATE TRIGGER fail_charge BEFORE INSERT ON credit_transactions BEGIN SELECT RAISE(ABORT, 'charge failed'); END`);
+			try {
+				const charge = (handle: ledger.LedgerHandle) => expect(ledger.consumeCreditsBulk(handle, 'org-1', 'feedback', Array.from({ length: size }, (_, index) => `c${index}`))).rejects.toThrow();
+				await (nested ? testDb().db.transaction(charge) : charge(testDb().db));
+			} finally {
+				await testDb().client.execute('DROP TRIGGER fail_charge');
+			}
+			expect(await held()).toEqual(before);
+		}),
+		{ numRuns: 20 }
 	);
 });
 
@@ -503,7 +537,7 @@ test('a misconfigured or unreadable run fails loudly, names the stage it reached
 
 test('an organization upgraded to unlimited mid-run owes nothing and is not held for credits', async () => {
 	await reset({}, { creditsRemaining: 0, plan: 'metered' });
-	await testDb().db.insert(stripeSubscriptionPeriods).values({ orgId: 'org-1', subscriptionId: 'sub', invoiceId: 'in', periodKey: 'p', periodStart: '2020-01-01T00:00:00.000Z', periodEnd: '2099-01-01T00:00:00.000Z', includedCredits: 0 });
+	await testDb().db.insert(stripeSubscriptionPeriods).values({ ...PERIOD, includedCredits: 0 });
 	await store([plain(1)]);
 	stubClassifier();
 	const metered = ledger.orgIsMetered;

@@ -14,7 +14,7 @@ import { auditLog, channels, comments, moderationActions } from '$lib/server/db/
 import { CLAIM_CHANNEL, commentRow, seedAudit, seedComment, seedOwnedChannel } from '$lib/server/pipeline/claim-fixtures';
 import { runEnforcement } from '$lib/server/pipeline/enforcement';
 import { createFakeYoutube, modelRemote, refusal } from '$lib/server/pipeline/fake-youtube';
-import { actions } from './+page.server';
+import { actions, load } from './+page.server';
 
 const TABLES = ['audit_log', 'moderation_actions', 'comments', 'channels', 'organizations', 'channel_allowed_handles'];
 setupTestDb(TABLES);
@@ -51,6 +51,8 @@ const holdOf = async (commentId: string) => (await testDb().db.select().from(mod
 async function seed(id: string, { hold = null, dryRun = 'false', ...row }: { hold?: string | null; dryRun?: string } & Partial<typeof comments.$inferInsert> = {}) {
 	await wipeTables(TABLES);
 	youtube.reset();
+	expectInformativeLogs(console.warn, console.error);
+	vi.mocked(console.warn).mockClear();
 	vi.mocked(console.error).mockClear();
 	mocks.env.DRY_RUN = dryRun;
 	await seedOwnedChannel();
@@ -59,6 +61,11 @@ async function seed(id: string, { hold = null, dryRun = 'false', ...row }: { hol
 		if (hold) await testDb().db.insert(moderationActions).values({ commentId, channelId: CLAIM_CHANNEL, action: 'hold', reason: 'ai score 0.60', state: hold });
 	}
 	return modelRemote(youtube, [[id, 'heldForReview'], ['neighbour', 'heldForReview']]);
+}
+async function queue() {
+	const { ch, pending } = await load({ params: { id: CLAIM_CHANNEL }, locals: { user: TEST_OWNER } } as never);
+	expect(ch).toEqual(await testDb().db.select({ id: channels.id, title: channels.title }).from(channels).where(eq(channels.id, CLAIM_CHANNEL)).get());
+	return pending.toSorted((a, b) => (a.id < b.id ? -1 : 1));
 }
 const neighbourOf = async () => ({ row: await commentRow('neighbour'), hold: await holdOf('neighbour') });
 
@@ -94,6 +101,8 @@ test('a decision reaches YouTube once, with the request already on record, and t
 				if (gone) remote.comments.delete(id);
 				const [before, neighbour] = [await commentRow(id), await neighbourOf()];
 				const { action, remote: shown, status, says } = VERBS[verb];
+				const listed = [before, neighbour.row].map(({ id, text, publishedAt, parentId }) => ({ id, text, publishedAt, holdState: hold, reason: hold && 'ai score 0.60', isReply: parentId !== null }));
+				expect(await queue()).toEqual(listed.toSorted((a, b) => (a.id < b.id ? -1 : 1)));
 				const audit = { channelId: CLAIM_CHANNEL, commentId: id, action: dryRun === 'true' ? 'dry-run' : action, actor: 'user', authorHandle: null, reason: expect.stringMatching(/\w/) };
 				remote.intercept = async () => {
 					// A crash here must leave a request that the next run can finish.
@@ -106,6 +115,8 @@ test('a decision reaches YouTube once, with the request already on record, and t
 				// Deleting a comment that is already gone is simply done.
 				const missing = live && gone && verb !== 'del';
 				expect(reply).toEqual({ success: expect.stringMatching(missing ? /no longer exists/ : says) });
+				// A comment that is gone is completed as deleted, and the server log says so.
+				expect(vi.mocked(console.warn).mock.calls).toEqual(missing ? [[expect.stringContaining(`${id} no longer exists`)]] : []);
 				expect(await commentRow(id)).toEqual({ ...before, status: missing ? 'deleted' : status, decidedBy: 'human' });
 				const audits = await testDb().db.select().from(auditLog).all();
 				expect(audits).toEqual([expect.objectContaining(audit)]);
@@ -119,6 +130,7 @@ test('a decision reaches YouTube once, with the request already on record, and t
 					expect(await holdOf(id)).toBe(hold === 'pending' ? 'superseded' : hold === 'dispatched' ? 'cancelling' : hold);
 				} else expect(youtube.requests).toEqual([]);
 				// A decided comment has left the queue.
+				expect((await queue()).map((row) => row.id)).toEqual(['neighbour']);
 				await expect(press('approve', id)).rejects.toMatchObject({ status: 404 });
 				expect(await testDb().db.select().from(auditLog).all()).toEqual(audits);
 			}
@@ -139,14 +151,15 @@ const FAULTS = {
 
 test('a failed decision returns to the queue only when YouTube certainly did not apply it, and otherwise stays claimed', async () => {
 	await fc.assert(
-		fc.asyncProperty(verbArb, fc.constantFrom(...(Object.keys(FAULTS) as (keyof typeof FAULTS)[])), holdArb, async (verb, fault, hold) => {
+		fc.asyncProperty(verbArb, fc.constantFrom(...(Object.keys(FAULTS) as (keyof typeof FAULTS)[])), holdArb, fc.constantFrom(403, 429), fc.constantFrom(null, 500, 503), async (verb, fault, hold, refused, broken) => {
 			const remote = await seed('c1', { hold });
 			const [before, neighbour] = [await commentRow('c1'), await neighbourOf()];
 			const pause = () => testDb().db.update(channels).set({ active: 0 });
 			if (fault === 'channel paused') await pause();
 			if (fault === 'refresh fails') youtube.handlers.token = () => refusal(500, SECRET);
-			if (fault === 'write refused') remote.intercept = async () => refusal(403, SECRET);
-			if (fault === 'outcome unknown') remote.intercept = async () => { throw new Error(SECRET); };
+			// Even a refusal that invites a retry is never sent again on its own.
+			if (fault === 'write refused') remote.intercept = async () => refusal(refused, SECRET);
+			if (fault === 'outcome unknown') remote.intercept = async () => { if (broken) return refusal(broken, SECRET); throw new Error(SECRET); };
 			if (fault === 'channel paused during the write') remote.intercept = async () => void (await pause());
 			if (fault === 'save fails') await testDb().client.execute(`CREATE TRIGGER fail_save BEFORE UPDATE ON comments WHEN NEW.status IN ('approved', 'rejected', 'deleted') BEGIN SELECT RAISE(ABORT, 'save failed'); END`);
 			let reply: Awaited<ReturnType<typeof press>>;

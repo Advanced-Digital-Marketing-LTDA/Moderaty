@@ -22314,7 +22314,7 @@
 				"name": "add validates, trims the pattern, and inserts the rule"
 			},
 			"to": null,
-			"reason": "Covered by \"a rule is stored without surrounding spaces exactly when the validator accepts it, and otherwise its reason is shown\" in the same file."
+			"reason": "Covered by \"a rule is stored without surrounding spaces exactly when it is safe to run, and otherwise the owner learns what is wrong with it\" in the same file."
 		},
 		{
 			"from": {
@@ -22322,7 +22322,7 @@
 				"name": "add rejects an unsupported rule type with the validator message and inserts nothing"
 			},
 			"to": null,
-			"reason": "Covered by \"a rule is stored without surrounding spaces exactly when the validator accepts it, and otherwise its reason is shown\" in the same file."
+			"reason": "Covered by \"a rule is stored without surrounding spaces exactly when it is safe to run, and otherwise the owner learns what is wrong with it\" in the same file."
 		},
 		{
 			"from": {
@@ -22330,7 +22330,7 @@
 				"name": "add rejects an unsupported rule action with the validator message and inserts nothing"
 			},
 			"to": null,
-			"reason": "Covered by \"a rule is stored without surrounding spaces exactly when the validator accepts it, and otherwise its reason is shown\" in the same file."
+			"reason": "Covered by \"a rule is stored without surrounding spaces exactly when it is safe to run, and otherwise the owner learns what is wrong with it\" in the same file."
 		},
 		{
 			"from": {
@@ -22338,7 +22338,7 @@
 				"name": "add rejects an unsafe regex with the validator message and inserts nothing"
 			},
 			"to": null,
-			"reason": "Covered by \"a rule is stored without surrounding spaces exactly when the validator accepts it, and otherwise its reason is shown\" in the same file."
+			"reason": "Covered by \"a rule is stored without surrounding spaces exactly when it is safe to run, and otherwise the owner learns what is wrong with it\" in the same file."
 		},
 		{
 			"from": {
@@ -22346,7 +22346,7 @@
 				"name": "add rejects a whitespace-only pattern as empty and inserts nothing"
 			},
 			"to": null,
-			"reason": "Covered by \"a rule is stored without surrounding spaces exactly when the validator accepts it, and otherwise its reason is shown\" in the same file."
+			"reason": "Covered by \"a rule is stored without surrounding spaces exactly when it is safe to run, and otherwise the owner learns what is wrong with it\" in the same file."
 		},
 		{
 			"from": {
@@ -22354,7 +22354,7 @@
 				"name": "add rejects missing form fields with the validator message and inserts nothing"
 			},
 			"to": null,
-			"reason": "Covered by \"a rule is stored without surrounding spaces exactly when the validator accepts it, and otherwise its reason is shown\" in the same file."
+			"reason": "Covered by \"a rule is stored without surrounding spaces exactly when it is safe to run, and otherwise the owner learns what is wrong with it\" in the same file."
 		},
 		{
 			"from": {

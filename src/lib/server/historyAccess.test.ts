@@ -9,7 +9,7 @@ vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 
 import { encrypt } from '$lib/server/crypto';
 import { memberships, organizations, users } from '$lib/server/db/schema';
-import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { countDbStatements, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { historyAccessError } from './historyAccess';
 import './testarbitraries';
 
@@ -36,7 +36,14 @@ test('history needs a listed owner, a usable organization key on lifetime, or cr
 				await testDb().db.insert(memberships).values({ userId: 'user-1', orgId: 'org-1', role: 'owner' });
 
 				const expected = plan === 'lifetime' ? (key?.trim() ? null : 'key') : (credits ?? 0) > 0 ? null : 'purchase';
-				expect(await historyAccessError('org-1')).toBe(listed ? null : expected);
+				const { value, count } = await countDbStatements(testDb().db, () => historyAccessError('org-1'));
+				expect(value).toBe(listed ? null : expected);
+				// With nobody listed the answer is the same as for a stranger, without looking up the owners.
+				if (listed) return;
+				mocks.env.UNLIMITED_ACCESS_EMAILS = '';
+				const unlisted = await countDbStatements(testDb().db, () => historyAccessError('org-1'));
+				expect(unlisted.value).toBe(expected);
+				expect(unlisted.count).toBeLessThan(count);
 			}
 		)
 	);

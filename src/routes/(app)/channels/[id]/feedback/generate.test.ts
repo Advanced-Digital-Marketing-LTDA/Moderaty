@@ -9,7 +9,6 @@ vi.mock('$lib/server/feedbackDigest', async (importOriginal) => ({
 	generateFeedbackDigest: mocks.generateFeedbackDigest
 }));
 
-import { runFailureAction } from '$lib/runHealth';
 import { DAY_MS, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { submit } from '$lib/server/testactions';
 import { futureIsoArb, isoTimestampArb, pastIsoArb } from '$lib/server/testarbitraries';
@@ -75,7 +74,7 @@ test('Generate now runs one digest under the channel’s claim and tells the own
 				expect(reply).toEqual({ ok: true, scope: 'digest', message: expect.any(String) });
 				if ('findings' in result) expect(reply.message).toMatch(new RegExp(`${result.findings}.*${result.commentsClassified}`));
 				expect(/continues in the background|runs automatically/.test(String(reply.message))).toBe('historyRemaining' in result && result.historyRemaining);
-			} else if (reason === 'unpaid') expect(reply).toEqual({ status: 402, data: { scope: 'digest', error: runFailureAction('unpaid') } });
+			} else if (reason === 'unpaid') failed(402, /paused.*credits/);
 			else if (result.status === 'deferred') failed(409, new RegExp(`${reason ?? 'busy'}.*${retry}`));
 			else if (result.status === 'failed') failed(502, new RegExp(`${reason ?? 'error'}.*${retry}`));
 			else if (result.status === 'throws') {

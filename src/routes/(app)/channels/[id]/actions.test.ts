@@ -361,22 +361,29 @@ test('a refused preview that cannot give the free run back says both, and one th
 	const unpaidAndBusy = { org: { creditsRemaining: null }, channel: REFUSED.busy };
 	await seed(unpaidAndBusy);
 	const usual = String((await request()).data!.error);
-	const update = testDb().db.update.bind(testDb().db);
-	const breakUpdates = (when: (values: Record<string, unknown>) => boolean) =>
-		vi.spyOn(testDb().db, 'update').mockImplementation(((table: typeof organizations) => ({
-			set: (values: Record<string, unknown>) => {
-				if (when(values)) throw new Error(SECRET);
-				return update(table).set(values);
-			}
-		})) as unknown as typeof update);
-	const spy = breakUpdates((values) => values.freeDryRunUsedAt === null);
-	const lost = String((await request()).data!.error);
-	expect(lost.startsWith(usual)).toBe(true);
-	expect(lost.length).toBeGreaterThan(usual.length);
-	spy.mockRestore();
+	expect(logs.error).not.toHaveBeenCalled();
+	const LOST = {
+		'the release fails': { trigger: `BEFORE UPDATE ON organizations WHEN NEW.free_dry_run_used_at IS NULL BEGIN SELECT RAISE(ABORT, '${SECRET}'); END`, logged: { orgId: 'org-1', cause: expect.any(Error) } },
+		'a newer claim holds the run': { trigger: `AFTER UPDATE ON organizations WHEN NEW.free_dry_run_used_at IS NOT NULL BEGIN UPDATE organizations SET free_dry_run_used_at = 'newer' WHERE id = NEW.id; END`, logged: { orgId: 'org-1' } }
+	};
+	for (const { trigger, logged } of Object.values(LOST)) {
+		await seed(unpaidAndBusy);
+		await testDb().client.execute(`CREATE TRIGGER lose_run ${trigger}`);
+		try {
+			const lost = String((await request()).data!.error);
+			expect(lost.startsWith(usual)).toBe(true);
+			expect(lost.length).toBeGreaterThan(usual.length);
+			expect(lost).not.toContain(SECRET);
+			expect(logs.error.mock.calls).toEqual([[expect.any(String), logged]]);
+		} finally {
+			await testDb().client.execute('DROP TRIGGER lose_run');
+		}
+	}
 
 	await seed();
-	breakUpdates(() => true);
+	vi.spyOn(testDb().db, 'update').mockImplementation(() => {
+		throw new Error(SECRET);
+	});
 	const reply = await request();
 	expect(reply).toEqual({ status: 500, data: { scope: 'dryRun', channelId: 'UC1', error: expect.stringMatching(/\w/) } });
 	expectHiddenCause(reply);

@@ -11,9 +11,8 @@ import { TEST_OWNER, setupTestDb, testDb, wipeTables } from '$lib/server/testdb'
 import { MAX_HANDLES_PER_CHANNEL } from '$lib/server/allowlist';
 import { encrypt } from '$lib/server/crypto';
 import { channelAllowedHandles, channels, rules } from '$lib/server/db/schema';
-import { validateRule } from '$lib/server/rules';
 import { snapshot, submit } from '$lib/server/testactions';
-import { RULE_ACTIONS, RULE_TYPES, isoTimestampArb, ruleConfigRowArb, safeRegexArb, unsafeRegexArb } from '$lib/server/testarbitraries';
+import { RULE_ACTIONS, RULE_TYPES, alternationArb, backreferenceArb, isoTimestampArb, ruleConfigRowArb, safeRegexArb, unsafeRegexArb } from '$lib/server/testarbitraries';
 import { expectInformativeLogs } from '$lib/server/testlogs';
 import { GoogleGrantExpiredError, HandleNotFoundError } from '$lib/server/youtube';
 import { actions, load } from './+page.server';
@@ -86,28 +85,39 @@ test('the page gets this channel’s rules and handles, newest handle first, and
 	);
 });
 
-test('a rule is stored without surrounding spaces exactly when the validator accepts it, and otherwise its reason is shown', async () => {
+test('a rule is stored without surrounding spaces exactly when it is safe to run, and otherwise the owner learns what is wrong with it', async () => {
+	const verdictOf = ({ pattern, unsafe }: { pattern: string; unsafe: boolean }) => ({ pattern, flaw: unsafe ? /unsafe regex/ : null });
+	const regexArb = fc.oneof(
+		{ weight: 4, arbitrary: alternationArb.map(verdictOf) },
+		{ weight: 2, arbitrary: backreferenceArb.map(verdictOf) },
+		safeRegexArb.map((pattern) => ({ pattern, flaw: null })),
+		unsafeRegexArb.map((pattern) => ({ pattern: `a${pattern}a`, flaw: /regex/ })),
+		fc.integer({ min: 250, max: 262 }).map((length) => ({ pattern: 'a'.repeat(length), flaw: length > 256 ? /unsafe regex/ : null })),
+		fc.stringMatching(/^[a-z]{1,9}$/).map((word) => ({ pattern: `(${word}`, flaw: /invalid regex: \S/ }))
+	);
 	const formArb = fc.record({
-		type: fc.oneof({ weight: 4, arbitrary: fc.constantFrom(...RULE_TYPES) }, fc.constantFrom('banana', '', null)),
-		pattern: fc.oneof({ weight: 3, arbitrary: safeRegexArb }, unsafeRegexArb, fc.constantFrom('', '   ', '(a|a)+', null)),
-		action: fc.oneof({ weight: 4, arbitrary: fc.constantFrom(...RULE_ACTIONS) }, fc.constantFrom('nuke', '', null))
+		type: fc.oneof({ weight: 12, arbitrary: fc.constantFrom('regex', 'regex', ...RULE_TYPES) }, fc.constantFrom('banana', '', null)),
+		body: fc.oneof({ weight: 12, arbitrary: regexArb }, fc.constantFrom('', '   ', null).map((pattern) => ({ pattern, flaw: null }))),
+		action: fc.oneof({ weight: 12, arbitrary: fc.constantFrom(...RULE_ACTIONS) }, fc.constantFrom('nuke', '', null))
 	});
 	const spaceArb = fc.constantFrom('', ' ', '\t ');
 	await fc.assert(
-		fc.asyncProperty(formArb, spaceArb, roleArb, async ({ type, pattern, action }, space, orgRole) => {
+		fc.asyncProperty(formArb, spaceArb, roleArb, async ({ type, body: { pattern, flaw }, action }, space, orgRole) => {
 			await seed();
 			const before = await snapshot(TABLES);
 			const rule = { type: type ?? '', pattern: (pattern ?? '').trim(), action: action ?? '' };
-			let reason: string | null = null;
-			try {
-				validateRule({ id: 0, ...rule });
-			} catch (cause) {
-				reason = (cause as Error).message;
-			}
+			// What is wrong is reported in this order.
+			const flaws: [boolean, RegExp | null][] = [
+				[!RULE_TYPES.some((known) => known === rule.type), new RegExp(`type: ${rule.type}$`)],
+				[!RULE_ACTIONS.some((known) => known === rule.action), new RegExp(`action: ${rule.action}$`)],
+				[rule.pattern === '', /empty pattern/],
+				[rule.type === 'regex', flaw]
+			];
+			const reason = flaws.find(([applies]) => applies)?.[1] ?? null;
 			const from = Date.now();
 			const reply = await submit(actions.add, { id: 'UC1', user: { ...TEST_OWNER, orgRole }, fields: { type, pattern: pattern === null ? null : `${space}${pattern}${space}`, action } });
 			if (reason !== null) {
-				expect(reply).toEqual({ status: 400, data: { error: reason } });
+				expect(reply).toEqual({ status: 400, data: { error: expect.stringMatching(reason) } });
 				expect(await snapshot(TABLES)).toEqual(before);
 				return;
 			}
@@ -117,7 +127,8 @@ test('a rule is stored without surrounding spaces exactly when the validator acc
 			expect(new Date(stored[0].createdAt!).toISOString()).toBe(stored[0].createdAt);
 			expect(Date.parse(stored[0].createdAt!)).toBeGreaterThanOrEqual(from);
 			expect(Date.parse(stored[0].createdAt!)).toBeLessThanOrEqual(Date.now());
-		})
+		}),
+		{ numRuns: 500 }
 	);
 });
 

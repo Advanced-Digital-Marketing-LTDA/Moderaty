@@ -57,7 +57,7 @@ test('each parked pick is readable only by its own flow and user, for ten minute
 		state: fc.constantFrom(...states),
 		user: fc.constantFrom(...users),
 		pick: pickArb,
-		wait: fc.oneof(fc.constant(0), fc.constantFrom(TTL_MS, TTL_MS + 1), fc.integer({ min: 0, max: TTL_MS }))
+		wait: fc.oneof({ weight: 12, arbitrary: fc.constant(0) }, fc.constantFrom(TTL_MS, TTL_MS + 1), fc.integer({ min: 0, max: TTL_MS }))
 	});
 	fc.assert(
 		fc.property(fc.array(stepArb, { maxLength: 14, size: 'max' }), (steps) => {
