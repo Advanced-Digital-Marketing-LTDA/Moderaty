@@ -1,1894 +1,591 @@
-import { beforeEach, expect, onTestFinished, test, vi } from 'vitest';
-import { eq } from 'drizzle-orm';
-import { DAY_MS, seedConsent as seedConsentRecord, seedUser, setupTestDb, statementSql, testDb } from '$lib/server/testdb';
-import { auditLog, channels, consents, feedbackDigests, moderationActions, organizations, signupAlerts, stripeAutoTopupRecoveries } from '$lib/server/db/schema';
-import { AUDIT_HANDLE_RETENTION_MS, CONSENT_EMAIL_RETENTION_MS } from '$lib/server/deletion';
+import fc from 'fast-check';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { asc, eq } from 'drizzle-orm';
+import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { channels, feedbackDigests, organizations } from '$lib/server/db/schema';
 import { DeadlineExceededError } from '$lib/server/http';
-import { seedPendingFeedbackPreview as seedPendingPreview, withTestTrigger } from '$lib/server/cronTestSupport';
+import { PREVIEW_PENDING_STALE_MS } from '$lib/server/cronWorkload';
+import { ChannelDeactivatedError } from '$lib/server/pipeline/enforcement';
+import { encrypt } from '$lib/server/crypto';
+import { expectInformativeLogs, loggedFields } from '$lib/server/testlogs';
+import { channelRun, cronEvent, seedPendingFeedbackPreview, withTestTrigger } from '$lib/server/cronTestSupport';
+import '$lib/server/testarbitraries';
 
-// Synthetic credential fixture — same maintainer-approved exception as
-// netlify/cron.test.mjs (2026-07-30, PR #13 review, per AGENTS.md).
+// Everything a tick hands work to is mocked; the claim, the leases, the bookkeeping and the response are real.
 const mocks = vi.hoisted(() => ({
-	env: { CRON_SECRET: 'test-secret', DRY_RUN: 'true' } as Record<string, string | undefined>,
-	runChannel: vi.fn(),
-	generateFeedbackDigest: vi.fn(),
-	sweepWelcomeEmails: vi.fn(async (_deadline: number) => ({ scanned: 0, queued: 0, enrollmentErrors: 0, accepted: 0, errors: 0, ambiguous: 0, suppressed: 0 })),
-	retryContactNotifications: vi.fn(async (_deadline: number) => ({ sent: 0, errors: 0 })),
-	runFeedbackPreview: vi.fn(),
-	paymentIntentsRetrieve: vi.fn(),
-	paymentIntentsCancel: vi.fn(),
-	retryStripeCustomerDeletions: vi.fn(async (_limit: number, _deadline: number) => 0),
-	sweepZeroCreditAccounts: vi.fn(async (_limit: number, _deadline: number) => ({ evaluated: 0, warned: 0, deleted: 0, errors: 0 }))
+	env: {} as Record<string, string | undefined>,
+	contact: vi.fn(), signup: vi.fn(), welcome: vi.fn(), consent: vi.fn(), handles: vi.fn(), autoTopup: vi.fn(),
+	stripeDeletions: vi.fn(), googleRevocations: vi.fn(), stripeScrubs: vi.fn(), reversals: vi.fn(), zeroCredit: vi.fn(),
+	runChannel: vi.fn(), replySweep: vi.fn(), refresh: vi.fn(), digest: vi.fn(), preview: vi.fn(), flush: vi.fn()
 }));
-
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
-vi.mock('$lib/server/welcomeEmail', () => ({ sweepWelcomeEmails: mocks.sweepWelcomeEmails }));
-vi.mock('$lib/server/contactNotification', () => ({ retryContactNotifications: mocks.retryContactNotifications }));
-// Only SMTP is mocked for the sign-up alert; the alert queue and delivery run for real.
-const sendProtonMailEmail = vi.hoisted(() => vi.fn(async (_message: unknown, _deadline?: number) => ({ messageId: '<accepted@example.com>' })));
-vi.mock('$lib/server/protonMail', async (importOriginal) => ({ ...(await importOriginal<typeof import('$lib/server/protonMail')>()), sendProtonMailEmail }));
+vi.mock('$lib/server/contactNotification', () => ({ retryContactNotifications: mocks.contact }));
+vi.mock('$lib/server/signupAlert', () => ({ sendDueSignupAlert: mocks.signup }));
+vi.mock('$lib/server/welcomeEmail', () => ({ sweepWelcomeEmails: mocks.welcome }));
+vi.mock('$lib/server/deletion', () => ({ nullExpiredConsentEmails: mocks.consent, nullExpiredHandles: mocks.handles, retryStripeCustomerDeletions: mocks.stripeDeletions, retryGoogleRevocations: mocks.googleRevocations, retryStripeCustomerScrubs: mocks.stripeScrubs }));
+vi.mock('$lib/server/billing/autotopup', () => ({ sweepAutoTopUp: mocks.autoTopup }));
+vi.mock('$lib/server/billing/ledger', async (original) => ({ ...(await original<object>()), sweepStalePendingReversals: mocks.reversals }));
+vi.mock('$lib/server/zeroCredits', () => ({ sweepZeroCreditAccounts: mocks.zeroCredit, ZERO_CREDIT_SWEEP_BATCH: 25 }));
 vi.mock('$lib/server/pipeline', () => ({ runChannel: mocks.runChannel }));
-vi.mock('$lib/server/stripe/client', () => ({ getStripe: vi.fn().mockReturnValue({ paymentIntents: { retrieve: mocks.paymentIntentsRetrieve, cancel: mocks.paymentIntentsCancel } }) }));
-vi.mock('$lib/server/feedbackDigest', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('$lib/server/feedbackDigest')>();
-	return { ...actual, generateFeedbackDigest: mocks.generateFeedbackDigest, runFeedbackPreview: mocks.runFeedbackPreview };
-});
-vi.mock('$lib/server/deletion', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('$lib/server/deletion')>();
-	// Spy on just the outbox retry (the other deletion sweeps stay real) so a
-	// test can pin the shared deadline the route hands it.
-	return { ...actual, retryStripeCustomerDeletions: mocks.retryStripeCustomerDeletions };
-});
-vi.mock('$lib/server/zeroCredits', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('$lib/server/zeroCredits')>();
-	// The sweep itself is unit-tested in zeroCredits.test.ts; here the mock
-	// pins the cron wiring (deadline hand-off, payload fields, error surfacing).
-	return { ...actual, sweepZeroCreditAccounts: mocks.sweepZeroCreditAccounts };
-});
+vi.mock('$lib/server/pipeline/replySweep', () => ({ runReplySweep: mocks.replySweep }));
+vi.mock('$lib/server/youtube', async (original) => ({ ...(await original<object>()), refreshAccessToken: mocks.refresh }));
+vi.mock('$lib/server/feedbackDigest', () => ({ generateFeedbackDigest: mocks.digest, runFeedbackPreview: mocks.preview }));
+vi.mock('$lib/server/quota', async (original) => ({ ...(await original<object>()), flushYoutubeUnits: mocks.flush }));
 
 import { GET } from './+server';
 
-setupTestDb(['cron_workload_state', 'signup_alerts', 'channels', 'users', 'consents', 'audit_log', 'moderation_actions', 'feedback_digests', 'organizations', 'stripe_auto_topup_recoveries']);
+const TABLES = ['cron_workload_state', 'feedback_digests', 'channels', 'organizations'];
+setupTestDb(TABLES);
 
-/** Seeds a user with a consent record accepted at `createdAt`, e-mail retained. */
-async function seedConsent(id: string, createdAt: string) {
-	await seedUser(id);
-	await seedConsentRecord(id, createdAt, '1.0');
+const START = Date.parse('2026-09-01T12:00:00.000Z');
+const BUDGET = 20_000;
+const SECRET = 'synthetic-cron-secret';
+/** Text that must stay on the server: providers echo such details in their errors. */
+const PRIVATE = 'private-detail';
+const iso = (offset = 0) => new Date(Date.now() + offset).toISOString();
+
+const SWEEPS = {
+	contact: { operation: 'contact_notification', error: 'contactNotificationSweepError', counts: { contactNotificationsSent: 'sent', contactNotificationErrors: 'errors' } },
+	signup: { operation: undefined, error: 'signupAlertSweepError', counts: { signupAlertsSent: 'sent', signupAlertErrors: 'errors' } },
+	welcome: { operation: 'welcome_email', error: 'welcomeEmailSweepError', counts: { welcomeEmailCandidatesScanned: 'scanned', welcomeEmailsQueued: 'queued', welcomeEmailEnrollmentErrors: 'enrollmentErrors', welcomeEmailsAccepted: 'accepted', welcomeEmailErrors: 'errors', welcomeEmailAmbiguous: 'ambiguous', welcomeEmailSuppressed: 'suppressed' } },
+	consent: { operation: 'consent_retention', error: 'sweepError', counts: { consentEmailsNulled: null } },
+	handles: { operation: 'handle_retention', error: 'handleSweepError', counts: { auditHandlesNulled: 'auditLog', actionHandlesNulled: 'moderationActions' } },
+	autoTopup: { operation: 'auto_topup', error: 'autoTopupSweepError', counts: { autoTopupsTriggered: null } },
+	stripeDeletions: { operation: 'stripe_deletion', error: 'stripeDeletionSweepError', counts: { stripeCustomersDeleted: null } },
+	googleRevocations: { operation: 'google_revocation', error: 'googleRevocationSweepError', counts: { googleGrantsRevoked: null } },
+	stripeScrubs: { operation: 'stripe_scrub', error: 'stripeScrubSweepError', counts: { stripeCustomersScrubbed: null } },
+	reversals: { operation: 'pending_reversal', error: 'pendingReversalSweepError', counts: { pendingReversalsDropped: null } },
+	zeroCredit: { operation: 'zero_credit', error: 'zeroCreditSweepError', counts: { zeroCreditAccountsChecked: 'evaluated', zeroCreditWarningsSent: 'warned', zeroCreditAccountsDeleted: 'deleted', zeroCreditItemErrors: 'errors' } }
+} as const;
+type SweepName = keyof typeof SWEEPS;
+const NAMES = Object.keys(SWEEPS) as SweepName[];
+/** Work that was attempted and did not get through: the scheduler must hear about it. */
+const UNDELIVERED = ['contactNotificationErrors', 'signupAlertErrors', 'welcomeEmailEnrollmentErrors', 'welcomeEmailErrors', 'welcomeEmailAmbiguous', 'zeroCreditItemErrors'];
+
+const log = { info: vi.spyOn(console, 'info'), warn: vi.spyOn(console, 'warn'), error: vi.spyOn(console, 'error') };
+const logged = () => JSON.stringify(Object.values(log).flatMap((spy) => spy.mock.calls));
+
+/** A clean live deployment at `START`, with nothing to do and every collaborator succeeding. */
+async function reset() {
+	expectInformativeLogs(...Object.values(log));
+	vi.setSystemTime(START);
+	for (const spy of Object.values(log)) spy.mockReset().mockImplementation(() => {});
+	for (const mock of Object.values(mocks)) if (vi.isMockFunction(mock)) mock.mockReset();
+	for (const key of Object.keys(mocks.env)) delete mocks.env[key];
+	Object.assign(mocks.env, { CRON_SECRET: SECRET, DRY_RUN: 'false', ENCRYPTION_KEY: 'synthetic-key', MODERATY_DEPLOYMENT: 'official-hosted', UNLIMITED_ACCESS_EMAILS: '' });
+	mocks.runChannel.mockResolvedValue(channelRun());
+	mocks.digest.mockResolvedValue({ status: 'skipped' });
+	mocks.preview.mockResolvedValue({ commentsClassified: 0, commentsFailed: 0, pooled: 0, hasMore: false, findings: [] });
+	await wipeTables(TABLES);
 }
-
-/** Seeds one audit row with a stored commenter handle at `createdAt`. */
-async function seedHandledAuditRow(commentId: string, createdAt: string) {
-	await testDb().db.insert(auditLog).values({
-		channelId: 'UC-log',
-		commentId,
-		action: 'reject',
-		reason: 'ai score 0.91',
-		actor: 'system',
-		authorHandle: '@some.user',
-		createdAt
-	});
-}
-
-/** Seeds one moderation action row with a stored commenter handle at `createdAt`. */
-async function seedHandledActionRow(commentId: string, createdAt: string) {
-	await testDb().db.insert(moderationActions).values({
-		commentId,
-		channelId: 'UC-log',
-		action: 'ban',
-		reason: 'rule #1 (user: troll)',
-		state: 'completed',
-		authorHandle: '@some.user',
-		createdAt
-	});
-}
-
-beforeEach(() => {
-	mocks.env.CRON_SECRET = 'test-secret';
-	mocks.env.DRY_RUN = 'true';
-	vi.clearAllMocks();
-	mocks.generateFeedbackDigest.mockResolvedValue({ status: 'skipped', reason: 'disabled' });
-	mocks.runFeedbackPreview.mockResolvedValue(previewResult());
+beforeEach(async () => {
+	vi.useFakeTimers({ toFake: ['Date'], now: START });
+	await reset();
+});
+afterEach(() => {
+	expectInformativeLogs(...Object.values(log));
+	vi.useRealTimers();
 });
 
-function call(secret?: { query?: string; bearer?: string }) {
-	const url = new URL('http://localhost/api/cron');
-	if (secret?.query !== undefined) url.searchParams.set('secret', secret.query);
-	const headers: Record<string, string> = {};
-	if (secret?.bearer !== undefined) headers.authorization = `Bearer ${secret.bearer}`;
-	return GET({ url, request: new Request(url, { headers }) } as never);
-}
-
-async function callBody(expectedStatus = 200) {
-	const response = await call({ bearer: 'test-secret' });
-	expect(response.status).toBe(expectedStatus);
-	return response.json();
-}
-
-async function expectUnauthorized(secret?: { query?: string; bearer?: string }) {
-	// Exact message: a 401 with an empty or wrong message stayed green in the
-	// mutation audit (StringLiteral '' on 'bad secret').
-	await expect(call(secret)).rejects.toMatchObject({ status: 401, body: { message: 'bad secret' } });
-}
-
-/** Seeds a minimal active channel; override any column via `extra`. */
-async function seedChannel(id: string, extra: Record<string, unknown> = {}) {
-	await testDb()
-		.db.insert(channels)
-		.values({ id, title: `Channel ${id}`, refreshTokenEnc: 'enc', ...extra });
-}
-
-/** Seeds a channel with an in-flight dry-run window drain. */
-async function seedDrainChannel(id: string, pageToken: string | null, extra: Record<string, unknown> = {}) {
-	await seedChannel(id, { dryRunBoundary: '2026-05-01T00:00:00.000Z', dryRunPageToken: pageToken, ...extra });
-}
-
-/** A runChannel result; override only the fields the test asserts on. */
-function runResult(overrides: Record<string, unknown> = {}) {
-	return { fetched: 0, acted: 0, queued: 0, partial: false, skipped: false, dryRun: true, ...overrides };
-}
-
-function previewResult(overrides: Record<string, unknown> = {}) {
-	return { commentsClassified: 0, commentsFailed: 0, pooled: 0, hasMore: false, findings: [], ...overrides };
-}
-
-function channelRow(id: string) {
-	return testDb().db.select().from(channels).where(eq(channels.id, id)).get();
-}
-
-function feedbackRow(id: number) {
-	return testDb().db.select().from(feedbackDigests).where(eq(feedbackDigests.id, id)).get();
-}
-
-function mockConsoleError() {
-	const spy = vi.spyOn(console, 'error').mockImplementation(vi.fn());
-	onTestFinished(spy.mockRestore);
-	return spy;
-}
-
-function expectCronLog(log: { mock: { calls: unknown[][] } }, sweep: string, operation: string) {
-	const entries = log.mock.calls.filter(([label]) => label === 'cron failure:').map(([, value]) => JSON.parse(String(value)));
-	expect(entries).toContainEqual(expect.objectContaining({ sweep, operation, cronRunId: expect.stringMatching(/^[a-f0-9-]{36}$/) }));
-}
-
-function expectResponseDiagnostic(body: Record<string, unknown>, sweep: string, operation: string, fields: Record<string, unknown> = {}) {
-	expect(body.failureDiagnostics).toContainEqual(expect.objectContaining({ sweep, operation, cronRunId: body.cronRunId, ...fields }));
-}
-
-function mockClock(now: number) {
-	const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-	onTestFinished(() => clock.mockRestore());
-	return clock;
-}
-
-test('nested Turso DNS failures reach safe sweep diagnostics while moderation still runs', async () => {
-	mocks.env.DRY_RUN = 'false';
-	await seedChannel('UC1');
-	mocks.runChannel.mockResolvedValue(runResult());
-	const root = Object.assign(new Error('getaddrinfo EAI_AGAIN private-host.invalid test-secret'), { code: 'EAI_AGAIN', syscall: 'getaddrinfo' });
-	const failure = new TypeError('fetch failed', { cause: root });
-	const execute = testDb().client.execute.bind(testDb().client);
-	const query = vi.spyOn(testDb().client, 'execute').mockImplementation((statement) => {
-		if (statementSql(statement).startsWith('select "id", "auto_topup_enabled"')) return Promise.reject(failure);
-		return execute(statement);
-	});
-	onTestFinished(query.mockRestore);
-	const log = mockConsoleError();
-	const body = await callBody();
-	expect(body.ok).toBe(false);
-	expect(body.autoTopupSweepError).toContain('EAI_AGAIN');
-	expectResponseDiagnostic(body, 'autoTopupSweepError', 'auto_topup.lifetime_candidates', {
-		category: 'dns', code: 'EAI_AGAIN', syscall: 'getaddrinfo', provider: 'turso', service: 'database'
-	});
-	expect(body.cronRunId).toMatch(/^[a-f0-9-]{36}$/);
-	expect(mocks.runChannel).toHaveBeenCalledTimes(1);
-	const emitted = log.mock.calls.map((args) => JSON.stringify(args)).join(' ');
-	expect(emitted).toContain('EAI_AGAIN');
-	expect(emitted).toContain(body.cronRunId);
-	for (const forbidden of ['private-host.invalid', 'test-secret', 'Failed query:', 'params:']) {
-		expect(emitted).not.toContain(forbidden);
-		expect(JSON.stringify(body)).not.toContain(forbidden);
-	}
-});
-
-test('retains diagnostics appended by channel failures after the sweep payload is built', async () => {
-	mocks.env.DRY_RUN = 'false';
-	await seedChannel('UC-late-failure');
-	mocks.runChannel.mockRejectedValueOnce(Object.assign(new Error('test-secret'), { code: 'ECONNRESET' }));
-	mockConsoleError();
-	const body = await callBody(500);
-	expect(body).toMatchObject({ ok: false, results: { 'UC-late-failure': { error: 'error' } } });
-	expectResponseDiagnostic(body, 'channelRun', 'channel_run', { category: 'network', code: 'ECONNRESET' });
-	expect(JSON.stringify(body.failureDiagnostics)).not.toContain('test-secret');
-	expect(mocks.runChannel).toHaveBeenCalledTimes(1);
-});
-
-test.each([
-	{ phase: 'lookup', fail: mocks.paymentIntentsRetrieve, cancellations: 0 },
-	{ phase: 'cancellation', fail: mocks.paymentIntentsCancel, cancellations: 1 }
-])('reports a swallowed paused top-up $phase failure without changing health or replaying work', async ({ fail, cancellations }) => {
-	mocks.env.DRY_RUN = 'false';
-	await testDb().db.insert(organizations).values({ id: 'org-private', name: 'Fixture', autoTopupEnabled: 0, creditsRemaining: 50 });
-	await testDb().db.insert(stripeAutoTopupRecoveries).values({ orgId: 'org-private', attemptAt: 'completed:pi_private', paymentIntentId: 'pi_private' });
-	await seedChannel('UC-row-error');
-	mocks.runChannel.mockResolvedValue(runResult({ dryRun: false }));
-	const failure = { type: 'StripeAPIError', statusCode: 500, message: 'https://user:test-secret@private-host.invalid/ cus_private', headers: { authorization: 'test-secret' } };
-	mocks.paymentIntentsRetrieve.mockResolvedValue({ id: 'pi_private', status: 'processing', metadata: { type: 'auto_topup', org_id: 'org-private' } });
-	fail.mockRejectedValueOnce(failure);
-	const log = mockConsoleError();
-	const body = await callBody();
-	expect(body).toMatchObject({ ok: true, autoTopupSweepError: null, autoTopupsTriggered: 0 });
-	expectResponseDiagnostic(body, 'autoTopupSweepError', 'auto_topup.paused_recovery', {
-		category: 'http', httpStatus: 500, provider: 'stripe', service: 'payments'
-	});
-	expect(mocks.paymentIntentsRetrieve).toHaveBeenCalledTimes(1);
-	expect(mocks.paymentIntentsCancel).toHaveBeenCalledTimes(cancellations);
-	expect(mocks.runChannel).toHaveBeenCalledTimes(1);
-	expect(await channelRow('UC-row-error')).toMatchObject({ lastRunStatus: 'success' });
-	expect(await testDb().db.select().from(organizations).get()).toMatchObject({ autoTopupEnabled: 0, creditsRemaining: 50 });
-	expect(await testDb().db.select().from(stripeAutoTopupRecoveries).get()).toMatchObject({ resolvedAt: null, lastError: 'refund_or_cancellation_failed' });
-	const emitted = JSON.stringify(log.mock.calls);
-	expect(emitted).toContain('httpStatus');
-	expect(emitted).toContain(body.cronRunId);
-	expect(emitted + JSON.stringify(body)).not.toMatch(/test-secret|private-host|cus_private|org-private|pi_private|authorization/);
-});
-
-test('preserves zero defaults for absent sweep counters without projecting arbitrary fields', async () => {
-	mocks.env.DRY_RUN = 'false';
-	mocks.sweepWelcomeEmails.mockResolvedValueOnce({ scanned: null, queued: undefined, enrollmentErrors: null,
-		accepted: undefined, errors: null, ambiguous: undefined, suppressed: null, privatePayload: 'test-secret' } as never);
-	mocks.sweepZeroCreditAccounts.mockResolvedValueOnce(null as never);
-	mocks.retryContactNotifications.mockResolvedValueOnce({ sent: undefined, errors: null } as never);
-	const body = await (await call({ bearer: 'test-secret' })).json();
-	expect(body).toMatchObject({ ok: true, welcomeEmailCandidatesScanned: 0, welcomeEmailsQueued: 0,
-		welcomeEmailEnrollmentErrors: 0, welcomeEmailsAccepted: 0, welcomeEmailErrors: 0, welcomeEmailAmbiguous: 0,
-		welcomeEmailSuppressed: 0, zeroCreditAccountsChecked: 0, zeroCreditWarningsSent: 0,
-		zeroCreditAccountsDeleted: 0, zeroCreditItemErrors: 0, contactNotificationsSent: 0, contactNotificationErrors: 0 });
-	expect(JSON.stringify(body)).not.toContain('test-secret');
-});
-
-function expectDrainState(row: Awaited<ReturnType<typeof channelRow>>, boundary: string | null, pageToken: string | null) {
-	expect(row?.dryRunBoundary).toBe(boundary);
-	expect(row?.dryRunPageToken).toBe(pageToken);
-}
-
-test('rejects a request with no secret at all', async () => {
-	const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-	try {
-		await expectUnauthorized();
-		expect(warnSpy).toHaveBeenCalledWith('cron: rejected request — no credentials');
-	} finally {
-		warnSpy.mockRestore();
-	}
-});
-
-test('the stripe deletion outbox retry shares the cron deadline (bounded, never eats the moderation window)', async () => {
-	// Each outbox deletion can carry SDK network retries; a sweep without the
-	// shared deadline could consume the whole serverless window before a
-	// channel is even claimed, repeatedly starving moderation (codex review).
-	mocks.env.DRY_RUN = 'false';
-	mocks.retryStripeCustomerDeletions.mockClear();
-
-	await call({ query: 'test-secret' });
-
-	expect(mocks.retryStripeCustomerDeletions).toHaveBeenCalledTimes(1);
-	const [limit, deadline] = mocks.retryStripeCustomerDeletions.mock.calls[0] as [number, number];
-	expect(limit).toBe(10);
-	expect(typeof deadline).toBe('number');
-	expect(deadline).toBeGreaterThan(Date.now() - 30_000); // a live budget, not the past
-});
-
-test('the zero-credit sweep shares the cron deadline and reports its counts', async () => {
-	mocks.env.DRY_RUN = 'false';
-	mocks.sweepZeroCreditAccounts.mockClear();
-	mocks.sweepZeroCreditAccounts.mockResolvedValueOnce({ evaluated: 12, warned: 3, deleted: 1, errors: 2 });
-
-	const res = await call({ query: 'test-secret' });
-
-	expect(mocks.sweepZeroCreditAccounts).toHaveBeenCalledTimes(1);
-	const [limit, deadline] = mocks.sweepZeroCreditAccounts.mock.calls[0] as [number, number];
-	expect(limit).toBe(25);
-	expect(typeof deadline).toBe('number');
-	expect(deadline).toBeGreaterThan(Date.now() - 30_000);
-	expect(await res.json()).toMatchObject({
-		// codeant: per-account eval failures must mark the tick failed —
-		// an ok:true response lets a permanently throwing evaluation retry
-		// forever, invisible to every scheduler.
-		ok: false,
-		zeroCreditAccountsChecked: 12,
-		zeroCreditWarningsSent: 3,
-		zeroCreditAccountsDeleted: 1,
-		zeroCreditItemErrors: 2,
-		zeroCreditSweepError: null
-	});
-});
-
-test('a dry run skips the zero-credit account sweep entirely (I8)', async () => {
-	// The skipped sweep is announced loudly — same guarantee as the consent
-	// and handle sweeps: DRY_RUN must never stamp, warn, or delete accounts.
-	const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
-	try {
-		const res = await call({ bearer: 'test-secret' });
-
-		expect(await res.json()).toMatchObject({
-			ok: true,
-			dryRun: true,
-			zeroCreditAccountsChecked: 0,
-			zeroCreditWarningsSent: 0,
-			zeroCreditAccountsDeleted: 0
-		});
-		expect(infoSpy).toHaveBeenCalledWith('dry run: zero-credit account sweep skipped');
-	} finally {
-		infoSpy.mockRestore();
-	}
-	expect(mocks.sweepZeroCreditAccounts).not.toHaveBeenCalled();
-});
-
-test('a zero-credit sweep failure surfaces in the payload without stopping moderation', async () => {
-	mocks.env.DRY_RUN = 'false';
-	mocks.sweepZeroCreditAccounts.mockRejectedValueOnce(new Error('db exploded'));
-	await seedChannel('UC1');
-	mocks.runChannel.mockResolvedValue(runResult());
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-	try {
-		const res = await call({ bearer: 'test-secret' });
-		expect(await res.json()).toMatchObject({ ok: false, zeroCreditSweepError: expect.stringContaining('operation=zero_credit') });
-		// The sweep threw but the channel still ran — retention must never
-		// starve scheduled moderation.
-		expect(mocks.runChannel).toHaveBeenCalledWith('UC1', expect.anything());
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('rejects a wrong secret in both query and header without logging the provided value', async () => {
-	const providedSecret = 'never-log-this-secret-value';
-	const consoleSpies = [
-		vi.spyOn(console, 'info').mockImplementation(() => {}),
-		vi.spyOn(console, 'warn').mockImplementation(() => {}),
-		vi.spyOn(console, 'error').mockImplementation(() => {})
-	];
-
-	try {
-		await expectUnauthorized({ query: 'wrong' });
-		await expectUnauthorized({ bearer: providedSecret });
-
-		expect(consoleSpies[1]).toHaveBeenCalledWith('cron: rejected request — secret mismatch');
-		const loggedArguments = consoleSpies.flatMap((spy) => spy.mock.calls.flat().map(String));
-		expect(loggedArguments.join(' ')).not.toContain(providedSecret);
-	} finally {
-		consoleSpies.forEach((spy) => {
-			spy.mockRestore();
-		});
-	}
-});
-
-test('rejects length-mismatched secrets without throwing a 500', async () => {
-	await expectUnauthorized({ bearer: 'x' });
-	await expectUnauthorized({ bearer: 'test-secret-but-longer' });
-	await expectUnauthorized({ bearer: 'test-secrex' });
-});
-
-test('fails loudly when CRON_SECRET is not configured', async () => {
-	delete mocks.env.CRON_SECRET;
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-	try {
-		// Exact message: an emptied message stayed green in the mutation audit —
-		// "fail loudly" means a clear message, not just any 500.
-		await expect(call({ bearer: 'anything' })).rejects.toMatchObject({
-			status: 500,
-			body: { message: 'CRON_SECRET is not configured' }
-		});
-		expect(errorSpy).toHaveBeenCalledWith('cron: CRON_SECRET is not configured');
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('rejects a malformed Authorization header even with a valid query secret', async () => {
-	const url = new URL('http://localhost/api/cron?secret=test-secret');
-	const request = new Request(url, { headers: { authorization: 'Basic anything' } });
-	const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-	try {
-		await expect(GET({ url, request } as never)).rejects.toMatchObject({
-			status: 401,
-			body: { message: 'bad secret' }
-		});
-		expect(warnSpy).toHaveBeenCalledWith('cron: rejected request — malformed Authorization header');
-	} finally {
-		warnSpy.mockRestore();
-	}
-});
-
-test('rejects a non-Bearer scheme even when its tail is the secret', async () => {
-	// Mutation audit: dropping the 'Bearer ' scheme check (startsWith→true or
-	// the literal→'') stayed green because every malformed header happened to
-	// slice to a wrong secret. A 7-character scheme prefix ('Digest ', same
-	// length as 'Bearer ') whose tail IS the secret must still fail closed —
-	// only the Bearer scheme authenticates.
-	const url = new URL('http://localhost/api/cron');
-	const request = new Request(url, { headers: { authorization: 'Digest test-secret' } });
-
-	await expect(GET({ url, request } as never)).rejects.toMatchObject({
-		status: 401,
-		body: { message: 'bad secret' }
-	});
-});
-
-const SECRET_FORMS = [
-	{ label: 'plan-documented query secret for manual triggers', secret: { query: 'test-secret' } },
-	{ label: 'Authorization bearer secret without a query param', secret: { bearer: 'test-secret' } }
-];
-
-test.each(SECRET_FORMS)('accepts the $label', async ({ secret }) => {
-	const res = await call(secret);
-
-	expect(res.status).toBe(200);
-	expect(await res.json()).toMatchObject({ ok: true, results: {} });
-});
-
-test('logs when there is no active, unleased channel to run', async () => {
-	const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
-
-	try {
-		await call({ bearer: 'test-secret' });
-		expect(infoSpy).toHaveBeenCalledWith('cron: no active, unleased channel to run');
-	} finally {
-		infoSpy.mockRestore();
-	}
-});
-
-test('logs the claimed channel id and resume state', async () => {
-	await seedChannel('UC-claimed');
-	mocks.runChannel.mockResolvedValue(runResult());
-	const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
-
-	try {
-		await call({ bearer: 'test-secret' });
-		expect(infoSpy).toHaveBeenCalledWith(
-			'cron: claimed channel UC-claimed (lastRunAt=never, cursor=none, resumingPage=false, dryRunDrain=false)'
-		);
-		expect(infoSpy).toHaveBeenCalledWith(expect.stringMatching(/^cron: channel UC-claimed finished in \d+ms — health=none$/));
-	} finally {
-		infoSpy.mockRestore();
-	}
-});
-
-test('reports when sweeps consume the run budget and marks the payload exhausted', async () => {
-	vi.useFakeTimers();
-	vi.setSystemTime(new Date(1_000));
-	const infoSpy = vi.spyOn(console, 'info').mockImplementation((message) => {
-		if (message === 'dry run: consent e-mail retention sweep skipped') vi.setSystemTime(new Date(21_025));
-	});
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-	try {
-		const response = await call({ bearer: 'test-secret' });
-
-		expect(response.status).toBe(200);
-		expect(await response.json()).toMatchObject({ ok: true, budgetExhausted: true, results: {} });
-		expect(errorSpy).toHaveBeenCalledWith(
-			'cron: sweeps consumed the 20000ms run budget (20025ms) — no channel claimed this tick'
-		);
-	} finally {
-		infoSpy.mockRestore();
-		errorSpy.mockRestore();
-		vi.useRealTimers();
-	}
-});
-
-test('runs the channel with a server-side deadline inside the caller abort window', async () => {
-	await seedChannel('UC1');
-	const before = Date.now();
-
-	await call({ bearer: 'test-secret' });
-
-	expect(mocks.runChannel).toHaveBeenCalledWith('UC1', expect.objectContaining({
-		// The scheduled function aborts at 25s; the server must stop before that.
-		deadline: expect.any(Number),
-		maxPages: 1
-	}));
-	const deadline = mocks.runChannel.mock.calls[0][1].deadline;
-	const windowMs = deadline - before;
-	expect(windowMs).toBeGreaterThanOrEqual(19_000);
-	expect(windowMs).toBeLessThanOrEqual(21_000);
-});
-
-test('holds a 10-minute lease during the run and reports the result under the channel id', async () => {
-	// Mutation audit: the claim's lease timestamp and the success body's
-	// results map were never asserted — flipping `Date.now() + LEASE_MS` to
-	// `-` (an already-expired lease, defeating the crash-recovery window) and
-	// emptying `results` both stayed green.
-	await seedChannel('UC1');
-	const result = { fetched: 0, acted: 0, queued: 0, partial: false, skipped: false, dryRun: true };
-	let leaseDuringRun: string | null = null;
-	mocks.runChannel.mockImplementation(async () => {
-		leaseDuringRun =
-			(await testDb().db.select().from(channels).where(eq(channels.id, 'UC1')).get())
-				?.leaseExpiresAt ?? null;
-		return result;
-	});
-	const before = Date.now();
-
-	const res = await call({ bearer: 'test-secret' });
-	const after = Date.now();
-
-	expect(await res.json()).toMatchObject({ ok: true, results: { UC1: result } });
-	// The lease must be held for the whole run and expire ~10 minutes out —
-	// long enough to outlast one bounded run, self-expiring after a crash.
-	const leaseMs = Date.parse(leaseDuringRun ?? '');
-	const TEN_MIN_MS = 10 * 60 * 1000;
-	expect(leaseMs).toBeGreaterThanOrEqual(before + TEN_MIN_MS - 1000);
-	expect(leaseMs).toBeLessThanOrEqual(after + TEN_MIN_MS + 1000);
-});
-
-test('exits cleanly when the atomic claim matches 0 rows (concurrent claimant)', async () => {
-	// Mutation audit: the claimed:false early return was never executed, so
-	// forcing `claimed.length === 0` to false survived — a losing claimant
-	// would run the channel anyway, duplicating moderation work.
-	// A BEFORE UPDATE trigger with RAISE(IGNORE) silently skips the claim row
-	// (0 rows updated, no error) — the exact post-select race outcome.
-	await seedChannel('UC-race');
-	await testDb().client.execute(
-		`CREATE TRIGGER ignore_channel_claim BEFORE UPDATE ON channels
-		 WHEN NEW.lease_expires_at IS NOT NULL
-		 BEGIN SELECT RAISE(IGNORE); END`
-	);
-	const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
-	try {
-		const res = await call({ bearer: 'test-secret' });
-
-		expect(await res.json()).toMatchObject({ ok: true, claimed: false, results: {} });
-		expect(mocks.runChannel).not.toHaveBeenCalled();
-		expect(infoSpy).toHaveBeenCalledWith('cron: lost claim race for channel UC-race');
-	} finally {
-		infoSpy.mockRestore();
-		await testDb().client.execute('DROP TRIGGER ignore_channel_claim');
-	}
-});
-
-test('does not select or claim a channel whose lease is still held', async () => {
-	// Mutation audit: flipping the lease comparison (lt→gt) stayed green
-	// because no test ever set leaseExpiresAt — the lease would become an
-	// anti-lock, letting concurrent invocations process the same channel.
-	const futureLease = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-	await seedChannel('UC-leased', { leaseExpiresAt: futureLease });
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(await res.json()).toMatchObject({ ok: true, results: {} });
-	expect(mocks.runChannel).not.toHaveBeenCalled();
-});
-
-test('does not select a paused (inactive) channel', async () => {
-	// Mutation audit: dropping the active=1 filter stayed green because every
-	// seeded channel defaults to active — a channel the user paused would be
-	// moderated anyway, against explicit user intent.
-	await seedChannel('UC-paused', { active: 0 });
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(await res.json()).toMatchObject({ ok: true, results: {} });
-	expect(mocks.runChannel).not.toHaveBeenCalled();
-});
-
-test('selects the least-recently-run channel first', async () => {
-	// Mutation audit: asc→desc on lastRunAt stayed green with single-channel
-	// fixtures — newest-first lets one hot channel starve the rest (I10).
-	await seedChannel('UC-old', { lastRunAt: '2026-01-01T00:00:00.000Z' });
-	await seedChannel('UC-new', { lastRunAt: '2026-08-01T00:00:00.000Z' });
-	mocks.runChannel.mockResolvedValue({ fetched: 0, acted: 0, queued: 0, partial: false, skipped: false, dryRun: true });
-
-	await call({ bearer: 'test-secret' });
-
-	expect(mocks.runChannel).toHaveBeenCalledWith('UC-old', expect.anything());
-});
-
-test('a channel with an unfinished history scan waits its least-recently-run turn', async () => {
-	// History work must never outrank the rotation: a stuck or multi-page job
-	// would otherwise claim every invocation and starve live moderation.
-	mocks.env.DRY_RUN = 'false';
-	await seedChannel('UC-old', { lastRunAt: '2026-01-01T00:00:00.000Z' });
-	await seedChannel('UC-history', { feedbackEnabled: 1, lastRunAt: '2026-09-01T00:00:00.000Z', feedbackHistoryBoundary: '2025-01-01T00:00:00.000Z' });
-	mocks.runChannel.mockResolvedValue(runResult());
-
-	await call({ bearer: 'test-secret' });
-
-	expect(mocks.runChannel).toHaveBeenCalledWith('UC-old', expect.anything());
-	expect(mocks.runChannel).not.toHaveBeenCalledWith('UC-history', expect.anything());
-});
-
-test('disabled history does not starve an older channel or claim first-position priority', async () => {
-	mocks.env.DRY_RUN = 'false';
-	await seedChannel('UC-older', { lastRunAt: '2026-01-01T00:00:00.000Z' });
-	await seedChannel('UC-disabled-history', { active: 1, feedbackEnabled: 0, lastRunAt: '2026-09-01T00:00:00.000Z', feedbackHistoryBoundary: '2025-01-01T00:00:00.000Z' });
-	mocks.runChannel.mockResolvedValue(runResult());
-
-	await call({ bearer: 'test-secret' });
-
-	expect(mocks.runChannel).toHaveBeenCalledWith('UC-older', expect.anything());
-	expect(mocks.runChannel).not.toHaveBeenCalledWith('UC-disabled-history', expect.anything());
-	expect((await channelRow('UC-disabled-history'))?.feedbackHistoryBoundary).toBe('2025-01-01T00:00:00.000Z');
-});
-
-test('history feedback runs after moderation and is not attempted twice in the same tick', async () => {
-	// The history page shares the claimed channel's leftover budget: a fetch
-	// that overruns defers cleanly instead of pushing live moderation past
-	// the deadline (codex+cubic).
-	mocks.env.DRY_RUN = 'false';
-	await seedChannel('UC-history', { feedbackEnabled: 1, feedbackHistoryBoundary: '2025-01-01T00:00:00.000Z' });
-	const order: string[] = [];
-	mocks.generateFeedbackDigest.mockImplementationOnce(async () => {
-		order.push('feedback');
-		return { status: 'complete', historyRemaining: true };
-	});
-	mocks.runChannel.mockImplementationOnce(async () => {
-		order.push('moderation');
-		return runResult();
-	});
-
-	await call({ bearer: 'test-secret' });
-
-	expect(order).toEqual(['moderation', 'feedback']);
-	expect(mocks.generateFeedbackDigest).toHaveBeenCalledTimes(1);
-});
-
-test('history digest failure does not prevent moderation or trigger a second digest attempt in the same tick', async () => {
-	mocks.env.DRY_RUN = 'false';
-	await seedChannel('UC-history', { feedbackEnabled: 1, feedbackHistoryBoundary: '2025-01-01T00:00:00.000Z' });
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	mocks.generateFeedbackDigest.mockRejectedValueOnce(new Error('raw feedback failure'));
-	mocks.runChannel.mockResolvedValueOnce(runResult());
-
-	try {
-		const body = await callBody();
-		expect(mocks.runChannel).toHaveBeenCalledTimes(1);
-		expect(mocks.generateFeedbackDigest).toHaveBeenCalledTimes(1);
-		expectCronLog(errorSpy, 'digest', 'feedback_digest');
-		expectResponseDiagnostic(body, 'digest', 'feedback_digest');
-		expect(JSON.stringify(body)).not.toContain('raw feedback failure');
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('records the run afterwards: lastRunAt is set and the lease is cleared', async () => {
-	// Mutation audit: dropping lastRunAt from the finally-update stayed green —
-	// the just-run channel would keep sorting first (SQLite ASC, NULLs first)
-	// and starve every other channel.
-	await seedChannel('UC1');
-	mocks.runChannel.mockResolvedValue({ fetched: 0, acted: 0, queued: 0, partial: false, skipped: false, dryRun: true });
-
-	await call({ bearer: 'test-secret' });
-
-	const row = await testDb().db.select().from(channels).where(eq(channels.id, 'UC1')).get();
-	expect(row?.lastRunAt).not.toBeNull();
-	expect(row?.leaseExpiresAt).toBeNull();
-});
-
-test('a failing channel run reports failure, never success', async () => {
-	// Mutation audit: no test made runChannel reject, so the failure path
-	// returning ok:true / 200 stayed green — monitoring would see a failing
-	// channel as healthy (the code comment's exact warning).
-	await seedChannel('UC-bad');
-	mocks.runChannel.mockRejectedValue(new Error('youtube quota exhausted'));
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-	try {
-		const res = await call({ bearer: 'test-secret' });
-
-		expect(res.status).toBe(500);
-		// The response carries the sanitized category, never the raw provider
-		// message — error bodies can echo request details/tokens (codeant,
-		// PR #142). The full error stays in the server log.
-		expect(await res.json()).toMatchObject({ ok: false, results: { 'UC-bad': { error: 'quota' } } });
-		// The failure is logged loudly with its operation and run ID (an emptied log
-		// message stayed green in the mutation audit).
-		expectCronLog(errorSpy, 'channelRun', 'channel_run');
-		// The run is still recorded, so a failing channel cannot starve the others.
-		const row = await testDb().db.select().from(channels).where(eq(channels.id, 'UC-bad')).get();
-		expect(row?.lastRunAt).not.toBeNull();
-		expect(row?.leaseExpiresAt).toBeNull();
-	} finally {
-		// Restore the spy — a lingering console.error mock leaks into later tests.
-		errorSpy.mockRestore();
-	}
-});
-
-test('a deadline-partial run records failed/timeout health, never success', async () => {
-	// codex+cubic, PR #142: runChannel RESOLVES deadline exhaustion as
-	// { partial: true } — recording success would count a timed-out channel as
-	// protected and advance lastSuccessAt on a check that did not complete.
-	await seedChannel('UC-partial', { lastRunStatus: 'success', lastSuccessAt: '2026-08-01T00:00:00.000Z' });
-	mocks.runChannel.mockResolvedValue(runResult({ dryRun: false, partial: true, stoppedReason: 'deadline' }));
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(res.status).toBe(200);
-	const row = await channelRow('UC-partial');
-	expect(row?.lastRunStatus).toBe('failed');
-	expect(row?.lastRunError).toBe('timeout');
-	expect(row?.lastSuccessAt).toBe('2026-08-01T00:00:00.000Z'); // frozen — no false freshness
-	expect(row?.lastRunAt).not.toBeNull(); // rotation still ticks
-	expect(row?.leaseExpiresAt).toBeNull();
-});
-
-test('an audit handle lookup failure records a user-visible health category', async () => {
-	await seedChannel('UC-handles');
-	mocks.runChannel.mockResolvedValue(runResult({ dryRun: false, handleLookupError: true }));
-	const res = await call({ bearer: 'test-secret' });
-	expect(res.status).toBe(200);
-	expect(await channelRow('UC-handles')).toMatchObject({ lastRunStatus: 'failed', lastRunError: 'handles' });
-});
-
-test('a credit-starved run records failed/credits health, never success', async () => {
-	// codex, PR #142: outOfCredits also resolves — the channel fetched comments
-	// but deferred every AI decision, so "Protected" would be a lie; the
-	// category tells the user the actionable fix (top up), not a reconnect.
-	await seedChannel('UC-credits', { lastRunStatus: 'success', lastSuccessAt: '2026-08-01T00:00:00.000Z' });
-	mocks.runChannel.mockResolvedValue(runResult({ dryRun: false, outOfCredits: true }));
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(res.status).toBe(200);
-	const row = await channelRow('UC-credits');
-	expect(row?.lastRunStatus).toBe('failed');
-	expect(row?.lastRunError).toBe('credits');
-	expect(row?.lastSuccessAt).toBe('2026-08-01T00:00:00.000Z');
-});
-
-test('an unpaid run records failed/unpaid health, keeps the last success, and still stamps the run time', async () => {
-	// Unpaid is checked before the skipped branch: the unpaid result is also
-	// skipped, and it must surface as failed health, not as "no verdict".
-	await seedChannel('UC-unpaid', { lastRunStatus: 'success', lastSuccessAt: '2026-08-01T00:00:00.000Z' });
-	mocks.runChannel.mockResolvedValue(runResult({ dryRun: false, skipped: true, unpaid: true, fetched: 0 }));
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(res.status).toBe(200);
-	const row = await channelRow('UC-unpaid');
-	expect(row?.lastRunStatus).toBe('failed');
-	expect(row?.lastRunError).toBe('unpaid');
-	expect(row?.lastSuccessAt).toBe('2026-08-01T00:00:00.000Z');
-	expect(row?.lastRunAt).toEqual(expect.any(String));
-});
-
-test('an unpaid org never takes a cron tick, even when its channel is the least recently run', async () => {
-	// The unpaid check reads the billing gate, which requires both of these to be set.
-	mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
-	mocks.env.UNLIMITED_ACCESS_EMAILS = '';
-	onTestFinished(() => {
-		delete mocks.env.MODERATY_DEPLOYMENT;
-		delete mocks.env.UNLIMITED_ACCESS_EMAILS;
-	});
-	await testDb().db.insert(organizations).values([
-		{ id: 'org-unpaid', name: 'Unpaid', creditsRemaining: null },
-		{ id: 'org-paid', name: 'Paid', creditsRemaining: 100 }
-	]);
-	await seedChannel('UC-unpaid', { orgId: 'org-unpaid', lastRunAt: null });
-	await seedChannel('UC-paid', { orgId: 'org-paid', lastRunAt: '2026-01-01T00:00:00.000Z' });
-	mocks.runChannel.mockResolvedValue(runResult());
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(res.status).toBe(200);
-	expect(mocks.runChannel).toHaveBeenCalledTimes(1);
-	expect(mocks.runChannel).toHaveBeenCalledWith('UC-paid', expect.anything());
-});
-
-test.each([
-	{ label: 'deactivated mid-run', result: { partial: true, stoppedReason: 'deactivated' } },
-	{ label: 'skipped as inactive', result: { skipped: true } }
-])('a run with no verdict ($label) leaves the prior health verdict untouched', async ({ result }) => {
-	// A paused channel's Paused badge comes from active=0, not the run-health
-	// columns — stamping failed/timeout would lie on resume, stamping success
-	// would lie about a check that never completed. Neither is written.
-	await seedChannel('UC-paused', { lastRunStatus: 'success', lastSuccessAt: '2026-08-01T00:00:00.000Z', lastRunError: null });
-	mocks.runChannel.mockResolvedValue(runResult(result));
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(res.status).toBe(200);
-	const row = await channelRow('UC-paused');
-	expect(row?.lastRunStatus).toBe('success');
-	expect(row?.lastSuccessAt).toBe('2026-08-01T00:00:00.000Z');
-	expect(row?.lastRunAt).not.toBeNull();
-	expect(row?.leaseExpiresAt).toBeNull();
-});
-
-test('a channel that failed before reads healthy again after a successful run', async () => {
-	// MOD-7: health lives apart from the rotation timestamp — a channel that
-	// failed before must read healthy again only after a real success.
-	await seedChannel('UC-ok', { lastRunStatus: 'failed', lastRunError: 'quota' });
-	mocks.runChannel.mockResolvedValue(runResult({ dryRun: false }));
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(res.status).toBe(200);
-	const row = await channelRow('UC-ok');
-	expect(row?.lastRunStatus).toBe('success');
-	expect(row?.lastSuccessAt).not.toBeNull();
-	expect(row?.lastRunError).toBeNull();
-	expect(row?.lastRunAt).not.toBeNull();
-	expect(row?.leaseExpiresAt).toBeNull();
-});
-
-test.each([
-	{ label: 'token', message: 'google oauth refresh failed: 401 unauthorized_client', category: 'token' },
-	{ label: 'expired access token', message: 'youtube access token expired', category: 'token' },
-	{ label: 'OpenAI', message: 'OpenAI scoring request failed: 500 Internal Server Error', category: 'scoring' },
-	{ label: 'moderation response', message: 'moderation response has missing or out-of-range category scores', category: 'scoring' },
-	{ label: 'moderation request failure', message: 'moderation failed: 503 service unavailable', category: 'scoring' },
-	{ label: 'quota', message: 'commentThreads.list failed: 403 quotaExceeded', category: 'quota' },
-	{ label: 'generic', message: 'database is locked', category: 'error' },
-	// cubic+coderabbit, PR #142: a YouTube pagination failure is NOT an auth
-	// failure — "reconnect the channel" would send the user on a false errand.
-	{ label: 'expired page token', message: 'The request specifies an invalid page token.', category: 'error' },
-	// YouTube moderation write failures are provider errors, not AI scoring
-	// failures — the word "moderation" alone must not win.
-	{ label: 'moderation write', message: 'setModerationStatus failed: 500 Internal Server Error', category: 'error' }
-])('a failed run persists failed health for a $label failure and never touches the success fields', async ({ message, category }) => {
-	// MOD-7: a failed run must not update the success timestamp/status — the
-	// dashboard's "last checked" freshness used to lie because only
-	// lastRunAt existed. Only the sanitized category is stored: provider
-	// error bodies can echo request details and stay in the server log.
-	await seedChannel('UC-fail', { lastRunStatus: 'success', lastSuccessAt: '2026-08-01T00:00:00.000Z' });
-	mocks.runChannel.mockRejectedValue(new Error(message));
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-	try {
-		const res = await call({ bearer: 'test-secret' });
-
-		expect(res.status).toBe(500);
-		const row = await channelRow('UC-fail');
-		expect(row?.lastRunStatus).toBe('failed');
-		expect(row?.lastRunError).toBe(category);
-		// Success fields are frozen at their prior values — the failure
-		// cannot masquerade as a healthy run (nor erase when it last was).
-		expect(row?.lastSuccessAt).toBe('2026-08-01T00:00:00.000Z');
-		expect(row?.lastRunAt).not.toBeNull(); // rotation still ticks so others are not starved
-		expect(row?.leaseExpiresAt).toBeNull();
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('a bookkeeping failure in the run-recording finally cannot mask the run result', async () => {
-	// codeant, PR #142: the health write runs in `finally` — an unchecked throw
-	// would replace the run's real response and leave the lease uncleared.
-	// The lease self-expires; the write failure is logged loudly and the
-	// run result still reaches the caller.
-	await seedChannel('UC-rec');
-	mocks.runChannel.mockResolvedValue(runResult());
-	// Only the health write sets last_run_at — the claim's lease write leaves
-	// it untouched, so this trigger fires exactly on the finally UPDATE.
-	const errorSpy = mockConsoleError();
-	await withTestTrigger('fail_run_record', `BEFORE UPDATE ON channels
-		WHEN NEW.last_run_at IS NOT NULL
-		BEGIN SELECT RAISE(ABORT, 'simulated bookkeeping failure'); END`, async () => {
-		const body = await callBody();
-		// codex, PR #142 r2: the run result is preserved, but the bookkeeping
-		// failure is surfaced in the payload — a silent server-log-only
-		// fallback would hide a degraded state from the scheduled caller.
-		expect(body).toMatchObject({ results: { 'UC-rec': runResult() }, bookkeepingError: true });
-		expectResponseDiagnostic(body, 'bookkeepingError', 'run_health_write');
-		expectCronLog(errorSpy, 'bookkeepingError', 'run_health_write');
-	});
-});
-
-test('a dry-run result writes no health verdict — preview work is not a live check (codex, PR #142)', async () => {
-	// DRY_RUN=true deployments resolve every run with dryRun: true; stamping
-	// success/lastSuccessAt would label a channel Protected though it never
-	// moderated anything live. lastRunAt still ticks (rotation) and the
-	// lease still clears.
-	await seedChannel('UC-dry', { lastRunStatus: 'failed', lastRunError: 'quota', lastSuccessAt: '2026-08-01T00:00:00.000Z' });
-	mocks.runChannel.mockResolvedValue(runResult()); // dryRun: true default
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(res.status).toBe(200);
-	const row = await channelRow('UC-dry');
-	expect(row?.lastRunStatus).toBe('failed');
-	expect(row?.lastRunError).toBe('quota');
-	expect(row?.lastSuccessAt).toBe('2026-08-01T00:00:00.000Z');
-	expect(row?.lastRunAt).not.toBeNull();
-	expect(row?.leaseExpiresAt).toBeNull();
-});
-
-test('a mid-run reconnect skips the health write and flags the caller (codex, PR #142)', async () => {
-	// The finally update matched only the channel id: a reconnect replacing
-	// refreshTokenEnc mid-run would stamp the NEW connector with the OLD
-	// run's verdict. The write is guarded by connector identity like
-	// assertChannelActive — zero rows matched means loud log + flag.
-	await seedChannel('UC-race', { lastRunStatus: 'success', lastSuccessAt: '2026-08-01T00:00:00.000Z' });
-	mocks.runChannel.mockImplementation(async () => {
-		await testDb().db.update(channels).set({ refreshTokenEnc: 'rotated' }).where(eq(channels.id, 'UC-race'));
-		return runResult({ dryRun: false });
-	});
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		const res = await call({ bearer: 'test-secret' });
-
-		expect(res.status).toBe(200);
-		expect(await res.json()).toMatchObject({ bookkeepingError: true });
-		const row = await channelRow('UC-race');
-		expect(row?.refreshTokenEnc).toBe('rotated');
-		expect(row?.lastRunStatus).toBe('success'); // untouched — the verdict belongs to the old connector
-		expect(row?.lastSuccessAt).toBe('2026-08-01T00:00:00.000Z');
-	} finally {
-		errorSpy.mockRestore();
-	}
-});
-
-test('erases consent e-mails older than 10 years, keeping the anonymized row', async () => {
-	mocks.env.DRY_RUN = 'false';
-	const oldDate = new Date(Date.now() - CONSENT_EMAIL_RETENTION_MS - DAY_MS).toISOString();
-	const recentDate = new Date(Date.now() - 30 * DAY_MS).toISOString();
-	await seedConsent('old', oldDate);
-	await seedConsent('recent', recentDate);
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(await res.json()).toMatchObject({ ok: true, consentEmailsNulled: 1 });
-	const rows = await testDb().db.select().from(consents).all();
-	expect(rows).toHaveLength(2);
-	// The ROW is kept (doc version, checkbox text, timestamps) — anonymized evidence.
-	expect(rows.find((row) => row.userId === 'old')).toMatchObject({ email: null, docVersion: '1.0' });
-	expect(rows.find((row) => row.userId === 'recent')).toMatchObject({ email: 'recent@example.com' });
-});
-
-test('a sweep failure is reported and does not stop the channel run', async () => {
-	mocks.env.DRY_RUN = 'false';
-	const oldDate = new Date(Date.now() - CONSENT_EMAIL_RETENTION_MS - DAY_MS).toISOString();
-	await seedConsent('old', oldDate);
-	await seedChannel('UC-live');
-	mocks.runChannel.mockResolvedValue({ fetched: 0, acted: 0, queued: 0, partial: false, skipped: false, dryRun: false });
-	await testDb().client.execute(
-		`CREATE TRIGGER fail_consent_update BEFORE UPDATE ON consents
-		 BEGIN SELECT RAISE(ABORT, 'simulated sweep failure'); END`
-	);
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		const res = await call({ bearer: 'test-secret' });
-
-		expect(res.status).toBe(200);
-		const body = await res.json();
-		expect(body.sweepError).toEqual(expect.stringContaining('operation=consent_retention'));
-		expect(body.ok).toBe(false); // a failed sweep must not tick as success (codeant)
-		expect(body.consentEmailsNulled).toBe(0);
-		expect(mocks.runChannel).toHaveBeenCalledWith('UC-live', expect.objectContaining({ deadline: expect.any(Number) }));
-		// The sweep failure is logged loudly (an emptied log message stayed
-		// green in the mutation audit).
-		expectCronLog(errorSpy, 'sweepError', 'consent_retention');
-	} finally {
-		errorSpy.mockRestore();
-		await testDb().client.execute('DROP TRIGGER fail_consent_update');
-	}
-
-	// The failed sweep changed nothing, so the next invocation retries it.
-	expect((await testDb().db.select().from(consents).all())[0].email).toBe('old@example.com');
-});
-
-test('an invalid DRY_RUN fails loudly at the entry — no sweep runs live', async () => {
-	// 'yes' is not 'true': without the entry check the retention sweeps would
-	// have run with dryRun=false and erased real data.
-	mocks.env.DRY_RUN = 'yes';
-	const oldDate = new Date(Date.now() - CONSENT_EMAIL_RETENTION_MS - DAY_MS).toISOString();
-	await seedConsent('old', oldDate);
-	await seedChannel('UC-live');
-
-	await expect(call({ bearer: 'test-secret' })).rejects.toMatchObject({ status: 500 });
-	expect(mocks.runChannel).not.toHaveBeenCalled();
-	expect(mocks.retryStripeCustomerDeletions).not.toHaveBeenCalled();
-	// Nothing durable happened — the expired consent e-mail is still there.
-	expect((await testDb().db.select().from(consents).all())[0].email).toBe('old@example.com');
-});
-
-test('a dry run skips the consent e-mail sweep entirely (I8)', async () => {
-	const oldDate = new Date(Date.now() - CONSENT_EMAIL_RETENTION_MS - DAY_MS).toISOString();
-	await seedConsent('old', oldDate);
-	// The skipped sweep is announced loudly (an emptied/removed notice stayed
-	// green in the mutation audit).
-	const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
-
-	try {
-		const res = await call({ bearer: 'test-secret' });
-
-		expect(await res.json()).toMatchObject({ ok: true, dryRun: true, consentEmailsNulled: 0 });
-		expect(infoSpy).toHaveBeenCalledWith('dry run: consent e-mail retention sweep skipped');
-	} finally {
-		infoSpy.mockRestore();
-	}
-	expect((await testDb().db.select().from(consents).all())[0].email).toBe('old@example.com');
-});
-
-test('erases commenter handles older than 30 days from both handle-bearing tables, keeping the rows', async () => {
-	mocks.env.DRY_RUN = 'false';
-	const oldDate = new Date(Date.now() - AUDIT_HANDLE_RETENTION_MS - DAY_MS).toISOString();
-	const recentDate = new Date(Date.now() - DAY_MS).toISOString();
-	await seedHandledAuditRow('old', oldDate);
-	await seedHandledAuditRow('recent', recentDate);
-	await seedHandledActionRow('action-old', oldDate);
-	await seedHandledActionRow('action-recent', recentDate);
-
-	const res = await call({ bearer: 'test-secret' });
-
-	// The response reports each table's erased count separately.
-	expect(await res.json()).toMatchObject({ ok: true, auditHandlesNulled: 1, actionHandlesNulled: 1 });
-	const rows = await testDb().db.select().from(auditLog).all();
-	expect(rows).toHaveLength(2);
-	// The ROW is kept (action, reason, timestamps) — only the identifier goes.
-	expect(rows.find((row) => row.commentId === 'old')).toMatchObject({ authorHandle: null, action: 'reject' });
-	expect(rows.find((row) => row.commentId === 'recent')).toMatchObject({ authorHandle: '@some.user' });
-	const actions = await testDb().db.select().from(moderationActions).all();
-	expect(actions).toHaveLength(2);
-	expect(actions.find((row) => row.commentId === 'action-old')).toMatchObject({ authorHandle: null, action: 'ban' });
-	expect(actions.find((row) => row.commentId === 'action-recent')).toMatchObject({ authorHandle: '@some.user' });
-});
-
-test('a handle sweep failure is reported and does not stop the channel run', async () => {
-	mocks.env.DRY_RUN = 'false';
-	const oldDate = new Date(Date.now() - AUDIT_HANDLE_RETENTION_MS - DAY_MS).toISOString();
-	await seedHandledAuditRow('old', oldDate);
-	await seedHandledActionRow('action-old', oldDate);
-	await seedChannel('UC-live');
-	mocks.runChannel.mockResolvedValue({ fetched: 0, acted: 0, queued: 0, partial: false, skipped: false, dryRun: false });
-	await testDb().client.execute(
-		`CREATE TRIGGER fail_audit_handle_update BEFORE UPDATE ON audit_log
-		 BEGIN SELECT RAISE(ABORT, 'simulated handle sweep failure'); END`
-	);
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		const res = await call({ bearer: 'test-secret' });
-
-		expect(res.status).toBe(200);
-		const body = await res.json();
-		expect(body.handleSweepError).toEqual(expect.stringContaining('operation=handle_retention'));
-		expect(body.auditHandlesNulled).toBe(0);
-		expect(body.actionHandlesNulled).toBe(0);
-		expect(mocks.runChannel).toHaveBeenCalledWith('UC-live', expect.objectContaining({ deadline: expect.any(Number) }));
-		// The sweep failure is logged loudly.
-		expectCronLog(errorSpy, 'handleSweepError', 'handle_retention');
-	} finally {
-		errorSpy.mockRestore();
-		await testDb().client.execute('DROP TRIGGER fail_audit_handle_update');
-	}
-
-	// The failed sweep changed nothing, so the next invocation retries it.
-	expect((await testDb().db.select().from(auditLog).all())[0].authorHandle).toBe('@some.user');
-	expect((await testDb().db.select().from(moderationActions).all())[0].authorHandle).toBe('@some.user');
-});
-
-test('a dry run skips the commenter-handle sweep entirely (I8)', async () => {
-	const oldDate = new Date(Date.now() - AUDIT_HANDLE_RETENTION_MS - DAY_MS).toISOString();
-	await seedHandledAuditRow('old', oldDate);
-	await seedHandledActionRow('action-old', oldDate);
-	// The skipped sweep is announced loudly.
-	const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
-
-	try {
-		const res = await call({ bearer: 'test-secret' });
-
-		expect(await res.json()).toMatchObject({ ok: true, dryRun: true, auditHandlesNulled: 0, actionHandlesNulled: 0 });
-		expect(infoSpy).toHaveBeenCalledWith('dry run: commenter-handle retention sweep skipped');
-	} finally {
-		infoSpy.mockRestore();
-	}
-	expect((await testDb().db.select().from(auditLog).all())[0].authorHandle).toBe('@some.user');
-	expect((await testDb().db.select().from(moderationActions).all())[0].authorHandle).toBe('@some.user');
-});
-
-test('drains one dry-run window page after the normal run and persists the continuation', async () => {
-	await seedDrainChannel('UC1', 'tok-1');
-	const normal = runResult({ fetched: 2, acted: 1 });
-	const drain = runResult({ fetched: 100, acted: 4, queued: 1, windowComplete: false, windowNextPageToken: 'tok-2' });
-	mocks.runChannel.mockResolvedValueOnce(normal).mockResolvedValueOnce(drain);
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(mocks.runChannel).toHaveBeenCalledTimes(2);
-	expect(mocks.runChannel).toHaveBeenNthCalledWith(2, 'UC1', {
-		deadline: expect.any(Number),
-		forceDryRun: true,
-		window: { boundary: '2026-05-01T00:00:00.000Z', pageToken: 'tok-1' }
-	});
-	expect(await res.json()).toMatchObject({ ok: true, results: { UC1: normal }, dryRunWindow: drain });
-	// Boundary stays until the window completes; only the token advances.
-	expectDrainState(await channelRow('UC1'), '2026-05-01T00:00:00.000Z', 'tok-2');
-});
-
-test('clears the drain state when the dry-run window completes', async () => {
-	await seedDrainChannel('UC1', 'tok-9');
-	mocks.runChannel
-		.mockResolvedValueOnce(runResult())
-		.mockResolvedValueOnce(runResult({ fetched: 40, acted: 1, windowComplete: true, windowNextPageToken: null }));
-
-	await call({ bearer: 'test-secret' });
-
-	expectDrainState(await channelRow('UC1'), null, null);
-});
-
-test.each([undefined, null, 0, 1, 'true', 'false'])('rejects non-Boolean drain completion without changing its checkpoint: %s', async (windowComplete) => {
-	await seedDrainChannel('UC1', 'tok-1');
-	mocks.runChannel.mockResolvedValueOnce(runResult())
-		.mockResolvedValueOnce(runResult({ windowComplete, windowNextPageToken: 'must-not-save' }));
-	const response = await call({ bearer: 'test-secret' });
-	expect(response.status).toBe(200);
-	expect(mocks.runChannel).toHaveBeenCalledTimes(2);
-	expectDrainState(await channelRow('UC1'), '2026-05-01T00:00:00.000Z', 'tok-1');
-});
-
-test('a channel with a drain in flight waits for older ordinary channels', async () => {
-	// A pending preview shares the live rotation; it must not monopolize cron.
-	await seedChannel('UC-old', { lastRunAt: '2026-01-01T00:00:00.000Z' });
-	await seedDrainChannel('UC-drain', null, { lastRunAt: '2026-08-01T00:00:00.000Z' });
-	mocks.runChannel.mockResolvedValue(runResult({ windowComplete: true, windowNextPageToken: null }));
-
-	await call({ bearer: 'test-secret' });
-
-	expect(mocks.runChannel.mock.calls[0][0]).toBe('UC-old');
-});
-
-test('a drain failure is loud, surfaced in the payload, and never masks the normal run', async () => {
-	await seedDrainChannel('UC1', 'tok-1');
-	const normal = runResult({ fetched: 2, acted: 1 });
-	mocks.runChannel.mockResolvedValueOnce(normal).mockRejectedValueOnce(new Error('drain exploded'));
-	const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	onTestFinished(() => spy.mockRestore());
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(res.status).toBe(200);
-	const body = await res.json();
-	expect(body).toMatchObject({ ok: true, results: { UC1: normal } });
-	expect(body.dryRunWindow).toEqual({ error: expect.stringContaining('operation=dry_run_window') });
-	// Exact message: an emptied or altered log line must fail this test.
-	expectCronLog(spy, 'dryRunWindow', 'dry_run_window');
-	// The drain state is untouched so the next invocation retries it.
-	expectDrainState(await channelRow('UC1'), '2026-05-01T00:00:00.000Z', 'tok-1');
-});
-
-test('a channel without a drain runs once and reports no window work', async () => {
-	await seedChannel('UC1');
-	mocks.runChannel.mockResolvedValue(runResult());
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(mocks.runChannel).toHaveBeenCalledTimes(1);
-	const body = await res.json();
-	expect(body.dryRunWindow).toBeUndefined();
-});
-
-test.each([
-	{ phase: 'completing', drain: { windowComplete: true, windowNextPageToken: null } },
-	{ phase: 'continuation write', drain: { windowComplete: false, windowNextPageToken: 'tok-2' } }
-])('a preview replanted mid-invocation survives a stale drain $phase', async ({ drain }) => {
-	// Cron reads the channel row BEFORE the atomic claim; a dashboard preview
-	// can claim, replant a NEW window, and release in between. Neither drain
-	// write may touch the replacement state (the boundary predicate no-ops).
-	await seedDrainChannel('UC1', 'tok-1');
-	mocks.runChannel
-		.mockResolvedValueOnce(runResult({ fetched: 1 }))
-		.mockImplementationOnce(async () => {
-			await testDb()
-				.db.update(channels)
-				.set({ dryRunBoundary: '2026-06-01T00:00:00.000Z', dryRunPageToken: 'fresh-token' })
-				.where(eq(channels.id, 'UC1'));
-			return runResult(drain);
-		});
-
-	await call({ bearer: 'test-secret' });
-
-	expectDrainState(await channelRow('UC1'), '2026-06-01T00:00:00.000Z', 'fresh-token');
-});
-
-
-test('contact notification retry shares the deadline and reports deliveries and failures', async () => {
-	mocks.env.DRY_RUN = 'false';
-	mocks.retryContactNotifications.mockResolvedValueOnce({ sent: 1, errors: 1 });
-	const response = await call({ query: 'test-secret' });
+const tick = () => GET(cronEvent({ authorization: `Bearer ${SECRET}` })) as Promise<Response>;
+/** One authorized tick. Its private details stay out of the response and the logs, and the two agree on what failed. */
+async function run(status = 200) {
+	const response = await tick();
 	const body = await response.json();
-	expect(mocks.retryContactNotifications).toHaveBeenCalledTimes(1);
-	const [deadline] = mocks.retryContactNotifications.mock.calls[0];
-	expect(deadline).toBeGreaterThan(Date.now() - 30_000);
-	expect(body).toMatchObject({ ok: false, contactNotificationsSent: 1, contactNotificationErrors: 1 });
-});
-
-/** A hosted, live deployment with one due sign-up alert queued for a seeded account. */
-async function queueHostedSignupAlert(): Promise<string> {
-	mocks.env.DRY_RUN = 'false';
-	mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
-	mocks.env.UNLIMITED_ACCESS_EMAILS = '';
-	mocks.env.APP_URL = 'https://moderaty.com';
-	onTestFinished(() => {
-		delete mocks.env.MODERATY_DEPLOYMENT;
-		delete mocks.env.UNLIMITED_ACCESS_EMAILS;
-		delete mocks.env.APP_URL;
-	});
-	const id = await seedUser('alert-user');
-	await testDb().db.insert(signupAlerts).values({ userId: id, dueAt: new Date(Date.now() - 1).toISOString() });
-	return id;
+	expect(response.status).toBe(status);
+	expect(JSON.stringify(body) + logged()).not.toContain(PRIVATE);
+	expect(log.error.mock.calls.filter(([label]) => label === 'cron failure:').map(([, entry]) => JSON.parse(String(entry)))).toEqual(body.failureDiagnostics);
+	for (const failure of body.failureDiagnostics) expect(failure.cronRunId).toBe(body.cronRunId);
+	return body;
 }
-const signupAlertRow = (id: string) => testDb().db.select().from(signupAlerts).where(eq(signupAlerts.userId, id)).get();
+const reported = (body: { failureDiagnostics: { operation: string }[] }) => body.failureDiagnostics.map(({ operation }) => operation);
 
-test('a live hosted tick sends the queued signup alert within the contact notification window', async () => {
-	const id = await queueHostedSignupAlert();
-	// A slow contact sweep: the alert must get what is left of the same window, not a fresh one.
-	mocks.retryContactNotifications.mockImplementationOnce(async () => {
-		await new Promise((resolve) => setTimeout(resolve, 25));
-		return { sent: 0, errors: 0 };
-	});
-	const body = await (await call({ query: 'test-secret' })).json();
-	expect(body).toMatchObject({ signupAlertsSent: 1, signupAlertErrors: 0, signupAlertSweepError: null });
-	expect(sendProtonMailEmail).toHaveBeenCalledTimes(1);
-	const [message, deadline] = sendProtonMailEmail.mock.calls[0];
-	expect(message).toMatchObject({ toEmail: 'contact@moderaty.com', subject: 'New sign-up — Moderaty' });
-	expect(deadline).toBe(mocks.retryContactNotifications.mock.calls[0][0]);
-	expect(await signupAlertRow(id)).toMatchObject({ sentAt: expect.any(String), dueAt: null });
-});
+const seedChannel = (id: string, fields: Partial<typeof channels.$inferInsert> = {}) => testDb().db.insert(channels).values({ id, title: 'Channel', refreshTokenEnc: 'enc', ...fields });
+const channel = async (id: string) => (await testDb().db.select().from(channels).where(eq(channels.id, id)).get())!;
+const change = (id: string, fields: Partial<typeof channels.$inferInsert>) => testDb().db.update(channels).set(fields).where(eq(channels.id, id));
+const previews = () => testDb().db.select().from(feedbackDigests).orderBy(asc(feedbackDigests.id));
 
-test('a failed signup alert send marks the tick not ok and leaves the alert queued with backoff', async () => {
-	const id = await queueHostedSignupAlert();
-	vi.spyOn(console, 'error').mockImplementation(() => {});
-	sendProtonMailEmail.mockRejectedValueOnce(new Error('SMTP unavailable'));
-	const body = await (await call({ query: 'test-secret' })).json();
-	expect(body).toMatchObject({ ok: false, signupAlertsSent: 0, signupAlertErrors: 1 });
-	expect(await signupAlertRow(id)).toMatchObject({ sentAt: null, claim: null, attempts: 1 });
-});
-
-test('dry runs never send signup alerts', async () => {
-	const id = await queueHostedSignupAlert();
-	mocks.env.DRY_RUN = 'true';
-	const body = await (await call({ query: 'test-secret' })).json();
-	expect(sendProtonMailEmail).not.toHaveBeenCalled();
-	expect(body).toMatchObject({ signupAlertsSent: 0, signupAlertErrors: 0 });
-	expect(await signupAlertRow(id)).toMatchObject({ sentAt: null, attempts: 0 });
-});
-
-test('dry runs never send or claim contact notifications', async () => {
-	const response = await call({ query: 'test-secret' });
-	expect(mocks.retryContactNotifications).not.toHaveBeenCalled();
-	expect(await response.json()).toMatchObject({ contactNotificationsSent: 0, contactNotificationErrors: 0 });
-});
-
-test('contact notification database failure is surfaced without stopping the other sweeps', async () => {
-	mocks.env.DRY_RUN = 'false';
-	mocks.retryContactNotifications.mockRejectedValueOnce(new Error('database unavailable'));
-	const response = await call({ query: 'test-secret' });
-	expect(await response.json()).toMatchObject({ ok: false, contactNotificationSweepError: expect.stringContaining('operation=contact_notification') });
-	expect(mocks.sweepZeroCreditAccounts).toHaveBeenCalled();
-});
-
-test('drains the oldest pending feedback preview under a fresh lease — the rotation waits a tick', async () => {
-	await seedChannel('UC-prev');
-	const digestId = await seedPendingPreview('UC-prev');
-	const preview = {
-		commentsClassified: 2,
-		commentsFailed: 0,
-		pooled: 0,
-		hasMore: false,
-		findings: [
-			{
-				category: 'question',
-				summary: 'marker-summary-xyz',
-				supporterCount: 1,
-				evidence: [{ sanitizedExcerpt: 'marker-excerpt-abc', hasAbuse: 0 }]
+test('only the configured secret starts a tick, as a bearer token or, with no header sent, as the query parameter', async () => {
+	const wordArb = fc.stringMatching(/^[!-~]{1,12}$/);
+	const offerArb = (secret: string) => fc.oneof(fc.constant(secret), wordArb, fc.nat({ max: secret.length - 1 }).map((at) => secret.slice(0, at) + (secret[at] === 'x' ? 'y' : 'x') + secret.slice(at + 1)), wordArb.map((tail) => secret + tail), fc.constant('é'.repeat(secret.length)));
+	const caseArb = wordArb.chain((secret) => fc.record({
+		secret: fc.constant(secret),
+		query: fc.option(offerArb(secret), { nil: undefined }),
+		header: fc.option(fc.record({ scheme: fc.constantFrom('Bearer ', 'Bearer ', 'Digest ', 'bearer ', ''), value: offerArb(secret).filter((value) => !value.includes('é')) }), { nil: undefined })
+	}));
+	await fc.assert(
+		fc.asyncProperty(caseArb, async ({ secret, query, header }) => {
+			await reset();
+			mocks.env.CRON_SECRET = secret;
+			const authorization = header && header.scheme + header.value;
+			const allowed = header ? authorization === `Bearer ${secret}` : query === secret;
+			const outcome = await Promise.resolve(GET(cronEvent({ query, authorization }))).catch((thrown: unknown) => thrown);
+			if (allowed) {
+				expect(await (outcome as Response).json()).toMatchObject({ ok: true, results: {} });
+				expect(mocks.contact).toHaveBeenCalledTimes(1);
+				return;
 			}
-		]
-	};
-	// Capture the live lease mid-run: the claim fingerprint the drainer hands
-	// the runner must be the lease it stamped (cubic, PR #178).
-	let leaseDuringRun: string | null = null;
-	mocks.runFeedbackPreview.mockImplementation(async () => {
-		leaseDuringRun = (await channelRow('UC-prev'))?.leaseExpiresAt ?? null;
-		return preview;
-	});
-	mocks.runChannel.mockResolvedValue(runResult());
-
-	const res = await call({ bearer: 'test-secret' });
-
-	// The pending row is the resume record: the drainer hands the runner the
-	// row's pinned windowStart as the boundary, not a recomputed one — and
-	// binds the run to the claimed fingerprint so a reconnect mid-queue
-	// aborts instead of executing on the wrong org (cubic).
-	expect(leaseDuringRun).toBeTruthy();
-	expect(mocks.runFeedbackPreview).toHaveBeenCalledWith('UC-prev', digestId, {
-		boundary: '2026-05-01T00:00:00.000Z',
-		deadline: expect.any(Number),
-		claim: { orgId: null, refreshTokenEnc: 'enc', leaseExpiresAt: leaseDuringRun }
-	});
-	const body = await res.json();
-	// Operational counts only: `findings` carry near-verbatim commenter
-	// excerpts persisted for the feed — the scheduler drivers log this
-	// response, so evidence must never cross the cron boundary (codex).
-	expect(body).toMatchObject({
-		ok: true,
-		feedbackPreview: { commentsClassified: 2, commentsFailed: 0, pooled: 0, hasMore: false },
-		results: {}
-	});
-	expect(body).not.toHaveProperty('bookkeepingError');
-	expect(body.feedbackPreview).not.toHaveProperty('findings');
-	expect(JSON.stringify(body)).not.toContain('marker-excerpt-abc');
-	expect(JSON.stringify(body)).not.toContain('marker-summary-xyz');
-	// The drainer's lease is released after the run.
-	expect((await channelRow('UC-prev'))?.leaseExpiresAt).toBeNull();
-	// One claimed workload per invocation (I10): the drained preview IS this
-	// tick's channel work — a rotation claim would inherit a spent deadline
-	// and log a fake timeout for a channel never moderated (gitar+cubic+codex).
-	expect(mocks.runChannel).not.toHaveBeenCalled();
-});
-
-test('a pending preview on a leased channel is not drained — the plant lease covers its window', async () => {
-	// The dryRun action leaves the claim's 60s lease on the channel; the
-	// kicked runner (or that lease's expiry) owns it — the drainer must wait
-	// rather than run the same channel concurrently.
-	await seedChannel('UC-leased', { leaseExpiresAt: new Date(Date.now() + 60_000).toISOString() });
-	await seedPendingPreview('UC-leased');
-	mocks.runChannel.mockResolvedValue(runResult());
-
-	await call({ bearer: 'test-secret' });
-
-	expect(mocks.runFeedbackPreview).not.toHaveBeenCalled();
-	expect((await testDb().db.select().from(feedbackDigests).all())[0].status).toBe('dry-run-pending');
-});
-
-test('a pending preview on a paused channel is never drained and finalizes — it has no opportunity', async () => {
-	// Paused channels are un-drainable by definition (the pending select
-	// requires active=1) — and the kicked runner would fail
-	// ERR_PREVIEW_PAUSED anyway — so a pending row there is a corpse, not a
-	// queue. Leaving it pending would show 'preview in progress' forever
-	// (codex review, PR #178).
-	await seedChannel('UC-paused', { active: 0 });
-	await seedPendingPreview('UC-paused');
-	mockConsoleError();
-
-	await call({ bearer: 'test-secret' });
-
-	expect(mocks.runFeedbackPreview).not.toHaveBeenCalled();
-	expect((await testDb().db.select().from(feedbackDigests).all())[0]).toMatchObject({
-		status: 'dry-run-failed',
-		error: 'preview-timeout'
-	});
-});
-
-test('a pending preview older than the stale window is finalized loudly, not retried forever', async () => {
-	// A crashed runner leaves the row pending; past PREVIEW_PENDING_STALE_MS
-	// since its first drain attempt means a dead run — finalizing
-	// 'dry-run-failed' keeps it out of transient digest state and tells the
-	// user it died (I3 audit trail). Plant age alone is NOT the signal — a
-	// queued row that never got a scheduler opportunity must not expire
-	// (codex, PR #178).
-	await seedChannel('UC-stale');
-	await seedPendingPreview('UC-stale', { plantAge: 37 * 60 * 1000, attemptedAge: 36 * 60 * 1000 });
-	mocks.runChannel.mockResolvedValue(runResult());
-	const errorSpy = mockConsoleError();
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(mocks.runFeedbackPreview).not.toHaveBeenCalled();
-	const row = (await testDb().db.select().from(feedbackDigests).all())[0];
-	expect(row).toMatchObject({ status: 'dry-run-failed', error: 'preview-timeout' });
-	expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('UC-stale'));
-	expect((await res.json()).feedbackPreview).toMatchObject({ staleFailed: 1 });
-	// The rotation is unaffected.
-	expect(mocks.runChannel).toHaveBeenCalledWith('UC-stale', expect.objectContaining({ maxPages: 1 }));
-});
-
-test('a deadline-aborted preview stays pending for the next tick and releases the lease', async () => {
-	// DeadlineExceededError is the one non-terminal outcome — the row must
-	// remain 'dry-run-pending' so a later tick (or the next deployment)
-	// resumes it (I3).
-	await seedChannel('UC-slow');
-	await seedPendingPreview('UC-slow');
-	mocks.runFeedbackPreview.mockRejectedValue(new DeadlineExceededError());
-	mocks.runChannel.mockResolvedValue(runResult());
-	mockConsoleError();
-
-	const body = await callBody();
-
-	const abortedRow = (await testDb().db.select().from(feedbackDigests).all())[0];
-	expect(abortedRow.status).toBe('dry-run-pending');
-	// The claim stamped the first-attempt marker — the stale window measures
-	// from it, so the abort still resumes next tick instead of expiring.
-	expect(abortedRow.attemptedAt).toBeTruthy();
-	expect((await channelRow('UC-slow'))?.leaseExpiresAt).toBeNull();
-	expect(body.feedbackPreview).toMatchObject({ error: 'timeout' });
-	expectResponseDiagnostic(body, 'feedbackPreview', 'feedback_preview');
-	expect(body.results).toEqual({});
-	// The drain consumed the budget — the rotation must not inherit the spent
-	// deadline and record a fake timeout for a channel never run (gitar+cubic).
-	expect(mocks.runChannel).not.toHaveBeenCalled();
-});
-
-test('a failed preview drain is surfaced and ends the tick — the rotation defers (I10)', async () => {
-	await seedChannel('UC-fail');
-	await seedPendingPreview('UC-fail');
-	mocks.runFeedbackPreview.mockRejectedValue(new Error('provider exploded — token-xyz'));
-	mocks.runChannel.mockResolvedValue(runResult());
-	mockConsoleError();
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(res.status).toBe(200);
-	const body = await res.json();
-	expect(body).toMatchObject({ ok: true, results: {} });
-	// Only the sanitized category reaches the payload — provider error bodies
-	// can echo request detail and must never reach the caller (codeant).
-	expect(body.feedbackPreview).toEqual({ error: 'error' });
-	expect(JSON.stringify(body)).not.toContain('token-xyz');
-	// Moderation is deferred, not masked: no claim, no run, no bookkeeping —
-	// the channel keeps its rotation place for the next tick.
-	expect(mocks.runChannel).not.toHaveBeenCalled();
-	expect((await channelRow('UC-fail'))?.lastRunAt).toBeNull();
-	expect((await channelRow('UC-fail'))?.lastRunStatus).toBeNull();
-});
-
-test('the drain is bounded: only the oldest pending preview runs per tick (I10)', async () => {
-	await seedChannel('UC-a');
-	await seedChannel('UC-b');
-	const oldest = await seedPendingPreview('UC-b');
-	await seedPendingPreview('UC-a');
-	mocks.runFeedbackPreview.mockResolvedValue(previewResult());
-
-	await call({ bearer: 'test-secret' });
-
-	expect(mocks.runFeedbackPreview).toHaveBeenCalledTimes(1);
-	expect(mocks.runFeedbackPreview).toHaveBeenCalledWith('UC-b', oldest, expect.objectContaining({ boundary: '2026-05-01T00:00:00.000Z' }));
-});
-
-test.each([
-	{ channelId: 'UC-leased', state: 'active', active: 1 },
-	{ channelId: 'UC-paused-leased', state: 'paused', active: 0 }
-])('a stale pending row on a $state channel survives under a live lease', async ({ channelId, active }) => {
-	// A drainer that claimed the channel just before the 10-minute mark holds
-	// a live lease while the row ages past it; finalizing now would flip a
-	// mid-flight preview to a false 'preview-timeout' — and the runner's
-	// guarded completion then fails on a row that was never dead
-	// (cubic+codex, PR #178).
-	// The lease guard is hoisted above the un-drainable clause: a channel
-	// paused while a runner still holds its 60s claim lease must not have
-	// its preview finalized out from under the run — finalizing waits one
-	// sweep for the lease to expire (coderabbit+cubic, PR #181).
-	await seedChannel(channelId, { active, leaseExpiresAt: new Date(Date.now() + 60_000).toISOString() });
-	const digestId = await seedPendingPreview(channelId, { plantAge: 37 * 60 * 1000, attemptedAge: 36 * 60 * 1000 });
-
-	await call({ bearer: 'test-secret' });
-
-	expect(mocks.runFeedbackPreview).not.toHaveBeenCalled();
-	expect((await feedbackRow(digestId))?.status).toBe('dry-run-pending');
-});
-
-test.each([
-	{
-		state: 'an expired channel lease',
-		seed: async () => {
-			await seedChannel('UC-exp', { leaseExpiresAt: new Date(Date.now() - 60_000).toISOString() });
-			return seedPendingPreview('UC-exp', { plantAge: 37 * 60 * 1000, attemptedAge: 36 * 60 * 1000 });
-		}
-	},
-	{
-		state: 'a deleted channel',
-		// channel_id has no FK: a deleted channel's leftover must still age
-		// out or it pins the pending state forever.
-		seed: () => seedPendingPreview('UC-gone', { plantAge: 11 * 60 * 1000 })
-	}
-])('a stale pending row with $state still finalizes', async ({ seed }) => {
-	const digestId = await seed();
-	mockConsoleError();
-
-	await call({ bearer: 'test-secret' });
-
-	expect(await feedbackRow(digestId)).toMatchObject({ status: 'dry-run-failed', error: 'preview-timeout' });
-});
-
-test('the stale sweep is bounded — an outage backlog finalizes across ticks', async () => {
-	// A deployment freeze can leave a backlog of dead pending rows; the sweep
-	// caps per tick so the finalize+log work stays proportional to the bound,
-	// not the whole backlog (codex, PR #178).
-	await seedChannel('UC-stale');
-	for (let i = 0; i < 30; i++) await seedPendingPreview('UC-stale', { plantAge: 37 * 60 * 1000, attemptedAge: 36 * 60 * 1000 });
-	mocks.runFeedbackPreview.mockResolvedValue(previewResult());
-	mocks.runChannel.mockResolvedValue(runResult());
-	mockConsoleError();
-
-	const res = await call({ bearer: 'test-secret' });
-
-	const rows = await testDb().db.select().from(feedbackDigests).all();
-	expect(rows.filter((r) => r.status === 'dry-run-failed')).toHaveLength(25);
-	// The leftovers are stale — dead rows belong to the sweep, which reaches
-	// them on later ticks; the drainer must never run one as a live preview
-	// (codex, PR #178).
-	expect(rows.filter((r) => r.status === 'dry-run-pending')).toHaveLength(5);
-	expect(mocks.runFeedbackPreview).not.toHaveBeenCalled();
-	expect((await res.json()).feedbackPreview).toMatchObject({ staleFailed: 25 });
-	// With no live preview drained, the tick's workload is the rotation run.
-	expect(mocks.runChannel).toHaveBeenCalledWith('UC-stale', expect.objectContaining({ maxPages: 1 }));
-});
-
-test('a never-attempted pending row drains regardless of plant age — queue age is not a crash signal', async () => {
-	// The stale window expires only rows that had a real drain opportunity:
-	// a burst queue or the documented */15 schedule can leave a planted row
-	// unclaimed past PREVIEW_PENDING_STALE_MS through no fault of a runner —
-	// expiring it would burn the user's one-time preview without ever
-	// running it (codex, PR #178).
-	await seedChannel('UC-queued');
-	const digestId = await seedPendingPreview('UC-queued', { plantAge: 30 * 60 * 1000 });
-	mocks.runFeedbackPreview.mockResolvedValue(previewResult({ commentsClassified: 1 }));
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(mocks.runFeedbackPreview).toHaveBeenCalledWith(
-		'UC-queued',
-		digestId,
-		expect.objectContaining({ boundary: '2026-05-01T00:00:00.000Z' })
+			expect(outcome).toMatchObject({ status: 401, body: { message: 'bad secret' } });
+			// Nothing runs, and the refusal says which kind of mistake the caller made.
+			for (const mock of [...NAMES.map((name) => mocks[name]), mocks.runChannel, mocks.flush]) expect(mock).not.toHaveBeenCalled();
+			const mistake = header ? (authorization!.startsWith('Bearer ') ? 'secret mismatch' : 'malformed Authorization header') : query === undefined ? 'no credentials' : 'secret mismatch';
+			expect(log.warn.mock.calls).toEqual([[`cron: rejected request — ${mistake}`]]);
+			expect(log.info.mock.calls.concat(log.error.mock.calls)).toEqual([]);
+		}),
+		{ numRuns: 300 }
 	);
-	expect((await res.json()).feedbackPreview).toMatchObject({ commentsClassified: 1 });
 });
 
-test('a deadline-aborted preview re-drains while its first attempt is still inside the window', async () => {
-	// The attempt anchor is the FIRST claim: a pending row aborted by the
-	// deadline stays drainable inside the stale window (I3 resume), while a
-	// poison row still dies ~PREVIEW_PENDING_STALE_MS after first attempt.
-	await seedChannel('UC-retry');
-	const digestId = await seedPendingPreview('UC-retry', { plantAge: 6 * 60 * 1000, attemptedAge: 5 * 60 * 1000 });
-	mocks.runFeedbackPreview.mockResolvedValue(previewResult({ commentsClassified: 1 }));
-
-	await call({ bearer: 'test-secret' });
-
-	expect(mocks.runFeedbackPreview).toHaveBeenCalledWith('UC-retry', digestId, expect.anything());
-});
-
-test('a deadline-aborted preview still gets its retry tick on the documented */15 cadence', async () => {
-	// The production schedule is */15: an attempt that deadline-aborts at T
-	// meets its next tick at T+15min. The stale window must exceed the
-	// longest documented interval or the sweep finalizes the row before the
-	// retry ever runs — one transient timeout would spend the channel's
-	// one-time preview (codex, PR #178).
-	await seedChannel('UC-quarter');
-	const digestId = await seedPendingPreview('UC-quarter', { plantAge: 17 * 60 * 1000, attemptedAge: 16 * 60 * 1000 });
-	mocks.runFeedbackPreview.mockResolvedValue(previewResult({ commentsClassified: 1 }));
-
-	const res = await call({ bearer: 'test-secret' });
-
-	expect(mocks.runFeedbackPreview).toHaveBeenCalledWith('UC-quarter', digestId, expect.anything());
-	expect(
-		(await feedbackRow(digestId))?.status
-	).not.toBe('dry-run-failed');
-	expect((await res.json()).feedbackPreview).toMatchObject({ commentsClassified: 1 });
-});
-
-test('a lease-release failure after a drained preview marks the tick failed but keeps the lease bounded', async () => {
-	// A transient release failure must be reported without dispatching another
-	// workload on the spent deadline. The stale lease self-expires.
-	await seedChannel('UC-prev');
-	await seedChannel('UC-rot');
-	await seedPendingPreview('UC-prev');
-	mocks.runFeedbackPreview.mockResolvedValue(previewResult({ commentsClassified: 1 }));
-	mocks.runChannel.mockResolvedValue(runResult());
-	const realUpdate = testDb().db.update.bind(testDb().db);
-	const updateSpy = vi.spyOn(testDb().db, 'update').mockImplementation(((table: unknown) => {
-		const builder = realUpdate(table as never) as {
-			set: (v: Record<string, unknown>) => { where: (w: unknown) => Promise<unknown> };
-		};
-		const realSet = builder.set.bind(builder);
-		builder.set = (values: Record<string, unknown>) => {
-			const whereable = realSet(values);
-			if (table === channels && 'leaseExpiresAt' in values && values.leaseExpiresAt === null) {
-				whereable.where = async () => {
-					throw new Error('sqlite exploded mid-release');
-				};
+test('a deployment without a secret, or with an unclear dry-run switch, refuses to run anything and says which setting is wrong', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(undefined, ''), fc.option(fc.oneof(fc.string(), fc.constantFrom('TRUE', 'yes', '1', '')).filter((value) => value !== 'true' && value !== 'false'), { nil: undefined }), async (secret, dryRun) => {
+			for (const wrong of [{ name: 'CRON_SECRET', value: secret }, { name: 'DRY_RUN', value: dryRun }]) {
+				await reset();
+				await seedChannel('UC');
+				mocks.env[wrong.name] = wrong.value;
+				await expect(tick()).rejects.toMatchObject({ status: 500, body: { message: expect.stringContaining(wrong.name) } });
+				for (const mock of [...NAMES.map((name) => mocks[name]), mocks.runChannel]) expect(mock).not.toHaveBeenCalled();
+				expect(await channel('UC')).toMatchObject({ lastRunAt: null, leaseExpiresAt: null });
+				if (wrong.name === 'CRON_SECRET') expect(log.error.mock.calls.flat().join()).toContain(wrong.name);
 			}
-			return whereable;
-		};
-		return builder;
-	}) as never);
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	onTestFinished(() => {
-		updateSpy.mockRestore();
-		errorSpy.mockRestore();
+		})
+	);
+});
+
+const countArb = fc.constantFrom(0, 0, 1, 7, null, undefined);
+const sweepArb = fc.record({ fails: fc.nat({ max: 5 }).map((n) => n === 0), counts: fc.array(countArb, { minLength: 7, maxLength: 7 }), takes: fc.oneof({ weight: 8, arbitrary: fc.nat({ max: 1500 }) }, { weight: 1, arbitrary: fc.nat({ max: 30_000 }) }) });
+const sweepsArb = fc.record(Object.fromEntries(NAMES.map((name) => [name, sweepArb])) as Record<SweepName, typeof sweepArb>);
+
+test('every maintenance sweep runs once inside the shared budget, reports its own counts or failure, and never stops the others or the channel run', async () => {
+	await fc.assert(
+		fc.asyncProperty(sweepsArb, async (sweeps) => {
+			await reset();
+			await seedChannel('UC');
+			const startedAt: Partial<Record<SweepName, number>> = {};
+			const expected: Record<string, unknown> = {};
+			for (const name of NAMES) {
+				const { fails, counts, takes } = sweeps[name];
+				const fields = Object.entries(SWEEPS[name].counts);
+				for (const [index, [output]] of fields.entries()) expected[output] = fails ? 0 : (counts[index] ?? 0);
+				mocks[name].mockImplementation(async () => {
+					startedAt[name] = Date.now();
+					vi.setSystemTime(Date.now() + takes);
+					if (fails) throw new Error(PRIVATE);
+					return fields[0][1] === null ? counts[0] : { ...Object.fromEntries(fields.map(([, key], index) => [key, counts[index]])), extra: PRIVATE };
+				});
+			}
+
+			const body = await run();
+
+			expect(body).toMatchObject(expected);
+			const failed = NAMES.filter((name) => sweeps[name].fails);
+			for (const name of NAMES) {
+				const { error, operation } = SWEEPS[name];
+				if (!sweeps[name].fails) expect(body[error]).toBeNull();
+				else expect(body[error]).toContain(`run=${body.cronRunId}`);
+				if (sweeps[name].fails && operation) expect(body[error]).toContain(`operation=${operation} `);
+			}
+			expect(body.failureDiagnostics).toHaveLength(failed.length);
+			expect(reported(body)).toEqual(expect.arrayContaining(failed.flatMap((name) => SWEEPS[name].operation ?? [])));
+			expect(body.ok).toBe(failed.length === 0 && UNDELIVERED.every((field) => !expected[field]));
+
+			// A waiting message goes out first, in a slice of its own; everything else shares the tick's deadline.
+			const deadline = START + BUDGET;
+			const within = (from: number, slice: number) => Math.min(deadline, from + slice);
+			const args = (name: SweepName) => {
+				expect(mocks[name]).toHaveBeenCalledTimes(1);
+				return mocks[name].mock.calls[0];
+			};
+			expect(startedAt.contact).toBe(START);
+			expect(args('contact')).toEqual([within(START, 5_000)]);
+			expect(args('signup')).toEqual([within(START, 5_000)]);
+			expect(args('welcome')).toEqual([within(startedAt.welcome!, 12_000)]);
+			for (const name of ['consent', 'handles', 'reversals'] as const) args(name);
+			for (const name of ['autoTopup', 'stripeDeletions', 'googleRevocations', 'stripeScrubs', 'zeroCredit'] as const) {
+				const [limit, until] = args(name);
+				expect(until).toBe(deadline);
+				expect(limit).toBeGreaterThan(0);
+				expect(limit).toBeLessThanOrEqual(25);
+			}
+
+			const elapsed = NAMES.reduce((sum, name) => sum + sweeps[name].takes, 0);
+			const inTime = elapsed < BUDGET;
+			expect(body.budgetExhausted ?? false).toBe(!inTime);
+			expect(mocks.runChannel).toHaveBeenCalledTimes(inTime ? 1 : 0);
+			expect((await channel('UC')).lastRunAt).toBe(inTime ? iso() : null);
+			expect(log.info.mock.calls.flat()).toContain(`cron: sweeps finished in ${elapsed}ms`);
+			if (!inTime) {
+				expect(body.results).toEqual({});
+				expect(log.error.mock.calls.flat().join()).toContain(`(${elapsed}ms)`);
+			}
+		}),
+		{ numRuns: 200 }
+	);
+});
+
+test('a dry run skips every sweep and the quota write, names each one, and still previews the channel', async () => {
+	mocks.env.DRY_RUN = 'true';
+	await seedChannel('UC');
+	mocks.runChannel.mockResolvedValue(channelRun({ dryRun: true }));
+	const body = await run();
+	for (const name of NAMES) {
+		expect(mocks[name]).not.toHaveBeenCalled();
+		expect(body[SWEEPS[name].error]).toBeNull();
+		for (const field of Object.keys(SWEEPS[name].counts)) expect(body[field]).toBe(0);
+	}
+	expect(new Set(log.info.mock.calls.flat().filter((line) => /^dry run: \S.* skipped$/.test(line))).size).toBe(NAMES.length);
+	expect(mocks.flush).not.toHaveBeenCalled();
+	expect(body).toMatchObject({ ok: true, dryRun: true, results: { UC: { dryRun: true } } });
+});
+
+test('a failure a sweep reports and recovers from reaches the response without turning the tick red', async () => {
+	mocks.autoTopup.mockImplementation(async (_limit, _deadline, diagnostics) => {
+		diagnostics.report('paused auto top-up recovery', new Error(PRIVATE));
+		return 1;
 	});
-
-	const body = await callBody();
-	expect(mocks.runFeedbackPreview).toHaveBeenCalledTimes(1);
-	// `ran` survived the release failure — no second workload this tick.
-	expect(mocks.runChannel).not.toHaveBeenCalled();
-	expect(body).toMatchObject({ ok: true, bookkeepingError: true, results: {} });
-	expect(body.feedbackPreview).toMatchObject({ commentsClassified: 1 });
-	expectResponseDiagnostic(body, 'leaseRelease', 'lease_release');
-	// Loud, not silent — and the failed release leaves the lease in place
-	// (it self-expires; the channel is not pinned forever).
-	expectCronLog(errorSpy, 'leaseRelease', 'lease_release');
-	expect((await channelRow('UC-prev'))?.leaseExpiresAt).toBeTruthy();
+	const body = await run();
+	expect(body).toMatchObject({ ok: true, autoTopupsTriggered: 1, autoTopupSweepError: null });
+	expect(reported(body)).toEqual(['auto_topup.paused_recovery']);
 });
 
-test('a preview drain that spends the budget never claims a channel onto a dead deadline', async () => {
-	// Regression for gitar+cubic PR #178: without the post-drain guard the
-	// rotation claimed a channel on an expired deadline, runChannel returned
-	// a deadline-partial, and runAndRecord stamped a fake failed/timeout —
-	// bumping lastRunAt so the channel lost its rotation place.
-	mocks.env.DRY_RUN = 'false';
-	await seedChannel('UC-prev');
-	await seedPendingPreview('UC-prev');
-	const realNow = Date.now;
-	const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => realNow());
-	mocks.runFeedbackPreview.mockImplementation(async () => {
-		// The preview legitimately ran to the shared deadline.
-		dateSpy.mockImplementation(() => realNow() + 60_000);
-		return { commentsClassified: 0, commentsFailed: 0, pooled: 0, hasMore: false, findings: [] };
+// What providers say, by what the channel's owner can do about it. A quota refusal often arrives as a 403.
+const SAID = {
+	quota: ['quota', 'rate limit', 'ratelimit', 'rate-limit', '429', 'too many', '403 quotaExceeded'],
+	token: ['unauthorized', 'invalid_grant', 'invalid_token', '401', '403', 'oauth', 'refresh token', 'access token', 'credential'],
+	scoring: ['openai', 'score', 'scoring', 'moderation failed', 'moderation returned', 'moderation response'],
+	error: ['', 'database is locked', 'invalid page token', 'setModerationStatus failed: 500']
+} as const;
+const failureArb = fc.oneof(
+	fc.constantFrom(...(Object.keys(SAID) as (keyof typeof SAID)[])).chain((category) =>
+		fc.record({ said: fc.constantFrom(...SAID[category]), loud: fc.boolean(), bare: fc.boolean() }).map(({ said, loud, bare }) => {
+			const message = `${PRIVATE} ${loud ? said.toUpperCase() : said} ${PRIVATE}`;
+			return { category: category as string, cause: bare ? message : new Error(message) };
+		})
+	),
+	fc.constant({ category: 'timeout', cause: new DeadlineExceededError() as unknown })
+);
+const rarely = fc.nat({ max: 4 }).map((n) => n === 0);
+const resultArb = fc.record({ skipped: rarely, dryRun: rarely, partial: rarely, outOfCredits: rarely, unpaid: rarely, handleLookupError: rarely, stoppedReason: fc.constantFrom(undefined, undefined, undefined, 'deadline', 'deactivated'), fetched: fc.nat() });
+const outcomeArb = fc.oneof({ weight: 2, arbitrary: resultArb.map((fields) => ({ result: channelRun(fields), failure: undefined })) }, { weight: 1, arbitrary: failureArb.map((failure) => ({ result: undefined, failure })) });
+const textArb = fc.option(fc.stringMatching(/^[a-z0-9]{1,8}$/), { nil: null });
+const beforeArb = fc.record({ owned: fc.boolean(), cursor: textArb, nextPageToken: textArb, ran: fc.option(fc.integer({ min: 1, max: 1e9 }), { nil: null }), health: fc.constantFrom({ lastRunStatus: null, lastRunError: null, lastSuccessAt: null }, { lastRunStatus: 'success', lastRunError: null, lastSuccessAt: '2026-08-01T00:00:00.000Z' }, { lastRunStatus: 'failed', lastRunError: 'quota', lastSuccessAt: '2026-08-01T00:00:00.000Z' }) });
+// Ways the row can stop being this run's to write, each after the lease was taken.
+const INTRUSIONS = {
+	reconnected: () => ({ refreshTokenEnc: 'another grant' }),
+	'moved to another owner': () => ({ userId: 'someone else' }),
+	'claimed by a later tick': () => ({ leaseExpiresAt: iso(1e6), lastRunAt: iso(1), lastRunStatus: 'success', lastSuccessAt: iso(1), lastRunError: null })
+};
+
+test('a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run\'s is left alone', async () => {
+	await fc.assert(
+		fc.asyncProperty(outcomeArb, beforeArb, fc.constantFrom(undefined, undefined, 'write refused' as const, ...(Object.keys(INTRUSIONS) as (keyof typeof INTRUSIONS)[])), fc.nat({ max: 5000 }), async ({ result, failure }, { owned, ran, health, ...resume }, intrusion, takes) => {
+			fc.pre(intrusion !== 'moved to another owner' || owned);
+			await reset();
+			if (owned) await testDb().db.insert(organizations).values({ id: 'org', name: 'Org', creditsRemaining: 5 });
+			await seedChannel('UC', { ...health, ...resume, lastRunAt: ran === null ? null : iso(-ran), ...(owned ? { userId: 'owner', orgId: 'org' } : {}) });
+			const seeded = await channel('UC');
+			let during = seeded;
+			mocks.runChannel.mockImplementation(async () => {
+				expect((await channel('UC')).leaseExpiresAt).toBe(iso(10 * 60_000));
+				vi.setSystemTime(START + takes);
+				if (intrusion && intrusion !== 'write refused') await change('UC', INTRUSIONS[intrusion]());
+				during = await channel('UC');
+				if (failure) throw failure.cause;
+				return result;
+			});
+			const status = failure ? 500 : 200;
+			const refuse = `BEFORE UPDATE ON channels WHEN NEW.last_run_at IS NOT OLD.last_run_at BEGIN SELECT RAISE(ABORT, '${PRIVATE}'); END`;
+			const body = intrusion === 'write refused' ? await withTestTrigger('refuse_health', refuse, () => run(status)) : await run(status);
+
+			expect(mocks.runChannel.mock.calls).toEqual([['UC', { deadline: START + BUDGET, maxPages: 1 }]]);
+			expect(body.ok).toBe(!failure);
+			expect(body.results).toEqual({ UC: failure ? { error: failure.category } : JSON.parse(JSON.stringify(result)) });
+			expect(mocks.digest).toHaveBeenCalledTimes(failure ? 0 : 1);
+			expect(body.bookkeepingError ?? false).toBe(intrusion !== undefined);
+			expect(reported(body)).toEqual([...(failure ? ['channel_run'] : []), ...(intrusion ? ['run_health_write'] : [])]);
+
+			const problem = failure ? failure.category : result!.unpaid ? 'unpaid' : result!.outOfCredits ? 'credits' : result!.partial ? 'timeout' : result!.handleLookupError ? 'handles' : null;
+			// A preview, a paused channel and a skipped one were never checked, so the last verdict stands.
+			const unchecked = result && !result.unpaid && (result.dryRun || result.skipped || result.stoppedReason === 'deactivated');
+			const verdict = unchecked ? {} : problem ? { lastRunStatus: 'failed', lastRunError: problem } : { lastRunStatus: 'success', lastRunError: null, lastSuccessAt: iso(-takes) };
+			expect(await channel('UC')).toEqual(intrusion ? during : { ...seeded, lastRunAt: iso(-takes), leaseExpiresAt: null, ...verdict });
+			expect(loggedFields(log.info)).toMatchObject({
+				lastRunAt: seeded.lastRunAt ?? 'never', cursor: resume.cursor ?? 'none', resumingPage: String(resume.nextPageToken !== null), dryRunDrain: 'false',
+				...(failure ? {} : { health: unchecked ? 'none' : problem ? `failed:${problem}` : 'success' })
+			});
+			if (!failure) expect(log.info.mock.calls.flat().join()).toContain(`channel UC finished in ${takes}ms`);
+		}),
+		{ numRuns: 300 }
+	);
+});
+
+const BOUNDARY = '2026-05-01T00:00:00.000Z';
+const drainArb = fc.oneof(
+	fc.record({ kind: fc.constant('page' as const), windowComplete: fc.constantFrom<unknown>(true, true, false, false, null, 0, 1, 'true'), windowNextPageToken: fc.constantFrom('next', null, undefined) }),
+	fc.record({ kind: fc.constant('throws' as const) })
+);
+const recheckArb = fc.oneof(
+	fc.record({ kind: fc.constant('done' as const), status: fc.constantFrom('finished', 'advanced', 'skipped'), replyActionFailures: fc.constantFrom(undefined, 1) }),
+	fc.record({ kind: fc.constantFrom('enforcement fails' as const, 'throws' as const, 'deactivated' as const) })
+);
+const SINCE = '2026-08-01T00:00:00.000Z';
+
+test('after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run\'s health or the others', async () => {
+	const caseArb = fc.record({
+		live: resultArb.map(channelRun), takes: fc.oneof(fc.nat({ max: BUDGET - 1 }), fc.constantFrom(BUDGET, BUDGET + 1)),
+		replies: fc.constantFrom(null, SINCE, SINCE, SINCE), repliesAfter: fc.constantFrom('same', 'same', 'same', null, iso()), recheck: recheckArb,
+		boundary: fc.constantFrom(null, BOUNDARY, BOUNDARY), page: fc.constantFrom(null, 'page'), drain: drainArb, replanted: rarely, digestFails: fc.boolean()
 	});
-	mocks.runChannel.mockResolvedValue(runResult({ dryRun: false, partial: true, stoppedReason: 'deadline' }));
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	onTestFinished(() => {
-		dateSpy.mockRestore();
-		errorSpy.mockRestore();
-	});
+	await fc.assert(
+		fc.asyncProperty(caseArb, async ({ live, takes, replies, repliesAfter, recheck, boundary, page, drain, replanted, digestFails }) => {
+			await reset();
+			await seedChannel('UC', { refreshTokenEnc: encrypt('grant'), moderateRepliesSince: replies, dryRunBoundary: boundary, dryRunPageToken: boundary && page });
+			const setting = repliesAfter === 'same' ? replies : repliesAfter;
+			const order: string[] = [];
+			const window = { ...channelRun(), ...(drain.kind === 'page' ? { windowComplete: drain.windowComplete, windowNextPageToken: drain.windowNextPageToken } : {}) };
+			mocks.runChannel.mockImplementation(async (_id, options) => {
+				order.push(options.forceDryRun ? 'preview page' : 'live');
+				if (!options.forceDryRun) {
+					vi.setSystemTime(START + takes);
+					await change('UC', { moderateRepliesSince: setting });
+					return live;
+				}
+				if (replanted) await change('UC', { dryRunBoundary: '2026-06-01T00:00:00.000Z', dryRunPageToken: 'fresh' });
+				if (drain.kind === 'throws') throw new Error(PRIVATE);
+				return window;
+			});
+			const swept = { status: recheck.kind === 'done' ? recheck.status : 'advanced', fetched: 3, ...(recheck.kind === 'done' ? { replyActionFailures: recheck.replyActionFailures } : {}) };
+			mocks.refresh.mockResolvedValue('access');
+			mocks.replySweep.mockImplementation(async (row, accessToken, deadline) => {
+				order.push('recheck');
+				expect(row).toEqual(await channel('UC'));
+				expect(deadline).toBe(START + BUDGET);
+				// The token is fetched only when the sweep asks for one.
+				expect(mocks.refresh).not.toHaveBeenCalled();
+				expect(await accessToken()).toBe('access');
+				expect(mocks.refresh.mock.calls).toEqual([['grant', START + BUDGET]]);
+				if (recheck.kind === 'throws') throw new Error(PRIVATE);
+				if (recheck.kind === 'deactivated') throw new ChannelDeactivatedError(PRIVATE);
+				return { ...swept, ...(recheck.kind === 'enforcement fails' ? { enforcementError: PRIVATE } : {}) };
+			});
+			mocks.digest.mockImplementation(async () => {
+				order.push('digest');
+				if (digestFails) throw new Error(PRIVATE);
+				return { status: 'complete' };
+			});
 
-	const res = await call({ bearer: 'test-secret' });
+			const body = await run();
 
-	expect(mocks.runChannel).not.toHaveBeenCalled();
-	const row = await channelRow('UC-prev');
-	expect(row?.lastRunAt).toBeNull();
-	expect(row?.lastRunStatus).toBeNull();
-	expect(await res.json()).toMatchObject({ results: {} });
+			const rechecked = setting !== null && !live.skipped && !live.dryRun && !live.partial && !live.outOfCredits && !live.unpaid;
+			const digested = takes < BUDGET;
+			expect(order).toEqual(['live', ...(rechecked ? ['recheck'] : []), ...(boundary ? ['preview page'] : []), ...(digested ? ['digest'] : [])]);
+			const recheckFailed = rechecked && (recheck.kind === 'throws' || recheck.kind === 'enforcement fails');
+			const drainFailed = boundary !== null && drain.kind === 'throws';
+			expect(reported(body)).toEqual([...(recheckFailed ? ['reply_recheck'] : []), ...(drainFailed ? ['dry_run_window'] : []), ...(digested && digestFails ? ['feedback_digest'] : [])]);
+			expect(body.ok).toBe(true);
+			const { replySweep, replySweepError, ...result } = body.results.UC;
+			expect(result).toEqual(JSON.parse(JSON.stringify(live)));
+			expect(replySweep).toEqual(!rechecked || recheck.kind === 'throws' ? undefined : recheck.kind === 'deactivated' ? { status: 'partial', reason: 'deactivated' } : JSON.parse(JSON.stringify(swept)));
+			expect(replySweepError).toEqual(recheckFailed ? expect.stringContaining('operation=reply_recheck') : undefined);
+			if (rechecked && recheck.kind !== 'done') expect([...log.error.mock.calls, ...log.info.mock.calls].map(([line]) => line).filter((line) => /reply recheck .*channel UC\b/.test(line))).toHaveLength(1);
+			expect(body.digest).toEqual(digested ? (digestFails ? { error: 'error' } : { status: 'complete' }) : undefined);
+
+			if (boundary) expect(mocks.runChannel.mock.calls[1]).toEqual(['UC', { deadline: START + BUDGET, forceDryRun: true, window: { boundary, pageToken: page } }]);
+			expect(body.dryRunWindow).toEqual(!boundary ? undefined : drainFailed ? { error: expect.stringContaining('operation=dry_run_window') } : JSON.parse(JSON.stringify(window)));
+			if (boundary && !drainFailed) expect(log.info.mock.calls.flat().join()).toContain(`windowComplete=${window.windowComplete}`);
+			// Only a clear answer moves the preview on, and never one that was started again meanwhile.
+			const kept = { dryRunBoundary: boundary, dryRunPageToken: boundary && page };
+			const moved = drain.kind === 'throws' || !boundary ? kept : drain.windowComplete === true ? { dryRunBoundary: null, dryRunPageToken: null } : drain.windowComplete === false ? { dryRunBoundary: boundary, dryRunPageToken: drain.windowNextPageToken ?? null } : kept;
+			const row = await channel('UC');
+			expect(row).toMatchObject(boundary && replanted ? { dryRunBoundary: '2026-06-01T00:00:00.000Z', dryRunPageToken: 'fresh' } : moved);
+			expect(row).toMatchObject({ lastRunAt: iso(-takes), leaseExpiresAt: null });
+			expect(row.lastRunError).not.toBe('error');
+			expect(loggedFields(log.info).dryRunDrain).toBe(String(boundary !== null));
+		}),
+		{ numRuns: 300 }
+	);
 });
 
-test('contact retries get an early bounded slice of the shared cron budget', async () => {
-	mocks.env.DRY_RUN = 'false';
-	const now = 1_900_000_000_000;
-	mockClock(now);
-	await call({ query: 'test-secret' });
-	const [contactDeadline] = mocks.retryContactNotifications.mock.calls[0];
-	const sharedDeadline = mocks.retryStripeCustomerDeletions.mock.calls[0][1];
-	expect(sharedDeadline).toBe(now + 20_000);
-	expect(contactDeadline).toBe(Math.min(sharedDeadline, now + 5_000));
-	expect(mocks.retryContactNotifications.mock.invocationCallOrder[0]).toBeLessThan(mocks.retryStripeCustomerDeletions.mock.invocationCallOrder[0]);
-	expect(mocks.sweepZeroCreditAccounts).toHaveBeenCalledWith(expect.any(Number), sharedDeadline);
-});
-
-
-test('the welcome sweep gets a 12-second slice so a slow Proton submission is not cut off mid-send', async () => {
-	mocks.env.DRY_RUN = 'false';
-	const now = 1_900_000_000_000;
-	mockClock(now);
-	await call({ bearer: 'test-secret' });
-	const [welcomeDeadline] = mocks.sweepWelcomeEmails.mock.calls[0];
-	const sharedDeadline = mocks.retryStripeCustomerDeletions.mock.calls[0][1];
-	expect(sharedDeadline).toBe(now + 20_000);
-	expect(welcomeDeadline).toBe(Math.min(sharedDeadline, now + 12_000));
-});
-
-test.each(['live', 'preview'] as const)('a failing %s run with a dry-run boundary cannot starve another channel', async (phase) => {
-	mocks.env.DRY_RUN = 'false';
-	await seedDrainChannel('UC-failing', 'resume-page', { lastRunAt: '2026-01-01T00:00:00.000Z' });
-	await seedChannel('UC-healthy', { lastRunAt: '2026-02-01T00:00:00.000Z' });
-	mocks.runChannel.mockImplementation(async (id, options) => {
-		if (id === 'UC-failing' && (phase === 'live' || options.forceDryRun)) {
-			throw new Error('YouTube unavailable');
-		}
-		return runResult({ dryRun: false });
-	});
-	mockConsoleError();
-
-	const failed = await call({ bearer: 'test-secret' });
-	expect(failed.status).toBe(phase === 'live' ? 500 : 200);
-	expectDrainState(await channelRow('UC-failing'), '2026-05-01T00:00:00.000Z', 'resume-page');
-
-	const next = await call({ bearer: 'test-secret' });
-
-	expect(await next.json()).toMatchObject({ results: { 'UC-healthy': { dryRun: false } } });
-	expect((await channelRow('UC-healthy'))?.lastRunStatus).toBe('success');
-	expectDrainState(await channelRow('UC-failing'), '2026-05-01T00:00:00.000Z', 'resume-page');
-});
-
-test('a multi-page dry-run yields to live moderation and resumes its saved page on its next turn', async () => {
-	mocks.env.DRY_RUN = 'false';
-	await seedDrainChannel('UC-preview', null, { lastRunAt: '2026-01-01T00:00:00.000Z' });
-	await seedChannel('UC-live', { lastRunAt: '2026-02-01T00:00:00.000Z' });
-	mocks.runChannel.mockImplementation(async (_id, options) => options.forceDryRun
-		? runResult(options.window.pageToken === null
-			? { windowComplete: false, windowNextPageToken: 'page-2' }
-			: { windowComplete: true })
-		: runResult({ dryRun: false }));
-
-	await call({ bearer: 'test-secret' });
-	expectDrainState(await channelRow('UC-preview'), '2026-05-01T00:00:00.000Z', 'page-2');
-	const liveTurn = await call({ bearer: 'test-secret' });
-	expect(await liveTurn.json()).toMatchObject({ results: { 'UC-live': { dryRun: false } } });
-	await call({ bearer: 'test-secret' });
-
-	expect(mocks.runChannel.mock.calls.map(([id]) => id)).toEqual(['UC-preview', 'UC-preview', 'UC-live', 'UC-preview', 'UC-preview']);
-	expect(mocks.runChannel.mock.calls[4][1]).toMatchObject({ window: { pageToken: 'page-2' } });
-	expectDrainState(await channelRow('UC-preview'), null, null);
-});
-
-test('welcome sweep is authenticated, skipped in dry-run and reports uncertain submissions in cron health', async () => {
-	await expectUnauthorized({ bearer: 'wrong' });
-	expect(mocks.sweepWelcomeEmails).not.toHaveBeenCalled();
-	await call({ bearer: 'test-secret' });
-	expect(mocks.sweepWelcomeEmails).not.toHaveBeenCalled();
-	mocks.env.DRY_RUN = 'false';
-	mocks.sweepWelcomeEmails.mockResolvedValueOnce({ scanned: 25, queued: 24, enrollmentErrors: 0, accepted: 0, errors: 0, ambiguous: 1, suppressed: 0 });
-	const started = Date.now();
-	const response = await call({ bearer: 'test-secret' });
-	const finished = Date.now();
-	expect(mocks.sweepWelcomeEmails).toHaveBeenCalledTimes(1);
-	expect(mocks.sweepWelcomeEmails.mock.calls[0][0]).toBeGreaterThanOrEqual(started + 12_000);
-	expect(mocks.sweepWelcomeEmails.mock.calls[0][0]).toBeLessThanOrEqual(finished + 12_000);
-	expect(await response.json()).toMatchObject({ ok: false, welcomeEmailCandidatesScanned: 25, welcomeEmailsQueued: 24, welcomeEmailsAccepted: 0, welcomeEmailAmbiguous: 1 });
-});
-
-test('welcome enrollment item errors fail cron health while retaining successful delivery counts', async () => {
-	mocks.env.DRY_RUN = 'false';
-	mocks.sweepWelcomeEmails.mockResolvedValueOnce({ scanned: 3, queued: 2, enrollmentErrors: 1,
-		accepted: 1, errors: 0, ambiguous: 0, suppressed: 0 });
-	const response = await call({ bearer: 'test-secret' });
-	expect(await response.json()).toMatchObject({ ok: false, welcomeEmailCandidatesScanned: 3,
-		welcomeEmailsQueued: 2, welcomeEmailEnrollmentErrors: 1, welcomeEmailsAccepted: 1, welcomeEmailErrors: 0 });
-});
-
-test('feedback retries alternate with live moderation across ticks and module restarts', async () => {
-	await seedChannel('UC-prev');
-	await seedPendingPreview('UC-prev');
-	await seedChannel('UC-live', { lastRunAt: '2026-01-01T00:00:00.000Z' });
-	const order: string[] = [];
-	mocks.runFeedbackPreview.mockImplementation(async () => {
-		order.push('preview');
-		throw new DeadlineExceededError();
-	});
+test('a channel deleted while it was being checked gets no reply recheck', async () => {
+	await seedChannel('UC', { moderateRepliesSince: SINCE });
 	mocks.runChannel.mockImplementation(async () => {
-		order.push('live');
-		return runResult({ dryRun: false });
+		await testDb().db.delete(channels);
+		return channelRun();
 	});
-	mockConsoleError();
-	await call({ bearer: 'test-secret' });
-	vi.resetModules();
-	const { GET: restarted } = await import('./+server');
-	const url = new URL('http://localhost/api/cron?secret=test-secret');
-	await restarted({ url, request: new Request(url) } as never);
-	await call({ bearer: 'test-secret' });
-	await call({ bearer: 'test-secret' });
-	expect(order).toEqual(['preview', 'live', 'preview', 'live']);
-	expect(mocks.runChannel.mock.calls.map(([id]) => id)).toEqual(['UC-prev', 'UC-live']);
+	expect(await run()).toMatchObject({ bookkeepingError: true });
+	expect(mocks.replySweep).not.toHaveBeenCalled();
 });
 
-test('a steady queue of successful previews cannot starve the live rotation', async () => {
-	await seedChannel('UC-prev');
-	const first = await seedPendingPreview('UC-prev');
-	const second = await seedPendingPreview('UC-prev');
-	mocks.runFeedbackPreview.mockImplementation(async (_channelId, digestId) => {
-		await testDb().db.update(feedbackDigests).set({ status: 'dry-run' }).where(eq(feedbackDigests.id, digestId));
-		return { commentsClassified: 1, commentsFailed: 0, pooled: 0, hasMore: false };
+test('channels take turns: each gets one run per round, however many of the others keep failing', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.boolean(), { minLength: 1, maxLength: 5 }), async (failing) => {
+			await reset();
+			for (const index of failing.keys()) await seedChannel(`UC${index}`, { dryRunBoundary: index % 2 ? BOUNDARY : null });
+			mocks.runChannel.mockImplementation(async (id: string) => {
+				if (failing[Number(id.slice(2))]) throw new Error('unavailable');
+				return channelRun({ windowComplete: false, windowNextPageToken: 'next' });
+			});
+			const rounds = [1, 2].map(() => [] as string[]);
+			for (const round of rounds) {
+				for (const _ of failing) {
+					vi.setSystemTime(Date.now() + 60_000);
+					round.push(...Object.keys((await (await tick()).json()).results));
+				}
+			}
+			for (const round of rounds) expect(round.toSorted()).toEqual(failing.map((_, index) => `UC${index}`));
+		}),
+		{ numRuns: 30 }
+	);
+});
+
+const dead = { attemptedAge: PREVIEW_PENDING_STALE_MS + 1 };
+
+test('a waiting preview takes the whole tick, returns counts without any comment text, and stays resumable when time runs out', async () => {
+	const caseArb = fc.record({
+		counts: fc.record({ commentsClassified: fc.nat(), commentsFailed: fc.nat(), pooled: fc.nat(), hasMore: fc.boolean() }), degraded: fc.boolean(),
+		ending: fc.constantFrom('done', 'done', 'timeout', 'error'), stale: fc.nat({ max: 3 }), owned: fc.boolean(), releaseFails: rarely
 	});
-	mocks.runChannel.mockResolvedValue(runResult());
-	await call({ bearer: 'test-secret' });
-	await call({ bearer: 'test-secret' });
-	expect(mocks.runChannel).toHaveBeenCalledTimes(1);
-	expect(mocks.runFeedbackPreview.mock.calls.map(([, id]) => id)).toEqual([first]);
-	await call({ bearer: 'test-secret' });
-	expect(mocks.runFeedbackPreview.mock.calls.map(([, id]) => id)).toEqual([first, second]);
+	await fc.assert(
+		fc.asyncProperty(caseArb, async ({ counts, degraded, ending, stale, owned, releaseFails }) => {
+			await reset();
+			if (owned) await testDb().db.insert(organizations).values({ id: 'org', name: 'Org', creditsRemaining: 5 });
+			await seedChannel('UC', owned ? { userId: 'owner', orgId: 'org' } : {});
+			for (let index = 0; index < stale; index++) await seedPendingFeedbackPreview('gone', dead);
+			const id = await seedPendingFeedbackPreview('UC', { boundary: BOUNDARY });
+			mocks.preview.mockImplementation(async () => {
+				if (ending !== 'done') throw ending === 'timeout' ? new DeadlineExceededError() : new Error(PRIVATE);
+				return { ...counts, ...(degraded ? { clusteringDegraded: true } : {}), findings: [{ summary: PRIVATE }] };
+			});
+			const refuse = `BEFORE UPDATE ON channels WHEN NEW.lease_expires_at IS NULL BEGIN SELECT RAISE(ABORT, '${PRIVATE}'); END`;
+			const body = releaseFails ? await withTestTrigger('refuse_release', refuse, run) : await run();
+
+			const lease = iso(10 * 60_000);
+			expect(mocks.preview.mock.calls).toEqual([['UC', id, { boundary: BOUNDARY, deadline: START + BUDGET, claim: { orgId: owned ? 'org' : null, refreshTokenEnc: 'enc', leaseExpiresAt: lease } }]]);
+			expect(mocks.runChannel).not.toHaveBeenCalled();
+			expect(body).toMatchObject({ ok: true, results: {} });
+			expect(body.feedbackPreview).toEqual({ ...(ending === 'done' ? { ...counts, ...(degraded ? { clusteringDegraded: true } : {}) } : { error: ending }), ...(stale ? { staleFailed: stale } : {}) });
+			expect(body.bookkeepingError ?? false).toBe(releaseFails);
+			expect(reported(body)).toEqual([...(ending === 'done' ? [] : ['feedback_preview']), ...(releaseFails ? ['lease_release'] : [])]);
+			// A lease that could not be given back expires by itself; the channel keeps its place in the rotation.
+			expect(await channel('UC')).toMatchObject({ leaseExpiresAt: releaseFails ? lease : null, lastRunAt: null, lastRunStatus: null });
+			expect((await previews()).at(-1)).toMatchObject({ id, status: 'dry-run-pending', attemptedAt: iso() });
+			if (ending === 'done') expect(log.info.mock.calls.flat()).toEqual(expect.arrayContaining([expect.stringContaining('feedback preview'), id, 'UC', counts.commentsClassified]));
+		})
+	);
 });
 
-test('live rotation breaks equal last-run timestamps by channel id', async () => {
-	await seedChannel('UC-z');
-	await seedChannel('UC-a');
-	mocks.runChannel.mockResolvedValue(runResult());
-	await call({ bearer: 'test-secret' });
-	expect(mocks.runChannel).toHaveBeenCalledWith('UC-a', expect.anything());
+const PLACES = {
+	free: {}, 'lease ran out': { leaseExpiresAt: -1 }, leased: { leaseExpiresAt: 0 }, paused: { active: 0 }, 'paused while leased': { active: 0, leaseExpiresAt: 60_000 }, deleted: undefined
+} as const;
+type Place = keyof typeof PLACES;
+const waitingArb = fc.record({ place: fc.constantFrom(...(Object.keys(PLACES) as Place[])), attempted: fc.constantFrom(null, 0, PREVIEW_PENDING_STALE_MS, PREVIEW_PENDING_STALE_MS + 1), status: fc.constantFrom('dry-run-pending', 'dry-run-pending', 'dry-run-pending', 'dry-run', 'complete') });
+
+test('previews that can no longer finish are closed, oldest first and 25 a tick, but never under a live lease and never for waiting long', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.oneof(fc.array(waitingArb, { maxLength: 8 }), fc.array(waitingArb, { minLength: 50, maxLength: 70 })), async (rows) => {
+			await reset();
+			for (const [place, fields] of Object.entries(PLACES)) {
+				if (fields) await seedChannel(place, { ...fields, leaseExpiresAt: 'leaseExpiresAt' in fields ? iso(fields.leaseExpiresAt) : null });
+			}
+			if (rows.length) await testDb().db.insert(feedbackDigests).values(rows.map(({ place, attempted, status }, index) => ({ id: index + 1, channelId: place, windowStart: BOUNDARY, windowEnd: iso(-1e9), status, attemptedAt: attempted === null ? null : iso(-attempted) })));
+			const before = await previews();
+
+			const body = await run();
+
+			const unreachable = (place: Place) => place === 'paused' || place === 'deleted';
+			const abandoned = ({ place, attempted }: (typeof rows)[number]) => unreachable(place) || (!place.includes('leased') && attempted !== null && attempted > PREVIEW_PENDING_STALE_MS);
+			const closed = rows.flatMap((row, index) => (row.status === 'dry-run-pending' && abandoned(row) ? [index + 1] : [])).slice(0, 25);
+			const claimed = mocks.preview.mock.calls.map(([, id]) => id);
+			expect(await previews()).toEqual(before.map((row) => (closed.includes(row.id) ? { ...row, status: 'dry-run-failed', error: 'preview-timeout' } : claimed.includes(row.id) ? { ...row, attemptedAt: row.attemptedAt ?? iso() } : row)));
+			expect(body.feedbackPreview?.staleFailed ?? 0).toBe(closed.length);
+			expect(body.ok).toBe(true);
+			const notices = log.error.mock.calls.map(([line]) => String(line));
+			expect(notices).toHaveLength(closed.length);
+			for (const id of closed) expect(notices.some((line) => line.includes(`preview ${id} `) && line.includes(rows[id - 1].place))).toBe(true);
+		})
+	);
 });
 
-test.each([20, 30, 35])('an attempted preview remains eligible at %i minutes for alternating slow-cadence ticks', async (minutes) => {
-	const now = Date.now();
-	mockClock(now);
-	await seedChannel('UC-slow-cadence');
-	const digestId = await seedPendingPreview('UC-slow-cadence', { attemptedAge: minutes * 60_000 });
-	await call({ bearer: 'test-secret' });
-	expect(mocks.runFeedbackPreview).toHaveBeenCalledWith('UC-slow-cadence', digestId, expect.anything());
-	expect((await feedbackRow(digestId))?.status).toBe('dry-run-pending');
+test('a cleanup that fails turns the tick red but the channel is still checked', async () => {
+	await seedChannel('UC');
+	await seedPendingFeedbackPreview('gone', dead);
+	const refuse = `BEFORE UPDATE ON feedback_digests BEGIN SELECT RAISE(ABORT, '${PRIVATE}'); END`;
+	const body = await withTestTrigger('refuse_cleanup', refuse, run);
+	expect(body).toMatchObject({ ok: false, feedbackPreviewSweepError: true, results: { UC: channelRun() } });
+	expect(reported(body)).toEqual(['preview_cleanup']);
 });
 
-test('a failed stale-preview cleanup is surfaced without blocking eligible live moderation', async () => {
-	await seedChannel('UC-live');
-	mocks.runChannel.mockResolvedValue(runResult({ dryRun: false }));
-	await seedPendingPreview('UC-paused', { attemptedAge: 36 * 60_000 });
-	const log = mockConsoleError();
-	await withTestTrigger('fail_stale_cleanup', `BEFORE UPDATE ON feedback_digests
-		WHEN NEW.status = 'dry-run-failed' BEGIN SELECT RAISE(ABORT, 'cleanup unavailable'); END`, async () => {
-		const body = await callBody();
-		expect(mocks.runChannel).toHaveBeenCalledWith('UC-live', expect.anything());
-		expect(body).toMatchObject({ ok: false, feedbackPreviewSweepError: true });
-		expectResponseDiagnostic(body, 'feedbackPreviewSweepError', 'preview_cleanup');
-		expectCronLog(log, 'feedbackPreviewSweepError', 'preview_cleanup');
-	});
-});
-
-test.each(['live', 'preview'] as const)('budget expiring during claim commit does not dispatch %s work or stamp false health', async (kind) => {
-	await seedChannel('UC-expired-commit');
-	if (kind === 'preview') await seedPendingPreview('UC-expired-commit');
-	const now = Date.now();
-	const clock = mockClock(now);
-	const database = testDb().db;
-	const original = database.transaction.bind(database);
-	const transaction = vi.spyOn(database, 'transaction').mockImplementation((async (...args: Parameters<typeof original>) => {
-		const result = await original(...args);
-		clock.mockReturnValue(now + 20_000);
-		return result;
-	}) as typeof database.transaction);
-	mockConsoleError();
-	onTestFinished(() => transaction.mockRestore());
-	mocks.runChannel.mockResolvedValue(runResult({ dryRun: false, partial: true, stoppedReason: 'deadline' }));
-	const response = await call({ bearer: 'test-secret' });
-	expect(mocks.runChannel).not.toHaveBeenCalled();
-	expect(mocks.runFeedbackPreview).not.toHaveBeenCalled();
-	expect(await response.json()).toMatchObject({ budgetExhausted: true, results: {} });
-	expect(await channelRow('UC-expired-commit')).toMatchObject({
-		lastRunAt: null, lastRunStatus: null, lastSuccessAt: null, leaseExpiresAt: null
-	});
-});
-
-test('a fifteen-minute schedule retries the preview after an intervening live turn and preserves live health', async () => {
-	await seedChannel('UC-slow-turns');
-	const digestId = await seedPendingPreview('UC-slow-turns');
-	const start = Date.now();
-	const clock = mockClock(start);
-	mockConsoleError();
-	mocks.runFeedbackPreview.mockRejectedValue(new DeadlineExceededError());
-	mocks.runChannel.mockResolvedValue(runResult({ dryRun: false }));
-	await call({ bearer: 'test-secret' });
-	const firstAttempt = (await feedbackRow(digestId))?.attemptedAt;
-	clock.mockReturnValue(start + 15 * 60_000);
-	await call({ bearer: 'test-secret' });
-	const liveHealth = await channelRow('UC-slow-turns');
-	expect(liveHealth?.lastRunStatus).toBe('success');
-	expect(liveHealth?.lastSuccessAt).toBe(new Date(start + 15 * 60_000).toISOString());
-	clock.mockReturnValue(start + 30 * 60_000);
-	await call({ bearer: 'test-secret' });
-	expect(mocks.runFeedbackPreview).toHaveBeenCalledTimes(2);
-	expect(mocks.runChannel).toHaveBeenCalledTimes(1);
-	expect(await channelRow('UC-slow-turns')).toEqual(liveHealth);
-	expect(await feedbackRow(digestId))
-		.toMatchObject({ status: 'dry-run-pending', attemptedAt: firstAttempt });
-});
-
-test('scheduler transaction errors fail loudly without starting an unclaimed workload', async () => {
-	await seedChannel('UC-claim-error');
-	const transaction = vi.spyOn(testDb().db, 'transaction').mockRejectedValue(new Error('scheduler unavailable'));
-	mockConsoleError();
-	onTestFinished(transaction.mockRestore);
-	const body = await callBody(500);
-	expect(body).toMatchObject({ ok: false, schedulerError: true, results: {} });
-	expectResponseDiagnostic(body, 'schedulerError', 'workload_claim');
-	expect(mocks.runChannel).not.toHaveBeenCalled();
-	expect(mocks.runFeedbackPreview).not.toHaveBeenCalled();
-	expect((await channelRow('UC-claim-error'))?.leaseExpiresAt).toBeNull();
-});
-
-test.each(['success', 'failure'] as const)('a late live %s cannot overwrite its successor lease or health', async (outcome) => {
-	await seedChannel('UC-live-successor');
-	const startedAt = Date.now();
-	const successorTime = startedAt + 10 * 60_000 + 1;
-	const successorState = {
-		leaseExpiresAt: new Date(successorTime + 10 * 60_000).toISOString(),
-		lastRunAt: new Date(successorTime).toISOString(),
-		lastRunStatus: 'success',
-		lastSuccessAt: new Date(successorTime).toISOString(),
-		lastRunError: null
+test('a tick that gets no work, loses it, or claims it too late starts nothing and leaves every channel as it was', async () => {
+	const idle = async (status = 200) => {
+		const body = await run(status);
+		expect(body.results).toEqual({});
+		expect(mocks.runChannel).not.toHaveBeenCalled();
+		expect(mocks.preview).not.toHaveBeenCalled();
+		return body;
 	};
-	const clock = mockClock(startedAt);
-	const log = mockConsoleError();
-	mocks.runChannel.mockImplementation(async () => {
-		// The original process resumes after its lease expired and another
-		// claimant has already written newer health under a replacement lease.
-		clock.mockReturnValue(successorTime);
-		await testDb().db.update(channels).set(successorState).where(eq(channels.id, 'UC-live-successor'));
-		if (outcome === 'failure') throw new Error('scoring unavailable');
-		return runResult({ dryRun: false });
-	});
-	const response = await call({ bearer: 'test-secret' });
-	expect(response.status).toBe(outcome === 'failure' ? 500 : 200);
-	expect(await response.json()).toMatchObject({ bookkeepingError: true });
-	expect(await channelRow('UC-live-successor')).toMatchObject(successorState);
-	expectCronLog(log, 'bookkeepingError', 'run_health_write');
+	expect(await idle()).toMatchObject({ ok: true });
+	const nothing = log.info.mock.calls.flat().at(-1);
+
+	for (const kind of ['live', 'preview'] as const) {
+		const seed = async () => {
+			await reset();
+			await seedChannel('UC');
+			if (kind === 'preview') await seedPendingFeedbackPreview('UC');
+			return channel('UC');
+		};
+		let before = await seed();
+		const lost = await withTestTrigger('lose_claim', 'BEFORE UPDATE ON channels BEGIN SELECT RAISE(IGNORE); END', idle);
+		expect(lost).toMatchObject({ ok: true, claimed: false });
+		expect(log.info.mock.calls.flat().at(-1)).toMatch(/\bUC\b/);
+		expect(log.info.mock.calls.flat()).not.toContain(nothing);
+		expect(await channel('UC')).toEqual(before);
+
+		before = await seed();
+		const failed = await withTestTrigger('fail_claim', `BEFORE UPDATE ON channels BEGIN SELECT RAISE(ABORT, '${PRIVATE}'); END`, () => idle(500));
+		expect(failed).toMatchObject({ ok: false, schedulerError: true });
+		expect(reported(failed)).toEqual(['workload_claim']);
+		expect(await channel('UC')).toEqual(before);
+
+		// The budget can run out before the claim's first write, or only once it is committed.
+		for (const moment of ['before', 'after', 'after, and the lease is stuck'] as const) {
+			before = await seed();
+			const database = testDb().db;
+			const original = database.transaction.bind(database);
+			const transaction = vi.spyOn(database, 'transaction').mockImplementation((async (...args: Parameters<typeof original>) => {
+				if (moment === 'before') vi.setSystemTime(START + BUDGET);
+				const claim = await original(...args);
+				vi.setSystemTime(START + BUDGET);
+				return claim;
+			}) as typeof database.transaction);
+			const stuck = moment.endsWith('stuck');
+			const refuse = `BEFORE UPDATE ON channels WHEN NEW.lease_expires_at IS NULL BEGIN SELECT RAISE(ABORT, '${PRIVATE}'); END`;
+			const late = await (stuck ? withTestTrigger('refuse_release', refuse, idle) : idle()).finally(() => transaction.mockRestore());
+			expect(late).toMatchObject({ budgetExhausted: true });
+			expect(late.bookkeepingError ?? false).toBe(stuck);
+			expect(reported(late)).toEqual(stuck ? ['lease_release'] : []);
+			expect(log.error).toHaveBeenCalled();
+			expect({ ...(await channel('UC')), leaseExpiresAt: null }).toEqual(before);
+			if (!stuck) expect((await channel('UC')).leaseExpiresAt).toBeNull();
+		}
+	}
+});
+
+test('a live tick writes its YouTube quota use exactly once, however it ends, and a failed write is reported without touching the run\'s health', async () => {
+	for (const ending of ['idle', 'checked', 'failed', 'refused'] as const) {
+		for (const flushFails of [false, true]) {
+			await reset();
+			if (ending !== 'idle') await seedChannel('UC');
+			if (ending === 'failed') mocks.runChannel.mockRejectedValue(new Error(PRIVATE));
+			if (ending === 'refused') mocks.env.DRY_RUN = 'maybe';
+			if (flushFails) mocks.flush.mockRejectedValue(new Error(PRIVATE));
+			if (ending === 'refused') await expect(tick()).rejects.toMatchObject({ status: 500 });
+			else {
+				const body = await run(ending === 'failed' ? 500 : 200);
+				expect(body.quotaFlushError).toEqual(flushFails ? expect.stringContaining('operation=quota_flush') : undefined);
+				expect(reported(body).includes('quota_flush')).toBe(flushFails);
+				if (ending === 'checked') expect(await channel('UC')).toMatchObject({ lastRunStatus: 'success', lastRunError: null });
+			}
+			expect(mocks.flush.mock.calls).toEqual([[testDb().db]]);
+		}
+	}
 });
