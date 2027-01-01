@@ -150,9 +150,8 @@ describe('sanitizeClaim', () => {
 });
 
 test('an exclamation mark after an insult never hides it, and one standing in for an i still masks', () => {
-	const words = ABUSE_TERMS.filter((term) => !term.includes('*'));
 	fc.assert(
-		fc.property(fc.constantFrom(...words), fc.constantFrom('!', '!!!', '?!', '! ', '!*', '！'), fc.nat(), (term, ending, pick) => {
+		fc.property(fc.constantFrom(...ABUSE_TERMS), fc.constantFrom('!', '!!!', '?!', '! ', '!*', '！'), fc.nat(), (term, ending, pick) => {
 			expect(redactAbuse(term + ending)).toEqual({ text: REDACTION + ending, redacted: 1 });
 			const inside = [...term.slice(0, -1).matchAll(/i(?! )/g)].map((match) => match.index);
 			if (inside.length === 0) return;
