@@ -11,7 +11,7 @@ const OUTAGES = ['configuration', 'authentication', 'tls', 'dns'];
 const START = '1970-01-01T00:00:00.000Z';
 const maybeIso = fc.option(isoTimestampArb);
 const users = (await rowsOf(MIGRATION, 'users')).filter((stored) => stored.length > 0);
-const welcomes = await rowsOf(MIGRATION, 'welcome_emails', {
+const anyMails = await rowsOf(MIGRATION, 'welcome_emails', {
 	state: fc.constantFrom(...ACTIVE, 'queued', 'accepted', 'retryable_failure'),
 	last_error: fc.option(fc.constantFrom(...OUTAGES, 'recipient')),
 	last_attempt_at: maybeIso,
@@ -20,6 +20,16 @@ const welcomes = await rowsOf(MIGRATION, 'welcome_emails', {
 	accepted_at: fc.option(isoTimestampArb, { freq: 3 }),
 	suppression_reason: fc.option(fc.constant('deleted'), { freq: 3 })
 });
+/** Mails that only an outage holds back, so that each kind of outage decides the wait on its own. */
+const heldMails = await rowsOf(MIGRATION, 'welcome_emails', {
+	state: fc.constant('queued'),
+	last_error: fc.constantFrom(...OUTAGES),
+	last_attempt_at: fc.constant(null),
+	next_retry_at: isoTimestampArb,
+	accepted_at: fc.constant(null),
+	suppression_reason: fc.constant(null)
+});
+const welcomes = fc.oneof(anyMails, heldMails);
 
 afterEach(closeMigratedDbs);
 

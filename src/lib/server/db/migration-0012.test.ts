@@ -45,6 +45,7 @@ test('filling in again changes nothing, and gives back a lost ownership even to 
 			const read = async () => [await rowsIn(client, 'organizations'), (await rowsIn(client, 'memberships')).map(({ created_at: _when, ...membership }) => membership), await rowsIn(client, 'channels')];
 			const teams = (await rowsIn(client, 'organizations')).filter((team) => team.personal_for !== null);
 			if (joined) for (const team of teams) await insertRow(client, 'memberships', { user_id: team.personal_for, org_id: 'shared', role: 'member' });
+			if (joined) await client.execute("UPDATE channels SET org_id = 'shared' WHERE rowid % 2 = 0");
 			const settled = await read();
 			for (const statement of backfill) await client.execute(statement);
 			expect(await read()).toEqual(settled);
