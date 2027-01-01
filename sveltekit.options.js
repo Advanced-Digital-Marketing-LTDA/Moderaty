@@ -54,5 +54,8 @@ export default {
 	csp: { mode: /** @type {const} */ ('auto'), reportOnly: cspReportOnly },
 	// `alias` is deprecated in SvelteKit 3 in favour of subpath imports (`#lib`).
 	// Kept so `$lib` keeps resolving without rewriting every import; migrate in a follow-up.
-	alias: { $lib: 'src/lib' }
+	alias: { $lib: 'src/lib' },
+	// Every page carries its own styles, so the first paint never waits for a CSS
+	// file queued behind fonts and scripts. Above the size of the largest CSS file.
+	inlineStyleThreshold: 20_000
 };

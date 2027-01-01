@@ -230,7 +230,8 @@
 		flex-direction: column;
 		justify-content: flex-end;
 		gap: 8px;
-		min-height: 340px;
+		/* Four rows, as the server renders them: the panel keeps its size when the loop starts. */
+		min-height: 395px;
 		padding: 12px;
 	}
 	.row {
