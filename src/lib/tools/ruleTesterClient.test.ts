@@ -63,10 +63,14 @@ test('a worker that fails, or never answers in time, is stopped and the check is
 });
 
 test('a failure that gives no reason is still explained', async () => {
-	for (const event of [{}, { message: '' }]) {
-		const worker = new FakeWorker();
-		const pending = runRuleTest({ rules: [], comments: [] }, () => worker);
-		worker.onerror?.(event);
-		await expect(pending).rejects.toThrow('failed to start');
-	}
+	await fc.assert(
+		fc.asyncProperty(input, fc.constantFrom({}, { message: '' }, { message: undefined }), inTime, async (sent, event, after) => {
+			const worker = new FakeWorker();
+			const failed = expect(runRuleTest(sent, () => worker)).rejects.toThrow('failed to start');
+			await vi.advanceTimersByTimeAsync(after);
+			worker.onerror?.(event);
+			await failed;
+			expect(worker.terminated).toBe(1);
+		})
+	);
 });

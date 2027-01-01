@@ -9,11 +9,11 @@ import { PRICING_FAQ_ENTRIES } from '$lib/landing/pricing-faq';
 import { publicSoftwareSchema } from '$lib/landing/public-schema';
 
 const OFFICIAL = 'https://moderaty.com';
-const state = vi.hoisted(() => ({ origin: '' }));
+const state = vi.hoisted(() => ({ origin: '', requestHost: 'untrusted-request.example' }));
 vi.mock('$app/state', () => ({
 	page: {
 		get data() { return { locale: 'en', canonical: new URL('/pricing', state.origin).href }; },
-		url: new URL('https://untrusted-request.example/pricing')
+		get url() { return new URL(`https://${state.requestHost}/pricing`); }
 	}
 }));
 
@@ -86,33 +86,39 @@ test('only the official site names an operator or sells anything', () => {
 });
 
 test('on the official site every reference resolves and every offer matches what pricing shows', () => {
-	const pricing = read(pages[1][0], OFFICIAL).body;
-	for (const [renderPage] of pages) {
-		const { nodes, only } = read(renderPage, OFFICIAL);
-		const organization = only('Organization');
-		const offers = only('SoftwareApplication').offers as Node[];
-		const identities = [...nodes, ...offers].map((node) => node['@id']).filter(Boolean);
-		expect(new Set(identities).size).toBe(identities.length);
-		for (const node of [...nodes, ...offers]) {
-			for (const value of Object.values(node)) {
-				const reference = value as { '@id'?: string; '@type'?: string } | null;
-				if (reference?.['@id'] && !reference['@type']) expect(identities).toContain(reference['@id']);
+	// Whatever host the request claims to be for, the official site describes itself.
+	fc.assert(
+		fc.property(fc.domain(), (requestHost) => {
+			state.requestHost = requestHost;
+			const pricing = read(pages[1][0], OFFICIAL).body;
+			for (const [renderPage] of pages) {
+				const { nodes, only } = read(renderPage, OFFICIAL);
+				const organization = only('Organization');
+				const offers = only('SoftwareApplication').offers as Node[];
+				const identities = [...nodes, ...offers].map((node) => node['@id']).filter(Boolean);
+				expect(new Set(identities).size).toBe(identities.length);
+				for (const node of [...nodes, ...offers]) {
+					for (const value of Object.values(node)) {
+						const reference = value as { '@id'?: string; '@type'?: string } | null;
+						if (reference?.['@id'] && !reference['@type']) expect(identities).toContain(reference['@id']);
+					}
+				}
+				expect(only('WebSite').publisher).toEqual({ '@id': organization['@id'] });
+				expect(only('SoftwareApplication').publisher).toEqual({ '@id': organization['@id'] });
+				expect(offers.length).toBeGreaterThan(0);
+				for (const offer of offers) {
+					expect(offer.seller).toEqual({ '@id': organization['@id'] });
+					expect(offer.url).toBe(`${OFFICIAL}/pricing`);
+					expect(pricing).toContain(`$${offer.price}`);
+					const unit = offer.priceSpecification as { price: string; referenceQuantity: object } | undefined;
+					if (unit) {
+						expect([offer.price, unit.price]).toEqual([String(MONTHLY_PLAN_USD), String(MONTHLY_PLAN_USD)]);
+						// Billed per month.
+						expect(unit.referenceQuantity).toMatchObject({ value: 1, unitCode: 'MON' });
+					}
+				}
+				expect(offers.filter((offer) => offer.priceSpecification)).toHaveLength(1);
 			}
-		}
-		expect(only('WebSite').publisher).toEqual({ '@id': organization['@id'] });
-		expect(only('SoftwareApplication').publisher).toEqual({ '@id': organization['@id'] });
-		expect(offers.length).toBeGreaterThan(0);
-		for (const offer of offers) {
-			expect(offer.seller).toEqual({ '@id': organization['@id'] });
-			expect(offer.url).toBe(`${OFFICIAL}/pricing`);
-			expect(pricing).toContain(`$${offer.price}`);
-			const unit = offer.priceSpecification as { price: string; referenceQuantity: object } | undefined;
-			if (unit) {
-				expect([offer.price, unit.price]).toEqual([String(MONTHLY_PLAN_USD), String(MONTHLY_PLAN_USD)]);
-				// Billed per month.
-				expect(unit.referenceQuantity).toMatchObject({ value: 1, unitCode: 'MON' });
-			}
-		}
-		expect(offers.filter((offer) => offer.priceSpecification)).toHaveLength(1);
-	}
+		})
+	);
 });

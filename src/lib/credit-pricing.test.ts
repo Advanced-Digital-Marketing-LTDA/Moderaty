@@ -67,8 +67,12 @@ test('a forecast is the cheapest purchase of the bundles on sale that covers the
 });
 
 test('the Stripe catalog advertises and charges exactly what the schedule says', () => {
-	for (const bundle of CREDIT_BUNDLES) {
-		expect(bundle.discountPercent).toBe(bundleDiscountPercent(bundle.credits));
-		expect(bundle.priceCents).toBe(expectedBundlePriceCents(bundle.credits));
-	}
+	fc.assert(
+		fc.property(fc.shuffledSubarray([...CREDIT_BUNDLES], { minLength: CREDIT_BUNDLES.length }), (catalog) => {
+			for (const bundle of catalog) {
+				expect(bundle.discountPercent).toBe(bundleDiscountPercent(bundle.credits));
+				expect(bundle.priceCents).toBe(expectedBundlePriceCents(bundle.credits));
+			}
+		})
+	);
 });

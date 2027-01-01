@@ -52,109 +52,160 @@ async function pendingRows() {
 	return testDb().db.select().from(contactSubmissions);
 }
 
-beforeEach(() => {
+async function reset() {
+	await testDb().db.delete(contactSubmissions);
 	mocks.env.APP_URL = 'http://localhost:5173';
 	mocks.sendProtonMailEmail.mockReset();
 	mocks.sendProtonMailEmail.mockResolvedValue({ messageId: '<msg-1@moderaty.app>' });
-});
+}
+beforeEach(reset);
+
+const word = fc.stringMatching(/^[a-z]{1,8}$/);
+const person = fc.record({ name: fc.stringMatching(/^[A-Z][a-z]{0,8}( [A-Z][a-z]{0,8})?$/), email: fc.tuple(word, word).map(([who, host]) => `${who}@${host}.com`) });
+const valid = person.map((fields) => ({ ...fields, opt_in: 'on' }));
 
 describe('contact load', () => {
+	const load_ = async (query: URLSearchParams) => (await load({ url: new URL(`http://localhost/contact?${query}`) } as never)) as { optInText: string; sent: boolean };
+	const other = fc.dictionary(word, word, { maxKeys: 3 }).map((entries) => Object.entries(entries).filter(([key]) => key !== 'sent'));
+
 	test('passes the opt-in sentence and sent=false by default', async () => {
-		const data = (await load({ url: new URL('http://localhost/contact') } as never)) as {
-			optInText: string;
-			sent: boolean;
-		};
-		expect(data).toEqual({ optInText: CONTACT_OPT_IN_TEXT, sent: false });
+		const notSent = fc.option(fc.string().filter((value) => value !== '1'));
+		await fc.assert(
+			fc.asyncProperty(other, notSent, async (params, sent) => {
+				const query = new URLSearchParams(params);
+				if (sent !== null) query.set('sent', sent);
+				expect(await load_(query)).toEqual({ optInText: CONTACT_OPT_IN_TEXT, sent: false });
+			})
+		);
 	});
 
 	test('exposes sent=true after the ?sent=1 redirect', async () => {
-		const data = (await load({ url: new URL('http://localhost/contact?sent=1') } as never)) as {
-			optInText: string;
-			sent: boolean;
-		};
-		expect(data.sent).toBe(true);
+		await fc.assert(
+			fc.asyncProperty(other, async (params) => {
+				const query = new URLSearchParams(params);
+				query.set('sent', '1');
+				expect(await load_(query)).toEqual({ optInText: CONTACT_OPT_IN_TEXT, sent: true });
+			})
+		);
 	});
 });
 
 describe('contact action', () => {
 	test('records the pending row with consent evidence, sends the verification e-mail, and redirects to ?sent=1', async () => {
-		const outcome = await captureAction(VALID);
-		expect(outcome).toMatchObject({ status: 303, location: '/contact?sent=1' });
+		await fc.assert(
+			fc.asyncProperty(valid, async (fields) => {
+				await reset();
+				const outcome = await captureAction(fields);
+				expect(outcome).toMatchObject({ status: 303, location: '/contact?sent=1' });
 
-		const rows = await pendingRows();
-		expect(rows).toHaveLength(1);
-		expect(rows[0]).toMatchObject({
-			email: 'fan@example.com',
-			name: 'Fan',
-			status: 'pending',
-			consentText: CONTACT_OPT_IN_TEXT,
-			ip: '203.0.113.7',
-			userAgent: 'moderaty-test/1.0'
-		});
+				const rows = await pendingRows();
+				expect(rows).toHaveLength(1);
+				expect(rows[0]).toMatchObject({
+					email: fields.email,
+					name: fields.name,
+					status: 'pending',
+					consentText: CONTACT_OPT_IN_TEXT,
+					ip: '203.0.113.7',
+					userAgent: 'moderaty-test/1.0'
+				});
 
-		expect(mocks.sendProtonMailEmail).toHaveBeenCalledTimes(1);
-		const sent = mocks.sendProtonMailEmail.mock.calls[0][0];
-		expect(sent.toEmail).toBe('fan@example.com');
-		expect(sent.textPart).toContain(`http://localhost:5173/contact/verify?token=${rows[0].verificationToken}`);
+				expect(mocks.sendProtonMailEmail).toHaveBeenCalledTimes(1);
+				const sent = mocks.sendProtonMailEmail.mock.calls[0][0];
+				expect(sent.toEmail).toBe(fields.email);
+				expect(sent.textPart).toContain(`http://localhost:5173/contact/verify?token=${rows[0].verificationToken}`);
+			})
+		);
 	});
 
 	test('rejects a submission without the opt-in box (400) and writes nothing', async () => {
-		const outcome = await captureAction({ name: 'Fan', email: 'fan@example.com' });
-		expect(outcome).toMatchObject({ status: 400 });
-		expect(await pendingRows()).toHaveLength(0);
-		expect(mocks.sendProtonMailEmail).not.toHaveBeenCalled();
+		const unticked = fc.tuple(person, fc.option(fc.string().filter((value) => value !== 'on')))
+			.map(([fields, box]) => (box === null ? fields : { ...fields, opt_in: box }));
+		await fc.assert(
+			fc.asyncProperty(unticked, async (fields) => {
+				await reset();
+				const outcome = await captureAction(fields);
+				expect(outcome).toMatchObject({ status: 400 });
+				expect(await pendingRows()).toHaveLength(0);
+				expect(mocks.sendProtonMailEmail).not.toHaveBeenCalled();
+			})
+		);
 	});
 
 	test('rejects an invalid e-mail (400) and writes nothing', async () => {
-		const outcome = await captureAction({ name: 'Fan', email: 'not-an-email', opt_in: 'on' });
-		expect(outcome).toMatchObject({ status: 400 });
-		expect(await pendingRows()).toHaveLength(0);
-		expect(mocks.sendProtonMailEmail).not.toHaveBeenCalled();
+		const broken = fc.oneof(word, word.map((w) => `${w}@`), word.map((w) => `@${w}.com`), word.map((w) => `${w}@${w}`), word.map((w) => `${w} ${w}@${w}.com`), fc.constant(''));
+		await fc.assert(
+			fc.asyncProperty(valid, broken, async (fields, email) => {
+				await reset();
+				const outcome = await captureAction({ ...fields, email });
+				expect(outcome).toMatchObject({ status: 400 });
+				expect(await pendingRows()).toHaveLength(0);
+				expect(mocks.sendProtonMailEmail).not.toHaveBeenCalled();
+			})
+		);
 	});
 
 	test('fails loudly (500) with a generic message when the send fails, keeping the pending row for retry', async () => {
-		// Reject with provider-shaped detail a leaked error would carry — the
-		// visible message must be exactly the generic string, not merely free
-		// of one pattern (cubic).
-		mocks.sendProtonMailEmail.mockRejectedValue(new Error('SMTP 535 5.7.8 authentication failed for smtp-token'));
-		const outcome = await captureAction(VALID);
-		expect(outcome).toMatchObject({ status: 500 });
-		const data = outcome as { data?: { error?: string } };
-		expect(data.data?.error).toBe(
-			'We could not send the verification e-mail right now — please try again in a few minutes.'
-		);
+		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+		await fc.assert(
+			fc.asyncProperty(valid, word, async (fields, secret) => {
+				await reset();
+				// Reject with provider-shaped detail a leaked error would carry — the
+				// visible message must be exactly the generic string, not merely free
+				// of one pattern (cubic).
+				mocks.sendProtonMailEmail.mockRejectedValue(new Error(`SMTP 535 5.7.8 authentication failed for smtp-${secret}`));
+				const outcome = await captureAction(fields);
+				expect(outcome).toMatchObject({ status: 500 });
+				const data = outcome as { data?: { error?: string } };
+				expect(data.data?.error).toBe(
+					'We could not send the verification e-mail right now — please try again in a few minutes.'
+				);
 
-		const rows = await pendingRows();
-		expect(rows).toHaveLength(1);
-		expect(rows[0].status).toBe('pending');
+				const rows = await pendingRows();
+				expect(rows).toHaveLength(1);
+				expect(rows[0].status).toBe('pending');
+			})
+		);
+		log.mockRestore();
 	});
 
 	test('resubmission with the same e-mail reuses the pending row and re-sends the same token', async () => {
-		await captureAction(VALID);
-		const firstRows = await pendingRows();
-		const outcome = await captureAction({ ...VALID, name: 'Fan Two' });
-		expect(outcome).toMatchObject({ status: 303 });
+		await fc.assert(
+			fc.asyncProperty(valid, person, async (fields, second) => {
+				await reset();
+				await captureAction(fields);
+				const firstRows = await pendingRows();
+				const outcome = await captureAction({ ...fields, name: second.name });
+				expect(outcome).toMatchObject({ status: 303 });
 
-		const rows = await pendingRows();
-		expect(rows).toHaveLength(1);
-		expect(rows[0].id).toBe(firstRows[0].id);
-		expect(rows[0].verificationToken).toBe(firstRows[0].verificationToken);
-		expect(rows[0].name).toBe('Fan Two');
-		expect(mocks.sendProtonMailEmail).toHaveBeenCalledTimes(2);
+				const rows = await pendingRows();
+				expect(rows).toHaveLength(1);
+				expect(rows[0].id).toBe(firstRows[0].id);
+				expect(rows[0].verificationToken).toBe(firstRows[0].verificationToken);
+				expect(rows[0].name).toBe(second.name);
+				expect(mocks.sendProtonMailEmail).toHaveBeenCalledTimes(2);
+			})
+		);
 	});
 });
 
 test('retains message on validation and transport failures and persists it on retry', async () => {
-	const message = 'Line one\nLine two';
-	const invalid = await captureAction({ ...VALID, email: 'bad', message });
-	expect(invalid).toMatchObject({ status: 400, data: { values: { message } } });
-	mocks.sendProtonMailEmail.mockRejectedValueOnce(new Error('SMTP failed'));
-	const failed = await captureAction({ ...VALID, message });
-	expect(failed).toMatchObject({ status: 500, data: { values: { message } } });
-	expect((await pendingRows())[0].message).toBe(message);
-	await captureAction({ ...VALID, message: 'Updated\nrequest' });
-	expect(await pendingRows()).toHaveLength(1);
-	expect((await pendingRows())[0].message).toBe('Updated\nrequest');
+	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+	const text = fc.array(word, { minLength: 1, maxLength: 4 }).map((words) => words.join('\n'));
+	await fc.assert(
+		fc.asyncProperty(valid, text, text, async (fields, message, updated) => {
+			await reset();
+			const invalid = await captureAction({ ...fields, email: 'bad', message });
+			expect(invalid).toMatchObject({ status: 400, data: { values: { message } } });
+			mocks.sendProtonMailEmail.mockRejectedValueOnce(new Error('SMTP failed'));
+			const failed = await captureAction({ ...fields, message });
+			expect(failed).toMatchObject({ status: 500, data: { values: { message } } });
+			expect((await pendingRows())[0].message).toBe(message);
+			await captureAction({ ...fields, message: updated });
+			expect(await pendingRows()).toHaveLength(1);
+			expect((await pendingRows())[0].message).toBe(updated);
+		})
+	);
+	log.mockRestore();
 });
 
 const token = fc.stringMatching(/^[A-Za-z0-9]{8,32}$/);

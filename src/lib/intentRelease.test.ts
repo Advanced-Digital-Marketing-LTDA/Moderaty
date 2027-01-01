@@ -37,5 +37,20 @@ test('the release fires once, when the bound elapses, unless it was cancelled fi
 test('the bound outlives at least one auto-refresh cycle', () => {
 	// autoRefresh invalidates every 15s — a bound shorter than that could drop
 	// the mask before the echo had any chance to land.
-	expect(INTENT_RELEASE_MS).toBeGreaterThan(15_000);
+	const REFRESH_MS = 15_000;
+	const echo = fc.oneof(fc.integer({ min: 0, max: REFRESH_MS }), fc.constant(REFRESH_MS));
+	fc.assert(
+		fc.property(echo, (landsAt) => {
+			vi.useFakeTimers();
+			try {
+				const release = vi.fn();
+				const cancel = armIntentRelease(release);
+				vi.advanceTimersByTime(landsAt);
+				expect(release).not.toHaveBeenCalled();
+				cancel();
+			} finally {
+				vi.useRealTimers();
+			}
+		})
+	);
 });

@@ -95,33 +95,36 @@ test('the root layout publishes exactly the canonical address it is given', () =
 });
 
 test('no link on a public page is broken, insecure to follow, or tied to the production host', () => {
-	const configured = 'https://selfhost.example';
-	const bodies = new Map(PUBLIC_PAGES.map((path) => [trimmed(path), draw(path, configured)]));
-	const bodyOf = (path: string) => bodies.get(path)?.body ?? draw(path, configured).body;
-	for (const [path, { body, head }] of bodies) {
-		for (const tag of tags(body, 'a')) {
-			const href = attribute(tag, 'href');
-			if (href === undefined) continue;
-			const target = new URL(href, new URL(path, configured));
-			expect(target.hostname, `${path} → ${href}`).not.toMatch(/(^|\.)moderaty\.com$/);
-			// The homepage sends readers to the indexes, never to one article.
-			if (path === '/') expect(target.pathname).not.toMatch(/^\/(blogs|guides)\/./);
-			if (target.origin !== configured) {
-				if (target.protocol === 'mailto:') continue;
-				expect(attribute(tag, 'target'), `${path} → ${href}`).toBe('_blank');
-				// noreferrer implies noopener.
-				expect(attribute(tag, 'rel'), `${path} → ${href}`).toMatch(/\b(noopener|noreferrer)\b/);
-				continue;
+	fc.assert(
+		fc.property(origin, (configured) => {
+			const bodies = new Map(PUBLIC_PAGES.map((path) => [trimmed(path), draw(path, configured)]));
+			const bodyOf = (path: string) => bodies.get(path)?.body ?? draw(path, configured).body;
+			for (const [path, { body, head }] of bodies) {
+				for (const tag of tags(body, 'a')) {
+					const href = attribute(tag, 'href');
+					if (href === undefined) continue;
+					const target = new URL(href, new URL(path, configured));
+					expect(target.hostname, `${path} → ${href}`).not.toMatch(/(^|\.)moderaty\.com$/);
+					// The homepage sends readers to the indexes, never to one article.
+					if (path === '/') expect(target.pathname).not.toMatch(/^\/(blogs|guides)\/./);
+					if (target.origin !== configured) {
+						if (target.protocol === 'mailto:') continue;
+						expect(attribute(tag, 'target'), `${path} → ${href}`).toBe('_blank');
+						// noreferrer implies noopener.
+						expect(attribute(tag, 'rel'), `${path} → ${href}`).toMatch(/\b(noopener|noreferrer)\b/);
+						continue;
+					}
+					const route = trimmed(target.pathname);
+					expect(routes.has(route) || served.includes(route) || existsSync(`static${route}`), `${path} → ${href}`).toBe(true);
+					if (target.hash.length > 1 && routes.has(route)) expect(ids(bodyOf(route)), `${path} → ${href}`).toContain(decodeURIComponent(target.hash.slice(1)));
+				}
+				expect(head, path).not.toContain('https://moderaty.com');
 			}
-			const route = trimmed(target.pathname);
-			expect(routes.has(route) || served.includes(route) || existsSync(`static${route}`), `${path} → ${href}`).toBe(true);
-			if (target.hash.length > 1 && routes.has(route)) expect(ids(bodyOf(route)), `${path} → ${href}`).toContain(decodeURIComponent(target.hash.slice(1)));
-		}
-		expect(head, path).not.toContain('https://moderaty.com');
-	}
-	const linked = (body: string) => tags(body, 'a').map((tag) => attribute(tag, 'href') ?? '');
-	expect(linked(bodyOf('/pricing')).filter((href) => href.startsWith('/terms#'))).not.toEqual([]);
-	expect(linked(render(Footer).body)).toEqual(expect.arrayContaining([GUIDES_INDEX.path, COMMENTSHARK_COMPARISON.path]));
+			const linked = (body: string) => tags(body, 'a').map((tag) => attribute(tag, 'href') ?? '');
+			expect(linked(bodyOf('/pricing')).filter((href) => href.startsWith('/terms#'))).not.toEqual([]);
+			expect(linked(render(Footer).body)).toEqual(expect.arrayContaining([GUIDES_INDEX.path, COMMENTSHARK_COMPARISON.path]));
+		})
+	);
 });
 
 test('every public page is offered to search engines and language models, and editorial and legal pages need no database', () => {
@@ -149,9 +152,14 @@ test('every public page is offered to search engines and language models, and ed
 });
 
 test('pages that leave their canonical to the layout refuse to render without it', () => {
-	for (const path of ['/pricing', '/how-it-works/']) {
-		const page = routes.get(trimmed(path)) as never;
-		state.data = { locale: 'en', canonical: null };
-		expect(() => render(page, { props: { data: state.data } as never }).head).toThrow(/canonical/i);
-	}
+	const leftToLayout = ['/pricing', '/how-it-works/'];
+	fc.assert(
+		fc.property(fc.shuffledSubarray(leftToLayout, { minLength: leftToLayout.length }), fc.constantFrom(null, undefined), (paths, missing) => {
+			for (const path of paths) {
+				const page = routes.get(trimmed(path)) as never;
+				state.data = { locale: 'en', canonical: missing };
+				expect(() => render(page, { props: { data: state.data } as never }).head).toThrow(/canonical/i);
+			}
+		})
+	);
 });

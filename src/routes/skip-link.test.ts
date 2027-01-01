@@ -28,12 +28,17 @@ test('every page with a skip link gives it a focusable <main> to land on', async
 	// Found by the component they import, so a new page with a skip link is covered too.
 	const withSkipLink = Object.keys(sources).filter((file) => sources[file].includes('SkipLink.svelte'));
 	expect(withSkipLink.length).toBeGreaterThan(0);
-	for (const file of withSkipLink) {
-		const { default: Page } = await import(/* @vite-ignore */ file);
-		const data = { ...site, sent: false, optInText: 'opt in', state: 'invalid', email: null };
-		const { body } = render(Page, { props: { data, form: null, children } as never });
-		const target = linkTarget(body);
-		expect(target, file).toBeDefined();
-		expect(body, file).toMatch(new RegExp(`<main id="${target}"[^>]*tabindex="-1"`));
-	}
+	const pages = await Promise.all(withSkipLink.map(async (file) => [file, (await import(/* @vite-ignore */ file)).default] as const));
+	const deployment = fc.record({ locale: fc.constantFrom('en', 'pt-BR'), host: fc.domain() });
+	fc.assert(
+		fc.property(deployment, ({ locale, host }) => {
+			for (const [file, Page] of pages) {
+				const data = { ...site, locale, canonical: `https://${host}/`, siteOrigin: `https://${host}`, sent: false, optInText: 'opt in', state: 'invalid', email: null };
+				const { body } = render(Page, { props: { data, form: null, children } as never });
+				const target = linkTarget(body);
+				expect(target, file).toBeDefined();
+				expect(body, file).toMatch(new RegExp(`<main id="${target}"[^>]*tabindex="-1"`));
+			}
+		})
+	);
 });

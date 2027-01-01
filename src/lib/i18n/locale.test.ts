@@ -76,13 +76,15 @@ describe('message catalog', () => {
 		// The key set is derived from the catalogs themselves so a newly added
 		// key cannot slip past the parity check untranslated (MOD-11).
 		const enKeys = Object.keys(MESSAGES.en).sort();
-		for (const locale of SUPPORTED_LOCALES) {
-			expect(Object.keys(MESSAGES[locale]).sort(), `${locale} key set`).toEqual(enKeys);
-		}
-		for (const locale of SUPPORTED_LOCALES) {
-			for (const key of enKeys) {
-				expect(t(locale, key as keyof typeof MESSAGES.en).length, `${locale}.${key}`).toBeGreaterThan(0);
-			}
-		}
+		fc.assert(
+			fc.property(fc.shuffledSubarray([...SUPPORTED_LOCALES], { minLength: SUPPORTED_LOCALES.length }), (locales) => {
+				for (const locale of locales) {
+					expect(Object.keys(MESSAGES[locale]).sort(), `${locale} key set`).toEqual(enKeys);
+					for (const key of enKeys) {
+						expect(t(locale, key as keyof typeof MESSAGES.en).length, `${locale}.${key}`).toBeGreaterThan(0);
+					}
+				}
+			})
+		);
 	});
 });

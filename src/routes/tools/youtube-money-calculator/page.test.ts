@@ -147,23 +147,27 @@ test('an unexpected fault is logged and shown only as a generic message', async 
 });
 
 test('every field has its own label, whichever content type is chosen', () => {
-	for (const contentType of ['long-form', 'shorts', 'both']) {
-		const { form } = draw({ contentType, longForm: { views: '', rpm: '' }, shorts: { views: '', rpm: '' }, goalUsd: '', nicheName: '', monetizedShare: '' });
-		const labelled = [...form.matchAll(/<label[^>]* for="([^"]+)"/g)].map((match) => match[1]);
-		// Radios are named by the label that wraps them.
-		const fields = [...form.matchAll(/<(?:input|select)\b[^>]*>/g)].map(([tag]) => tag).filter((tag) => !tag.includes('type="radio"'));
-		const ids = fields.map((tag) => / id="([^"]+)"/.exec(tag)?.[1]);
-		expect(ids.length).toBeGreaterThan(0);
-		expect(new Set(ids).size).toBe(ids.length);
-		for (const id of ids) expect(labelled).toContain(id);
-		for (const id of labelled) expect(ids).toContain(id);
-		const radios = [...form.matchAll(/<input\b[^>]*type="radio"[^>]*>/g)];
-		const wrapped = [...form.matchAll(/<label[^>]*>\s*<input\b[^>]*type="radio"[^>]*>([\s\S]*?)<\/label>/g)].map(([, name]) => visibleText(name).trim());
-		expect(radios.length).toBeGreaterThan(0);
-		expect(wrapped).toHaveLength(radios.length);
-		expect(wrapped.every(Boolean)).toBe(true);
-		expect(new Set(wrapped).size).toBe(wrapped.length);
-	}
+	fc.assert(
+		fc.property(typed, (input) => {
+			for (const contentType of ['long-form', 'shorts', 'both']) {
+				const { form } = draw({ ...input, contentType });
+				const labelled = [...form.matchAll(/<label[^>]* for="([^"]+)"/g)].map((match) => match[1]);
+				// Radios are named by the label that wraps them.
+				const fields = [...form.matchAll(/<(?:input|select)\b[^>]*>/g)].map(([tag]) => tag).filter((tag) => !tag.includes('type="radio"'));
+				const ids = fields.map((tag) => / id="([^"]+)"/.exec(tag)?.[1]);
+				expect(ids.length).toBeGreaterThan(0);
+				expect(new Set(ids).size).toBe(ids.length);
+				for (const id of ids) expect(labelled).toContain(id);
+				for (const id of labelled) expect(ids).toContain(id);
+				const radios = [...form.matchAll(/<input\b[^>]*type="radio"[^>]*>/g)];
+				const wrapped = [...form.matchAll(/<label[^>]*>\s*<input\b[^>]*type="radio"[^>]*>([\s\S]*?)<\/label>/g)].map(([, name]) => visibleText(name).trim());
+				expect(radios.length).toBeGreaterThan(0);
+				expect(wrapped).toHaveLength(radios.length);
+				expect(wrapped.every(Boolean)).toBe(true);
+				expect(new Set(wrapped).size).toBe(wrapped.length);
+			}
+		})
+	);
 });
 
 test('the calculator is listed for search engines under any origin and needs no database', () => {

@@ -114,15 +114,15 @@ test('the address loads that video, and a non-blank q runs the first page of the
 			if (!wanted) {
 				expect(search!.results).toBeNull();
 				expect(searchCall).toBeUndefined();
-				return;
+			} else {
+				expect(search!.results!.comments.map(({ id, text }) => ({ id, text }))).toEqual(found);
+				expect(search!.results!.nextPageToken).toBe(next);
+				expect(videoCall.pathname).toMatch(/\/videos$/);
+				expect(searchCall.pathname).toMatch(/\/commentThreads$/);
+				expect(searchCall.searchParams.get('videoId')).toBe(id);
+				expect(searchCall.searchParams.get('searchTerms')).toBe(wanted);
+				expect(searchCall.searchParams.has('pageToken')).toBe(false);
 			}
-			expect(search!.results!.comments.map(({ id, text }) => ({ id, text }))).toEqual(found);
-			expect(search!.results!.nextPageToken).toBe(next);
-			expect(videoCall.pathname).toMatch(/\/videos$/);
-			expect(searchCall.pathname).toMatch(/\/commentThreads$/);
-			expect(searchCall.searchParams.get('videoId')).toBe(id);
-			expect(searchCall.searchParams.get('searchTerms')).toBe(wanted);
-			expect(searchCall.searchParams.has('pageToken')).toBe(false);
 		}),
 		{ numRuns: 100 }
 	);
