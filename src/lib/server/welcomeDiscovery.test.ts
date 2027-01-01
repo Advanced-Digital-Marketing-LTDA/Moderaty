@@ -1,244 +1,384 @@
+import fc from 'fast-check';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import type { Client } from '@libsql/client';
 
 const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
-import { setupTestDb, testDb, seedUser, statementSql } from './testdb';
-import { users, welcomeDiscovery, welcomeEmails } from './db/schema';
-import { enrollWelcomeCandidates } from './welcomeBackfill';
-import { WELCOME_CAMPAIGN } from './welcomeEnrollment';
 
-setupTestDb(['users', 'welcome_emails', 'welcome_discovery']);
-beforeEach(() => {
-	for (const name of Object.keys(mocks.env)) delete mocks.env[name];
-	Object.assign(mocks.env, { MODERATY_DEPLOYMENT: 'official-hosted', DRY_RUN: 'false' });
+import { setupTestDb, statementSql, testDb, wipeTables } from './testdb';
+import './testarbitraries';
+import { expectInformativeLogs } from './testlogs';
+import { closedKindArb, HOSTED, isOpen, iso, kindArb, openKindArb, seedAccounts, SWITCHED_OFF, WELCOME_TABLES, welcomes } from './testwelcome';
+import { deleteUserRecords } from './deletion';
+import { welcomeDiscovery, welcomeEmails } from './db/schema';
+import { backfillWelcomeBatch, enrollWelcomeCandidates, previewWelcomeBackfill, welcomeQueueStatus } from './welcomeBackfill';
+import * as enrollment from './welcomeEnrollment';
+
+setupTestDb(WELCOME_TABLES);
+
+const PAGE = 25;
+const START = Date.UTC(2030, 0, 1);
+const BUDGET = 10_000;
+const LEASE = 60_000;
+
+beforeEach(async () => {
+	vi.useFakeTimers({ toFake: ['Date'] });
+	vi.setSystemTime(START);
+	Object.assign(mocks.env, HOSTED);
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+});
 
-const budget = () => Date.now() + 10_000;
-const row = (id: string) => testDb().db.select().from(welcomeEmails)
-	.where(and(eq(welcomeEmails.userId, id), eq(welcomeEmails.campaign, WELCOME_CAMPAIGN))).get();
+const checkpoint = () => testDb().db.select().from(welcomeDiscovery).get();
+const discover = () => enrollWelcomeCandidates(Date.now() + BUDGET);
+/** Accounts with ids in a random order of creation; `gap` leaves room between ids for later sign-ups. */
+const named = (kinds: string[], gap = 1) => kinds.map((kind, index) => ({ id: `user-${String(index * gap).padStart(4, '0')}`, kind }));
+const populationArb = fc.array(kindArb, { maxLength: 60, size: 'max' });
 
-async function seedAccounts(count: number, accepted = false) {
-	// One statement per fixture table keeps SQLite's statement counters focused
-	// on discovery work instead of thousands of retained fixture statements.
-	await testDb().client.execute({ sql: `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?)
-		INSERT INTO users (id, google_sub, email, display_name)
-		SELECT printf('user-%04d', i), printf('sub-%04d', i), printf('user-%04d@example.com', i), 'Fixture' FROM n`, args: [count] });
-	if (accepted) await testDb().client.execute({ sql: `INSERT INTO welcome_emails
-		(user_id, campaign, template_version, state, source, message_id)
-		SELECT id, ?, 1, 'accepted', 'fixture', '<accepted-' || id || '@moderaty.com>' FROM users`, args: [WELCOME_CAMPAIGN] });
+/** What discovery leaves behind for an account it has looked at. */
+function expectInspected(kind: string, id: string, now: Awaited<ReturnType<typeof welcomes>>, before: Awaited<ReturnType<typeof welcomes>>) {
+	const was = before.get(id);
+	if (isOpen(kind)) {
+		expect(now.get(id)).toMatchObject({
+			state: 'queued', cohort: 'official-hosted', attempts: 0, acceptedAt: null, suppressionReason: null,
+			source: was?.source ?? 'historical_unknown', messageId: was?.messageId ?? expect.stringMatching(/^<moderaty-welcome-[a-f0-9]{48}@moderaty\.com>$/),
+			queuedAt: expect.any(String), nextRetryAt: expect.any(String)
+		});
+	} else if (kind === 'unreachable') expect(now.get(id)).toMatchObject({ state: 'suppressed', suppressionReason: 'invalid_recipient', queuedAt: null, nextRetryAt: null });
+	else expect(now.get(id)).toEqual(was);
 }
 
-async function measureUserQueries<T>(run: () => Promise<T>) {
-	let scanSteps = 0;
-	let vmSteps = 0;
+test('discovery walks every account in order, a page at a time, queues each one not yet welcomed once, and starts over', async () => {
+	await fc.assert(
+		fc.asyncProperty(populationArb, async (kinds) => {
+			await wipeTables(WELCOME_TABLES);
+			const accounts = named(kinds);
+			await seedAccounts(accounts);
+			const before = await welcomes();
+			const pages = Math.max(1, Math.ceil(accounts.length / PAGE));
+			for (let page = 1; page <= pages; page++) {
+				const seen = accounts.slice((page - 1) * PAGE, page * PAGE);
+				expect(await discover()).toEqual({ scanned: seen.length, queued: seen.filter(({ kind }) => isOpen(kind)).length, enrollmentErrors: 0 });
+				const now = await welcomes();
+				for (const { id, kind } of accounts.slice(0, page * PAGE)) expectInspected(kind, id, now, before);
+				for (const { id } of accounts.slice(page * PAGE)) expect(now.get(id)).toEqual(before.get(id));
+				expect(await checkpoint()).toMatchObject({ claimToken: null, leaseExpiresAt: null, afterUserId: page === pages ? null : seen.at(-1)!.id });
+			}
+			const done = await welcomes();
+			expect(await discover()).toEqual({ scanned: Math.min(PAGE, accounts.length), queued: 0, enrollmentErrors: 0 });
+			expect(await welcomes()).toEqual(done);
+		}),
+		{ numRuns: 40 }
+	);
+});
+
+test('accounts that appear during a walk are reached by the end of the next one, however many keep arriving', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(closedKindArb, { minLength: 1, maxLength: 60, size: 'max' }), fc.nat(), async (kinds, where) => {
+			await wipeTables(WELCOME_TABLES);
+			await seedAccounts(named(kinds, 2));
+			await discover();
+			const late = `user-${String((where % kinds.length) * 2 + 1).padStart(4, '0')}`;
+			await seedAccounts([{ id: late, kind: 'no record' }]);
+			// Sign-ups with ever higher ids must not keep the walk from coming back around.
+			for (let tick = 0; tick < 2 * Math.ceil((kinds.length + 2) / PAGE) + 1; tick++) {
+				await seedAccounts([{ id: `z-${tick}`, kind: 'no record' }]);
+				await discover();
+			}
+			expect((await welcomes()).get(late)).toMatchObject({ state: 'queued' });
+		}),
+		{ numRuns: 30 }
+	);
+});
+
+test('nothing is looked at while sending is off or the time is spent', async () => {
+	await fc.assert(
+		fc.asyncProperty(openKindArb, fc.oneof(fc.constantFrom(...SWITCHED_OFF).map((settings) => ({ settings, budget: BUDGET })), fc.integer({ min: -5, max: 0 }).map((budget) => ({ settings: {}, budget }))), async (kind, { settings, budget }) => {
+			await wipeTables(WELCOME_TABLES);
+			Object.assign(mocks.env, HOSTED, settings);
+			await seedAccounts([{ id: 'user', kind }]);
+			const before = await welcomes();
+			expect(await enrollWelcomeCandidates(START + budget)).toEqual({ scanned: 0, queued: 0, enrollmentErrors: 0 });
+			expect(await welcomes()).toEqual(before);
+			expect(await checkpoint()).toBeUndefined();
+		}),
+		{ numRuns: 40 }
+	);
+});
+
+test('accounts that cannot be enrolled never hold up the others, and are tried again on the next walk', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.array(fc.boolean(), { minLength: 1, maxLength: 40, size: 'max' }), async (fails) => {
+			await wipeTables(WELCOME_TABLES);
+			const accounts = named(fails.map(() => 'no record'));
+			const failing = new Set(accounts.filter((_, index) => fails[index]).map(({ id }) => id));
+			await seedAccounts(accounts);
+			const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+			log.mockClear();
+			await testDb().client.execute(`CREATE TRIGGER enrollment_fails BEFORE INSERT ON welcome_emails
+				WHEN NEW.user_id IN (${[...failing, ''].map((id) => `'${id}'`).join()}) BEGIN SELECT RAISE(ABORT, 'private trigger text'); END`);
+			try {
+				let errors = 0;
+				for (let seen = 0; seen < accounts.length; seen += PAGE) {
+					const page = accounts.slice(seen, seen + PAGE);
+					const bad = page.filter(({ id }) => failing.has(id)).length;
+					expect(await discover()).toEqual({ scanned: page.length, queued: page.length - bad, enrollmentErrors: bad });
+					errors += bad;
+				}
+				expect([...(await welcomes()).keys()]).toEqual(accounts.map(({ id }) => id).filter((id) => !failing.has(id)));
+				expect(log).toHaveBeenCalledTimes(errors);
+				for (const [, detail] of log.mock.calls) expect(detail).toEqual({ category: 'unexpected_preparation_or_persistence' });
+				expectInformativeLogs(log);
+			} finally {
+				await testDb().client.execute('DROP TRIGGER enrollment_fails');
+			}
+			for (let seen = 0; seen < accounts.length; seen += PAGE) await discover();
+			expect((await welcomes()).size).toBe(accounts.length);
+		}),
+		{ numRuns: 25 }
+	);
+});
+
+test('a walk that runs out of time stops after the account it was on, even a failed one, and the next goes on from there', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 6 }), fc.nat(), fc.boolean(), fc.constantFrom(BUDGET, LEASE + 1), async (count, at, fails, slow) => {
+			await wipeTables(WELCOME_TABLES);
+			vi.setSystemTime(START);
+			const accounts = named(Array<string>(count).fill('no record'));
+			await seedAccounts(accounts);
+			const stop = at % count;
+			vi.spyOn(console, 'error').mockImplementation(() => {});
+			const enqueue = enrollment.enqueueWelcome;
+			const spy = vi.spyOn(enrollment, 'enqueueWelcome').mockImplementation(async (handle, userId, source) => {
+				const late = userId === accounts[stop].id;
+				if (late) vi.setSystemTime(START + slow);
+				if (late && fails) throw new Error('private');
+				return enqueue(handle, userId, source);
+			});
+			expect(await discover()).toEqual({ scanned: stop + 1, queued: stop + (fails ? 0 : 1), enrollmentErrors: fails ? 1 : 0 });
+			spy.mockRestore();
+			const last = stop === count - 1;
+			expect(await checkpoint()).toMatchObject({ afterUserId: last ? null : accounts[stop].id, cycleEndUserId: last ? null : accounts.at(-1)!.id, claimToken: null, leaseExpiresAt: null });
+			if (!last) expect(await discover()).toEqual({ scanned: count - stop - 1, queued: count - stop - 1, enrollmentErrors: 0 });
+			expect([...(await welcomes()).keys()]).toEqual(accounts.map(({ id }) => id).filter((id) => !fails || id !== accounts[stop].id));
+		}),
+		{ numRuns: 40 }
+	);
+});
+
+/** Holds the first read of a page of accounts until released. */
+async function holdFirstPage() {
+	let started = () => {};
+	let release = () => {};
+	const ready = new Promise<void>((resolve) => (started = resolve));
+	const pending = new Promise<void>((resolve) => (release = resolve));
+	const client = testDb().client;
+	const execute = client.execute.bind(client);
+	let held = false;
+	const spy = vi.spyOn(client, 'execute').mockImplementation(async (statement, args) => {
+		const result = await execute(statement, args);
+		if (!held && /^select .* from "users"/i.test(statementSql(statement))) {
+			held = true;
+			started();
+			await pending;
+		}
+		return result;
+	});
+	return { ready, release, restore: () => spy.mockRestore() };
+}
+
+test('two walks never share a page: a second one waits out the first one\'s minute, then takes over for good', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 50 }), fc.integer({ min: 0, max: 2 * LEASE }), async (count, later) => {
+			await wipeTables(WELCOME_TABLES);
+			vi.setSystemTime(START);
+			await seedAccounts(named(Array<string>(count).fill('no record')));
+			const page = Math.min(count, PAGE);
+			const gate = await holdFirstPage();
+			const first = enrollWelcomeCandidates(START + 3 * LEASE);
+			await gate.ready;
+			vi.setSystemTime(START + later);
+			const expired = later >= LEASE;
+			const second = await enrollWelcomeCandidates(START + 3 * LEASE);
+			expect(second).toEqual({ scanned: expired ? page : 0, queued: expired ? page : 0, enrollmentErrors: 0 });
+			const taken = await checkpoint();
+			gate.release();
+			expect(await first).toEqual({ scanned: expired ? 0 : page, queued: expired ? 0 : page, enrollmentErrors: 0 });
+			if (expired) expect(await checkpoint()).toEqual(taken);
+			gate.restore();
+			expect((await welcomes()).size).toBe(page);
+		}),
+		{ numRuns: 30 }
+	);
+});
+
+test('a worker that lost its turn while an enrollment failed leaves its successor\'s place alone', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 2, max: 5 }), fc.integer({ min: 0, max: 2 * LEASE }), async (count, later) => {
+			await wipeTables(WELCOME_TABLES);
+			vi.setSystemTime(START);
+			await seedAccounts(named(Array<string>(count).fill('no record')));
+			const successor = { claimToken: 'successor', afterUserId: 'z-after', cycleEndUserId: 'z-end', leaseExpiresAt: iso(START + later + LEASE) };
+			vi.spyOn(console, 'error').mockImplementation(() => {});
+			const failing = vi.spyOn(enrollment, 'enqueueWelcome').mockImplementation(async () => {
+				vi.setSystemTime(START + later);
+				throw new Error('private');
+			});
+			// The successor takes over after the failed enrollment is rolled back, before its place is noted.
+			const client = testDb().client;
+			const execute = client.execute.bind(client);
+			let taken = false;
+			const spy = vi.spyOn(client, 'execute').mockImplementation(async (statement, args) => {
+				if (!taken && statementSql(statement).startsWith('update "welcome_discovery" set "after_user_id"')) {
+					taken = true;
+					await testDb().db.update(welcomeDiscovery).set(successor);
+				}
+				return execute(statement, args);
+			});
+			expect(await enrollWelcomeCandidates(START + 3 * LEASE)).toEqual({ scanned: 0, queued: 0, enrollmentErrors: 1 });
+			spy.mockRestore();
+			failing.mockRestore();
+			expect(await checkpoint()).toMatchObject(successor);
+		}),
+		{ numRuns: 20 }
+	);
+});
+
+test('an account that is deleted, welcomed or suppressed just before its turn is not queued', async () => {
+	await fc.assert(
+		fc.asyncProperty(openKindArb, fc.constantFrom('delete', 'accept', 'suppress'), fc.boolean(), async (kind, change, byOperator) => {
+			fc.pre(change === 'delete' || kind !== 'no record');
+			await wipeTables(WELCOME_TABLES);
+			await seedAccounts([{ id: 'user', kind }]);
+			const transaction = testDb().db.transaction.bind(testDb().db);
+			// Discovery claims its turn in a transaction of its own before the account's.
+			let left = byOperator ? 1 : 2;
+			const spy = vi.spyOn(testDb().db, 'transaction').mockImplementation((async (callback, ...rest) => {
+				if (--left === 0) {
+					if (change === 'delete') await deleteUserRecords('user');
+					else await testDb().db.update(welcomeEmails).set(change === 'accept' ? { acceptedAt: iso(START) } : { suppressionReason: 'operator' }).where(eq(welcomeEmails.userId, 'user'));
+				}
+				return transaction(callback, ...rest);
+			}) as typeof transaction);
+			const result = byOperator ? await backfillWelcomeBatch({ limit: 1 }) : await discover();
+			spy.mockRestore();
+			expect(result).toMatchObject({ scanned: 1, queued: 0 });
+			const now = (await welcomes()).get('user');
+			if (change === 'delete') expect(now).toBeUndefined();
+			else expect(now).toMatchObject({ state: expect.stringMatching(/^(historical_unknown|never_sent)$/), attempts: 0 });
+		}),
+		{ numRuns: 40 }
+	);
+});
+
+/** How much work SQLite does on account reads during `run`. */
+async function accountReadSteps(run: () => Promise<unknown>) {
+	let scans = 0;
+	let steps = 0;
+	const spies: { mockRestore(): void }[] = [];
 	const observe = (handle: Pick<Client, 'execute'>) => {
 		const execute = handle.execute.bind(handle);
-		vi.spyOn(handle, 'execute').mockImplementation(async (statement, args) => {
+		spies.push(vi.spyOn(handle, 'execute').mockImplementation(async (statement, args) => {
 			const result = await execute(statement, args);
 			const sql = statementSql(statement);
-			if (/^select /i.test(sql) && sql.toLowerCase().includes('from "users"')) {
-				// Read before a transaction closes its connection and finalizes the
-				// statement. These counters measure executed SQLite VM work.
+			if (/^select .* from "users"/i.test(sql)) {
 				const stats = await execute({ sql: 'SELECT nscan, nstep FROM sqlite_stmt WHERE sql = ?', args: [sql] });
 				expect(stats.rows.length).toBeGreaterThan(0);
-				for (const entry of stats.rows) { scanSteps += Number(entry.nscan); vmSteps += Number(entry.nstep); }
+				for (const row of stats.rows) {
+					scans += Number(row.nscan);
+					steps += Number(row.nstep);
+				}
 			}
 			return result;
-		});
+		}));
 	};
 	const client = testDb().client;
 	observe(client);
 	const transaction = client.transaction.bind(client);
-	vi.spyOn(client, 'transaction').mockImplementation(async (...args) => {
+	spies.push(vi.spyOn(client, 'transaction').mockImplementation(async (...args) => {
 		const tx = await transaction(...args);
 		observe(tx);
 		return tx;
-	});
-	return { value: await run(), scanSteps, vmSteps };
+	}));
+	await run();
+	for (const spy of spies) spy.mockRestore();
+	return { scans, steps };
 }
 
-test('a mostly enrolled population costs at most one raw user page per tick', async () => {
-	await seedAccounts(1000, true);
-	await seedUser('z-unenrolled');
-	const result = await measureUserQueries(() => enrollWelcomeCandidates(budget()));
-	expect(result.scanSteps).toBeLessThanOrEqual(24);
-	expect(result.vmSteps).toBeLessThan(2500);
-	expect(result.value).toEqual({ scanned: 25, queued: 0, enrollmentErrors: 0 });
-	expect(await row('z-unenrolled')).toBeUndefined();
+test('one page costs the same however many accounts were already welcomed', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 4 * PAGE, max: 1_500 }), async (count) => {
+			await wipeTables(WELCOME_TABLES);
+			const accounts = named(Array<string>(count).fill('accepted'));
+			for (let at = 0; at < count; at += 500) await seedAccounts(accounts.slice(at, at + 500));
+			const { scans, steps } = await accountReadSteps(discover);
+			expect(scans).toBeLessThan(PAGE);
+			expect(steps).toBeLessThan(2_500);
+		}),
+		{ numRuns: 5 }
+	);
 });
 
-test('terminal pages advance durably until a later eligible account is reached', async () => {
-	await seedAccounts(61, true);
-	await seedUser('z-unenrolled');
-	expect(await enrollWelcomeCandidates(budget())).toMatchObject({ scanned: 25, queued: 0 });
-	expect(await enrollWelcomeCandidates(budget())).toMatchObject({ scanned: 25, queued: 0 });
-	expect(await enrollWelcomeCandidates(budget())).toMatchObject({ scanned: 12, queued: 1 });
-	expect(await row('z-unenrolled')).toMatchObject({ state: 'queued' });
+test('the operator preview counts exactly what batches of any size then queue, and neither touches another account', async () => {
+	await fc.assert(
+		fc.asyncProperty(populationArb, fc.integer({ min: 1, max: PAGE }), async (kinds, limit) => {
+			await wipeTables(WELCOME_TABLES);
+			const accounts = named(kinds);
+			await seedAccounts(accounts);
+			const before = await welcomes();
+			const eligible = accounts.filter(({ kind }) => isOpen(kind));
+			expect(await previewWelcomeBackfill()).toEqual({
+				total: accounts.length,
+				eligible: eligible.length,
+				excluded: accounts.length - eligible.length,
+				historicalUnknown: eligible.filter(({ id }) => before.get(id)?.state !== 'never_sent').length
+			});
+			expect(await welcomes()).toEqual(before);
+
+			let cursor: string | null = null;
+			for (let seen = 0; seen === 0 || cursor; seen += limit) {
+				const page = accounts.slice(seen, seen + limit);
+				const batch = await backfillWelcomeBatch({ afterUserId: cursor, limit });
+				expect(batch).toEqual({ scanned: page.length, queued: page.filter(({ kind }) => isOpen(kind)).length, nextCursor: page.length === limit ? page.at(-1)!.id : null });
+				cursor = batch.nextCursor;
+			}
+			const now = await welcomes();
+			for (const { id, kind } of accounts) {
+				if (isOpen(kind)) expectInspected(kind, id, now, before);
+				else expect(now.get(id)).toEqual(before.get(id));
+			}
+			const counts: Record<string, number> = {};
+			for (const { state } of now.values()) counts[state] = (counts[state] ?? 0) + 1;
+			expect(await welcomeQueueStatus()).toEqual(counts);
+			expect(await previewWelcomeBackfill()).toMatchObject({ eligible: 0 });
+		}),
+		{ numRuns: 40 }
+	);
 });
 
-test('a finite traversal wraps to backdated and newly eligible accounts despite later inserts', async () => {
-	await seedAccounts(61, true);
-	expect(await enrollWelcomeCandidates(budget())).toMatchObject({ scanned: 25, queued: 0 });
-	await seedUser('a-later-insert');
-	await testDb().db.update(users).set({ createdAt: '2000-01-01T00:00:00.000Z' }).where(eq(users.id, 'a-later-insert'));
-	await testDb().db.update(welcomeEmails).set({ state: 'historical_unknown' }).where(eq(welcomeEmails.userId, 'user-0000'));
-	for (const id of ['z-new-1', 'z-new-2']) {
-		await seedUser(id);
-		await enrollWelcomeCandidates(budget());
-	}
-	// New high ids cannot keep extending the traversal ahead of the low id.
-	expect(await enrollWelcomeCandidates(budget())).toMatchObject({ scanned: 25, queued: 2 });
-	expect(await row('a-later-insert')).toMatchObject({ state: 'queued' });
-	expect(await row('user-0000')).toMatchObject({ state: 'queued' });
+test('the preview counts past its own page size', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 249, max: 520 }), async (count) => {
+			await wipeTables(WELCOME_TABLES);
+			await seedAccounts(named(Array<string>(count).fill('no record')));
+			expect(await previewWelcomeBackfill()).toEqual({ total: count, eligible: count, excluded: 0, historicalUnknown: count });
+		}),
+		{ numRuns: 5, examples: [[250], [500]] }
+	);
 });
 
-test('a repeatedly failing low account cannot pin the page and is retried after wrap', async () => {
-	await seedUser('a-failing');
-	await seedAccounts(50);
-	await testDb().client.execute(`CREATE TRIGGER fixture_failed_enrollment BEFORE INSERT ON welcome_emails
-		WHEN NEW.user_id = 'a-failing' BEGIN SELECT RAISE(ABORT, 'fixture enrollment unavailable'); END`);
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	try {
-		expect(await enrollWelcomeCandidates(budget())).toMatchObject({ scanned: 25, queued: 24, enrollmentErrors: 1 });
-		expect(await enrollWelcomeCandidates(budget())).toMatchObject({ scanned: 25, queued: 25, enrollmentErrors: 0 });
-		expect(await enrollWelcomeCandidates(budget())).toMatchObject({ scanned: 1, queued: 1, enrollmentErrors: 0 });
-		expect(await row('user-0049')).toMatchObject({ state: 'queued' });
-		await testDb().client.execute('DROP TRIGGER fixture_failed_enrollment');
-		expect(await enrollWelcomeCandidates(budget())).toMatchObject({ scanned: 25, queued: 1, enrollmentErrors: 0 });
-		expect(await row('a-failing')).toMatchObject({ state: 'queued' });
-		expect(log).toHaveBeenCalledWith(expect.stringContaining('[welcome]'), { category: 'unexpected_preparation_or_persistence' });
-	} finally {
-		await testDb().client.execute('DROP TRIGGER IF EXISTS fixture_failed_enrollment');
-	}
-});
-
-test('deadline expiry commits the last inspected id and resumes unprocessed ids', async () => {
-	for (const id of ['a-first', 'b-next', 'c-last']) await seedUser(id);
-	const now = Date.now();
-	const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-	const enrollment = await import('./welcomeEnrollment');
-	const enqueue = enrollment.enqueueWelcome;
-	const interrupted = vi.spyOn(enrollment, 'enqueueWelcome').mockImplementation(async (...args) => {
-		const result = await enqueue(...args);
-		clock.mockReturnValue(now + 10_001);
-		return result;
-	});
-	expect(await enrollWelcomeCandidates(now + 10_000)).toEqual({ scanned: 1, queued: 1, enrollmentErrors: 0 });
-	expect(await testDb().db.select().from(welcomeDiscovery).get()).toMatchObject({
-		afterUserId: 'a-first', cycleEndUserId: 'c-last', claimToken: null, leaseExpiresAt: null
-	});
-	interrupted.mockRestore(); clock.mockRestore();
-	expect(await enrollWelcomeCandidates(budget())).toEqual({ scanned: 2, queued: 2, enrollmentErrors: 0 });
-	for (const id of ['a-first', 'b-next', 'c-last']) expect(await row(id)).toMatchObject({ state: 'queued' });
-});
-
-test('a slow failed enrollment checkpoints before expiry cleanup so later accounts remain reachable', async () => {
-	await seedUser('a-slow-failing');
-	await seedUser('b-next');
-	const now = Date.now();
-	const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-	const enrollment = await import('./welcomeEnrollment');
-	const enqueue = enrollment.enqueueWelcome;
-	vi.spyOn(enrollment, 'enqueueWelcome').mockImplementation(async (...args) => {
-		if (args[1] === 'a-slow-failing') {
-			clock.mockReturnValue(Date.now() + 60_001);
-			throw new Error('fixture slow persistence failure');
-		}
-		return enqueue(...args);
-	});
-	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-	expect(await enrollWelcomeCandidates(now + 5_000)).toEqual({ scanned: 1, queued: 0, enrollmentErrors: 1 });
-	expect(log).toHaveBeenCalledWith(expect.stringContaining('[welcome]'), { category: 'unexpected_preparation_or_persistence' });
-	expect(await testDb().db.select().from(welcomeEmails)).toHaveLength(0);
-	expect(await testDb().db.select().from(welcomeDiscovery).get()).toMatchObject({
-		afterUserId: 'a-slow-failing', cycleEndUserId: 'b-next', claimToken: null, leaseExpiresAt: null
-	});
-	expect(await enrollWelcomeCandidates(budget())).toEqual({ scanned: 1, queued: 1, enrollmentErrors: 0 });
-	expect(await row('b-next')).toMatchObject({ state: 'queued' });
-	// The failed account returns on wrap and cannot repeatedly pin b-next.
-	expect(await enrollWelcomeCandidates(budget())).toEqual({ scanned: 1, queued: 0, enrollmentErrors: 1 });
-	expect(await enrollWelcomeCandidates(budget())).toEqual({ scanned: 1, queued: 0, enrollmentErrors: 0 });
-});
-
-test('a failed expired worker cannot checkpoint over a successor token', async () => {
-	await seedUser('a-failing');
-	await seedUser('b-successor');
-	const now = Date.now();
-	const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-	const enrollment = await import('./welcomeEnrollment');
-	vi.spyOn(enrollment, 'enqueueWelcome').mockImplementation(async () => {
-		clock.mockReturnValue(now + 60_001);
-		throw new Error('fixture persistence failure');
-	});
-	// Take over after the old account transaction rolls back, before its
-	// separate failure checkpoint. The successor's lease and cursor survive.
-	const client = testDb().client;
-	const execute = client.execute.bind(client);
-	let takenOver = false;
-	vi.spyOn(client, 'execute').mockImplementation(async (...args) => {
-		if (!takenOver && statementSql(args[0]).startsWith('update "welcome_discovery" set "after_user_id"')) {
-			takenOver = true;
-			await execute({ sql: 'UPDATE welcome_discovery SET claim_token = ?, after_user_id = ?, cycle_end_user_id = ?, lease_expires_at = ?',
-				args: ['successor', 'b-successor', 'z-successor-bound', new Date(now + 120_000).toISOString()] });
-		}
-		return execute(...args);
-	});
-	vi.spyOn(console, 'error').mockImplementation(() => {});
-	expect(await enrollWelcomeCandidates(now + 5_000)).toEqual({ scanned: 0, queued: 0, enrollmentErrors: 1 });
-	expect(takenOver).toBe(true);
-	expect(await testDb().db.select().from(welcomeDiscovery).get()).toMatchObject({
-		claimToken: 'successor', afterUserId: 'b-successor', cycleEndUserId: 'z-successor-bound', leaseExpiresAt: new Date(now + 120_000).toISOString()
-	});
-});
-
-async function holdFirstUserPage() {
-	let started!: () => void;
-	let release!: () => void;
-	const ready = new Promise<void>(resolve => { started = resolve; });
-	const pending = new Promise<void>(resolve => { release = resolve; });
-	const client = testDb().client;
-	const execute = client.execute.bind(client);
-	let held = false;
-	vi.spyOn(client, 'execute').mockImplementation(async (statement, args) => {
-		const result = await execute(statement, args);
-		const sql = statementSql(statement);
-		if (!held && /^select /i.test(sql) && sql.toLowerCase().includes('from "users"')) {
-			held = true;
-			started(); await pending;
-		}
-		return result;
-	});
-	return { ready, release };
-}
-
-test('overlapping discoveries cannot inspect the same campaign page while its lease is active', async () => {
-	await seedAccounts(50);
-	const gate = await holdFirstUserPage();
-	const first = enrollWelcomeCandidates(budget());
-	try {
-		await gate.ready;
-		expect(await enrollWelcomeCandidates(budget())).toEqual({ scanned: 0, queued: 0, enrollmentErrors: 0 });
-	} finally { gate.release(); await first; }
-	expect(await enrollWelcomeCandidates(budget())).toEqual({ scanned: 25, queued: 25, enrollmentErrors: 0 });
-	expect(await testDb().db.select().from(welcomeEmails)).toHaveLength(50);
-});
-
-test('an expired worker cannot rewind the cursor after a successor takes over', async () => {
-	await seedAccounts(50);
-	const now = Date.now();
-	const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-	const gate = await holdFirstUserPage();
-	const first = enrollWelcomeCandidates(now + 120_000);
-	try {
-		await gate.ready;
-		clock.mockReturnValue(now + 60_001);
-		expect(await enrollWelcomeCandidates(now + 120_000)).toEqual({ scanned: 25, queued: 25, enrollmentErrors: 0 });
-	} finally { gate.release(); }
-	expect(await first).toEqual({ scanned: 0, queued: 0, enrollmentErrors: 0 });
-	expect(await testDb().db.select().from(welcomeDiscovery).get()).toMatchObject({ afterUserId: 'user-0024' });
-	expect(await enrollWelcomeCandidates(now + 120_000)).toEqual({ scanned: 25, queued: 25, enrollmentErrors: 0 });
-	expect(await testDb().db.select().from(welcomeEmails)).toHaveLength(50);
+test('the operator commands refuse a batch that is not one to twenty-five accounts, and any deployment but the hosted one', async () => {
+	const limitArb = fc.oneof(fc.integer({ max: 0 }), fc.integer({ min: PAGE + 1 }), fc.double({ min: 1, max: PAGE }).filter((limit) => !Number.isInteger(limit)));
+	await fc.assert(
+		fc.asyncProperty(limitArb, fc.constantFrom('self-hosted', undefined), async (limit, deployment) => {
+			Object.assign(mocks.env, HOSTED);
+			await expect(backfillWelcomeBatch({ limit })).rejects.toThrow(/limit/);
+			mocks.env.MODERATY_DEPLOYMENT = deployment;
+			for (const command of [() => backfillWelcomeBatch({ limit: 1 }), previewWelcomeBackfill, welcomeQueueStatus]) await expect(command()).rejects.toThrow(/official-hosted/);
+		}),
+		{ numRuns: 30 }
+	);
 });

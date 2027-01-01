@@ -96,9 +96,14 @@ test('the message limit counts each line break once and is exact', () => {
 	);
 });
 
-const flawArb = fc.oneof(
-	fc.constantFrom([], ['off'], ['true'], ['']).map((opt_in) => ({ broken: { opt_in }, says: /opt-in/ })),
-	fc.constantFrom([], [''], [' \t\n']).map((name) => ({ broken: { name }, says: /\bname\b/ })),
+interface Flaw {
+	broken: Partial<Fields>;
+	says: RegExp;
+}
+
+const flawArb: fc.Arbitrary<Flaw> = fc.oneof(
+	fc.constantFrom<Entry[]>([], ['off'], ['true'], ['']).map((opt_in) => ({ broken: { opt_in }, says: /opt-in/ })),
+	fc.constantFrom<Entry[]>([], [''], [' \t\n']).map((name) => ({ broken: { name }, says: /\bname\b/ })),
 	fc.integer({ min: 1, max: 50 }).map((over) => ({ broken: { name: ['x'.repeat(MAX_NAME_LENGTH + over)] }, says: new RegExp(`Name.*${MAX_NAME_LENGTH}`) })),
 	fc
 		.tuple(fc.oneof(fc.string(), fc.constant(new Blob(['file']))), fc.array(fc.oneof(fc.string(), fc.constant(new Blob(['file']))), { maxLength: 2 }))

@@ -86,13 +86,13 @@ test('each confirmed request is announced once: the oldest due first, failures a
 			await wipeTables(TABLES);
 			let now = START;
 			vi.setSystemTime(now);
-			const model = [];
+			const model: { id: number; token: string; verified: boolean; dueAt: number | null; claim: string | null; sentAt: number | null }[] = [];
 			for (const [index, { state, age, input }] of requests.entries()) {
 				const { id, verificationToken } = await createOrReusePendingSubmission({ ...input, email: `fan${index}@example.com` });
 				const tracked = state === 'queued' || state === 'crashed';
 				const dueAt = tracked ? now - age : null;
 				if (state !== 'waiting') await change(id, { status: 'verified', notificationDueAt: dueAt === null ? null : new Date(dueAt).toISOString(), notificationClaim: state === 'crashed' ? 'crashed' : null });
-				model.push({ id, token: verificationToken, verified: state !== 'waiting', dueAt, claim: state === 'crashed' ? 'crashed' : null, sentAt: null as number | null });
+				model.push({ id, token: verificationToken, verified: state !== 'waiting', dueAt, claim: state === 'crashed' ? 'crashed' : null, sentAt: null });
 			}
 
 			for (const { advance, by, who, outcome, budget } of steps) {
