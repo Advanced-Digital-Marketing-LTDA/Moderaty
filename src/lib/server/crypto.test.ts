@@ -1,65 +1,54 @@
+import fc from 'fast-check';
 import { expect, test, vi } from 'vitest';
 
-vi.mock('$env/dynamic/private', () => ({
-	env: { ENCRYPTION_KEY: 'test-encryption-key' }
-}));
+const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
+vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 
-import { env } from '$env/dynamic/private';
 import { decrypt, encrypt } from './crypto';
+import './testarbitraries';
 
-test('round trips plaintext through AES-256-GCM encryption', () => {
-	const plaintext = 'refresh-token: secret value';
-	const payload = encrypt(plaintext);
+const secretArb = fc.string({ minLength: 1, maxLength: 80, unit: 'grapheme' });
+const textArb = fc.string({ maxLength: 300, unit: 'grapheme' });
+const withSecret = <T>(secret: string | undefined, run: () => T): T => {
+	mocks.env.ENCRYPTION_KEY = secret;
+	return run();
+};
 
-	expect(payload).not.toBe(plaintext);
-	expect(Buffer.from(payload, 'base64').length).toBeGreaterThan(28);
-	expect(decrypt(payload)).toBe(plaintext);
+test('only the secret that encrypted a text gives it back', () => {
+	fc.assert(
+		fc.property(textArb, fc.uniqueArray(secretArb, { minLength: 2, maxLength: 2 }), (text, [secret, other]) => {
+			const payload = withSecret(secret, () => encrypt(text));
+			expect(withSecret(secret, () => decrypt(payload))).toBe(text);
+			expect(() => withSecret(other, () => decrypt(payload))).toThrow();
+		})
+	);
 });
 
-test('encrypts the same plaintext to a different payload every time', () => {
-	// Mutation audit: a fixed IV still round-trips (encrypt and decrypt share
-	// it), but AES-GCM nonce reuse destroys confidentiality of every stored
-	// YouTube token and enables tag forgery on the consent-pending cookie.
-	expect(encrypt('same plaintext')).not.toBe(encrypt('same plaintext'));
+test('a payload with any bit changed is refused', () => {
+	fc.assert(
+		fc.property(textArb, secretArb, fc.nat(), fc.integer({ min: 0, max: 7 }), (text, secret, at, bit) => {
+			const bytes = Buffer.from(withSecret(secret, () => encrypt(text)), 'base64');
+			bytes[at % bytes.length] ^= 1 << bit;
+			expect(() => decrypt(bytes.toString('base64'))).toThrow();
+		})
+	);
 });
 
-test('encrypt fails loudly with the exact error when ENCRYPTION_KEY is not configured', () => {
-	// Mutation audit: removing the missing-key guard encrypts with an undefined
-	// secret instead of failing at the boundary; the exact message is the
-	// operable signal in server logs.
-	const envRecord = env as Record<string, string | undefined>;
-	const original = envRecord.ENCRYPTION_KEY;
-	delete envRecord.ENCRYPTION_KEY;
-	try {
-		expect(() => encrypt('plaintext')).toThrow(/^ENCRYPTION_KEY is required$/);
-	} finally {
-		envRecord.ENCRYPTION_KEY = original;
-	}
+test('no two payloads start from the same nonce, even for the same text', () => {
+	// AES-GCM loses both secrecy and integrity when a nonce repeats under one key.
+	fc.assert(
+		fc.property(textArb, secretArb, (text, secret) => {
+			const nonces = withSecret(secret, () => Array.from({ length: 5 }, () => Buffer.from(encrypt(text), 'base64').subarray(0, 12).toString('hex')));
+			expect(new Set(nonces).size).toBe(nonces.length);
+		})
+	);
 });
 
-test('decrypt fails loudly with the exact error when ENCRYPTION_KEY is not configured', () => {
-	// Mutation audit: both entry points share the key guard; each must be
-	// exercised so a guard removed on one path cannot survive.
-	const envRecord = env as Record<string, string | undefined>;
-	const original = envRecord.ENCRYPTION_KEY;
-	delete envRecord.ENCRYPTION_KEY;
-	try {
-		const dummyPayload = Buffer.from('x'.repeat(40)).toString('base64');
-		expect(() => decrypt(dummyPayload)).toThrow(/^ENCRYPTION_KEY is required$/);
-	} finally {
-		envRecord.ENCRYPTION_KEY = original;
-	}
-});
-
-test('derives the encryption key from ENCRYPTION_KEY, so a wrong key cannot decrypt', () => {
-	// Mutation audit: substituting a constant key source still round-trips
-	// (encrypt and decrypt share key()), hiding key-rotation breakage and a
-	// shipped-constant exposure.
-	const payload = encrypt('stored refresh token');
-	(env as Record<string, string>).ENCRYPTION_KEY = 'rotated-key';
-	try {
-		expect(() => decrypt(payload)).toThrow();
-	} finally {
-		(env as Record<string, string>).ENCRYPTION_KEY = 'test-encryption-key';
-	}
+test('without a secret nothing is encrypted or decrypted, and the error names the missing setting', () => {
+	fc.assert(
+		fc.property(textArb, secretArb, fc.constantFrom(undefined, ''), (text, secret, missing) => {
+			const payload = withSecret(secret, () => encrypt(text));
+			for (const run of [() => encrypt(text), () => decrypt(payload)]) expect(() => withSecret(missing, run)).toThrow(/ENCRYPTION_KEY/);
+		})
+	);
 });

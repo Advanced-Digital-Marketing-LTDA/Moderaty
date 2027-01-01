@@ -1,261 +1,189 @@
+import fc from 'fast-check';
+import { render } from 'svelte/server';
 import { beforeEach, expect, test, vi } from 'vitest';
-import { canonicalUrl, isNoIndexRoute, llmsTxt, PUBLIC_PAGES, robotsTxt, sitemapXml } from './siteIndex';
+
+const ORIGIN = 'https://moderaty.example';
+const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
+vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
+vi.mock('$app/state', () => ({
+	page: { data: { locale: 'en', canonical: 'https://moderaty.example/' }, url: new URL('https://moderaty.example/') },
+	navigating: { to: null }
+}));
+vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn() }));
+vi.mock('$lib/tools/ruleTester.worker?worker', () => ({ default: class {} }));
+
+import { GET as llmsGet } from '../../routes/llms.txt/+server';
 import { GET as robotsGet } from '../../routes/robots.txt/+server';
 import { GET as sitemapGet } from '../../routes/sitemap.xml/+server';
-import { GET as llmsGet } from '../../routes/llms.txt/+server';
+import { canonicalUrl, isNoIndexRoute, llmsTxt, PUBLIC_BLOG_ROUTE_IDS, PUBLIC_PAGES, robotsTxt, sitemapXml } from './siteIndex';
+import './testarbitraries';
 
-const mocks = vi.hoisted(() => ({
-	env: { APP_URL: 'https://moderaty.example' } as Record<string, string | undefined>
-}));
+const routeId = (file: string) => file.replace('../../routes', '').replace(/\/\+[^/]*$/, '') || '/';
+const pageSources = Object.fromEntries(
+	Object.entries(import.meta.glob('../../routes/**/+page*.svelte', { query: '?raw', import: 'default', eager: true }) as Record<string, string>).map(([file, source]) => [routeId(file), { file, source }])
+);
+const PAGE_ROUTES = Object.keys(pageSources);
+const ENDPOINT_ROUTES = Object.keys(import.meta.glob('../../routes/**/+server.ts')).map(routeId);
+/** Files that crawlers and mail servers read, so they are neither pages nor private. */
+const PUBLISHED_FILES = ['/robots.txt', '/sitemap.xml', '/llms.txt', '/.well-known/mta-sts.txt'];
+/** The calculator's old address: it still works, and names the calculator as the page to index. */
+const RETIRED_PAGE = '/tools/youtube-income-estimator';
 
-vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
+const withoutSlash = (path: string) => (path === '/' ? path : path.replace(/\/$/, ''));
+const PUBLIC_ROUTES = PUBLIC_PAGES.map(withoutSlash);
 
-beforeEach(() => {
-	mocks.env.APP_URL = 'https://moderaty.example';
-});
-
-const PRIVATE_PATHS = [
-	'/api/',
-	'/account',
-	'/account-deleted',
-	'/channels/',
-	'/connect-channel',
-	'/consent',
-	'/dashboard',
-	'/help',
-	'/invite/',
-	'/logout',
-	'/org',
-	'/usage'
-];
-
-test('the blog index and articles each have one sitemap entry and stay indexable', () => {
-	for (const path of ['/blogs/', '/blogs/how-to-deal-with-hate-comments-on-youtube/', '/blogs/how-to-stop-spam-and-scam-comments-on-youtube/']) {
-		expect(sitemapXml().split(`<loc>https://moderaty.example${path}</loc>`)).toHaveLength(2);
-		expect(isNoIndexRoute(path.replace(/\/$/, ''))).toBe(false);
-	}
-	for (const path of ['/blog/', '/guides/youtube-hate-comments/']) {
-		expect(sitemapXml()).not.toContain(`<loc>https://moderaty.example${path}</loc>`);
-	}
-});
-
-test('the sitemap lists exactly the public pages as absolute APP_URL URLs', () => {
-	const xml = sitemapXml();
-
-	expect(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>')).toBe(true);
-	expect(xml).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
-	expect(xml.match(/<loc>/g)).toHaveLength(PUBLIC_PAGES.length);
-	for (const path of PUBLIC_PAGES) {
-		expect(xml).toContain(`<loc>https://moderaty.example${path === '/' ? '/' : path}</loc>`);
-	}
-});
-
-test('the explainer keeps its requested trailing-slash URL in the sitemap and llms index', () => {
-	expect(PUBLIC_PAGES).toContain('/how-it-works/');
-	expect(canonicalUrl('/how-it-works/')).toBe('https://moderaty.example/how-it-works/');
-	expect(canonicalUrl('/how-it-works')).toBe('https://moderaty.example/how-it-works/');
-	expect(sitemapXml()).toContain('<loc>https://moderaty.example/how-it-works/</loc>');
-	expect(llmsTxt()).toContain('[How Moderaty works](https://moderaty.example/how-it-works/)');
-});
-
-// The one public page that lives under a signed-in path.
-const PUBLIC_UNDER_PRIVATE: Record<string, string[]> = { '/help': ['/help/youtube-moderator-permissions/'] };
-
-test.each(PRIVATE_PATHS)('the sitemap publishes nothing private under %s', (privatePath) => {
-	const published = [...sitemapXml().matchAll(/<loc>https:\/\/moderaty\.example([^<]*)<\/loc>/g)].map(([, path]) => path);
-	expect(published).toHaveLength(PUBLIC_PAGES.length);
-	expect(published.filter((path) => path.startsWith(privatePath))).toEqual(PUBLIC_UNDER_PRIVATE[privatePath] ?? []);
-});
-
-test('robots.txt bars only /api/ — internal pages stay crawlable so their noindex header is seen', () => {
-	const body = robotsTxt();
-
-	expect(body.startsWith('User-agent: *\n')).toBe(true);
-	// A Disallow hides X-Robots-Tag from crawlers, so internal PAGES are
-	// deliberately not listed here (isNoIndexRoute marks them instead).
-	// /api/ stays: those are endpoints, not pages, and bots should not fetch
-	// the OAuth/webhook endpoints at all.
-	expect(body.match(/^Disallow:.*$/gm)).toEqual(['Disallow: /api/']);
-	for (const path of PRIVATE_PATHS.filter((p) => p !== '/api/')) {
-		expect(body).not.toContain(`Disallow: ${path}`);
-	}
-	expect(body.trimEnd().endsWith('Sitemap: https://moderaty.example/sitemap.xml')).toBe(true);
-});
-
-test.each([
-	'/(app)/dashboard',
-	'/(app)/channels/[id]',
-	'/(app)/org/switch',
-	'/api/cron',
-	'/api/health',
-	'/invite/[token]',
-	'/consent',
-	'/connect-channel',
-	'/logout',
-	'/account-deleted',
-	'/contact/verify'
-])('isNoIndexRoute marks %s as internal', (routeId) => {
-	expect(isNoIndexRoute(routeId)).toBe(true);
-});
-
-test.each([
-	'/',
-	'/login',
-	'/pricing',
-	'/contact',
-	'/privacy',
-	'/terms',
-	'/dpa',
-	'/robots.txt',
-	'/sitemap.xml',
-	'/llms.txt',
-	null,
-	undefined
-])('isNoIndexRoute leaves %s indexable', (routeId) => {
-	expect(isNoIndexRoute(routeId)).toBe(false);
-});
-
-test('llms.txt is a markdown index whose links all resolve under APP_URL', () => {
-	const body = llmsTxt();
-
-	expect(body.startsWith('# Moderaty\n')).toBe(true);
-	expect(body).toContain('> Comment protection for YouTube creators');
-	expect(body).toContain('## Product');
-	expect(body).toContain('## Legal');
-	for (const path of ['/pricing', '/contact', '/login', '/terms', '/privacy', '/dpa']) {
-		expect(body).toContain(`](https://moderaty.example${path})`);
-	}
-	// Every markdown link target lives on this instance — no third-party host.
-	for (const [, href] of body.matchAll(/\]\(([^)]+)\)/g)) {
-		expect(href.startsWith('https://moderaty.example/')).toBe(true);
-	}
-});
-
-test.each([
-	['robotsTxt', robotsTxt],
-	['sitemapXml', sitemapXml],
-	['llmsTxt', llmsTxt]
-])('%s fails loudly with 500 when APP_URL is not configured', (_name, build) => {
-	mocks.env.APP_URL = undefined;
-
-	let thrown: unknown;
-	try {
-		build();
-	} catch (e) {
-		thrown = e;
-	}
-	expect(thrown).toMatchObject({ status: 500, body: { message: 'APP_URL is not configured' } });
-});
-
-test.each([
-	['malformed', 'https://[invalid'],
-	['file URL', 'file:///tmp/site'],
-	['credentials', 'https://u&v:secret@example.com'],
-	['path', 'https://moderaty.example/path'],
-	['query', 'https://moderaty.example?secret=1']
-])('all site-index builders reject an invalid %s APP_URL without leaking credentials', (_reason, appUrl) => {
-	mocks.env.APP_URL = appUrl;
-	const thrownErrors = [robotsTxt, sitemapXml, llmsTxt].map((build) => {
-		try {
-			build();
-		} catch (e) {
-			return e;
-		}
-		return undefined;
+const labelArb = fc.stringMatching(/^[a-z]([a-z0-9]{0,8}[a-z0-9])?$/);
+/** An address the operator may set, in any spelling, with the origin it stands for. */
+const siteArb = fc
+	.record({ scheme: fc.constantFrom('http', 'https'), name: labelArb, port: fc.constantFrom('', ':8080'), slash: fc.constantFrom('', '/'), capitals: fc.boolean() })
+	.map(({ scheme, name, port, slash, capitals }) => {
+		const origin = `${scheme}://${name}.example${port}`;
+		return { origin, setting: (capitals ? origin.toUpperCase() : origin) + slash };
 	});
 
-	for (const thrown of thrownErrors) {
-		expect(thrown).toMatchObject({
-			status: 500,
-			body: { message: 'APP_URL is not configured as a valid absolute http(s) origin' }
-		});
-		expect(JSON.stringify(thrown)).not.toContain('secret');
-		expect(JSON.stringify(thrown)).not.toContain('u&v');
+const BUILDERS = [robotsTxt, sitemapXml, llmsTxt, () => canonicalUrl('/pricing')];
+const locations = (xml: string) => [...xml.matchAll(/<url><loc>([^<]*)<\/loc><\/url>/g)].map(([, url]) => url);
+const links = (markdown: string) => [...markdown.matchAll(/^- \[([^\]]+)\]\(([^)]+)\)/gm)].map(([, name, url]) => ({ name, url }));
+
+beforeEach(() => {
+	mocks.env.APP_URL = ORIGIN;
+});
+
+test('the sitemap lists every public page once, under the configured address', () => {
+	fc.assert(
+		fc.property(siteArb, ({ origin, setting }) => {
+			mocks.env.APP_URL = setting;
+			const xml = sitemapXml();
+			expect(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">')).toBe(true);
+			expect(xml.trimEnd().endsWith('</urlset>')).toBe(true);
+			expect(locations(xml)).toEqual(PUBLIC_PAGES.map((path) => origin + path));
+			expect(new Set(PUBLIC_ROUTES).size).toBe(PUBLIC_PAGES.length);
+		})
+	);
+});
+
+test('llms.txt and robots.txt point only at pages and files of the configured address', () => {
+	fc.assert(
+		fc.property(siteArb, ({ origin, setting }) => {
+			mocks.env.APP_URL = setting;
+			const listed = links(llmsTxt());
+			const files = ['/sitemap.xml', '/robots.txt'].map((file) => origin + file);
+			// Every public page is listed once, and nothing else is.
+			expect(listed.map(({ url }) => url).sort()).toEqual([...locations(sitemapXml()), ...files].sort());
+			for (const { name } of listed) expect(name.trim()).not.toBe('');
+			expect(llmsTxt().match(/https?:\/\/[^)\s]+/g)).toHaveLength(listed.length);
+			// Only endpoints are barred: a barred page could never show its noindex header.
+			expect(robotsTxt().split('\n')).toEqual(['User-agent: *', 'Disallow: /api/', '', `Sitemap: ${origin}/sitemap.xml`, '']);
+		})
+	);
+});
+
+test('an address that is missing or is more than an origin stops every builder, and the error never shows it', () => {
+	const spoiledArb = fc
+		.tuple(labelArb, fc.stringMatching(/^[a-z]{12}$/))
+		.chain(([name, secret]) =>
+			fc.constantFrom(`https://${name}:${secret}@${name}.example`, `https://${secret}@${name}.example`, `https://${name}.example/${secret}`, `https://${name}.example?${secret}`, `https://${name}.example/?`, `https://${name}.example#${secret}`, `https://${name}.example#`, `ftp://${secret}.example`, `file:///${secret}`, `https://[${secret}`, secret)
+				.map((setting) => ({ setting, secret }))
+		);
+	fc.assert(
+		fc.property(fc.oneof(spoiledArb, fc.constantFrom(undefined, '').map((setting) => ({ setting, secret: null }))), ({ setting, secret }) => {
+			mocks.env.APP_URL = setting;
+			for (const build of BUILDERS) {
+				let thrown: unknown;
+				try {
+					build();
+				} catch (cause) {
+					thrown = cause;
+				}
+				expect(thrown).toMatchObject({ status: 500, body: { message: expect.stringMatching(setting ? /^APP_URL is not configured as a valid/ : /^APP_URL is not configured$/) } });
+				if (secret) expect(JSON.stringify(thrown)).not.toContain(secret);
+			}
+		})
+	);
+});
+
+test('each file is served as what it is, with the built text', async () => {
+	const served = [
+		{ get: sitemapGet, build: sitemapXml, type: 'application/xml' },
+		{ get: robotsGet, build: robotsTxt, type: 'text/plain' },
+		{ get: llmsGet, build: llmsTxt, type: 'text/plain' }
+	];
+	for (const { get, build, type } of served) {
+		const response = await get({} as never);
+		expect([response.status, response.headers.get('content-type')]).toEqual([200, `${type}; charset=utf-8`]);
+		expect(await response.text()).toBe(build());
 	}
 });
 
-test('site-index builders normalize valid APP_URL values to their origin', () => {
-	mocks.env.APP_URL = 'HTTPS://MODERATY.example:443/';
-
-	expect(robotsTxt()).toContain('Sitemap: https://moderaty.example/sitemap.xml');
-	expect(sitemapXml()).toContain('<loc>https://moderaty.example/</loc>');
-	expect(llmsTxt()).toContain('](https://moderaty.example/pricing)');
+test('every page is either in the sitemap or hidden from search, never both or neither', () => {
+	for (const route of PAGE_ROUTES.filter((id) => id !== RETIRED_PAGE)) expect(isNoIndexRoute(route), route).toBe(!PUBLIC_ROUTES.includes(route));
+	for (const route of PUBLIC_ROUTES) expect(PAGE_ROUTES, route).toContain(route);
+	expect(isNoIndexRoute(RETIRED_PAGE)).toBe(false);
 });
 
-test('the sitemap endpoint answers 200 application/xml with the built body', async () => {
-	const res = await sitemapGet({} as never);
-
-	expect(res.status).toBe(200);
-	expect(res.headers.get('content-type')).toBe('application/xml; charset=utf-8');
-	expect(await res.text()).toBe(sitemapXml());
+test('every endpoint is hidden from search unless it is a published file', () => {
+	for (const route of ENDPOINT_ROUTES) expect(isNoIndexRoute(route), route).toBe(!PUBLISHED_FILES.includes(route));
 });
 
-test('the robots endpoint answers 200 text/plain with the built body', async () => {
-	const res = await robotsGet({} as never);
-
-	expect(res.status).toBe(200);
-	expect(res.headers.get('content-type')).toBe('text/plain; charset=utf-8');
-	expect(await res.text()).toBe(robotsTxt());
+test('a new page under a private section is hidden too, and a public name that only starts alike is not', () => {
+	const pathArb = fc.array(labelArb, { minLength: 1, maxLength: 3 }).map((parts) => parts.join('/'));
+	fc.assert(
+		fc.property(fc.constantFrom('/(app)', '/api', '/invite', '/demo'), pathArb, labelArb, (section, rest, tail) => {
+			expect(isNoIndexRoute(`${section}/${rest}`)).toBe(true);
+			expect(isNoIndexRoute(`${section}${tail}`)).toBe(false);
+			expect(isNoIndexRoute(`/${tail}${section}/${rest}`)).toBe(false);
+		})
+	);
+	// A request that matches no route has no id.
+	for (const none of [null, undefined, '']) expect(isNoIndexRoute(none)).toBe(false);
 });
 
-test('the llms endpoint answers 200 text/plain with the built body', async () => {
-	const res = await llmsGet({} as never);
-
-	expect(res.status).toBe(200);
-	expect(res.headers.get('content-type')).toBe('text/plain; charset=utf-8');
-	expect(await res.text()).toBe(llmsTxt());
-});
-
-test.each([
-	['/pricing', 'https://moderaty.example/pricing'],
-	['/pricing/', 'https://moderaty.example/pricing'],
-	['/contact', 'https://moderaty.example/contact'],
-	['/login', 'https://moderaty.example/login'],
-	['/privacy', 'https://moderaty.example/privacy'],
-	['/terms', 'https://moderaty.example/terms'],
-	['/dpa', 'https://moderaty.example/dpa']
-])('%s gets the configured-origin canonical %s', (pathname, expected) => {
-	expect(canonicalUrl(pathname)).toBe(expected);
-});
-
-test.each(['/', '/blogs/', '/blogs/how-to-deal-with-hate-comments-on-youtube/', '/dashboard', '/consent', '/api/health', '/unknown'])(
-	'%s gets no layout canonical: it owns its own or is not an indexable layout page',
-	(pathname) => {
-		expect(canonicalUrl(pathname)).toBeNull();
-	}
-);
-
-test('a canonical page fails loudly when APP_URL is missing instead of emitting a relative canonical', () => {
-	mocks.env.APP_URL = undefined;
-	expect(() => canonicalUrl('/pricing')).toThrow();
-	expect(canonicalUrl('/dashboard')).toBeNull();
-});
-
-test('every sitemap page is either canonicalised by the layout or by its own route', () => {
-	const selfManaged = ['/', '/blogs/', '/blogs/how-to-deal-with-hate-comments-on-youtube/', '/blogs/how-to-stop-spam-and-scam-comments-on-youtube/', '/guides/', '/guides/youtube-comment-moderation/', '/guides/youtube-comment-moderation-settings/', '/guides/comment-review-routine/', '/tools/youtube-money-calculator/', '/tools/youtube-comment-searcher/', '/moderaty-vs-commentshark/', '/compare/youtube-studio-vs-moderaty/', '/guides/openai-api-key-for-moderaty/', '/help/youtube-moderator-permissions/', '/tools/youtube-comment-rule-tester/', '/security/'];
+test('every public page names its one address, and the layout and the page never both do', async () => {
 	for (const path of PUBLIC_PAGES) {
-		expect(canonicalUrl(path) !== null || selfManaged.includes(path)).toBe(true);
+		const { file, source } = pageSources[withoutSlash(path)];
+		const fromLayout = canonicalUrl(path);
+		if (fromLayout !== null) {
+			expect(fromLayout).toBe(ORIGIN + path);
+			expect(source, path).not.toMatch(/BlogMeta|rel="canonical"/);
+			continue;
+		}
+		const { default: Page } = await import(/* @vite-ignore */ file);
+		const data = { locale: 'en', canonical: ORIGIN + path, siteOrigin: ORIGIN, allowance: { ok: true, allowance: { tier: 'visitor', used: 0, limit: 1 } } };
+		expect(render(Page, { props: { data } as never }).head.match(/<link rel="canonical"/g), path).toHaveLength(1);
 	}
 });
 
-test.each(['/demo/dashboard', '/demo/channel', '/demo/channel/queue', '/demo/channel/rules', '/demo/channel/log'])(
-	'isNoIndexRoute marks the demo page %s as internal',
-	(routeId) => {
-		expect(isNoIndexRoute(routeId)).toBe(true);
+test('a page keeps its one address with or without a final slash, and a page that is not public has none', () => {
+	fc.assert(
+		fc.property(siteArb, fc.constantFrom(...PUBLIC_ROUTES), fc.constantFrom(...PAGE_ROUTES, ...ENDPOINT_ROUTES), labelArb, ({ origin, setting }, route, any, tail) => {
+			mocks.env.APP_URL = setting;
+			const canonical = canonicalUrl(route);
+			if (route !== '/') expect(canonicalUrl(`${route}/`)).toBe(canonical);
+			if (canonical !== null) expect(canonical).toBe(origin + PUBLIC_PAGES[PUBLIC_ROUTES.indexOf(route)]);
+			if (!PUBLIC_ROUTES.includes(any)) expect(canonicalUrl(any)).toBeNull();
+			for (const other of [`${route === '/' ? '' : route}/${tail}--new`, `/${tail}--new`]) expect(canonicalUrl(other)).toBeNull();
+		})
+	);
+});
+
+test('a public page is listed with a final slash exactly when the app serves it with one, so no listed address redirects', () => {
+	const options = import.meta.glob('../../routes/**/+{page,layout}{,.server}.ts', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+	const slashed = Object.keys(options).filter((file) => /^export .*\btrailingSlash\b/m.test(options[file])).map(routeId);
+	for (const path of PUBLIC_PAGES.filter((page) => page !== '/')) {
+		const served = slashed.some((route) => `${withoutSlash(path)}/`.startsWith(`${route}/`));
+		expect(path.endsWith('/'), path).toBe(served);
 	}
-);
-
-test('a public route whose name merely starts with "demo" stays indexable', () => {
-	expect(isNoIndexRoute('/demonstration')).toBe(false);
 });
 
-test('demo pages never appear in the sitemap, llms.txt or the public page list', () => {
-	expect(PUBLIC_PAGES.some((path) => path.startsWith('/demo'))).toBe(false);
-	expect(sitemapXml()).not.toContain('/demo');
-	expect(llmsTxt()).not.toContain('/demo');
+test('without an address, a page that needs one fails and any other page still loads', () => {
+	mocks.env.APP_URL = undefined;
+	for (const route of PAGE_ROUTES) {
+		if (PUBLIC_ROUTES.includes(route) && !/BlogMeta|rel="canonical"/.test(pageSources[route].source) && route !== '/') continue;
+		expect(canonicalUrl(route), route).toBeNull();
+	}
 });
 
-test('the calculator owns its canonical, so the layout does not add a second one', () => {
-	expect(canonicalUrl('/tools/youtube-money-calculator/')).toBeNull();
-	expect(canonicalUrl('/tools/youtube-money-calculator')).toBeNull();
+test('the pages that must load while the database is down are public pages, or the retired address', () => {
+	for (const route of PUBLIC_BLOG_ROUTE_IDS) expect([...PUBLIC_ROUTES, RETIRED_PAGE], route).toContain(route);
+	expect(new Set(PUBLIC_BLOG_ROUTE_IDS).size).toBe(PUBLIC_BLOG_ROUTE_IDS.length);
 });
