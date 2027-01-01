@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { channels } from '$lib/server/db/schema';
 import { encrypt } from '$lib/server/crypto';
-import { REPLY_SWEEP_INTERVAL_MS, REPLY_SWEEP_MIN_REMAINING_MS } from '$lib/server/pipeline/replySweep';
+import { REPLY_SWEEP_INTERVAL_MS, REPLY_SWEEP_MIN_REMAINING_MS, REPLY_SWEEP_SUB_DEADLINE_MS } from '$lib/server/pipeline/replySweep';
 import { channelRun, cronEvent } from '$lib/server/cronTestSupport';
 import '$lib/server/testarbitraries';
 
@@ -71,11 +71,11 @@ test('a token is fetched, and YouTube asked, only when the recheck is due and ha
 			const due = refusal === null && !waiting;
 			expect(mocks.refresh.mock.calls).toEqual(due ? [['grant', DEADLINE]] : []);
 			expect(mocks.fetchComments).toHaveBeenCalledTimes(due && !refreshFails ? 1 : 0);
-			if (due && !refreshFails) expect(mocks.fetchComments).toHaveBeenCalledWith('UC', 'access', SINCE, expect.objectContaining({ includeReplies: true, pageToken: null }));
+			if (due && !refreshFails) expect(mocks.fetchComments).toHaveBeenCalledWith('UC', 'access', SINCE, expect.objectContaining({ includeReplies: true, pageToken: null, deadline: Math.min(DEADLINE, DEADLINE - remaining + REPLY_SWEEP_SUB_DEADLINE_MS) }));
 			expect(replySweepError).toEqual(due && refreshFails ? expect.stringContaining('operation=reply_recheck') : undefined);
 			expect(JSON.stringify(body)).not.toContain('private-detail');
 			if (!due) expect(replySweep).toMatchObject(refusal ? { status: 'skipped', reason: refusal } : { status: 'idle' });
-			else if (!refreshFails) expect(replySweep).toMatchObject({ status: 'finished', fetched: 0 });
+			else if (!refreshFails) expect(replySweep).toMatchObject({ status: 'finished', fetched: 0, ownRepliesSkipped: 0 });
 			// A refused check writes nothing; one that could not get a token stays open at its start.
 			const row = await testDb().db.select().from(channels).get();
 			expect(row).toMatchObject({ replySweepLastAt: due ? now : replySweepLastAt, replySweepBoundary: due && refreshFails ? SINCE : null, lastRunStatus: 'success', lastRunError: null, leaseExpiresAt: null });
