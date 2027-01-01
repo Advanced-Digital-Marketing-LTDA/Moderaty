@@ -1,8 +1,8 @@
 {
 	"skipped-tests": 0,
 	"focused-tests": 0,
-	"test-cases": 1735,
-	"assertions": 7427,
+	"test-cases": 1523,
+	"assertions": 7009,
 	"ts-suppressions": 0,
 	"lint-suppressions": 1,
 	"coverage-suppressions": 0,
