@@ -11,7 +11,7 @@ vi.mock('./protonMail', async (importOriginal) => ({
 import { DAY_MS, setupTestDb, testDb, wipeTables } from './testdb';
 import './testarbitraries';
 import { expectInformativeLogs } from './testlogs';
-import { contactInputArb, markupArb, visibleText } from './testmail';
+import { contactInputArb, localArb, markupArb, visibleText } from './testmail';
 import { contactSubmissions } from './db/schema';
 import { isBareAddress } from './protonMail';
 import {
@@ -65,7 +65,6 @@ const messageArb = fc.tuple(fc.array(lineArb, { minLength: 1, maxLength: 4 }), f
 	sent: lines.join(lineBreak),
 	kept: lines.join('\n')
 }));
-const localArb = fc.stringMatching(/^[A-Za-z0-9.'+_-]{1,12}$/);
 const addressArb = fc.tuple(localArb, fc.domain()).map(([local, domain]) => `${local}@${domain}`).filter((email) => email.length <= 254);
 const nameArb = fc.oneof(fc.string({ minLength: 1, maxLength: MAX_NAME_LENGTH }), fc.constant('x'.repeat(MAX_NAME_LENGTH))).filter((name) => name.trim() !== '');
 const formArb = fc.record({ name: nameArb, email: addressArb, message: fc.option(messageArb, { freq: 4 }) });

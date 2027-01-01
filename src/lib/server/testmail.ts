@@ -11,6 +11,9 @@ export const visibleText = (html: string): string =>
 		.map((part, i) => (i % 2 ? (part === '<br>' ? '\n' : '') : part.replace(/&(lt|gt|quot|#39|amp);/g, (_, name: string) => ENTITIES[name])))
 		.join('');
 
+/** The part of an address before the @: every dot in it stands between two other characters. */
+export const localArb = fc.stringMatching(/^[A-Za-z0-9'+_-]{1,4}(\.[A-Za-z0-9'+_-]{1,4}){0,2}$/);
+
 /** Text that is markup in HTML as often as not. */
 export const markupArb = fc.array(fc.constantFrom('a', 'B', '7', ' ', '\n', '&', '<', '>', '"', "'", '<script>', '&lt;', 'é', '💣'), { minLength: 1, maxLength: 12 }).map((parts) => parts.join(''));
 

@@ -9,7 +9,7 @@ vi.mock('./protonMail', async (original) => ({ ...(await original<typeof import(
 import { setupTestDb, testDb, wipeTables } from './testdb';
 import './testarbitraries';
 import { expectInformativeLogs } from './testlogs';
-import { markupArb, visibleText } from './testmail';
+import { localArb, markupArb, visibleText } from './testmail';
 import { closedKindArb, HOSTED, isOpen, iso, kindArb, paceCampaign, seedAccounts, SWITCHED_OFF, WELCOME_TABLES, welcomes } from './testwelcome';
 import { channels, memberships, organizations, users, welcomeCampaigns, welcomeEmails } from './db/schema';
 import { deleteUserRecords } from './deletion';
@@ -87,7 +87,7 @@ test('only an account not yet welcomed is queued, once, and only for good if its
 
 const labelArb = fc.stringMatching(/^[a-z0-9]([a-z0-9-]{0,10}[a-z0-9])?$/).filter((label) => !label.startsWith('xn--') && label.slice(2, 4) !== '--');
 const deliverableArb = fc
-	.tuple(fc.stringMatching(/^[A-Za-z0-9.'+_-]{1,12}$/), fc.array(fc.oneof(labelArb, fc.constantFrom('xn--e1afmkfd', 'a'.repeat(63))), { minLength: 1, maxLength: 2 }), fc.oneof(fc.stringMatching(/^[a-z]{2,8}$/), fc.constantFrom('xn--p1ai', 'COM')))
+	.tuple(localArb, fc.array(fc.oneof(labelArb, fc.constantFrom('xn--e1afmkfd', 'a'.repeat(63))), { minLength: 1, maxLength: 2 }), fc.oneof(fc.stringMatching(/^[a-z]{2,8}$/), fc.constantFrom('xn--p1ai', 'COM')))
 	.map(([local, labels, tld]) => `${local}@${[...labels, tld].join('.')}`);
 const undeliverableArb = fc.oneof(
 	deliverableArb.chain((email) => {

@@ -24,6 +24,7 @@ vi.mock('nodemailer', () => ({
 import './testarbitraries';
 import { DeadlineExceededError } from './http';
 import { expectInformativeLogs } from './testlogs';
+import { localArb } from './testmail';
 import { isBareAddress, ProtonMailConfigurationError, ProtonMailPreSubmissionDeadlineError, ProtonMailSubmissionError, sendProtonMailEmail, type ProtonMailMessage } from './protonMail';
 
 const SENDER = 'no-reply@moderaty.app';
@@ -53,7 +54,6 @@ function resetTransport() {
 const accepted = (email: string) => ({ messageId: '<msg-1@moderaty.app>', accepted: [email] as unknown[], rejected: [] as unknown, response: '250 2.0.0 Ok: queued as ABC123' });
 const failureOf = (sending: Promise<unknown>) => sending.then(() => undefined, (error: unknown) => error);
 
-const localArb = fc.stringMatching(/^[A-Za-z0-9.'+_-]{1,12}$/);
 const addressArb = fc.tuple(localArb, fc.domain()).map(([local, domain]) => `${local}@${domain}`).filter((email) => email.length <= 254);
 const lineArb = fc.string({ minLength: 1, maxLength: 40 }).filter((line) => !/[\x00-\x1f\x7f]/.test(line));
 const messageArb: fc.Arbitrary<ProtonMailMessage> = fc.record(
