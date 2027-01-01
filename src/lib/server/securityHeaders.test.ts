@@ -113,7 +113,7 @@ test('pages cannot be framed, sniffed or loaded without HTTPS, and the enforced 
 	for (const denied of headers.get('permissions-policy')!.split(', ')) expect(denied).toMatch(/^[a-z]+=\(\)$/);
 });
 
-test('a wrong analytics setting leaves the policy as it was, and is logged with its cause at most once a minute', () => {
+test('a wrong analytics setting leaves the policy as it was, and is logged with its cause at most once a minute, only for a response that has one', () => {
 	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 	vi.useFakeTimers();
 	// Each run starts later than every log of the run before it.
@@ -121,6 +121,11 @@ test('a wrong analytics setting leaves the policy as it was, and is logged with 
 	fc.assert(
 		fc.property(brokenArb, policyArb, fc.array(fc.oneof(fc.integer({ min: 0, max: 90_000 }), fc.constantFrom(59_999, 60_000)), { minLength: 1, maxLength: 6 }), (broken, policy, waits) => {
 			clock += 600_000;
+			vi.setSystemTime(clock);
+			log.mockClear();
+			// A response with no report-only policy gets none, and reads no settings.
+			expect(headersAfter(broken.env, null).has(REPORT_ONLY)).toBe(false);
+			expect(log).not.toHaveBeenCalled();
 			let lastLogged = -Infinity;
 			for (const wait of waits) {
 				clock += wait;

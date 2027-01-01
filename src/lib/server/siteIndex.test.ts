@@ -43,6 +43,12 @@ const siteArb = fc
 
 const BUILDERS = [robotsTxt, sitemapXml, llmsTxt, () => canonicalUrl('/pricing')];
 const locations = (xml: string) => [...xml.matchAll(/<url><loc>([^<]*)<\/loc><\/url>/g)].map(([, url]) => url);
+/** The paths the sitemap lists: one for every public page. */
+function sitemapPaths() {
+	const paths = locations(sitemapXml()).map((url) => url.slice(ORIGIN.length));
+	expect(paths).toHaveLength(PUBLIC_PAGES.length);
+	return paths;
+}
 const links = (markdown: string) => [...markdown.matchAll(/^- \[([^\]]+)\]\(([^)]+)\)/gm)].map(([, name, url]) => ({ name, url }));
 
 beforeEach(() => {
@@ -74,6 +80,15 @@ test('llms.txt and robots.txt point only at pages and files of the configured ad
 			expect(llmsTxt().match(/https?:\/\/[^)\s]+/g)).toHaveLength(listed.length);
 			// Only endpoints are barred: a barred page could never show its noindex header.
 			expect(robotsTxt().split('\n')).toEqual(['User-agent: *', 'Disallow: /api/', '', `Sitemap: ${origin}/sitemap.xml`, '']);
+			// A title, a quoted summary, then sections of one heading and one list of links.
+			const [title, summary, ...sections] = llmsTxt().trimEnd().split('\n\n');
+			expect(title).toMatch(/^# \S.*$/);
+			for (const line of summary.split('\n')) expect(line).toMatch(/^> \S/);
+			expect(sections.length % 2).toBe(0);
+			sections.forEach((section, index) => {
+				if (index % 2 === 0) expect(section).toMatch(/^## \S.*$/);
+				else for (const line of section.split('\n')) expect(line).toMatch(/^- \[/);
+			});
 		})
 	);
 });
@@ -169,7 +184,7 @@ test('a page keeps its one address with or without a final slash, and a page tha
 test('a public page is listed with a final slash exactly when the app serves it with one, so no listed address redirects', () => {
 	const options = import.meta.glob('../../routes/**/+{page,layout}{,.server}.ts', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
 	const slashed = Object.keys(options).filter((file) => /^export .*\btrailingSlash\b/m.test(options[file])).map(routeId);
-	for (const path of PUBLIC_PAGES.filter((page) => page !== '/')) {
+	for (const path of sitemapPaths().filter((page) => page !== '/')) {
 		const served = slashed.some((route) => `${withoutSlash(path)}/`.startsWith(`${route}/`));
 		expect(path.endsWith('/'), path).toBe(served);
 	}
@@ -184,6 +199,7 @@ test('without an address, a page that needs one fails and any other page still l
 });
 
 test('the pages that must load while the database is down are public pages, or the retired address', () => {
-	for (const route of PUBLIC_BLOG_ROUTE_IDS) expect([...PUBLIC_ROUTES, RETIRED_PAGE], route).toContain(route);
+	const listed = sitemapPaths().map(withoutSlash);
+	for (const route of PUBLIC_BLOG_ROUTE_IDS) expect([...listed, RETIRED_PAGE], route).toContain(route);
 	expect(new Set(PUBLIC_BLOG_ROUTE_IDS).size).toBe(PUBLIC_BLOG_ROUTE_IDS.length);
 });

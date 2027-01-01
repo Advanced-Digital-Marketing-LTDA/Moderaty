@@ -43,14 +43,19 @@ function expectRecentFirst(times: string[], now: number) {
 }
 
 test('the fixture covers every status column, at least one ban, and stays within comment limits', () => {
-	expect(new Set(DEMO_COMMENTS.map((c) => c.status))).toEqual(new Set(STATUSES));
-	expect(BAN_COUNT).toBeGreaterThan(0);
-	expect(new Set(DEMO_COMMENTS.map((c) => c.key)).size).toBe(DEMO_COMMENTS.length);
-	for (const comment of DEMO_COMMENTS) {
-		expect(comment.text.length).toBeGreaterThan(0);
-		expect(comment.text.length).toBeLessThanOrEqual(500);
-		expect(AUDIT_FOR_STATUS[comment.status]).toContain(comment.auditAction);
-	}
+	atAnyTime((now) => {
+		const { stats, bans } = demoDashboardData(now);
+		expect(stats.filter(({ n }) => n > 0).map(({ status }) => status).sort()).toEqual([...STATUSES].sort());
+		expect(bans[0].n).toBeGreaterThan(0);
+		const { entries } = demoLogData(now);
+		expect(new Set(entries.map((entry) => entry.commentId)).size).toBe(DEMO_COMMENTS.length);
+		for (const { commentId, action } of entries) {
+			const { status, text } = commentOf(commentId)!;
+			expect(AUDIT_FOR_STATUS[status]).toContain(action);
+			expect(text.length).toBeGreaterThan(0);
+			expect(text.length).toBeLessThanOrEqual(500);
+		}
+	});
 });
 
 test('the app shell shows one demo owner in one org, never in maintenance', () => {
