@@ -23651,6 +23651,4358 @@
 			},
 			"to": null,
 			"reason": "Covered by \"only the exact value true marks a dry-run deployment\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "opens smtp.protonmail.ch:587 with mandatory STARTTLS, strict certificates, token auth, and a 10s phase budget"
+			},
+			"to": null,
+			"reason": "Covered by \"a message goes to its one recipient unchanged, from the signed-in mailbox, over a connection that must be encrypted\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "sends one bare recipient with the SMTP username as From address and both body parts, then closes the transport"
+			},
+			"to": null,
+			"reason": "Covered by \"a message goes to its one recipient unchanged, from the signed-in mailbox, over a connection that must be encrypted\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "defaults the sender name to Moderaty when PROTON_FROM_NAME is unset"
+			},
+			"to": null,
+			"reason": "Covered by \"a message goes to its one recipient unchanged, from the signed-in mailbox, over a connection that must be encrypted\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "accepts an apostrophe in the recipient local part (a legal RFC mailbox)"
+			},
+			"to": null,
+			"reason": "Covered by \"a message goes to its one recipient unchanged, from the signed-in mailbox, over a connection that must be encrypted\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "passes a validated Reply-To and stable Message-ID to SMTP"
+			},
+			"to": null,
+			"reason": "Covered by \"a message goes to its one recipient unchanged, from the signed-in mailbox, over a connection that must be encrypted\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly when PROTON_SMTP_USERNAME is missing and never opens a connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a missing or unsafe setting is a configuration error that names it, before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly when PROTON_SMTP_TOKEN is missing and never opens a connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a missing or unsafe setting is a configuration error that names it, before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly when PROTON_SMTP_USERNAME is not a bare e-mail address"
+			},
+			"to": null,
+			"reason": "Covered by \"a missing or unsafe setting is a configuration error that names it, before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly when PROTON_FROM_NAME carries a control character"
+			},
+			"to": null,
+			"reason": "Covered by \"a missing or unsafe setting is a configuration error that names it, before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects an unsafe recipient (fan@example.com,mallory@evil.example — address list) before any connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects an unsafe recipient (fan@example.com;mallory@evil.example — semicolon list) before any connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects an unsafe recipient (Fan <fan@example.com> — display name) before any connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects an unsafe recipient (fan@example.com\r\nRCPT TO:<mallory@evil.example> — CRLF injection) before any connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects an unsafe recipient (a b@example.com — embedded whitespace) before any connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects an unsafe recipient (fan@example.com  — trailing whitespace) before any connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects an unsafe recipient (fan@example.com\u0000 — NUL control character) before any connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects an unsafe recipient (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@b.co — over 254 characters) before any connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects an unsafe recipient ( — empty) before any connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects an unsafe recipient (no-at-sign — missing @) before any connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects CR/LF in the subject before any connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects a message with empty subject before any connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects a message with empty text part before any connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects a message with empty html part before any connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects unsafe Reply-To a@example.com\r\nBcc: evil@example.com before connecting"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects unsafe Reply-To a@example.com,b@example.com before connecting"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects unsafe Reply-To Name <a@example.com> before connecting"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects unsafe Reply-To  before connecting"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects unsafe Reply-To 123 before connecting"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects unsafe Message-ID bad\r\nBcc: a@example.com before connecting"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects unsafe Message-ID not-a-message-id before connecting"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects unsafe Message-ID  before connecting"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "rejects unsafe Message-ID 123 before connecting"
+			},
+			"to": null,
+			"reason": "Covered by \"a part that could not be sent safely is refused by name before any connection\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly when the server rejected the recipient"
+			},
+			"to": null,
+			"reason": "Covered by \"only the server accepting exactly this recipient counts as sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly when accepted is empty"
+			},
+			"to": null,
+			"reason": "Covered by \"only the server accepting exactly this recipient counts as sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly when accepted names a different mailbox"
+			},
+			"to": null,
+			"reason": "Covered by \"only the server accepting exactly this recipient counts as sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly when accepted carries extra envelopes"
+			},
+			"to": null,
+			"reason": "Covered by \"only the server accepting exactly this recipient counts as sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly when the final response is not 250"
+			},
+			"to": null,
+			"reason": "Covered by \"only the server accepting exactly this recipient counts as sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly when the final response is missing"
+			},
+			"to": null,
+			"reason": "Covered by \"only the server accepting exactly this recipient counts as sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly when the acceptance carries no message id"
+			},
+			"to": null,
+			"reason": "Covered by \"only the server accepting exactly this recipient counts as sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly when the acceptance is not the documented shape"
+			},
+			"to": null,
+			"reason": "Covered by \"only the server accepting exactly this recipient counts as sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "a generated message id alone is not proof of acceptance"
+			},
+			"to": null,
+			"reason": "Covered by \"only the server accepting exactly this recipient counts as sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly on authentication failure without leaking credentials or bodies to the log"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly on connection failure without leaking credentials or bodies to the log"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly on socket timeout without leaking credentials or bodies to the log"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly on TLS failure without leaking credentials or bodies to the log"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly on provider throttling without leaking credentials or bodies to the log"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "fails loudly on provider rejection without leaking credentials or bodies to the log"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "exposes a sanitized submission outcome for authentication"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "exposes a sanitized submission outcome for phase-ambiguous CONN disconnect"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "exposes a sanitized submission outcome for throttled DATA"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "exposes a sanitized submission outcome for rejected DATA"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "exposes a sanitized submission outcome for disconnect during DATA"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "exposes a sanitized submission outcome for unclassified disconnect"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "malformed SMTP response codes cannot become definite rejections"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "MAIL FROM rejection 450 is a sender-wide failure, not a recipient failure"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "MAIL FROM rejection 550 is a sender-wide failure, not a recipient failure"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "RCPT TO rejection 450 remains recipient-specific"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "RCPT TO rejection 550 remains recipient-specific"
+			},
+			"to": null,
+			"reason": "Covered by \"every failure says whether the message may have gone out, and logs codes but never content or replies\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "a deadline already spent throws DeadlineExceededError without opening a connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a send ends at ten seconds or the caller's deadline, whichever is first, and takes its connection with it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "the 10-second whole-operation guard cancels the transport and closes it"
+			},
+			"to": null,
+			"reason": "Covered by \"a send ends at ten seconds or the caller's deadline, whichever is first, and takes its connection with it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "a caller deadline expiring mid-send rejects DeadlineExceededError and tears down the connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a send ends at ten seconds or the caller's deadline, whichever is first, and takes its connection with it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "the transport is given a caller-owned socket the guard can always reach"
+			},
+			"to": null,
+			"reason": "Covered by \"a send ends at ten seconds or the caller's deadline, whichever is first, and takes its connection with it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "the guard destroys the live SMTP socket so a late acceptance can never complete"
+			},
+			"to": null,
+			"reason": "Covered by \"a send ends at ten seconds or the caller's deadline, whichever is first, and takes its connection with it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "a deadline spent during transport setup never opens an SMTP connection"
+			},
+			"to": null,
+			"reason": "Covered by \"a send ends at ten seconds or the caller's deadline, whichever is first, and takes its connection with it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "the guard is armed with the budget left after setup, not the entry-time budget"
+			},
+			"to": null,
+			"reason": "Covered by \"a send ends at ten seconds or the caller's deadline, whichever is first, and takes its connection with it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "an already-spent caller deadline is definitely not submitted"
+			},
+			"to": null,
+			"reason": "Covered by \"a send ends at ten seconds or the caller's deadline, whichever is first, and takes its connection with it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "an expired deadline takes precedence over missing configuration and invalid message input"
+			},
+			"to": null,
+			"reason": "Covered by \"a send ends at ten seconds or the caller's deadline, whichever is first, and takes its connection with it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "an acceptance committed while the deadline passes still counts as delivered"
+			},
+			"to": null,
+			"reason": "Covered by \"when the clock passes the deadline during a send, a proven delivery stays delivered and anything else is a deferral\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "an unconfirmed result discovered after the deadline still defers"
+			},
+			"to": null,
+			"reason": "Covered by \"when the clock passes the deadline during a send, a proven delivery stays delivered and anything else is a deferral\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "a late acceptance after the deadline is never reported as success"
+			},
+			"to": null,
+			"reason": "Covered by \"when the clock passes the deadline during a send, a proven delivery stays delivered and anything else is a deferral\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "local SMTP integration > negotiates STARTTLS, authenticates with the SMTP token and delivers DATA over the TLS socket"
+			},
+			"to": null,
+			"reason": "Covered by \"local SMTP integration > the message, the sign-in and the envelope only travel after the connection is encrypted\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "local SMTP integration > a disconnect after the complete DATA body is ambiguous even when Nodemailer reports CONN"
+			},
+			"to": null,
+			"reason": "Covered by \"local SMTP integration > a server that hangs up after taking the whole body leaves the outcome unknown\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "local SMTP integration > fails loudly on a wire-level auth rejection"
+			},
+			"to": null,
+			"reason": "Covered by \"local SMTP integration > a refused sign-in is an authentication failure and sends no envelope\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "local SMTP integration > a caller deadline mid-greeting tears down the real socket before any SMTP command"
+			},
+			"to": null,
+			"reason": "Covered by \"local SMTP integration > a deadline cuts the real connection, whether the server never greets or stalls before the body\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "local SMTP integration > a caller deadline mid-DATA kills the session before the server consumes the body"
+			},
+			"to": null,
+			"reason": "Covered by \"local SMTP integration > a deadline cuts the real connection, whether the server never greets or stalls before the body\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "local SMTP integration > a mid-DATA teardown drains the stall timers with the session"
+			},
+			"to": null,
+			"reason": "Covered by \"local SMTP integration > a deadline cuts the real connection, whether the server never greets or stalls before the body\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/protonMail.test.ts",
+				"name": "a caller-limited guard remains a deadline when timer scheduling and the wall clock differ"
+			},
+			"to": null,
+			"reason": "Covered by \"a deadline that ends a send is a deadline even if the clock has not caught up with the timer\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "nested Turso DNS failures reach safe sweep diagnostics while moderation still runs"
+			},
+			"to": null,
+			"reason": "Covered by \"a database failure at any step is reported once under its phase, without secrets or a second charge\" in src/lib/server/billing/autotopup.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "reports a swallowed paused top-up lookup failure without changing health or replaying work"
+			},
+			"to": null,
+			"reason": "Covered by \"a Stripe failure is reported under its phase with the provider status only\" in src/lib/server/billing/autotopup.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "reports a swallowed paused top-up cancellation failure without changing health or replaying work"
+			},
+			"to": null,
+			"reason": "Covered by \"a Stripe failure is reported under its phase with the provider status only\" in src/lib/server/billing/autotopup.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "retains diagnostics appended by channel failures after the sweep payload is built"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "runs the channel with a server-side deadline inside the caller abort window"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "holds a 10-minute lease during the run and reports the result under the channel id"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "records the run afterwards: lastRunAt is set and the lease is cleared"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a failing channel run reports failure, never success"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a deadline-partial run records failed/timeout health, never success"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "an audit handle lookup failure records a user-visible health category"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a credit-starved run records failed/credits health, never success"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "an unpaid run records failed/unpaid health, keeps the last success, and still stamps the run time"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a run with no verdict (deactivated mid-run) leaves the prior health verdict untouched"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a run with no verdict (skipped as inactive) leaves the prior health verdict untouched"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a channel that failed before reads healthy again after a successful run"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a failed run persists failed health for a token failure and never touches the success fields"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a failed run persists failed health for a expired access token failure and never touches the success fields"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a failed run persists failed health for a OpenAI failure and never touches the success fields"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a failed run persists failed health for a moderation response failure and never touches the success fields"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a failed run persists failed health for a moderation request failure failure and never touches the success fields"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a failed run persists failed health for a quota failure and never touches the success fields"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a failed run persists failed health for a generic failure and never touches the success fields"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a failed run persists failed health for a expired page token failure and never touches the success fields"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a failed run persists failed health for a moderation write failure and never touches the success fields"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a bookkeeping failure in the run-recording finally cannot mask the run result"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a dry-run result writes no health verdict — preview work is not a live check (codex, PR #142)"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a mid-run reconnect skips the health write and flags the caller (codex, PR #142)"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a late live success cannot overwrite its successor lease or health"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a late live failure cannot overwrite its successor lease or health"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "preserves zero defaults for absent sweep counters without projecting arbitrary fields"
+			},
+			"to": null,
+			"reason": "Covered by \"every maintenance sweep runs once inside the shared budget, reports its own counts or failure, and never stops the others or the channel run\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "the stripe deletion outbox retry shares the cron deadline (bounded, never eats the moderation window)"
+			},
+			"to": null,
+			"reason": "Covered by \"every maintenance sweep runs once inside the shared budget, reports its own counts or failure, and never stops the others or the channel run\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "the zero-credit sweep shares the cron deadline and reports its counts"
+			},
+			"to": null,
+			"reason": "Covered by \"every maintenance sweep runs once inside the shared budget, reports its own counts or failure, and never stops the others or the channel run\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a zero-credit sweep failure surfaces in the payload without stopping moderation"
+			},
+			"to": null,
+			"reason": "Covered by \"every maintenance sweep runs once inside the shared budget, reports its own counts or failure, and never stops the others or the channel run\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "reports when sweeps consume the run budget and marks the payload exhausted"
+			},
+			"to": null,
+			"reason": "Covered by \"every maintenance sweep runs once inside the shared budget, reports its own counts or failure, and never stops the others or the channel run\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a sweep failure is reported and does not stop the channel run"
+			},
+			"to": null,
+			"reason": "Covered by \"every maintenance sweep runs once inside the shared budget, reports its own counts or failure, and never stops the others or the channel run\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a handle sweep failure is reported and does not stop the channel run"
+			},
+			"to": null,
+			"reason": "Covered by \"every maintenance sweep runs once inside the shared budget, reports its own counts or failure, and never stops the others or the channel run\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "contact notification retry shares the deadline and reports deliveries and failures"
+			},
+			"to": null,
+			"reason": "Covered by \"every maintenance sweep runs once inside the shared budget, reports its own counts or failure, and never stops the others or the channel run\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a failed signup alert send marks the tick not ok and leaves the alert queued with backoff"
+			},
+			"to": null,
+			"reason": "Covered by \"every maintenance sweep runs once inside the shared budget, reports its own counts or failure, and never stops the others or the channel run\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "contact notification database failure is surfaced without stopping the other sweeps"
+			},
+			"to": null,
+			"reason": "Covered by \"every maintenance sweep runs once inside the shared budget, reports its own counts or failure, and never stops the others or the channel run\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "contact retries get an early bounded slice of the shared cron budget"
+			},
+			"to": null,
+			"reason": "Covered by \"every maintenance sweep runs once inside the shared budget, reports its own counts or failure, and never stops the others or the channel run\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "the welcome sweep gets a 12-second slice so a slow Proton submission is not cut off mid-send"
+			},
+			"to": null,
+			"reason": "Covered by \"every maintenance sweep runs once inside the shared budget, reports its own counts or failure, and never stops the others or the channel run\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "welcome enrollment item errors fail cron health while retaining successful delivery counts"
+			},
+			"to": null,
+			"reason": "Covered by \"every maintenance sweep runs once inside the shared budget, reports its own counts or failure, and never stops the others or the channel run\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "rejects a request with no secret at all"
+			},
+			"to": null,
+			"reason": "Covered by \"only the configured secret starts a tick, as a bearer token or, with no header sent, as the query parameter\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "rejects a wrong secret in both query and header without logging the provided value"
+			},
+			"to": null,
+			"reason": "Covered by \"only the configured secret starts a tick, as a bearer token or, with no header sent, as the query parameter\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "rejects length-mismatched secrets without throwing a 500"
+			},
+			"to": null,
+			"reason": "Covered by \"only the configured secret starts a tick, as a bearer token or, with no header sent, as the query parameter\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "rejects a malformed Authorization header even with a valid query secret"
+			},
+			"to": null,
+			"reason": "Covered by \"only the configured secret starts a tick, as a bearer token or, with no header sent, as the query parameter\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "rejects a non-Bearer scheme even when its tail is the secret"
+			},
+			"to": null,
+			"reason": "Covered by \"only the configured secret starts a tick, as a bearer token or, with no header sent, as the query parameter\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "accepts the plan-documented query secret for manual…"
+			},
+			"to": null,
+			"reason": "Covered by \"only the configured secret starts a tick, as a bearer token or, with no header sent, as the query parameter\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "accepts the Authorization bearer secret without a q…"
+			},
+			"to": null,
+			"reason": "Covered by \"only the configured secret starts a tick, as a bearer token or, with no header sent, as the query parameter\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a dry run skips the zero-credit account sweep entirely (I8)"
+			},
+			"to": null,
+			"reason": "Covered by \"a dry run skips every sweep and the quota write, names each one, and still previews the channel\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a dry run skips the consent e-mail sweep entirely (I8)"
+			},
+			"to": null,
+			"reason": "Covered by \"a dry run skips every sweep and the quota write, names each one, and still previews the channel\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a dry run skips the commenter-handle sweep entirely (I8)"
+			},
+			"to": null,
+			"reason": "Covered by \"a dry run skips every sweep and the quota write, names each one, and still previews the channel\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "dry runs never send signup alerts"
+			},
+			"to": null,
+			"reason": "Covered by \"a dry run skips every sweep and the quota write, names each one, and still previews the channel\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "dry runs never send or claim contact notifications"
+			},
+			"to": null,
+			"reason": "Covered by \"a dry run skips every sweep and the quota write, names each one, and still previews the channel\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "welcome sweep is authenticated, skipped in dry-run and reports uncertain submissions in cron health"
+			},
+			"to": null,
+			"reason": "Covered by \"a dry run skips every sweep and the quota write, names each one, and still previews the channel\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "fails loudly when CRON_SECRET is not configured"
+			},
+			"to": null,
+			"reason": "Covered by \"a deployment without a secret, or with an unclear dry-run switch, refuses to run anything and says which setting is wrong\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "an invalid DRY_RUN fails loudly at the entry — no sweep runs live"
+			},
+			"to": null,
+			"reason": "Covered by \"a deployment without a secret, or with an unclear dry-run switch, refuses to run anything and says which setting is wrong\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "logs when there is no active, unleased channel to run"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick that gets no work, loses it, or claims it too late starts nothing and leaves every channel as it was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "exits cleanly when the atomic claim matches 0 rows (concurrent claimant)"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick that gets no work, loses it, or claims it too late starts nothing and leaves every channel as it was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "does not select or claim a channel whose lease is still held"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick that gets no work, loses it, or claims it too late starts nothing and leaves every channel as it was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "does not select a paused (inactive) channel"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick that gets no work, loses it, or claims it too late starts nothing and leaves every channel as it was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "budget expiring during claim commit does not dispatch live work or stamp false health"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick that gets no work, loses it, or claims it too late starts nothing and leaves every channel as it was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "budget expiring during claim commit does not dispatch preview work or stamp false health"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick that gets no work, loses it, or claims it too late starts nothing and leaves every channel as it was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "scheduler transaction errors fail loudly without starting an unclaimed workload"
+			},
+			"to": null,
+			"reason": "Covered by \"a tick that gets no work, loses it, or claims it too late starts nothing and leaves every channel as it was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "logs the claimed channel id and resume state"
+			},
+			"to": null,
+			"reason": "Covered by \"a run is recorded as what it was: only a finished live check counts as healthy, and a row that is no longer this run's is left alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "selects the least-recently-run channel first"
+			},
+			"to": null,
+			"reason": "Covered by \"each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel\" in src/lib/server/cronWorkload.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a channel with an unfinished history scan waits its least-recently-run turn"
+			},
+			"to": null,
+			"reason": "Covered by \"each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel\" in src/lib/server/cronWorkload.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "disabled history does not starve an older channel or claim first-position priority"
+			},
+			"to": null,
+			"reason": "Covered by \"each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel\" in src/lib/server/cronWorkload.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a channel with a drain in flight waits for older ordinary channels"
+			},
+			"to": null,
+			"reason": "Covered by \"each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel\" in src/lib/server/cronWorkload.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a never-attempted pending row drains regardless of plant age — queue age is not a crash signal"
+			},
+			"to": null,
+			"reason": "Covered by \"each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel\" in src/lib/server/cronWorkload.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a deadline-aborted preview re-drains while its first attempt is still inside the window"
+			},
+			"to": null,
+			"reason": "Covered by \"each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel\" in src/lib/server/cronWorkload.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a deadline-aborted preview still gets its retry tick on the documented */15 cadence"
+			},
+			"to": null,
+			"reason": "Covered by \"each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel\" in src/lib/server/cronWorkload.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "feedback retries alternate with live moderation across ticks and module restarts"
+			},
+			"to": null,
+			"reason": "Covered by \"each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel\" in src/lib/server/cronWorkload.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a steady queue of successful previews cannot starve the live rotation"
+			},
+			"to": null,
+			"reason": "Covered by \"each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel\" in src/lib/server/cronWorkload.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "live rotation breaks equal last-run timestamps by channel id"
+			},
+			"to": null,
+			"reason": "Covered by \"each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel\" in src/lib/server/cronWorkload.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "an attempted preview remains eligible at 20 minutes for alternating slow-cadence ticks"
+			},
+			"to": null,
+			"reason": "Covered by \"each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel\" in src/lib/server/cronWorkload.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "an attempted preview remains eligible at 30 minutes for alternating slow-cadence ticks"
+			},
+			"to": null,
+			"reason": "Covered by \"each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel\" in src/lib/server/cronWorkload.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "an attempted preview remains eligible at 35 minutes for alternating slow-cadence ticks"
+			},
+			"to": null,
+			"reason": "Covered by \"each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel\" in src/lib/server/cronWorkload.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a fifteen-minute schedule retries the preview after an intervening live turn and preserves live health"
+			},
+			"to": null,
+			"reason": "Covered by \"each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel\" in src/lib/server/cronWorkload.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "history feedback runs after moderation and is not attempted twice in the same tick"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "history digest failure does not prevent moderation or trigger a second digest attempt in the same tick"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "drains one dry-run window page after the normal run and persists the continuation"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "clears the drain state when the dry-run window completes"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "rejects non-Boolean drain completion without changing its checkpoint: undefined"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "rejects non-Boolean drain completion without changing its checkpoint: null"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "rejects non-Boolean drain completion without changing its checkpoint: 0"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "rejects non-Boolean drain completion without changing its checkpoint: 1"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "rejects non-Boolean drain completion without changing its checkpoint: true"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "rejects non-Boolean drain completion without changing its checkpoint: false"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a drain failure is loud, surfaced in the payload, and never masks the normal run"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a channel without a drain runs once and reports no window work"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a preview replanted mid-invocation survives a stale drain completing"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a preview replanted mid-invocation survives a stale drain continuation write"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "an unpaid org never takes a cron tick, even when its channel is the least recently run"
+			},
+			"to": null,
+			"reason": "Covered by \"ticks go only to channels whose organization can pay, and an unreadable complimentary list turns them red without stopping those\" in src/routes/api/cron/cron.gate.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "erases consent e-mails older than 10 years, keeping the anonymized row"
+			},
+			"to": null,
+			"reason": "Covered by \"personal details past their retention period are erased by a live tick, which counts them and keeps the records; a dry run erases nothing\" in src/routes/api/cron/cron.gate.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "erases commenter handles older than 30 days from both handle-bearing tables, keeping the rows"
+			},
+			"to": null,
+			"reason": "Covered by \"personal details past their retention period are erased by a live tick, which counts them and keeps the records; a dry run erases nothing\" in src/routes/api/cron/cron.gate.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a live hosted tick sends the queued signup alert within the contact notification window"
+			},
+			"to": null,
+			"reason": "Covered by \"each run sends the oldest due alert and records exactly what happened to it\" in src/lib/server/signupAlert.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "drains the oldest pending feedback preview under a fresh lease — the rotation waits a tick"
+			},
+			"to": null,
+			"reason": "Covered by \"a waiting preview takes the whole tick, returns counts without any comment text, and stays resumable when time runs out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a deadline-aborted preview stays pending for the next tick and releases the lease"
+			},
+			"to": null,
+			"reason": "Covered by \"a waiting preview takes the whole tick, returns counts without any comment text, and stays resumable when time runs out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a failed preview drain is surfaced and ends the tick — the rotation defers (I10)"
+			},
+			"to": null,
+			"reason": "Covered by \"a waiting preview takes the whole tick, returns counts without any comment text, and stays resumable when time runs out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "the drain is bounded: only the oldest pending preview runs per tick (I10)"
+			},
+			"to": null,
+			"reason": "Covered by \"a waiting preview takes the whole tick, returns counts without any comment text, and stays resumable when time runs out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a lease-release failure after a drained preview marks the tick failed but keeps the lease bounded"
+			},
+			"to": null,
+			"reason": "Covered by \"a waiting preview takes the whole tick, returns counts without any comment text, and stays resumable when time runs out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a preview drain that spends the budget never claims a channel onto a dead deadline"
+			},
+			"to": null,
+			"reason": "Covered by \"a waiting preview takes the whole tick, returns counts without any comment text, and stays resumable when time runs out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a pending preview on a leased channel is not drained — the plant lease covers its window"
+			},
+			"to": null,
+			"reason": "Covered by \"previews that can no longer finish are closed, oldest first and 25 a tick, but never under a live lease and never for waiting long\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a pending preview on a paused channel is never drained and finalizes — it has no opportunity"
+			},
+			"to": null,
+			"reason": "Covered by \"previews that can no longer finish are closed, oldest first and 25 a tick, but never under a live lease and never for waiting long\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a pending preview older than the stale window is finalized loudly, not retried forever"
+			},
+			"to": null,
+			"reason": "Covered by \"previews that can no longer finish are closed, oldest first and 25 a tick, but never under a live lease and never for waiting long\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a stale pending row on a active channel survives under a live lease"
+			},
+			"to": null,
+			"reason": "Covered by \"previews that can no longer finish are closed, oldest first and 25 a tick, but never under a live lease and never for waiting long\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a stale pending row on a paused channel survives under a live lease"
+			},
+			"to": null,
+			"reason": "Covered by \"previews that can no longer finish are closed, oldest first and 25 a tick, but never under a live lease and never for waiting long\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a stale pending row with an expired channel lease still finalizes"
+			},
+			"to": null,
+			"reason": "Covered by \"previews that can no longer finish are closed, oldest first and 25 a tick, but never under a live lease and never for waiting long\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a stale pending row with a deleted channel still finalizes"
+			},
+			"to": null,
+			"reason": "Covered by \"previews that can no longer finish are closed, oldest first and 25 a tick, but never under a live lease and never for waiting long\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "the stale sweep is bounded — an outage backlog finalizes across ticks"
+			},
+			"to": null,
+			"reason": "Covered by \"previews that can no longer finish are closed, oldest first and 25 a tick, but never under a live lease and never for waiting long\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a failing live run with a dry-run boundary cannot starve another channel"
+			},
+			"to": null,
+			"reason": "Covered by \"channels take turns: each gets one run per round, however many of the others keep failing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a failing preview run with a dry-run boundary cannot starve another channel"
+			},
+			"to": null,
+			"reason": "Covered by \"channels take turns: each gets one run per round, however many of the others keep failing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a multi-page dry-run yields to live moderation and resumes its saved page on its next turn"
+			},
+			"to": null,
+			"reason": "Covered by \"channels take turns: each gets one run per round, however many of the others keep failing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.test.ts",
+				"name": "a failed stale-preview cleanup is surfaced without blocking eligible live moderation"
+			},
+			"to": null,
+			"reason": "Covered by \"a cleanup that fails turns the tick red but the channel is still checked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "normal sweeps automatically enroll all existing hosted users across bounded pages without a caller cursor"
+			},
+			"to": null,
+			"reason": "Covered by \"run after run, every account that may be welcomed gets one mail, and no other account gets any\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "historical unknown and never-sent enroll; terminal states and markers cannot pin the next page"
+			},
+			"to": null,
+			"reason": "Covered by \"run after run, every account that may be welcomed gets one mail, and no other account gets any\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "official hosting automatically enrolls and sends with welcome switch undefined"
+			},
+			"to": null,
+			"reason": "Covered by \"run after run, every account that may be welcomed gets one mail, and no other account gets any\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "official hosting automatically enrolls and sends with welcome switch "
+			},
+			"to": null,
+			"reason": "Covered by \"run after run, every account that may be welcomed gets one mail, and no other account gets any\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "official hosting automatically enrolls and sends with welcome switch true"
+			},
+			"to": null,
+			"reason": "Covered by \"run after run, every account that may be welcomed gets one mail, and no other account gets any\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "overlapping discovery, signup enrollment and repeated cron have only one campaign record and send"
+			},
+			"to": null,
+			"reason": "Covered by \"run after run, every account that may be welcomed gets one mail, and no other account gets any\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "a new template version cannot reenroll an already accepted campaign"
+			},
+			"to": null,
+			"reason": "Covered by \"run after run, every account that may be welcomed gets one mail, and no other account gets any\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "unclassified historical cohorts and another campaign do not exclude this welcome"
+			},
+			"to": null,
+			"reason": "Covered by \"run after run, every account that may be welcomed gets one mail, and no other account gets any\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "disabled, dry-run and self-hosted sweeps leave no enrollment or mail: { WELCOME_EMAIL_ENABLED: 'false' }"
+			},
+			"to": null,
+			"reason": "Covered by \"with sending off, in a dry run, self-hosted, or out of time, a run does nothing at all\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "disabled, dry-run and self-hosted sweeps leave no enrollment or mail: { MODERATY_DEPLOYMENT: 'self-hosted' }"
+			},
+			"to": null,
+			"reason": "Covered by \"with sending off, in a dry run, self-hosted, or out of time, a run does nothing at all\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "disabled, dry-run and self-hosted sweeps leave no enrollment or mail: { MODERATY_DEPLOYMENT: undefined }"
+			},
+			"to": null,
+			"reason": "Covered by \"with sending off, in a dry run, self-hosted, or out of time, a run does nothing at all\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "disabled, dry-run and self-hosted sweeps leave no enrollment or mail: { DRY_RUN: 'true' }"
+			},
+			"to": null,
+			"reason": "Covered by \"with sending off, in a dry run, self-hosted, or out of time, a run does nothing at all\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "disabled, dry-run and self-hosted sweeps leave no enrollment or mail: { DRY_RUN: undefined }"
+			},
+			"to": null,
+			"reason": "Covered by \"with sending off, in a dry run, self-hosted, or out of time, a run does nothing at all\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "an already spent deadline makes no enrollment"
+			},
+			"to": null,
+			"reason": "Covered by \"with sending off, in a dry run, self-hosted, or out of time, a run does nothing at all\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "concurrent candidate reads converge on one durable enrollment"
+			},
+			"to": null,
+			"reason": "Covered by \"two walks never share a page: a second one waits out the first one's minute, then takes over for good\" in src/lib/server/welcomeDiscovery.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "a failed enrollment preserves successful rows, continues the page, and resumes next sweep"
+			},
+			"to": null,
+			"reason": "Covered by \"accounts that cannot be enrolled never hold up the others, and are tried again on the next walk\" in src/lib/server/welcomeDiscovery.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "persistent enrollment failure after busy retries cannot block other accounts or queued delivery"
+			},
+			"to": null,
+			"reason": "Covered by \"accounts that cannot be enrolled never hold up the others, and are tried again on the next walk\" in src/lib/server/welcomeDiscovery.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "queued welcomes keep making progress when every discovery run exhausts its deadline"
+			},
+			"to": null,
+			"reason": "Covered by \"waiting welcomes still go out when looking for new accounts always takes up the rest of the run\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "enrollment stops between accounts when the shared deadline expires, then resumes"
+			},
+			"to": null,
+			"reason": "Covered by \"a walk that runs out of time stops after the account it was on, even a failed one, and the next goes on from there\" in src/lib/server/welcomeDiscovery.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "discovery rechecks a concurrent deleted account change transactionally"
+			},
+			"to": null,
+			"reason": "Covered by \"an account that is deleted, welcomed or suppressed just before its turn is not queued\" in src/lib/server/welcomeDiscovery.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "discovery rechecks a concurrent accepted account change transactionally"
+			},
+			"to": null,
+			"reason": "Covered by \"an account that is deleted, welcomed or suppressed just before its turn is not queued\" in src/lib/server/welcomeDiscovery.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "discovery rechecks a concurrent suppressed account change transactionally"
+			},
+			"to": null,
+			"reason": "Covered by \"an account that is deleted, welcomed or suppressed just before its turn is not queued\" in src/lib/server/welcomeDiscovery.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeAutomaticEnrollment.test.ts",
+				"name": "a fresh uncertain automatic send is held through repeated discovery and an expired lease"
+			},
+			"to": null,
+			"reason": "Covered by \"a run cut off at any point loses nobody and mails nobody twice\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "committed queue is unique per campaign, version edits do not reenroll, acceptance follows SMTP"
+			},
+			"to": null,
+			"reason": "Covered by \"only an account not yet welcomed is queued, once, and only for good if its sign-up is\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "a rolled-back transaction cannot leave a welcome intent"
+			},
+			"to": null,
+			"reason": "Covered by \"only an account not yet welcomed is queued, once, and only for good if its sign-up is\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "deleted accounts cannot acquire fresh welcome metadata through enrollment"
+			},
+			"to": null,
+			"reason": "Covered by \"only an account not yet welcomed is queued, once, and only for good if its sign-up is\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "uses the current account address and no consent-log address"
+			},
+			"to": null,
+			"reason": "Covered by \"a welcome goes only to an address mail can reach, as it stands when it is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "rejects unusable recipient sub@accounts.google.com before enrollment"
+			},
+			"to": null,
+			"reason": "Covered by \"a welcome goes only to an address mail can reach, as it stands when it is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "rejects unusable recipient bad before enrollment"
+			},
+			"to": null,
+			"reason": "Covered by \"a welcome goes only to an address mail can reach, as it stands when it is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "rejects unusable recipient x@y before enrollment"
+			},
+			"to": null,
+			"reason": "Covered by \"a welcome goes only to an address mail can reach, as it stands when it is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "rejects unusable recipient list,a@example.com before enrollment"
+			},
+			"to": null,
+			"reason": "Covered by \"a welcome goes only to an address mail can reach, as it stands when it is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "rejects unusable recipient x\r\n@example.com before enrollment"
+			},
+			"to": null,
+			"reason": "Covered by \"a welcome goes only to an address mail can reach, as it stands when it is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "suppresses an invalid DNS label before enrollment: one@foo-.bar.com"
+			},
+			"to": null,
+			"reason": "Covered by \"a welcome goes only to an address mail can reach, as it stands when it is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "suppresses an invalid DNS label before enrollment: one@foo.-bar.com"
+			},
+			"to": null,
+			"reason": "Covered by \"a welcome goes only to an address mail can reach, as it stands when it is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "suppresses an invalid DNS label before enrollment: one@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com"
+			},
+			"to": null,
+			"reason": "Covered by \"a welcome goes only to an address mail can reach, as it stands when it is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "recipient recheck rejects a newly invalid domain label before SMTP"
+			},
+			"to": null,
+			"reason": "Covered by \"a welcome goes only to an address mail can reach, as it stands when it is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "valid IDNA A-label recipients enroll and reach SMTP: one@example.xn--p1ai"
+			},
+			"to": null,
+			"reason": "Covered by \"a welcome goes only to an address mail can reach, as it stands when it is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "valid IDNA A-label recipients enroll and reach SMTP: one@xn--e1afmkfd.xn--p1ai"
+			},
+			"to": null,
+			"reason": "Covered by \"a welcome goes only to an address mail can reach, as it stands when it is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "invalid IDNA and numeric TLDs stay excluded: one@example.xn--a"
+			},
+			"to": null,
+			"reason": "Covered by \"a welcome goes only to an address mail can reach, as it stands when it is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "invalid IDNA and numeric TLDs stay excluded: one@example.xn--"
+			},
+			"to": null,
+			"reason": "Covered by \"a welcome goes only to an address mail can reach, as it stands when it is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "invalid IDNA and numeric TLDs stay excluded: one@example.123"
+			},
+			"to": null,
+			"reason": "Covered by \"a welcome goes only to an address mail can reach, as it stands when it is sent\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "self-hosted deployments and the explicit send kill switch never send"
+			},
+			"to": null,
+			"reason": "Covered by \"with sending off, in a dry run, self-hosted, or out of time, a run does nothing at all\" in src/lib/server/welcomeAutomaticEnrollment.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "rechecks deleted before each attempt"
+			},
+			"to": null,
+			"reason": "Covered by \"an account that may no longer be welcomed is passed over at the last moment, and the reason is kept\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "rechecks synthetic before each attempt"
+			},
+			"to": null,
+			"reason": "Covered by \"an account that may no longer be welcomed is passed over at the last moment, and the reason is kept\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "rechecks suppressed before each attempt"
+			},
+			"to": null,
+			"reason": "Covered by \"an account that may no longer be welcomed is passed over at the last moment, and the reason is kept\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "rechecks non-hosted before each attempt"
+			},
+			"to": null,
+			"reason": "Covered by \"an account that may no longer be welcomed is passed over at the last moment, and the reason is kept\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "a terminal marker on a queued row cannot block later recipients: { suppressionReason: 'operator' }"
+			},
+			"to": null,
+			"reason": "Covered by \"an account that may no longer be welcomed is passed over at the last moment, and the reason is kept\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "a terminal marker on a queued row cannot block later recipients: { …(1) }"
+			},
+			"to": null,
+			"reason": "Covered by \"an account that may no longer be welcomed is passed over at the last moment, and the reason is kept\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "a deletion committed after the backfill page read is rechecked inside each enrollment transaction"
+			},
+			"to": null,
+			"reason": "Covered by \"an account that may no longer be welcomed is passed over at the last moment, and the reason is kept\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "concurrent claims have one sender and cannot take a live lease"
+			},
+			"to": null,
+			"reason": "Covered by \"however many deliveries overlap, one mail goes out a minute, even if its account is deleted on the way\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "global throttle prevents multiple recipients across overlapping cron ticks"
+			},
+			"to": null,
+			"reason": "Covered by \"however many deliveries overlap, one mail goes out a minute, even if its account is deleted on the way\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "recipient deletion during pending SMTP cannot release campaign pacing"
+			},
+			"to": null,
+			"reason": "Covered by \"however many deliveries overlap, one mail goes out a minute, even if its account is deleted on the way\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "simultaneous fresh claims for distinct recipients share one campaign slot"
+			},
+			"to": null,
+			"reason": "Covered by \"however many deliveries overlap, one mail goes out a minute, even if its account is deleted on the way\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "expired in-flight leases become ambiguous and never automatically retry"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "an expired pre-submission claim safely resumes"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "definite failure backs off with stable identity and bounded attempts"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "uncertain submission stays ambiguous: Error: connection ended after DATA"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "uncertain submission stays ambiguous: Error: timed out"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "definite rejection is terminal, not marked accepted"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "a deadline proven to precede transport submission defers without consuming send attempts"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "a deployment-wide transport outage never exhausts a recipient budget: Error: PROTON_SMTP_TOKEN is not configured"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "a deployment-wide transport outage never exhausts a recipient budget: Error: authentication failure"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "a deployment-wide transport outage never exhausts a recipient budget: Error: TLS failure"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "a deployment-wide transport outage never exhausts a recipient budget: Error: DNS failure"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "transport outages put a durable campaign cooldown on the next user: Error: missing token"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "transport outages put a durable campaign cooldown on the next user: Error: auth failure"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "transport outages put a durable campaign cooldown on the next user: Error: TLS failure"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "transport outages put a durable campaign cooldown on the next user: Error: DNS failure"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "transport outages preserve the existing nonzero attempt history exactly: Error: missing token"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "transport outages preserve the existing nonzero attempt history exactly: Error: auth failure"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "transport outages preserve the existing nonzero attempt history exactly: Error: TLS failure"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "transport outages preserve the existing nonzero attempt history exactly: Error: DNS failure"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "an explicitly uncertain outcome remains ambiguous even with a transport-outage category"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "deleting the failed recipient cannot erase the transport outage cooldown"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "sender-policy rejection preserves retry history and pauses other recipients"
+			},
+			"to": null,
+			"reason": "Covered by \"each account gets one welcome: sure failures are retried with growing pauses, doubtful ones never, and outages cost nobody a try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "backfill includes missing, historical unknown and never-sent, but excludes accepted/ambiguous/suppressed; preview is count-only"
+			},
+			"to": null,
+			"reason": "Covered by \"the operator preview counts exactly what batches of any size then queue, and neither touches another account\" in src/lib/server/welcomeDiscovery.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "backfill rejects invalid or unbounded batches"
+			},
+			"to": null,
+			"reason": "Covered by \"the operator commands refuse a batch that is not one to twenty-five accounts, and any deployment but the hosted one\" in src/lib/server/welcomeDiscovery.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "copy escapes personalization and accurately distinguishes channel setup, used preview and member roles"
+			},
+			"to": null,
+			"reason": "Covered by \"the advice fits the reader: who can connect a channel, and whether a free preview is left to use\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "copy does not call all channels paused when an active channel has already used its preview"
+			},
+			"to": null,
+			"reason": "Covered by \"the advice fits the reader: who can connect a channel, and whether a free preview is left to use\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "a provider acceptance followed by failed persistence becomes ambiguous after restart"
+			},
+			"to": null,
+			"reason": "Covered by \"a mail the provider took but the database could not record is never sent again\" in src/lib/server/welcomeAutomaticEnrollment.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "a lost claim cannot report a failure transition it did not persist: Error: uncertain"
+			},
+			"to": null,
+			"reason": "Covered by \"a mail the provider took but the database could not record is never sent again\" in src/lib/server/welcomeAutomaticEnrollment.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "a lost claim cannot report a failure transition it did not persist: Error: throttled"
+			},
+			"to": null,
+			"reason": "Covered by \"a mail the provider took but the database could not record is never sent again\" in src/lib/server/welcomeAutomaticEnrollment.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "a lost claim cannot report a failure transition it did not persist: Error: auth failure"
+			},
+			"to": null,
+			"reason": "Covered by \"a mail the provider took but the database could not record is never sent again\" in src/lib/server/welcomeAutomaticEnrollment.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "account deletion erases its welcome record inside account teardown"
+			},
+			"to": null,
+			"reason": "Covered by \"a deleted account loses its welcome record and never gets another\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "current multi-team context respects membership and moderation preview state, independently of feedback"
+			},
+			"to": null,
+			"reason": "Covered by \"the advice follows the teams and channels of the moment, and only the reader's own\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "channel context is refreshed after the fresh account read"
+			},
+			"to": null,
+			"reason": "Covered by \"the advice follows the teams and channels of the moment, and only the reader's own\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "count-only status and recurring cron health keep ambiguous outcomes visible until reconciliation"
+			},
+			"to": null,
+			"reason": "Covered by \"a run frees what dead workers left, sends the longest-waiting welcome, and reports it all\" in src/lib/server/welcomeAutomaticEnrollment.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "cron health is a bounded ambiguity indicator while operator status retains full counts"
+			},
+			"to": null,
+			"reason": "Covered by \"a run frees what dead workers left, sends the longest-waiting welcome, and reports it all\" in src/lib/server/welcomeAutomaticEnrollment.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "ambiguity health remains a presence flag when a new unknown outcome joins an existing row"
+			},
+			"to": null,
+			"reason": "Covered by \"a run frees what dead workers left, sends the longest-waiting welcome, and reports it all\" in src/lib/server/welcomeAutomaticEnrollment.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "existing ambiguity stays visible if the recovery budget runs out"
+			},
+			"to": null,
+			"reason": "Covered by \"a run frees what dead workers left, sends the longest-waiting welcome, and reports it all\" in src/lib/server/welcomeAutomaticEnrollment.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "bad membership context is suppressed and cannot poison every subsequent sweep"
+			},
+			"to": null,
+			"reason": "Covered by \"an account whose team role makes no sense is set aside with its reason, and the next one is welcomed\" in src/lib/server/welcomeAutomaticEnrollment.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "malformed origin produces a sanitized actionable category without claiming a user"
+			},
+			"to": null,
+			"reason": "Covered by \"an address the app cannot be opened at stops the send before the account is claimed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "a health database failure cannot expose SQL or bound values through the welcome sweep"
+			},
+			"to": null,
+			"reason": "Covered by \"a database failure stops the run with an error that says nothing private, and claims stay as they were\" in src/lib/server/welcomeAutomaticEnrollment.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeEmail.test.ts",
+				"name": "a recovery database failure cannot expose SQL or bound values through the welcome sweep"
+			},
+			"to": null,
+			"reason": "Covered by \"a database failure stops the run with an error that says nothing private, and claims stay as they were\" in src/lib/server/welcomeAutomaticEnrollment.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiscovery.test.ts",
+				"name": "a mostly enrolled population costs at most one raw user page per tick"
+			},
+			"to": null,
+			"reason": "Covered by \"one page costs the same however many accounts were already welcomed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiscovery.test.ts",
+				"name": "terminal pages advance durably until a later eligible account is reached"
+			},
+			"to": null,
+			"reason": "Covered by \"discovery walks every account in order, a page at a time, queues each one not yet welcomed once, and starts over\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiscovery.test.ts",
+				"name": "a finite traversal wraps to backdated and newly eligible accounts despite later inserts"
+			},
+			"to": null,
+			"reason": "Covered by \"accounts that appear during a walk are reached by the end of the next one, however many keep arriving\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiscovery.test.ts",
+				"name": "a repeatedly failing low account cannot pin the page and is retried after wrap"
+			},
+			"to": null,
+			"reason": "Covered by \"accounts that cannot be enrolled never hold up the others, and are tried again on the next walk\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiscovery.test.ts",
+				"name": "deadline expiry commits the last inspected id and resumes unprocessed ids"
+			},
+			"to": null,
+			"reason": "Covered by \"a walk that runs out of time stops after the account it was on, even a failed one, and the next goes on from there\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiscovery.test.ts",
+				"name": "a slow failed enrollment checkpoints before expiry cleanup so later accounts remain reachable"
+			},
+			"to": null,
+			"reason": "Covered by \"a walk that runs out of time stops after the account it was on, even a failed one, and the next goes on from there\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiscovery.test.ts",
+				"name": "a failed expired worker cannot checkpoint over a successor token"
+			},
+			"to": null,
+			"reason": "Covered by \"a worker that lost its turn while an enrollment failed leaves its successor's place alone\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiscovery.test.ts",
+				"name": "overlapping discoveries cannot inspect the same campaign page while its lease is active"
+			},
+			"to": null,
+			"reason": "Covered by \"two walks never share a page: a second one waits out the first one's minute, then takes over for good\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiscovery.test.ts",
+				"name": "an expired worker cannot rewind the cursor after a successor takes over"
+			},
+			"to": null,
+			"reason": "Covered by \"two walks never share a page: a second one waits out the first one's minute, then takes over for good\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a live run that is skipped makes no reply recheck call"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a live run that is dry run makes no reply recheck call"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a live run that is partial makes no reply recheck call"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a live run that is out of credits makes no reply recheck call"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a live run that is unpaid makes no reply recheck call"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a channel with reply moderation off makes no reply recheck call and fetches no token"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "an eligible channel runs one recheck with the fresh row, a token provider and the tick deadline"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "the recheck receives the setting as it stands after the live run"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a setting turned off during the live run makes no reply recheck call"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "the recheck runs after the live run and before the dry-run drain and the digest"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a recheck error is reported in its own field, leaves run health as the live run wrote it, and the digest still runs"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a channel deactivated during the recheck reports a deactivated partial, with no error and no health change"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "an enforcement failure inside the recheck is classified, never returned, and its text stays out of the body and the logs"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "under DRY_RUN=true a dry live run never reaches the recheck"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a reply the owner must decide is returned in the replySweep payload as replyActionFailures"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a tick that parks no reply has no replyActionFailures key in the replySweep payload"
+			},
+			"to": null,
+			"reason": "Covered by \"after the live run come the reply recheck, one page of a waiting preview and the digest, and no failure among them touches the run's health or the others\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a channel with a history scan running reports skipped with its reason and fetches no token"
+			},
+			"to": null,
+			"reason": "Covered by \"a token is fetched, and YouTube asked, only when the recheck is due and has time; its outcome never changes the live run's health\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "with exactly the minimum left after the live run, the recheck is called 1 time(s)"
+			},
+			"to": null,
+			"reason": "Covered by \"a token is fetched, and YouTube asked, only when the recheck is due and has time; its outcome never changes the live run's health\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "with one millisecond under the minimum left after the live run, the recheck is called 1 time(s)"
+			},
+			"to": null,
+			"reason": "Covered by \"a token is fetched, and YouTube asked, only when the recheck is due and has time; its outcome never changes the live run's health\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "with 7999 ms left after the live run, the sweep itself reports no-time and no token is fetched"
+			},
+			"to": null,
+			"reason": "Covered by \"a token is fetched, and YouTube asked, only when the recheck is due and has time; its outcome never changes the live run's health\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "an idle tick, with the channel checked a minute ago, refreshes no token and makes no sweep fetch"
+			},
+			"to": null,
+			"reason": "Covered by \"a token is fetched, and YouTube asked, only when the recheck is due and has time; its outcome never changes the live run's health\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a due, eligible tick refreshes the token exactly once and fetches its first page with it"
+			},
+			"to": null,
+			"reason": "Covered by \"a token is fetched, and YouTube asked, only when the recheck is due and has time; its outcome never changes the live run's health\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a failed token refresh is reported as replySweepError, leaves run health and the digest alone, and fetches nothing"
+			},
+			"to": null,
+			"reason": "Covered by \"a token is fetched, and YouTube asked, only when the recheck is due and has time; its outcome never changes the live run's health\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a non-dry live run under DRY_RUN=true reaches the real gate, which refuses with dry-run and writes no reply column"
+			},
+			"to": null,
+			"reason": "Covered by \"a token is fetched, and YouTube asked, only when the recheck is due and has time; its outcome never changes the live run's health\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "the real recheck on an empty fetch finishes the pass and writes only its checkpoint columns"
+			},
+			"to": null,
+			"reason": "Covered by \"a token is fetched, and YouTube asked, only when the recheck is due and has time; its outcome never changes the live run's health\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a normal tick flushes the quota units exactly once, and the flush adds no quotaFlushError"
+			},
+			"to": null,
+			"reason": "Covered by \"a live tick writes its YouTube quota use exactly once, however it ends, and a failed write is reported without touching the run's health\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a failed quota flush is reported as quotaFlushError and leaves the run health alone"
+			},
+			"to": null,
+			"reason": "Covered by \"a live tick writes its YouTube quota use exactly once, however it ends, and a failed write is reported without touching the run's health\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "under DRY_RUN=true the quota units are not flushed, so a dry tick writes nothing durable"
+			},
+			"to": null,
+			"reason": "Covered by \"a live tick writes its YouTube quota use exactly once, however it ends, and a failed write is reported without touching the run's health\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.replies.test.ts",
+				"name": "a tick that throws before responding still attempts its quota flush"
+			},
+			"to": null,
+			"reason": "Covered by \"a live tick writes its YouTube quota use exactly once, however it ends, and a failed write is reported without touching the run's health\" in src/routes/api/cron/cron.test.ts."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/tools/comment-search/server.test.ts",
+				"name": "GET /api/tools/comment-search > searches YouTube from the given page and returns the parsed comments, uncached"
+			},
+			"to": null,
+			"reason": "Covered by \"a well-formed request returns that page of matches, uncached, with the token for the next one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/tools/comment-search/server.test.ts",
+				"name": "GET /api/tools/comment-search > without a page token it refuses and never calls YouTube"
+			},
+			"to": null,
+			"reason": "Covered by \"a request with any part missing or malformed is refused before YouTube is asked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/tools/comment-search/server.test.ts",
+				"name": "GET /api/tools/comment-search > a bad video ID is refused before YouTube is called"
+			},
+			"to": null,
+			"reason": "Covered by \"a request with any part missing or malformed is refused before YouTube is asked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/tools/comment-search/server.test.ts",
+				"name": "GET /api/tools/comment-search > an empty search is refused before YouTube is called"
+			},
+			"to": null,
+			"reason": "Covered by \"a request with any part missing or malformed is refused before YouTube is asked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/tools/comment-search/server.test.ts",
+				"name": "GET /api/tools/comment-search > a malformed page token is refused before YouTube is called"
+			},
+			"to": null,
+			"reason": "Covered by \"a request with any part missing or malformed is refused before YouTube is asked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/tools/comment-search/server.test.ts",
+				"name": "GET /api/tools/comment-search > YouTube answering quotaExceeded (HTTP 403) becomes HTTP 503 quota_exhausted"
+			},
+			"to": null,
+			"reason": "Covered by \"what went wrong at YouTube, or in the setup, decides the status, and the key stays out of the answer\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/tools/comment-search/server.test.ts",
+				"name": "GET /api/tools/comment-search > YouTube answering commentsDisabled (HTTP 403) becomes HTTP 409 comments_disabled"
+			},
+			"to": null,
+			"reason": "Covered by \"what went wrong at YouTube, or in the setup, decides the status, and the key stays out of the answer\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/tools/comment-search/server.test.ts",
+				"name": "GET /api/tools/comment-search > YouTube answering videoNotFound (HTTP 404) becomes HTTP 404 video_unavailable"
+			},
+			"to": null,
+			"reason": "Covered by \"what went wrong at YouTube, or in the setup, decides the status, and the key stays out of the answer\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/tools/comment-search/server.test.ts",
+				"name": "GET /api/tools/comment-search > YouTube answering badRequest (HTTP 400) becomes HTTP 502 youtube_refused"
+			},
+			"to": null,
+			"reason": "Covered by \"what went wrong at YouTube, or in the setup, decides the status, and the key stays out of the answer\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/tools/comment-search/server.test.ts",
+				"name": "GET /api/tools/comment-search > YouTube answering backendError (HTTP 500) becomes HTTP 502 failed"
+			},
+			"to": null,
+			"reason": "Covered by \"what went wrong at YouTube, or in the setup, decides the status, and the key stays out of the answer\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/tools/comment-search/server.test.ts",
+				"name": "GET /api/tools/comment-search > a deployment without a YouTube key fails loudly with HTTP 500 and never calls YouTube"
+			},
+			"to": null,
+			"reason": "Covered by \"what went wrong at YouTube, or in the setup, decides the status, and the key stays out of the answer\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/tools/comment-search/server.test.ts",
+				"name": "GET /api/tools/comment-search > a visitor past the limit gets HTTP 429 with Retry-After, while another visitor still gets through"
+			},
+			"to": null,
+			"reason": "Covered by \"a visitor past the request limit is told how long to wait, and one past the daily videos is refused, while others get through\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/tools/comment-search/server.test.ts",
+				"name": "the daily video allowance on further pages > a page of a 4th video is refused with HTTP 403 video_limit and never reaches YouTube"
+			},
+			"to": null,
+			"reason": "Covered by \"a visitor past the request limit is told how long to wait, and one past the daily videos is refused, while others get through\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronWorkload.test.ts",
+				"name": "concurrent scheduler calls cannot lease the same channel or spend the same contested turn"
+			},
+			"to": null,
+			"reason": "Covered by \"claims made at the same moment never share a channel or both spend the contested turn\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronWorkload.test.ts",
+				"name": "a failed turn write rolls back the channel lease and first preview attempt without advancing the turn"
+			},
+			"to": null,
+			"reason": "Covered by \"a claim that fails at any write, loses its channel, or runs out of time leaves everything as it was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronWorkload.test.ts",
+				"name": "a failed first-attempt write rolls back the channel lease and first preview attempt without advancing the turn"
+			},
+			"to": null,
+			"reason": "Covered by \"a claim that fails at any write, loses its channel, or runs out of time leaves everything as it was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronWorkload.test.ts",
+				"name": "a zero-row channel claim does not spend the turn or mark the preview attempted"
+			},
+			"to": null,
+			"reason": "Covered by \"a claim that fails at any write, loses its channel, or runs out of time leaves everything as it was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronWorkload.test.ts",
+				"name": "budget exhausted during selection never leases a channel or spends the turn"
+			},
+			"to": null,
+			"reason": "Covered by \"a claim that fails at any write, loses its channel, or runs out of time leaves everything as it was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronWorkload.test.ts",
+				"name": "live-only work remains available while the missing preview class keeps its turn"
+			},
+			"to": null,
+			"reason": "Covered by \"each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronWorkload.test.ts",
+				"name": "a crash after a preview claim leaves the next live turn durable after lease expiry"
+			},
+			"to": null,
+			"reason": "Covered by \"each claim takes the oldest free work, alternating previews and live runs only while both wait, and leases just that channel\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronWorkload.test.ts",
+				"name": "releasing an old claim cannot clear a successor lease"
+			},
+			"to": null,
+			"reason": "Covered by \"releasing a claim never frees a channel that has since been claimed again\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronWorkload.unpaid.test.ts",
+				"name": "a pre-cap drain on an unpaid org is picked once, fetches nothing, clears, and is not picked again"
+			},
+			"to": null,
+			"reason": "Covered by \"an unpaid team’s leftover preview is picked once, reads nothing from YouTube, and is then cleared for good\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronWorkload.unpaid.test.ts",
+				"name": "a malformed complimentary list leaves the funded channel claimable and reports the bad entry by position"
+			},
+			"to": null,
+			"reason": "Covered by \"an unpaid team’s channel is never picked for a live run unless it has a preview to finish\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronWorkload.unpaid.test.ts",
+				"name": "the complimentary list is read in the same number of statements however many orgs are unpaid"
+			},
+			"to": null,
+			"reason": "Covered by \"a claim takes the same number of statements however many teams are unpaid\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronWorkload.unpaid.test.ts",
+				"name": "a busy retry of the claim transaction reports the complimentary list error once"
+			},
+			"to": null,
+			"reason": "Covered by \"a claim repeated because the database was busy neither reads the gate again nor leaves a trace of the first try\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > accepts name, e-mail, and the ticked opt-in box; normalizes case and whitespace"
+			},
+			"to": null,
+			"reason": "Covered by \"a complete form is accepted with its address in one canonical form and its message intact, or null when blank\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > accepts a legal apostrophe local part — the transport can send it"
+			},
+			"to": null,
+			"reason": "Covered by \"a complete form is accepted with its address in one canonical form and its message intact, or null when blank\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "optional contact message > stores blank message as null (undefined)"
+			},
+			"to": null,
+			"reason": "Covered by \"a complete form is accepted with its address in one canonical form and its message intact, or null when blank\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "optional contact message > stores blank message as null ()"
+			},
+			"to": null,
+			"reason": "Covered by \"a complete form is accepted with its address in one canonical form and its message intact, or null when blank\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "optional contact message > stores blank message as null ( \n\t )"
+			},
+			"to": null,
+			"reason": "Covered by \"a complete form is accepted with its address in one canonical form and its message intact, or null when blank\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "optional contact message > preserves multiline text and accepts exactly 2000 characters"
+			},
+			"to": null,
+			"reason": "Covered by \"the message limit counts each line break once and is exact\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "optional contact message > rejects all over-limit values without trimming (case 0)"
+			},
+			"to": null,
+			"reason": "Covered by \"the message limit counts each line break once and is exact\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "optional contact message > rejects all over-limit values without trimming (case 1)"
+			},
+			"to": null,
+			"reason": "Covered by \"the message limit counts each line break once and is exact\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > rejects an unticked opt-in box even with valid name and e-mail"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > rejects an empty name"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > rejects an over-long name"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > rejects invalid e-mail not-an-email"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > rejects invalid e-mail a@b"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > rejects invalid e-mail a b@example.com"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > rejects invalid e-mail @example.com"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > rejects invalid e-mail a@"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > rejects invalid e-mail a@b.example,c@d.example"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > rejects invalid e-mail a@b.example;c@d.example"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > rejects invalid e-mail Fan <fan@example.com>"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > rejects invalid e-mail a,b@example.com"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > rejects invalid e-mail a;b@example.com"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > rejects invalid e-mail x\"y@example.com"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > rejects invalid e-mail a\\b@example.com"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "parseContactForm > keeps submitted values on error so the form can re-render them"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "optional contact message > rejects multipart file values"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "rejects duplicate message values, including a text value followed by a file"
+			},
+			"to": null,
+			"reason": "Covered by \"any one broken field refuses the form, says which one, and hands back what was typed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "createOrReusePendingSubmission > the database enforces at most one pending row per e-mail (partial unique index)"
+			},
+			"to": null,
+			"reason": "Covered by \"an address has one open request at a time, which keeps its link and takes the latest details until it is confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "createOrReusePendingSubmission > a verified submission frees the pending slot for a fresh one"
+			},
+			"to": null,
+			"reason": "Covered by \"an address has one open request at a time, which keeps its link and takes the latest details until it is confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "createOrReusePendingSubmission > inserts a pending row with a random token and 7-day expiry"
+			},
+			"to": null,
+			"reason": "Covered by \"an address has one open request at a time, which keeps its link and takes the latest details until it is confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "createOrReusePendingSubmission > reuses the unexpired pending row for the same e-mail (same token) and refreshes it"
+			},
+			"to": null,
+			"reason": "Covered by \"an address has one open request at a time, which keeps its link and takes the latest details until it is confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "createOrReusePendingSubmission > reuses the pending row after expiry (slides the expiry) — one pending row per e-mail"
+			},
+			"to": null,
+			"reason": "Covered by \"an address has one open request at a time, which keeps its link and takes the latest details until it is confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "createOrReusePendingSubmission > creates a NEW row after the previous one was verified"
+			},
+			"to": null,
+			"reason": "Covered by \"an address has one open request at a time, which keeps its link and takes the latest details until it is confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "verifyContactToken > marks a valid unexpired token verified and stamps verified_at"
+			},
+			"to": null,
+			"reason": "Covered by \"an address has one open request at a time, which keeps its link and takes the latest details until it is confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "verifyContactToken > re-verifying an already verified token reports already_verified (idempotent)"
+			},
+			"to": null,
+			"reason": "Covered by \"an address has one open request at a time, which keeps its link and takes the latest details until it is confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "verifyContactToken > reports expired for an unverified token past its expiry"
+			},
+			"to": null,
+			"reason": "Covered by \"an address has one open request at a time, which keeps its link and takes the latest details until it is confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "verifyContactToken > reports invalid for an unknown token"
+			},
+			"to": null,
+			"reason": "Covered by \"an address has one open request at a time, which keeps its link and takes the latest details until it is confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "optional contact message > persists and refreshes multiline messages, then clears a blank resubmission"
+			},
+			"to": null,
+			"reason": "Covered by \"an address has one open request at a time, which keeps its link and takes the latest details until it is confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "createOrReusePendingSubmission > two concurrent submissions for the same address converge on one row and one token"
+			},
+			"to": null,
+			"reason": "Covered by \"requests sent at the same moment, even while the link is being confirmed, never open two\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "createOrReusePendingSubmission > logs the conflict and reuses the pending row when a concurrent insert collides"
+			},
+			"to": null,
+			"reason": "Covered by \"requests sent at the same moment, even while the link is being confirmed, never open two\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "isUniqueViolation > detects a SQLITE_CONSTRAINT code or UNIQUE message at any depth of the cause chain"
+			},
+			"to": null,
+			"reason": "Covered by \"only a uniqueness conflict counts as one, however deep it is wrapped, and a loop of causes ends\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "isUniqueViolation > returns false for unrelated errors and non-string messages"
+			},
+			"to": null,
+			"reason": "Covered by \"only a uniqueness conflict counts as one, however deep it is wrapped, and a loop of causes ends\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "isUniqueViolation > does not treat non-unique SQLite constraints as unique violations"
+			},
+			"to": null,
+			"reason": "Covered by \"only a uniqueness conflict counts as one, however deep it is wrapped, and a loop of causes ends\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "isUniqueViolation > terminates on a cause cycle that does not include the original error"
+			},
+			"to": null,
+			"reason": "Covered by \"only a uniqueness conflict counts as one, however deep it is wrapped, and a loop of causes ends\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "submitContactRequest > records the pending row FIRST, then sends the verification e-mail with the APP_URL link"
+			},
+			"to": null,
+			"reason": "Covered by \"a request is stored before its link is mailed, and a failed mail is retried with the same link\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "submitContactRequest > propagates a send failure loudly and leaves the pending row for retry"
+			},
+			"to": null,
+			"reason": "Covered by \"a request is stored before its link is mailed, and a failed mail is retried with the same link\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "buildVerificationEmail > embeds the link in subject-agnostic text and HTML parts"
+			},
+			"to": null,
+			"reason": "Covered by \"a request is stored before its link is mailed, and a failed mail is retried with the same link\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "optional contact message > verification send failure preserves message and retry uses the same row without exposing it in mail"
+			},
+			"to": null,
+			"reason": "Covered by \"a request is stored before its link is mailed, and a failed mail is retried with the same link\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contact.test.ts",
+				"name": "submitContactRequest > fails loudly when APP_URL is not configured, before touching the database"
+			},
+			"to": null,
+			"reason": "Covered by \"without a public address nothing is stored or sent, and the error names the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contactNotification.test.ts",
+				"name": "verified contact notifications > builds safe text and escaped multiline HTML with a fixed recipient and reply address"
+			},
+			"to": null,
+			"reason": "Covered by \"the notice goes to the contact inbox, answers go to the sender, and both parts say the same with no live markup\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contactNotification.test.ts",
+				"name": "verified contact notifications > renders the no-message case explicitly"
+			},
+			"to": null,
+			"reason": "Covered by \"the notice goes to the contact inbox, answers go to the sender, and both parts say the same with no live markup\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contactNotification.test.ts",
+				"name": "stable notification IDs distinguish independent databases with the same row ID"
+			},
+			"to": null,
+			"reason": "Covered by \"the notice goes to the contact inbox, answers go to the sender, and both parts say the same with no live markup\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contactNotification.test.ts",
+				"name": "escapes the entire notification body even if a malformed request ID crosses the runtime boundary"
+			},
+			"to": null,
+			"reason": "Covered by \"the notice goes to the contact inbox, answers go to the sender, and both parts say the same with no live markup\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contactNotification.test.ts",
+				"name": "verified contact notifications > queues durably before SMTP and sends only once after verification"
+			},
+			"to": null,
+			"reason": "Covered by \"each confirmed request is announced once: the oldest due first, failures a minute later, and nothing else ever\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contactNotification.test.ts",
+				"name": "verified contact notifications > SMTP failure leaves a verified retryable request and cron recovers without another click"
+			},
+			"to": null,
+			"reason": "Covered by \"each confirmed request is announced once: the oldest due first, failures a minute later, and nothing else ever\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contactNotification.test.ts",
+				"name": "verified contact notifications > reopening a due failed request recovers it and reports already verified"
+			},
+			"to": null,
+			"reason": "Covered by \"each confirmed request is announced once: the oldest due first, failures a minute later, and nothing else ever\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contactNotification.test.ts",
+				"name": "verified contact notifications > never queues invalid, expired, or historical verified submissions"
+			},
+			"to": null,
+			"reason": "Covered by \"each confirmed request is announced once: the oldest due first, failures a minute later, and nothing else ever\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contactNotification.test.ts",
+				"name": "verified contact notifications > expired delivery claims recover, while fresh claims and spent budgets defer"
+			},
+			"to": null,
+			"reason": "Covered by \"each confirmed request is announced once: the oldest due first, failures a minute later, and nothing else ever\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contactNotification.test.ts",
+				"name": "verified contact notifications > cron retries one oldest due request and surfaces failure counts without dropping either request"
+			},
+			"to": null,
+			"reason": "Covered by \"each confirmed request is announced once: the oldest due first, failures a minute later, and nothing else ever\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contactNotification.test.ts",
+				"name": "shared-deadline exhaustion defers delivery without an SMTP error or lost retry"
+			},
+			"to": null,
+			"reason": "Covered by \"each confirmed request is announced once: the oldest due first, failures a minute later, and nothing else ever\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contactNotification.test.ts",
+				"name": "preserves safe SMTP configuration diagnostics without exposing arbitrary provider errors"
+			},
+			"to": null,
+			"reason": "Covered by \"each confirmed request is announced once: the oldest due first, failures a minute later, and nothing else ever\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contactNotification.test.ts",
+				"name": "verified contact notifications > concurrent verification and cron attempts have one active sender"
+			},
+			"to": null,
+			"reason": "Covered by \"clicks and cron runs that overlap send one notice\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/contactNotification.test.ts",
+				"name": "verified contact notifications > uses the refreshed message at verification time"
+			},
+			"to": null,
+			"reason": "Covered by \"the notice carries the details as they stand when the request is confirmed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "browser reports retain runtime/hostname gates and never log payloads: true, www.moderaty.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "browser reports retain runtime/hostname gates and never log payloads: false, moderaty.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "browser reports retain runtime/hostname gates and never log payloads: true, fork.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "browser reports retain runtime/hostname gates and never log payloads: 1, moderaty.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "exact hostname gates: server moderaty.example, claim , allowlist moderaty.example,www.moderaty.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "exact hostname gates: server www.moderaty.example, claim , allowlist moderaty.example,www.moderaty.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "exact hostname gates: server fork.example, claim , allowlist moderaty.example,www.moderaty.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "exact hostname gates: server dev.moderaty.example, claim , allowlist moderaty.example,www.moderaty.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "exact hostname gates: server moderaty.example.evil.test, claim , allowlist moderaty.example,www.moderaty.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "exact hostname gates: server notmoderaty.example, claim , allowlist moderaty.example,www.moderaty.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "exact hostname gates: server moderaty.example., claim , allowlist moderaty.example,www.moderaty.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "exact hostname gates: server moderaty.example, claim , allowlist  MODERATY.EXAMPLE , www.moderaty.example "
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "exact hostname gates: server sub.moderaty.example, claim , allowlist  MODERATY.EXAMPLE , www.moderaty.example "
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "exact hostname gates: server moderaty.example, claim ?hostname=www.moderaty.example, allowlist moderaty.example,www.moderaty.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "exact hostname gates: server moderaty.example, claim ?hostname=fork.example, allowlist moderaty.example,www.moderaty.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "exact hostname gates: server moderaty.example, claim ?hostname=moderaty.example.evil.test, allowlist moderaty.example,www.moderaty.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "exact hostname gates: server moderaty.example, claim ?hostname=, allowlist moderaty.example,www.moderaty.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "exact hostname gates: server moderaty.example, claim ?hostname=*.moderaty.example, allowlist moderaty.example,www.moderaty.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "exact hostname gates: server moderaty.example, claim ?hostname=MODERATY.EXAMPLE, allowlist moderaty.example,www.moderaty.example"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "configuration is read on each request rather than captured at import or build time"
+			},
+			"to": null,
+			"reason": "Covered by \"the collector settings go only to an exactly listed host, and always as configured right now\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "default or disabled analytics ignores leftover settings with no caching: {}"
+			},
+			"to": null,
+			"reason": "Covered by \"analytics is off unless switched on, whatever else is configured\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "default or disabled analytics ignores leftover settings with no caching: {\"ANALYTICS_ENABLED\":\"\",\"UMAMI_WEBSITE_ID\":\"invalid\",\"ANALYTICS_ALLOWED_HOSTNAMES\":\"*\"}"
+			},
+			"to": null,
+			"reason": "Covered by \"analytics is off unless switched on, whatever else is configured\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "default or disabled analytics ignores leftover settings with no caching: {\"ANALYTICS_ENABLED\":\"false\",\"UMAMI_WEBSITE_ID\":\"invalid\",\"ANALYTICS_ALLOWED_HOSTNAMES\":\"*\"}"
+			},
+			"to": null,
+			"reason": "Covered by \"analytics is off unless switched on, whatever else is configured\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"ANALYTICS_ENABLED\":\"1\"} (case 0)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"ANALYTICS_ENABLED\":\"TRUE\"} (case 1)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {} (case 2)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {} (case 3)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {} (case 4)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"UMAMI_URL\":\"\"} (case 5)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"UMAMI_URL\":\"http://collector.example\"} (case 6)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"UMAMI_URL\":\"https://user:secret@collector.example\"} (case 7)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"UMAMI_URL\":\"https://collector.example/path\"} (case 8)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"UMAMI_URL\":\"https://collector.example/?token=secret\"} (case 9)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"UMAMI_URL\":\"https://collector.example/#fragment\"} (case 10)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"UMAMI_URL\":\" https://collector.example\"} (case 11)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"UMAMI_WEBSITE_ID\":\"\"} (case 12)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"UMAMI_WEBSITE_ID\":\"not-a-uuid\"} (case 13)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"UMAMI_WEBSITE_ID\":\"11111111-2222-4333-8444-555555555555\\n\"} (case 14)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"ANALYTICS_ALLOWED_HOSTNAMES\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"} (case 15)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"ANALYTICS_ALLOWED_HOSTNAMES\":\"\"} (case 16)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"ANALYTICS_ALLOWED_HOSTNAMES\":\",\"} (case 17)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"ANALYTICS_ALLOWED_HOSTNAMES\":\", , \"} (case 18)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"ANALYTICS_ALLOWED_HOSTNAMES\":\"*\"} (case 19)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"ANALYTICS_ALLOWED_HOSTNAMES\":\"*.moderaty.example\"} (case 20)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"ANALYTICS_ALLOWED_HOSTNAMES\":\"https://moderaty.example\"} (case 21)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"ANALYTICS_ALLOWED_HOSTNAMES\":\"moderaty.example:3000\"} (case 22)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"ANALYTICS_ALLOWED_HOSTNAMES\":\"moderaty.example/path\"} (case 23)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"ANALYTICS_ALLOWED_HOSTNAMES\":\"moderaty.example,\"} (case 24)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/analytics/analytics.test.ts",
+				"name": "invalid enabled configuration fails closed with a logged generic response: {\"ANALYTICS_ALLOWED_HOSTNAMES\":\"-moderaty.example\"} (case 25)"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong setting turns analytics off for everyone and says so only in the log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/locale/locale.test.ts",
+				"name": "sets a validated locale cookie and redirects to the same-site path"
+			},
+			"to": null,
+			"reason": "Covered by \"a supported language is remembered in a guarded cookie and the visitor returns to the same page of this site\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/locale/locale.test.ts",
+				"name": "rejects unsupported locales and external return paths"
+			},
+			"to": null,
+			"reason": "Covered by \"an unknown language, or a return path a browser could take off this site, changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/locale/locale.test.ts",
+				"name": "rejects backslash return paths — browsers resolve /\\evil.example as protocol-relative"
+			},
+			"to": null,
+			"reason": "Covered by \"an unknown language, or a return path a browser could take off this site, changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/locale/locale.test.ts",
+				"name": "rejects control characters in return paths (browsers strip a TAB, so /<TAB>/evil.example is protocol-relative): \"/\\t/evil.example\""
+			},
+			"to": null,
+			"reason": "Covered by \"an unknown language, or a return path a browser could take off this site, changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/locale/locale.test.ts",
+				"name": "rejects control characters in return paths (browsers strip a TAB, so /<TAB>/evil.example is protocol-relative): \"/\\u0000/x\""
+			},
+			"to": null,
+			"reason": "Covered by \"an unknown language, or a return path a browser could take off this site, changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/locale/locale.test.ts",
+				"name": "rejects control characters in return paths (browsers strip a TAB, so /<TAB>/evil.example is protocol-relative): \"/path\""
+			},
+			"to": null,
+			"reason": "Covered by \"an unknown language, or a return path a browser could take off this site, changes nothing\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.gate.test.ts",
+				"name": "a request with a bad secret writes no quota row, even with units already pending in this process"
+			},
+			"to": null,
+			"reason": "Covered by \"YouTube use waiting to be written is written by the next live tick, once, and never by a refused request\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/cron/cron.gate.test.ts",
+				"name": "a malformed complimentary list turns the tick red, reports the list, and still runs the funded channel"
+			},
+			"to": null,
+			"reason": "Covered by \"ticks go only to channels whose organization can pay, and an unreadable complimentary list turns them red without stopping those\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/rateLimit.test.ts",
+				"name": "consumeRateLimit > allows up to the limit in one window, then refuses with the seconds left"
+			},
+			"to": null,
+			"reason": "Covered by \"each visitor gets the limit per tool and window, then waits out the window they started, and no address is stored\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/rateLimit.test.ts",
+				"name": "consumeRateLimit > a new window starts once the old one has run its length"
+			},
+			"to": null,
+			"reason": "Covered by \"each visitor gets the limit per tool and window, then waits out the window they started, and no address is stored\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/rateLimit.test.ts",
+				"name": "consumeRateLimit > visitors and tools are counted apart"
+			},
+			"to": null,
+			"reason": "Covered by \"each visitor gets the limit per tool and window, then waits out the window they started, and no address is stored\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/rateLimit.test.ts",
+				"name": "consumeRateLimit > stores an HMAC of the address, never the address itself"
+			},
+			"to": null,
+			"reason": "Covered by \"each visitor gets the limit per tool and window, then waits out the window they started, and no address is stored\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/rateLimit.test.ts",
+				"name": "consumeRateLimit > sweeps rows whose window ended, keeping open windows"
+			},
+			"to": null,
+			"reason": "Covered by \"one call clears a bounded batch of ended windows, and a returning visitor left behind still starts afresh\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/rateLimit.test.ts",
+				"name": "visitorHash > depends on the key, so the table cannot be reversed without it"
+			},
+			"to": null,
+			"reason": "Covered by \"a visitor hash is a stable digest that changes with the address and with the key\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/rateLimit.test.ts",
+				"name": "visitorHash > fails loudly without ENCRYPTION_KEY or an address"
+			},
+			"to": null,
+			"reason": "Covered by \"without a key or an address nothing is counted\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/health/health.test.ts",
+				"name": "a healthy database answers 200 with a bare ok status"
+			},
+			"to": null,
+			"reason": "Covered by \"the probe answers ok exactly while the database does, and the reason for an outage stays on the server\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/health/health.test.ts",
+				"name": "a database failure answers 503 with a generic body and logs the real error server-side"
+			},
+			"to": null,
+			"reason": "Covered by \"the probe answers ok exactly while the database does, and the reason for an outage stays on the server\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/health/health.test.ts",
+				"name": "the failure response never leaks driver detail to the client"
+			},
+			"to": null,
+			"reason": "Covered by \"the probe answers ok exactly while the database does, and the reason for an outage stays on the server\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "reporting preserves earlier diagnostic snapshots and the bounded failure list"
+			},
+			"to": null,
+			"reason": "Covered by \"a run logs every failure but returns only the first twenty, giving up the last place to a stuck lease\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "a lease-release diagnostic remains visible after the bounded list is full"
+			},
+			"to": null,
+			"reason": "Covered by \"a run logs every failure but returns only the first twenty, giving up the last place to a stuck lease\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "ordinary diagnostics keep the first twenty entries when the bounded list fills"
+			},
+			"to": null,
+			"reason": "Covered by \"a run logs every failure but returns only the first twenty, giving up the last place to a stuck lease\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "a reply recheck report is one sanitized entry, and the thrown message reaches neither the entry nor the log"
+			},
+			"to": null,
+			"reason": "Covered by \"a run logs every failure but returns only the first twenty, giving up the last place to a stuck lease\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "preserves classification precedence for overlapping fields {\"code\":\"EAI_AGAIN\",\"status\":503}"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is classified by its surest sign, and a chain by the deepest cause that says anything, within a fixed depth\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "preserves classification precedence for overlapping fields {\"code\":\"SQLITE_BUSY\",\"name\":\"AbortError\",\"status\":503}"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is classified by its surest sign, and a chain by the deepest cause that says anything, within a fixed depth\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "preserves classification precedence for overlapping fields {\"code\":\"AUTH_ERROR\",\"status\":500}"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is classified by its surest sign, and a chain by the deepest cause that says anything, within a fixed depth\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "preserves classification precedence for overlapping fields {\"code\":\"ETIMEDOUT\",\"status\":500}"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is classified by its surest sign, and a chain by the deepest cause that says anything, within a fixed depth\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "preserves classification precedence for overlapping fields {\"name\":\"AbortError\",\"status\":500}"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is classified by its surest sign, and a chain by the deepest cause that says anything, within a fixed depth\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "preserves classification precedence for overlapping fields {\"code\":\"SQLITE_ERROR\",\"status\":503}"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is classified by its surest sign, and a chain by the deepest cause that says anything, within a fixed depth\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "preserves classification precedence for overlapping fields {\"code\":\"ECONNRESET\",\"status\":503}"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is classified by its surest sign, and a chain by the deepest cause that says anything, within a fixed depth\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "preserves classification precedence for overlapping fields {\"code\":\"SQLITE_ERROR\"}"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is classified by its surest sign, and a chain by the deepest cause that says anything, within a fixed depth\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "preserves classification precedence for overlapping fields {\"code\":\"ECONNRESET\"}"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is classified by its surest sign, and a chain by the deepest cause that says anything, within a fixed depth\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "preserves classification precedence for overlapping fields {\"code\":\"ETIMEDOUT\",\"syscall\":\"connect\"}"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is classified by its surest sign, and a chain by the deepest cause that says anything, within a fixed depth\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "preserves classification precedence for overlapping fields {}"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is classified by its surest sign, and a chain by the deepest cause that says anything, within a fixed depth\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "retains the deepest known operation and classification through an unknown leaf"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is classified by its surest sign, and a chain by the deepest cause that says anything, within a fixed depth\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "bounds cycle"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is classified by its surest sign, and a chain by the deepest cause that says anything, within a fixed depth\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "bounds long chain ending in a cycle"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is classified by its surest sign, and a chain by the deepest cause that says anything, within a fixed depth\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "bounds DNS root at seven wrappers"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is classified by its surest sign, and a chain by the deepest cause that says anything, within a fixed depth\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "bounds DNS root beyond eight wrappers"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is classified by its surest sign, and a chain by the deepest cause that says anything, within a fixed depth\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "selects the first valid HTTP status and rejects malformed fields {\"httpStatus\":401,\"status\":503,\"statusCode\":500,\"response\":{\"status\":429},\"message\":\"failed: 502\"}"
+			},
+			"to": null,
+			"reason": "Covered by \"the status is the first real error status among the fields that may hold it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "selects the first valid HTTP status and rejects malformed fields {\"httpStatus\":\"401\",\"status\":600,\"statusCode\":500,\"response\":{\"status\":429}}"
+			},
+			"to": null,
+			"reason": "Covered by \"the status is the first real error status among the fields that may hold it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "selects the first valid HTTP status and rejects malformed fields {\"status\":200,\"statusCode\":499.5,\"response\":{\"status\":429}}"
+			},
+			"to": null,
+			"reason": "Covered by \"the status is the first real error status among the fields that may hold it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "selects the first valid HTTP status and rejects malformed fields {\"status\":\"500\",\"statusCode\":null,\"message\":\"failed: 503 test-secret\"}"
+			},
+			"to": null,
+			"reason": "Covered by \"the status is the first real error status among the fields that may hold it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "selects the first valid HTTP status and rejects malformed fields {\"status\":null,\"statusCode\":399,\"response\":{\"status\":\"500\"}}"
+			},
+			"to": null,
+			"reason": "Covered by \"the status is the first real error status among the fields that may hold it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "sanitizes prototype metadata: __proto__"
+			},
+			"to": null,
+			"reason": "Covered by \"a hostile or shapeless failure is described as unknown and nothing in it gets out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "sanitizes prototype metadata: constructor"
+			},
+			"to": null,
+			"reason": "Covered by \"a hostile or shapeless failure is described as unknown and nothing in it gets out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "sanitizes prototype metadata: toString"
+			},
+			"to": null,
+			"reason": "Covered by \"a hostile or shapeless failure is described as unknown and nothing in it gets out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "sanitizes boxed and coercible metadata"
+			},
+			"to": null,
+			"reason": "Covered by \"a hostile or shapeless failure is described as unknown and nothing in it gets out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "sanitizes ordinary operation name is not an annot…"
+			},
+			"to": null,
+			"reason": "Covered by \"a hostile or shapeless failure is described as unknown and nothing in it gets out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "sanitizes unknown or non-Error throw 0"
+			},
+			"to": null,
+			"reason": "Covered by \"a hostile or shapeless failure is described as unknown and nothing in it gets out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "sanitizes unknown or non-Error throw 1"
+			},
+			"to": null,
+			"reason": "Covered by \"a hostile or shapeless failure is described as unknown and nothing in it gets out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "sanitizes unknown or non-Error throw 2"
+			},
+			"to": null,
+			"reason": "Covered by \"a hostile or shapeless failure is described as unknown and nothing in it gets out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "sanitizes unknown or non-Error throw 3"
+			},
+			"to": null,
+			"reason": "Covered by \"a hostile or shapeless failure is described as unknown and nothing in it gets out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "sanitizes unknown or non-Error throw 4"
+			},
+			"to": null,
+			"reason": "Covered by \"a hostile or shapeless failure is described as unknown and nothing in it gets out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "sanitizes payload, URL, headers, identifiers and …"
+			},
+			"to": null,
+			"reason": "Covered by \"a hostile or shapeless failure is described as unknown and nothing in it gets out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "sanitizes throwing cause accessor"
+			},
+			"to": null,
+			"reason": "Covered by \"a hostile or shapeless failure is described as unknown and nothing in it gets out\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "recognizes provider type on real Stripe SDK errors with a generic Error name"
+			},
+			"to": null,
+			"reason": "Covered by \"the service and provider come from the failure, then from its wrappers, then from the work that failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "retains safe fields for outer database provider with nested HTT…"
+			},
+			"to": null,
+			"reason": "Covered by \"the service and provider come from the failure, then from its wrappers, then from the work that failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "retains safe fields for provider statusCode without response pa…"
+			},
+			"to": null,
+			"reason": "Covered by \"the service and provider come from the failure, then from its wrappers, then from the work that failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "retains safe fields for nested provider response without headers"
+			},
+			"to": null,
+			"reason": "Covered by \"the service and provider come from the failure, then from its wrappers, then from the work that failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "retains safe fields for message-only HTTP status and known prov…"
+			},
+			"to": null,
+			"reason": "Covered by \"the service and provider come from the failure, then from its wrappers, then from the work that failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "describeCronFailure gives the reply recheck its own sweep, operation and service"
+			},
+			"to": null,
+			"reason": "Covered by \"the service and provider come from the failure, then from its wrappers, then from the work that failed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "prefers the nested DNS cause to Drizzle SQL and fetch wrappers"
+			},
+			"to": null,
+			"reason": "Covered by \"a database error is found under its query wrapper, without the query\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "retains safe fields for nested contention: SQLITE_BUSY"
+			},
+			"to": null,
+			"reason": "Covered by \"a database error is found under its query wrapper, without the query\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "retains safe fields for nested contention: SQLITE_LOCKED"
+			},
+			"to": null,
+			"reason": "Covered by \"a database error is found under its query wrapper, without the query\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "retains safe fields for nested contention: SQLITE_BUSY_SNAPSHOT"
+			},
+			"to": null,
+			"reason": "Covered by \"a database error is found under its query wrapper, without the query\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cronDiagnostics.test.ts",
+				"name": "operation context preserves the original cause, result and exactly one attempt"
+			},
+			"to": null,
+			"reason": "Covered by \"naming a phase changes neither the work, its result, nor the original error\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/operationalEvents.test.ts",
+				"name": "emits stable allowlisted JSON fields and validated environment/release"
+			},
+			"to": null,
+			"reason": "Covered by \"an event is written once, at its own level, with exactly its reviewed fields\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/operationalEvents.test.ts",
+				"name": "warn and info use their own channels without logging a healthy request"
+			},
+			"to": null,
+			"reason": "Covered by \"an event is written once, at its own level, with exactly its reviewed fields\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/operationalEvents.test.ts",
+				"name": "drops raw fields and rejects unsafe values rather than serializing them"
+			},
+			"to": null,
+			"reason": "Covered by \"a value that is not on the reviewed list is replaced, and the rest of the event still gets through\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/operationalEvents.test.ts",
+				"name": "a throwing event getter cannot leak or prevent a request outcome"
+			},
+			"to": null,
+			"reason": "Covered by \"whatever a failure is made of, the event is still written, without a fingerprint when none can be had\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/operationalEvents.test.ts",
+				"name": "hostile diagnostic metadata stays contained and oversized stacks are not processed"
+			},
+			"to": null,
+			"reason": "Covered by \"whatever a failure is made of, the event is still written, without a fingerprint when none can be had\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/operationalEvents.test.ts",
+				"name": "a failed output sink emits a fixed stderr warning and never throws"
+			},
+			"to": null,
+			"reason": "Covered by \"broken logging never reaches the request: a fixed line goes to stderr, or nothing if that fails too\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/operationalEvents.test.ts",
+				"name": "both output and stderr failures stay contained"
+			},
+			"to": null,
+			"reason": "Covered by \"broken logging never reaches the request: a fixed line goes to stderr, or nothing if that fails too\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/operationalEvents.test.ts",
+				"name": "changing accessors cannot swap validated values for private data"
+			},
+			"to": null,
+			"reason": "Covered by \"a value is read once, so it cannot change after it was checked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/operationalEvents.test.ts",
+				"name": "diagnostics distinguish error classes and call sites without revealing messages or stack text"
+			},
+			"to": null,
+			"reason": "Covered by \"failures from one call site share a fingerprint that other sites do not, whatever their message\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/operationalEvents.test.ts",
+				"name": "structured diagnostics preserve known provider causes without exposing private text"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is described by the kinds, known codes and error statuses of its causes, at most five, never by its text\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiagnostics.test.ts",
+				"name": "known preparation errors retain their safe configuration category"
+			},
+			"to": null,
+			"reason": "Covered by \"a preparation failure keeps its own category, and anything else is unknown, even a loop of causes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiagnostics.test.ts",
+				"name": "known preparation errors retain their safe invalid_membership category"
+			},
+			"to": null,
+			"reason": "Covered by \"a preparation failure keeps its own category, and anything else is unknown, even a loop of causes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiagnostics.test.ts",
+				"name": "unknown, cyclic, and excessively deep failures do not leak raw context or loop"
+			},
+			"to": null,
+			"reason": "Covered by \"a preparation failure keeps its own category, and anything else is unknown, even a loop of causes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiagnostics.test.ts",
+				"name": "wrapped driver error SQLITE_BUSY gets an actionable fixed category without leaking context"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is filed under what broke, up to four wrappers deep, without repeating any of its text\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiagnostics.test.ts",
+				"name": "wrapped driver error SQLITE_LOCKED gets an actionable fixed category without leaking context"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is filed under what broke, up to four wrappers deep, without repeating any of its text\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiagnostics.test.ts",
+				"name": "wrapped driver error UNAUTHORIZED gets an actionable fixed category without leaking context"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is filed under what broke, up to four wrappers deep, without repeating any of its text\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiagnostics.test.ts",
+				"name": "wrapped driver error AUTH_ERROR gets an actionable fixed category without leaking context"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is filed under what broke, up to four wrappers deep, without repeating any of its text\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/welcomeDiagnostics.test.ts",
+				"name": "wrapped driver error SQLITE_ERROR gets an actionable fixed category without leaking context"
+			},
+			"to": null,
+			"reason": "Covered by \"a failure is filed under what broke, up to four wrappers deep, without repeating any of its text\" in the same file."
 		}
 	]
 }
