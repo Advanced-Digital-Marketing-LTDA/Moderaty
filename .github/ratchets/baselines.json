@@ -1,11 +1,11 @@
 {
 	"skipped-tests": 0,
 	"focused-tests": 0,
-	"test-cases": 1523,
-	"assertions": 7009,
+	"test-cases": 1297,
+	"assertions": 6745,
 	"ts-suppressions": 0,
 	"lint-suppressions": 1,
 	"coverage-suppressions": 0,
 	"explicit-any": 10,
-	"double-casts": 21
+	"double-casts": 19
 }
