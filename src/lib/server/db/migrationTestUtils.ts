@@ -1,7 +1,10 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 
-import { createClient, type Client } from '@libsql/client';
+import { createClient, type Client, type InValue, type Row } from '@libsql/client';
+import fc from 'fast-check';
 import { expect } from 'vitest';
+
+import { isoTimestampArb } from '$lib/server/testarbitraries';
 
 /**
  * Loads a drizzle migration SQL file and splits it into executable
@@ -69,4 +72,218 @@ export async function expectTenancyContract(client: Client): Promise<void> {
 			"INSERT INTO channels (id, user_id, title, refresh_token_enc) VALUES ('UCbad', 'user-1', 'Bad', 'enc-b')"
 		)
 	).rejects.toThrow(/channels_org_requires_owner/);
+}
+
+// ---------------------------------------------------------------------------
+// The database a deployment has when a migration reaches it
+// ---------------------------------------------------------------------------
+
+/** Column values by name; a column left out takes its default. */
+export type Values = Record<string, InValue>;
+/** Rows to store, by table, in an order that keeps foreign keys valid. */
+export type Seed = Record<string, Values[]>;
+
+const MIGRATION_FILES = readdirSync(new URL('../../../../drizzle', import.meta.url)).filter((file) => file.endsWith('.sql')).sort();
+const schemas = new Map<string, Promise<string>>();
+
+/** The tables from before the first migration, as the deployments have them. */
+export const legacySchema = (): string => readFileSync(new URL('../../../../e2e/support/legacy-base-schema.sql', import.meta.url), 'utf8');
+
+async function buildSchemaBefore(migrationFile: string): Promise<string> {
+	const reached = MIGRATION_FILES.indexOf(migrationFile);
+	if (reached < 0) throw new Error(`no such migration: ${migrationFile}`);
+	const client = createClient({ url: ':memory:' });
+	try {
+		await client.executeMultiple(legacySchema());
+		await client.execute('CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL, created_at NUMERIC)');
+		for (const file of MIGRATION_FILES.slice(0, reached)) {
+			for (const statement of migrationStatements(file)) await client.execute(statement);
+		}
+		const { rows } = await client.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type = 'table' DESC, rowid");
+		return rows.map((row) => `${row.sql};`).join('\n');
+	} finally {
+		client.close();
+	}
+}
+
+/**
+ * The DDL of the real database right before a migration: the legacy base
+ * schema plus every earlier migration. Built once per file.
+ */
+export function schemaBefore(migrationFile: string): Promise<string> {
+	const known = schemas.get(migrationFile);
+	if (known) return known;
+	const built = buildSchemaBefore(migrationFile);
+	schemas.set(migrationFile, built);
+	return built;
+}
+
+/** Runs a migration's statements, as a deployment does. */
+export async function runMigration(client: Client, migrationFile: string): Promise<void> {
+	for (const statement of migrationStatements(migrationFile)) await client.execute(statement);
+}
+
+/** Inserts one row; columns left out take their default. */
+export async function insertRow(client: Client, table: string, values: Values): Promise<void> {
+	const columns = Object.keys(values);
+	await client.execute({
+		sql: `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
+		args: Object.values(values)
+	});
+}
+
+/** An empty database right before the migration, with the seed stored. Tracked for closeMigratedDbs. */
+export async function databaseBefore(migrationFile: string, seed: Seed = {}): Promise<Client> {
+	const client = createClient({ url: ':memory:' });
+	openClients.push(client);
+	await client.execute('PRAGMA foreign_keys = ON');
+	await client.executeMultiple(await schemaBefore(migrationFile));
+	for (const [table, rows] of Object.entries(seed)) {
+		for (const row of rows) await insertRow(client, table, row);
+	}
+	return client;
+}
+
+/** An empty database with every migration applied. Tracked for closeMigratedDbs. */
+export async function latestDatabase(): Promise<Client> {
+	const last = MIGRATION_FILES[MIGRATION_FILES.length - 1];
+	const client = await databaseBefore(last);
+	await runMigration(client, last);
+	return client;
+}
+
+/** Every row of a table as plain objects, in a stable order. */
+export async function rowsIn(client: Client, table: string): Promise<Row[]> {
+	const { rows } = await client.execute(`SELECT * FROM ${table}`);
+	return rows.map((row) => ({ ...row })).sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)) as Row[];
+}
+
+interface TableState {
+	columns: Row[];
+	indexes: string[];
+	rows: Row[];
+}
+
+/** Every table with its columns, indexes and rows. */
+export async function tableStates(client: Client): Promise<Record<string, TableState>> {
+	const { rows } = await client.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'");
+	const states: Record<string, TableState> = {};
+	for (const { name } of rows) {
+		const table = String(name);
+		const columns = (await client.execute(`SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info('${table}') ORDER BY name`)).rows;
+		const indexes = (await client.execute({ sql: "SELECT sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL AND tbl_name = ?", args: [table] })).rows;
+		states[table] = {
+			columns: columns.map((column) => ({ ...column })) as Row[],
+			indexes: indexes.map((index) => String(index.sql)),
+			rows: await rowsIn(client, table)
+		};
+	}
+	return states;
+}
+
+/** Fails when any stored value or reference is broken. */
+export async function expectSound(client: Client): Promise<void> {
+	expect((await client.execute('PRAGMA foreign_key_check')).rows).toEqual([]);
+	expect((await client.execute('PRAGMA integrity_check')).rows).toEqual([{ integrity_check: 'ok' }]);
+}
+
+/**
+ * Runs a migration on a stored seed and fails unless it only added: every
+ * earlier table, column, index and row is still there and unchanged, and the
+ * new columns are exactly the ones named, each reading the value given on
+ * every existing row.
+ *
+ * @param added - New columns by table, with the value (or the value for a row) that existing rows must read
+ * @returns The migrated client and the names of the tables the migration created
+ */
+export async function expectOnlyAdds(
+	migrationFile: string,
+	seed: Seed,
+	added: Record<string, Values | ((row: Row) => Values)>
+): Promise<{ client: Client; created: string[] }> {
+	const client = await databaseBefore(migrationFile, seed);
+	const before = await tableStates(client);
+	await runMigration(client, migrationFile);
+	const after = await tableStates(client);
+	for (const [table, old] of Object.entries(before)) {
+		const now = after[table];
+		if (!now) throw new Error(`${migrationFile} removed the table ${table}`);
+		const extra = added[table] ?? {};
+		const extraFor = (row: Row) => (typeof extra === 'function' ? extra(row) : extra);
+		const oldNames = new Set(old.columns.map((column) => column.name));
+		expect(now.columns.filter((column) => oldNames.has(column.name)), `earlier columns of ${table}`).toEqual(old.columns);
+		expect(now.indexes, `earlier indexes of ${table}`).toEqual(expect.arrayContaining(old.indexes));
+		const sorted = (rows: object[]) => rows.map((row) => JSON.stringify(Object.entries(row).sort())).sort();
+		expect(sorted(now.rows), `rows of ${table}`).toEqual(sorted(old.rows.map((row) => ({ ...row, ...extraFor(row) }))));
+		expect(now.columns.filter((column) => !oldNames.has(column.name)).map((column) => column.name).sort(), `new columns of ${table}`).toEqual(Object.keys(extraFor({} as Row)).sort());
+	}
+	await expectSound(client);
+	return { client, created: Object.keys(after).filter((table) => !(table in before)) };
+}
+
+/** Runs a migration on a stored seed and returns the client, its references and storage checked. */
+export async function migrated(migrationFile: string, seed: Seed = {}): Promise<Client> {
+	const client = await databaseBefore(migrationFile, seed);
+	await runMigration(client, migrationFile);
+	await expectSound(client);
+	return client;
+}
+
+/**
+ * Fails unless SQLite finds a table's rows through the named index, on every
+ * part of the condition.
+ *
+ * @param condition - Comparisons with `?` for the value, e.g. `channel_id=? AND action=?`
+ */
+export async function expectServedBy(client: Client, table: string, index: string, condition: string, where = condition): Promise<void> {
+	const args = [...where].filter((letter) => letter === '?').map(() => 'x');
+	const plan = await client.execute({ sql: `EXPLAIN QUERY PLAN SELECT * FROM ${table} WHERE ${where}`, args });
+	expect(plan.rows.map((row) => row.detail)).toEqual([`SEARCH ${table} USING INDEX ${index} (${condition})`]);
+}
+
+// ---------------------------------------------------------------------------
+// Generated rows
+// ---------------------------------------------------------------------------
+
+/** Free text, quotes and line breaks included. */
+export const textArb = fc.oneof(isoTimestampArb, fc.string({ maxLength: 24 }), fc.constantFrom("it's", 'two\nlines', '[deleted]', ''));
+
+/**
+ * Rows a table can hold right before a migration, read from its real columns:
+ * any value of the column's type, null where the column allows it, and no two
+ * rows that a unique key would refuse.
+ *
+ * @param fixed - Generators for columns with a narrower meaning (references, states)
+ */
+export async function rowsOf(migrationFile: string, table: string, fixed: Record<string, fc.Arbitrary<InValue>> = {}): Promise<fc.Arbitrary<Values[]>> {
+	const client = await databaseBefore(migrationFile);
+	try {
+		const { rows: columns } = await client.execute(`PRAGMA table_info(${table})`);
+		if (columns.length === 0) throw new Error(`${table} does not exist before ${migrationFile}`);
+		const model: Record<string, fc.Arbitrary<InValue>> = {};
+		const unique: string[][] = [columns.filter((column) => Number(column.pk) > 0).map((column) => String(column.name))];
+		for (const column of columns) {
+			const name = String(column.name);
+			const any: fc.Arbitrary<InValue> = String(column.type).toUpperCase() === 'INTEGER' ? fc.integer({ min: 0, max: 1_000_000 }) : textArb;
+			model[name] = fixed[name] ?? (column.notnull || column.pk ? any : fc.option(any));
+		}
+		for (const index of (await client.execute(`PRAGMA index_list(${table})`)).rows) {
+			if (index.unique) unique.push((await client.execute(`PRAGMA index_info('${index.name}')`)).rows.map((row) => String(row.name)));
+		}
+		const clash = (a: Values, b: Values) => unique.some((key) => key.length > 0 && key.every((name) => a[name] !== null && a[name] === b[name]));
+		return fc.uniqueArray(fc.record(model), { maxLength: 5, comparator: clash });
+	} finally {
+		client.close();
+	}
+}
+
+/** Points each child row at one of the parents; without parents there are no children. */
+export function linked(children: Values[], column: string, parents: Values[]): Values[] {
+	return parents.length === 0 ? [] : children.map((child, i) => ({ ...child, [column]: parents[i % parents.length].id }));
+}
+
+/** Channels right before a migration: one without a team has no owner either. */
+export async function channelsOf(migrationFile: string, fixed: Record<string, fc.Arbitrary<InValue>> = {}): Promise<fc.Arbitrary<Values[]>> {
+	const rows = await rowsOf(migrationFile, 'channels', fixed);
+	return rows.map((channels) => channels.map((channel) => (channel.org_id === null ? { ...channel, user_id: null } : channel)));
 }

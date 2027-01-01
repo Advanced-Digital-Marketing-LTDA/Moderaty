@@ -1,34 +1,54 @@
-import { readFileSync } from 'node:fs';
-import { expect, test } from 'vitest';
-import { createTestDb } from '../testdb';
-import { migrationStatements } from './migrationTestUtils';
+import fc from 'fast-check';
+import { afterEach, expect, test } from 'vitest';
 
-test('campaign pacing migration preserves recent attempts, active leases and outage cooldowns without user retention', async () => {
-	const { client } = await createTestDb();
-	try {
-		await client.execute('DROP TABLE welcome_campaigns');
-		await client.execute("INSERT INTO users (id, google_sub, email, display_name) VALUES ('old', 'old-sub', 'old@example.com', 'Old')");
-		for (const [campaign, state, lastAttempt, lease, error, nextRetry] of [
-			['recent', 'accepted', '2026-10-03T20:00:00.000Z', null, null, null],
-			['active', 'in_flight', null, '2026-10-03T20:02:00.000Z', null, null],
-			['outage', 'queued', null, null, 'tls', '2026-10-03T20:15:00.000Z']
-		]) {
-			await client.execute({ sql: 'INSERT INTO welcome_emails (user_id, campaign, template_version, state, source, message_id, last_attempt_at, lease_expires_at, last_error, next_retry_at) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)', args: ['old', campaign, state, 'signup', '<test@example.com>', lastAttempt, lease, error, nextRetry] });
-		}
-		const before = (await client.execute('SELECT * FROM welcome_emails ORDER BY campaign')).rows;
-		for (const statement of migrationStatements('0063_welcome_campaign_pacing.sql')) await client.execute(statement);
-		expect((await client.execute('SELECT * FROM welcome_emails ORDER BY campaign')).rows).toEqual(before);
-		const pacing = (await client.execute('SELECT * FROM welcome_campaigns ORDER BY campaign')).rows;
-		expect(pacing).toEqual([
-			{ campaign: 'active', next_attempt_at: '2026-10-03T20:02:00.000Z' },
-			{ campaign: 'outage', next_attempt_at: '2026-10-03T20:15:00.000Z' },
-			{ campaign: 'recent', next_attempt_at: '2026-10-03T20:01:00.000Z' }
-		]);
-		await client.execute("DELETE FROM users WHERE id = 'old'");
-		expect((await client.execute('SELECT * FROM welcome_emails')).rows).toEqual([]);
-		expect((await client.execute('SELECT * FROM welcome_campaigns ORDER BY campaign')).rows).toEqual(pacing);
-		expect((await client.execute('PRAGMA integrity_check')).rows).toEqual([{ integrity_check: 'ok' }]);
-		const journal = JSON.parse(readFileSync(new URL('../../../../drizzle/meta/_journal.json', import.meta.url), 'utf8'));
-		expect(journal.entries.find((entry: { idx: number }) => entry.idx === 63)).toMatchObject({ tag: '0063_welcome_campaign_pacing' });
-	} finally { client.close(); }
+import { closeMigratedDbs, expectOnlyAdds, rowsIn, rowsOf, type Values } from './migrationTestUtils';
+
+import { isoTimestampArb } from '$lib/server/testarbitraries';
+
+const MIGRATION = '0063_welcome_campaign_pacing.sql';
+const ACTIVE = ['claimed', 'in_flight'];
+const OUTAGES = ['configuration', 'authentication', 'tls', 'dns'];
+const START = '1970-01-01T00:00:00.000Z';
+const maybeIso = fc.option(isoTimestampArb);
+const users = (await rowsOf(MIGRATION, 'users')).filter((stored) => stored.length > 0);
+const welcomes = await rowsOf(MIGRATION, 'welcome_emails', {
+	state: fc.constantFrom(...ACTIVE, 'queued', 'accepted', 'retryable_failure'),
+	last_error: fc.option(fc.constantFrom(...OUTAGES, 'recipient')),
+	last_attempt_at: maybeIso,
+	lease_expires_at: maybeIso,
+	next_retry_at: maybeIso,
+	accepted_at: fc.option(isoTimestampArb, { freq: 3 }),
+	suppression_reason: fc.option(fc.constant('deleted'), { freq: 3 })
+});
+
+afterEach(closeMigratedDbs);
+
+test('each campaign waits exactly as long as its last mail, a mail on its way or an outage demands, and keeps that after its accounts go', async () => {
+	await fc.assert(
+		fc.asyncProperty(users, welcomes, async (accounts, stored) => {
+			const mails = accounts.flatMap((account, i): Values[] =>
+				['a', 'b'].flatMap((campaign, j) => (stored[i * 2 + j] ? [{ ...stored[i * 2 + j], user_id: account.id, campaign }] : []))
+			);
+			const { client, created } = await expectOnlyAdds(MIGRATION, { users: accounts, welcome_emails: mails }, {});
+			expect(created).toEqual(['welcome_campaigns']);
+
+			const demands = new Map<unknown, string[]>();
+			for (const mail of mails) {
+				const waits = demands.get(mail.campaign) ?? [START];
+				if (mail.last_attempt_at) waits.push(new Date(Date.parse(String(mail.last_attempt_at)) + 60_000).toISOString());
+				if (ACTIVE.includes(String(mail.state)) && mail.lease_expires_at) waits.push(String(mail.lease_expires_at));
+				const unsent = mail.accepted_at === null && mail.suppression_reason === null;
+				if (mail.state === 'queued' && OUTAGES.includes(String(mail.last_error)) && unsent && mail.next_retry_at) waits.push(String(mail.next_retry_at));
+				demands.set(mail.campaign, waits);
+			}
+			const pacing = await rowsIn(client, 'welcome_campaigns');
+			expect(pacing).toHaveLength(demands.size);
+			expect(pacing).toEqual(expect.arrayContaining([...demands].map(([campaign, waits]) => ({ campaign, next_attempt_at: waits.sort().at(-1) }))));
+
+			await client.execute('DELETE FROM users');
+			expect(await rowsIn(client, 'welcome_emails')).toEqual([]);
+			expect(await rowsIn(client, 'welcome_campaigns')).toEqual(pacing);
+			closeMigratedDbs();
+		})
+	);
 });

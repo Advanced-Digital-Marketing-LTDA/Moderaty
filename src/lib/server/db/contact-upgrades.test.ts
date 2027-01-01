@@ -7,7 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { createClient } from '@libsql/client';
 import { drizzle } from 'drizzle-orm/libsql';
 import { migrate } from 'drizzle-orm/libsql/migrator';
+import fc from 'fast-check';
 import { expect, test } from 'vitest';
+
+import { expectSound, insertRow, rowsIn, rowsOf, schemaBefore } from './migrationTestUtils';
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const folder = join(root, 'drizzle');
@@ -28,59 +31,44 @@ test('keeps main migration identities and snapshot ancestry unchanged', () => {
 	expect(snapshot.tables.feedback_digests.indexes.feedback_digests_pending_idx).toBeDefined();
 });
 
-test.each([58, 60])('upgrades the synthetic base at %i through the real journal exactly once', async (base) => {
-	const dir = mkdtempSync(join(tmpdir(), 'contact-upgrade-'));
-	const url = 'file:' + join(dir, 'fixture.db');
-	const client = createClient({ url });
-	try {
-		await client.executeMultiple(`
-			CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL, created_at NUMERIC);
-			CREATE TABLE organizations (id TEXT PRIMARY KEY);
-			CREATE TABLE mercado_pago_checkout_attempts (id INTEGER PRIMARY KEY);
-			CREATE TABLE feedback_digests (id INTEGER PRIMARY KEY, status TEXT NOT NULL, marker TEXT);
-			CREATE TABLE contact_submissions (id INTEGER PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, verification_token TEXT NOT NULL, expires_at TEXT NOT NULL, verified_at TEXT, consent_text TEXT NOT NULL, ip TEXT NOT NULL, user_agent TEXT NOT NULL, created_at TEXT NOT NULL);
-			CREATE TABLE comments (id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, status TEXT NOT NULL);
-			CREATE TABLE channels (id TEXT PRIMARY KEY);
-			CREATE TABLE channel_allowed_handles (id INTEGER PRIMARY KEY, channel_id TEXT NOT NULL, handle TEXT NOT NULL, created_at TEXT NOT NULL);
-			INSERT INTO channel_allowed_handles VALUES (1, 'channel', 'legacy_handle', '2026-10-01T00:00:00Z');
-			INSERT INTO comments VALUES ('legacy-comment', 'channel', 'restoring');
-			INSERT INTO feedback_digests VALUES (1, 'dry-run-pending', 'preserve pending'), (2, 'completed', 'preserve completed');
-			INSERT INTO contact_submissions VALUES (1, 'pending@example.com', 'Pending', 'pending', 'pending-token', '2026-10-10T00:00:00.000Z', NULL, 'original consent', '127.0.0.1', 'synthetic', '2026-10-01T00:00:00.000Z');
-			INSERT INTO contact_submissions VALUES (2, 'verified@example.com', 'Verified', 'verified', 'verified-token', '2026-10-10T00:00:00.000Z', '2026-10-02T00:00:00.000Z', 'original consent', '127.0.0.1', 'synthetic', '2026-10-01T00:00:00.000Z');
-		`);
-		if (base === 60) {
-			await client.executeMultiple(sqlFile('0059_feedback_digests_pending_idx') + '\n' + sqlFile('0060_preview_attempted_at'));
-			await client.execute("UPDATE feedback_digests SET attempted_at = '2026-10-02T12:00:00.000Z' WHERE id = 1");
-		}
-		for (const entry of journal.entries.filter(entry => entry.idx <= base)) {
-			await client.execute({ sql: 'INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)', args: [hash(sqlFile(entry.tag)), entry.when] });
-		}
-		await migrate(drizzle(client), { migrationsFolder: folder });
-		expect((await client.execute('SELECT handle FROM channel_allowed_handles')).rows).toEqual([{ handle: 'legacy_handle' }]);
-		expect((await client.execute('SELECT id, status, restore_intent_id FROM comments')).rows).toEqual([
-			{ id: 'legacy-comment', status: 'restoring', restore_intent_id: null }
-		]);
-		expect((await client.execute('SELECT COUNT(*) AS n FROM __drizzle_migrations')).rows[0].n).toBe(journal.entries.length);
-		expect((await client.execute("SELECT name FROM sqlite_master WHERE name = 'mercado_pago_checkout_attempts'")).rows).toEqual([]);
-		expect((await client.execute('SELECT id, status, marker, attempted_at FROM feedback_digests ORDER BY id')).rows).toEqual([
-			{ id: 1, status: 'dry-run-pending', marker: 'preserve pending', attempted_at: base === 60 ? '2026-10-02T12:00:00.000Z' : null },
-			{ id: 2, status: 'completed', marker: 'preserve completed', attempted_at: null }
-		]);
-		expect((await client.execute('SELECT id, status, consent_text, message, notification_due_at, notification_claim, notification_sent_at FROM contact_submissions ORDER BY id')).rows).toEqual([
-			{ id: 1, status: 'pending', consent_text: 'original consent', message: null, notification_due_at: null, notification_claim: null, notification_sent_at: null },
-			{ id: 2, status: 'verified', consent_text: 'original consent', message: null, notification_due_at: null, notification_claim: null, notification_sent_at: null }
-		]);
-		const before = (await client.execute('SELECT hash, created_at FROM __drizzle_migrations ORDER BY created_at')).rows;
-		await migrate(drizzle(client), { migrationsFolder: folder });
-		expect((await client.execute('SELECT hash, created_at FROM __drizzle_migrations ORDER BY created_at')).rows).toEqual(before);
-		expect((await client.execute("SELECT sql FROM sqlite_master WHERE name='feedback_digests_pending_idx'")).rows[0].sql).toContain("'dry-run-pending'");
-		expect((await client.execute("PRAGMA index_info('contact_submissions_notification_due_idx')")).rows.map(row => row.name)).toEqual(['notification_due_at']);
-		expect((await client.execute('PRAGMA integrity_check')).rows[0]).toEqual({ integrity_check: 'ok' });
-		expect((await client.execute('PRAGMA foreign_key_check')).rows).toEqual([]);
-		const output = execFileSync(process.execPath, ['scripts/verify-migrations.mjs'], { cwd: root, env: { ...process.env, TURSO_DATABASE_URL: url, TURSO_AUTH_TOKEN: '' }, encoding: 'utf8' });
-		expect(output).toContain('verify-migrations: PASS');
-	} finally {
-		client.close();
-		rmSync(dir, { recursive: true, force: true });
-	}
+// A database at any release that has the contact form, up to the one before messages were delivered.
+const FIRST = journal.entries.findIndex((entry) => entry.tag === '0028_contact_submissions_pending_email_unique') + 1;
+const LAST = journal.entries.findIndex((entry) => entry.tag === '0061_contact_message_delivery');
+
+test('requests, previews and handles from any earlier release survive the upgrade, none is queued for a mail, and the deploy check passes', async () => {
+	const requestsArb = await rowsOf(`${journal.entries[FIRST].tag}.sql`, 'contact_submissions', { status: fc.constantFrom('pending', 'verified') });
+	const stopArb = fc.tuple(fc.integer({ min: FIRST, max: LAST }), requestsArb, fc.uniqueArray(fc.stringMatching(/^[a-z]{1,8}$/), { maxLength: 3 }), fc.constantFrom('dry-run-pending', 'complete'));
+	await fc.assert(
+		fc.asyncProperty(stopArb, async ([at, requests, handles, state]) => {
+			const dir = mkdtempSync(join(tmpdir(), 'contact-upgrade-'));
+			const url = `file:${join(dir, 'fixture.db')}`;
+			const client = createClient({ url });
+			try {
+				await client.executeMultiple(await schemaBefore(`${journal.entries[at].tag}.sql`));
+				for (const entry of journal.entries.slice(0, at)) await insertRow(client, '__drizzle_migrations', { hash: hash(sqlFile(entry.tag)), created_at: entry.when });
+				const digests = (await client.execute("SELECT name FROM sqlite_master WHERE name = 'feedback_digests'")).rows.length > 0;
+				const digest = { channel_id: 'channel', window_start: 'start', window_end: 'end', status: state };
+				if (digests) await insertRow(client, 'feedback_digests', digest);
+				for (const request of requests) await insertRow(client, 'contact_submissions', request);
+				for (const handle of handles) await insertRow(client, 'channel_allowed_handles', { channel_id: 'channel', handle });
+
+				await migrate(drizzle(client), { migrationsFolder: folder });
+				const kept = await rowsIn(client, 'contact_submissions');
+				expect(kept).toHaveLength(requests.length);
+				expect(kept).toEqual(expect.arrayContaining(requests.map((request) => ({ ...request, message: null, notification_due_at: null, notification_claim: null, notification_sent_at: null }))));
+				expect(await rowsIn(client, 'feedback_digests')).toEqual(digests ? [expect.objectContaining({ ...digest, attempted_at: null })] : []);
+				expect((await rowsIn(client, 'channel_allowed_handles')).map((row) => row.handle).sort()).toEqual([...handles].sort());
+				await expectSound(client);
+				const recorded = await rowsIn(client, '__drizzle_migrations');
+				expect(recorded).toHaveLength(journal.entries.length);
+				await migrate(drizzle(client), { migrationsFolder: folder });
+				expect(await rowsIn(client, '__drizzle_migrations')).toEqual(recorded);
+				expect(execFileSync(process.execPath, ['scripts/verify-migrations.mjs'], { cwd: root, env: { ...process.env, TURSO_DATABASE_URL: url, TURSO_AUTH_TOKEN: '' }, encoding: 'utf8' })).toContain('PASS');
+			} finally {
+				client.close();
+				rmSync(dir, { recursive: true, force: true });
+			}
+		}),
+		{ numRuns: 8 }
+	);
 });

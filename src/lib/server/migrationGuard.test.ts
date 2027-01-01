@@ -1,5 +1,8 @@
+import fc from 'fast-check';
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
-import { setupTestDb, testDb } from '$lib/server/testdb';
+import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { expectInformativeLogs } from '$lib/server/testlogs';
+import '$lib/server/testarbitraries';
 import journal from '../../../drizzle/meta/_journal.json';
 
 // Flippable so one test can run the guard as it behaves during `vite build`
@@ -11,148 +14,110 @@ vi.mock('$app/env', () => ({
 	}
 }));
 
-// The expected count must come from the real journal — never hardcode it,
-// or this test silently rots the next time a migration lands.
 const expected = (journal as { entries: unknown[] }).entries.length;
+const retryLater = { status: 503, body: expect.objectContaining({ message: expect.not.stringMatching(/migrat|database|\d/i) }) };
+const behindArb = fc.integer({ min: 0, max: expected - 1 });
+const currentArb = fc.integer({ min: expected, max: expected + 3 });
+const callsArb = fc.integer({ min: 1, max: 6 });
 
-// setupTestDb's schema has no __drizzle_migrations (the real one is created
-// by drizzle-kit itself), so the guard's table is created here. The wipe list
-// keeps each test's applied-count isolated.
 setupTestDb(['__drizzle_migrations']);
 
 beforeAll(async () => {
-	await testDb().client.execute(
-		'CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, created_at NUMERIC)'
-	);
+	await testDb().client.execute('CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, created_at NUMERIC)');
 });
 
 beforeEach(() => {
-	// spyOn re-uses the existing spy, so clear the accumulated call history
-	// or "not.toHaveBeenCalled" sees earlier tests' logs.
-	vi.spyOn(console, 'error').mockImplementation(() => {}).mockClear();
+	vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
 afterEach(() => {
 	environmentMock.building = false;
+	vi.restoreAllMocks();
 });
 
-async function freshGuard(): Promise<{ assertMigrationsCurrent: () => Promise<void> }> {
-	// The success cache is module state — reset so every test starts cold.
+/** A process that has just started, against a database with this many migrations applied. */
+async function coldStart(applied: number) {
+	await wipeTables(['__drizzle_migrations']);
+	await migrateTo(applied);
+	vi.mocked(console.error).mockClear();
+	// The guard remembers a success for the life of the process.
 	vi.resetModules();
-	return await import('./migrationGuard');
+	const { assertMigrationsCurrent } = await import('./migrationGuard');
+	const queries = vi.spyOn(testDb().client, 'execute');
+	queries.mockClear();
+	/** Requests that arrive together, each passed or refused. */
+	const requests = (count: number) => Promise.allSettled(Array.from({ length: count }, () => assertMigrationsCurrent()));
+	return { requests, queries };
 }
 
-async function seedAppliedMigrations(count: number): Promise<void> {
-	await testDb().client.batch(
-		Array.from({ length: count }, (_, i) => ({
-			sql: 'INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)',
-			args: [`hash-${i}`, i]
-		}))
-	);
-}
-
-function loggedCounts(): string {
-	return vi
-		.mocked(console.error)
-		.mock.calls.map((call) => String(call[0]))
-		.join('\n');
-}
-
-test('a current database passes, and the success is cached for the process', async () => {
-	await seedAppliedMigrations(expected);
-	const guard = await freshGuard();
-
-	await expect(guard.assertMigrationsCurrent()).resolves.toBeUndefined();
-
-	// Wipe the table: a re-query would now see 0/expected and fail. A second
-	// call must NOT re-query — a warm instance stays fast.
-	await testDb().client.execute('DELETE FROM __drizzle_migrations');
-	await expect(guard.assertMigrationsCurrent()).resolves.toBeUndefined();
-	expect(console.error).not.toHaveBeenCalled();
-});
-
-test('a database behind the code fails loudly with a 503 and logs the actionable counts', async () => {
-	await seedAppliedMigrations(expected - 1);
-	const guard = await freshGuard();
-
-	// The client-facing message is part of the contract: generic retry copy,
-	// never the operational detail (that goes to the server log only).
-	await expect(guard.assertMigrationsCurrent()).rejects.toMatchObject({
-		status: 503,
-		body: { message: 'the service is being upgraded — please retry in a few minutes' }
+async function migrateTo(applied: number): Promise<void> {
+	await testDb().client.execute({
+		sql: `WITH RECURSIVE step(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM step WHERE n < ?1)
+			INSERT OR IGNORE INTO __drizzle_migrations (id, hash, created_at) SELECT n, 'hash', n FROM step WHERE n <= ?1`,
+		args: [applied]
 	});
-	expect(loggedCounts()).toContain(`${expected - 1}/${expected}`);
-	expect(loggedCounts()).toContain('db:migrate');
+}
+
+test('a database as new as the code, or newer, lets every request through and is asked once', async () => {
+	await fc.assert(
+		fc.asyncProperty(currentArb, callsArb, callsArb, async (applied, first, later) => {
+			const { requests, queries } = await coldStart(applied);
+			for (const count of [first, later]) expect(await requests(count)).toEqual(Array.from({ length: count }, () => ({ status: 'fulfilled', value: undefined })));
+			expect(queries).toHaveBeenCalledTimes(1);
+			expect(console.error).not.toHaveBeenCalled();
+		}),
+		{ numRuns: 30 }
+	);
 });
 
-test('during prerendering the guard is a no-op — the build has no database', async () => {
-	environmentMock.building = true;
-	// Behind the code AND unqueryable: any check at all would fail here.
-	const getSpy = vi.spyOn(testDb().db, 'get');
-	const guard = await freshGuard();
+test('a database behind the code turns requests away with the numbers in the log only, until it is migrated', async () => {
+	await fc.assert(
+		fc.asyncProperty(behindArb, callsArb, currentArb, async (applied, count, upgraded) => {
+			const { requests, queries } = await coldStart(applied);
+			for (let round = 1; round <= 2; round++) {
+				expect(await requests(count)).toEqual(Array.from({ length: count }, () => ({ status: 'rejected', reason: expect.objectContaining(retryLater) })));
+				expect(queries).toHaveBeenCalledTimes(round);
+			}
+			expectInformativeLogs(vi.mocked(console.error));
+			for (const [line] of vi.mocked(console.error).mock.calls) {
+				expect(line).toContain(`${applied}/${expected}`);
+				expect(line).toContain('db:migrate');
+			}
+			expect(console.error).toHaveBeenCalledTimes(2);
 
-	await expect(guard.assertMigrationsCurrent()).resolves.toBeUndefined();
-
-	expect(getSpy).not.toHaveBeenCalled();
-	expect(console.error).not.toHaveBeenCalled();
-	getSpy.mockRestore();
+			await migrateTo(upgraded);
+			expect(await requests(count)).toEqual(Array.from({ length: count }, () => ({ status: 'fulfilled', value: undefined })));
+		}),
+		{ numRuns: 30 }
+	);
 });
 
-test('an empty migration count result reads as 0 applied, not a crash', async () => {
-	// db.get resolves undefined when the query yields no row (drizzle
-	// contract); the guard must treat that as 0/expected, i.e. a loud 503,
-	// not a TypeError leaking out of the request boundary.
-	const getSpy = vi
-		.spyOn(testDb().db, 'get')
-		.mockResolvedValue(undefined as unknown as { n: number });
-	const guard = await freshGuard();
-	try {
-		await expect(guard.assertMigrationsCurrent()).rejects.toMatchObject({
-			status: 503,
-			body: { message: 'the service is being upgraded — please retry in a few minutes' }
-		});
-		expect(loggedCounts()).toContain(`0/${expected}`);
-	} finally {
-		getSpy.mockRestore();
-	}
+test('a database that cannot answer is an error, and the next request asks again; no answer counts as nothing applied', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.string({ minLength: 1 }), callsArb, async (reason, count) => {
+			const { requests } = await coldStart(expected);
+			const ask = vi.spyOn(testDb().db, 'get').mockRejectedValueOnce(new Error(reason));
+			expect(await requests(count)).toEqual(Array.from({ length: count }, () => ({ status: 'rejected', reason: new Error(reason) })));
+			ask.mockResolvedValueOnce(undefined as never);
+			expect(await requests(count)).toEqual(Array.from({ length: count }, () => ({ status: 'rejected', reason: expect.objectContaining(retryLater) })));
+			expect(vi.mocked(console.error).mock.lastCall?.[0]).toContain(`0/${expected}`);
+			ask.mockRestore();
+			expect((await requests(count)).every(({ status }) => status === 'fulfilled')).toBe(true);
+		}),
+		{ numRuns: 30 }
+	);
 });
 
-test('the failure is not cached — the guard recovers as soon as the human migrates', async () => {
-	await seedAppliedMigrations(expected - 1);
-	const guard = await freshGuard();
-	await expect(guard.assertMigrationsCurrent()).rejects.toMatchObject({ status: 503 });
-
-	// The human applies the pending migration out-of-band; the next request
-	// re-checks and passes without a redeploy.
-	await seedAppliedMigrations(1);
-	await expect(guard.assertMigrationsCurrent()).resolves.toBeUndefined();
-});
-
-test('a database ahead of the code passes (expand-migrate-contract is safe that way)', async () => {
-	await seedAppliedMigrations(expected + 1);
-	const guard = await freshGuard();
-
-	await expect(guard.assertMigrationsCurrent()).resolves.toBeUndefined();
-	expect(console.error).not.toHaveBeenCalled();
-});
-
-test('concurrent cold-start requests share a single migration check', async () => {
-	await seedAppliedMigrations(expected);
-	const guard = await freshGuard();
-
-	// Count the queries that actually reach libsql: eight concurrent calls
-	// racing a cold cache must collapse into ONE check, not eight.
-	const client = testDb().client;
-	const originalExecute = client.execute.bind(client);
-	let queries = 0;
-	client.execute = ((...args: Parameters<typeof client.execute>) => {
-		queries++;
-		return originalExecute(...args);
-	}) as typeof client.execute;
-	try {
-		await Promise.all(Array.from({ length: 8 }, () => guard.assertMigrationsCurrent()));
-	} finally {
-		client.execute = originalExecute;
-	}
-	expect(queries).toBe(1);
+test('the build never asks for a database', async () => {
+	await fc.assert(
+		fc.asyncProperty(behindArb, callsArb, async (applied, count) => {
+			const { requests, queries } = await coldStart(applied);
+			environmentMock.building = true;
+			expect((await requests(count)).every(({ status }) => status === 'fulfilled')).toBe(true);
+			expect(queries).not.toHaveBeenCalled();
+			environmentMock.building = false;
+			expect((await requests(count)).every(({ status }) => status === 'rejected')).toBe(true);
+		}),
+		{ numRuns: 30 }
+	);
 });

@@ -1,56 +1,36 @@
-import { createClient } from '@libsql/client/node';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { expect, test } from 'vitest';
+import fc from 'fast-check';
+import { afterEach, expect, test } from 'vitest';
 
-test('upgrades an existing database with scan state and moderation actions', async () => {
-	const directory = await mkdtemp(join(tmpdir(), 'moderaty-migration-'));
-	const client = createClient({ url: `file:${join(directory, 'moderaty.db')}` });
-	try {
-		await client.executeMultiple(`
-			CREATE TABLE channels (
-				id text PRIMARY KEY,
-				title text NOT NULL,
-				refresh_token_enc text NOT NULL,
-				cursor text,
-				active integer NOT NULL DEFAULT 1,
-				created_at text NOT NULL
-			);
-			INSERT INTO channels (id, title, refresh_token_enc, cursor, active, created_at)
-			VALUES ('UC-existing', 'Existing channel', 'encrypted', '2026-01-01T00:00:00.000Z', 1, '2026-01-01T00:00:00.000Z');
-		`);
+import { closeMigratedDbs, expectOnlyAdds, expectServedBy, insertRow, rowsIn, rowsOf, textArb } from './migrationTestUtils';
 
-		await client.executeMultiple(await readFile(new URL('../../../../drizzle/0000_add_channel_scan_state.sql', import.meta.url), 'utf8'));
-		await client.executeMultiple(await readFile(new URL('../../../../drizzle/0001_add_moderation_actions.sql', import.meta.url), 'utf8'));
+const SCAN_STATE = '0000_add_channel_scan_state.sql';
+const ACTIONS = '0001_add_moderation_actions.sql';
+const channels = await rowsOf(SCAN_STATE, 'channels');
+const laterChannels = await rowsOf(ACTIONS, 'channels');
 
-		const columns = await client.execute('PRAGMA table_info(channels)');
-		const channel = await client.execute('SELECT id, next_page_token, scan_cursor FROM channels');
-		const actionColumns = await client.execute('PRAGMA table_info(moderation_actions)');
-		expect(columns.rows.map((column) => column.name)).toEqual(expect.arrayContaining(['next_page_token', 'scan_cursor']));
-		expect(channel.rows).toEqual([{ id: 'UC-existing', next_page_token: null, scan_cursor: null }]);
-		expect(actionColumns.rows.map((column) => column.name)).toEqual(expect.arrayContaining([
-			'comment_id',
-			'channel_id',
-			'action',
-			'reason',
-			'state',
-			'last_attempt_at',
-			'last_manual_retry_at',
-			'created_at'
-		]));
+afterEach(closeMigratedDbs);
 
-		const indexes = await client.execute('PRAGMA index_list(moderation_actions)');
-		expect(indexes.rows.map((row) => row.name)).toContain('moderation_actions_channel_state_idx');
+test('channels from before the first migration are kept, none in the middle of a scan', async () => {
+	await fc.assert(
+		fc.asyncProperty(channels, async (stored) => {
+			await expectOnlyAdds(SCAN_STATE, { channels: stored }, { channels: { next_page_token: null, scan_cursor: null } });
+			closeMigratedDbs();
+		})
+	);
+});
 
-		await client.execute(`
-			INSERT INTO moderation_actions (comment_id, channel_id, action, reason, state)
-			VALUES ('comment-1', 'UC-existing', 'hold', 'rule #1 (keyword)', 'pending')
-		`);
-		const inserted = await client.execute('SELECT created_at FROM moderation_actions WHERE comment_id = \'comment-1\'');
-		expect(inserted.rows[0]?.created_at).toEqual(expect.any(String));
-	} finally {
-		client.close();
-		await rm(directory, { recursive: true, force: true });
-	}
+test('a comment has one action at a time, never attempted at first, found by channel and state', async () => {
+	await fc.assert(
+		fc.asyncProperty(laterChannels, fc.record({ comment_id: textArb, channel_id: textArb, action: textArb, reason: textArb, state: textArb }), async (stored, action) => {
+			const { client, created } = await expectOnlyAdds(ACTIONS, { channels: stored }, {});
+			expect(created).toEqual(['moderation_actions']);
+			await insertRow(client, 'moderation_actions', action);
+			const [kept] = await rowsIn(client, 'moderation_actions');
+			expect(kept).toMatchObject({ ...action, last_attempt_at: null, last_manual_retry_at: null });
+			expect(Date.parse(String(kept.created_at))).toBeGreaterThan(Date.now() - 60_000);
+			await expect(insertRow(client, 'moderation_actions', action)).rejects.toThrow(/UNIQUE/);
+			await expectServedBy(client, 'moderation_actions', 'moderation_actions_channel_state_idx', 'channel_id=? AND state=?');
+			closeMigratedDbs();
+		})
+	);
 });
