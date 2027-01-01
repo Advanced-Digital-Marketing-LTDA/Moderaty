@@ -1,7 +1,7 @@
 import fc from 'fast-check';
 import { afterEach, expect, test } from 'vitest';
 
-import { closeMigratedDbs, expectOnlyAdds, expectServedBy, insertRow, rowsIn, rowsOf, textArb } from './migrationTestUtils';
+import { closeMigratedDbs, databaseBefore, expectOnlyAdds, expectServedBy, insertRow, MIGRATION_FILES, rowsIn, rowsOf, runMigration, tableStates, textArb } from './migrationTestUtils';
 
 const SCAN_STATE = '0000_add_channel_scan_state.sql';
 const ACTIONS = '0001_add_moderation_actions.sql';
@@ -33,4 +33,21 @@ test('a comment has one action at a time, never attempted at first, found by cha
 			closeMigratedDbs();
 		})
 	);
+});
+
+test('no migration takes a CHECK rule away from a table it keeps', async () => {
+	const client = await databaseBefore(MIGRATION_FILES[0]);
+	let before = await tableStates(client);
+	let compared = 0;
+	for (const file of MIGRATION_FILES) {
+		await runMigration(client, file);
+		const after = await tableStates(client);
+		for (const [table, old] of Object.entries(before)) {
+			if (!after[table]) continue;
+			expect(after[table].checks, `CHECK rules of ${table} after ${file}`).toEqual(expect.arrayContaining(old.checks));
+			compared += old.checks.length;
+		}
+		before = after;
+	}
+	expect(compared).toBeGreaterThan(0);
 });

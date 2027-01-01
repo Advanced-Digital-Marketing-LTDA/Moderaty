@@ -85,7 +85,7 @@ export type Values = Record<string, InValue>;
 /** Rows to store, by table, in an order that keeps foreign keys valid. */
 export type Seed = Record<string, Values[]>;
 
-const MIGRATION_FILES = readdirSync(new URL('../../../../drizzle', import.meta.url)).filter((file) => file.endsWith('.sql')).sort();
+export const MIGRATION_FILES = readdirSync(new URL('../../../../drizzle', import.meta.url)).filter((file) => file.endsWith('.sql')).sort();
 const schemas = new Map<string, Promise<string>>();
 
 /** The tables from before the first migration, as the deployments have them. */
