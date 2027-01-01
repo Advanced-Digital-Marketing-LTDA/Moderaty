@@ -24,7 +24,10 @@ const DEFAULT_FROM_NAME = 'Moderaty';
 // `\` `:`). An apostrophe is legal in an RFC local part and stays allowed —
 // the /contact form accepts it (codex+cubic). Deliberately stricter than
 // the form's EMAIL_PATTERN, whose `[^\s@]` still admits `a,b@example.com`.
-const BARE_ADDRESS = /^[^\s@,;:<>"()[\]\\\x00-\x1f\x7f]+@[^\s@,;:<>"()[\]\\\x00-\x1f\x7f]+$/i;
+// Every dot needs text on both sides: Nodemailer puts a name like `.ann` or
+// `ann..b` in quotes, so the accepted recipient no longer matches ours and a
+// delivered message is recorded as unknown.
+const BARE_ADDRESS = /^[^\s@.,;:<>"()[\]\\\x00-\x1f\x7f]+(?:\.[^\s@.,;:<>"()[\]\\\x00-\x1f\x7f]+)*@[^\s@.,;:<>"()[\]\\\x00-\x1f\x7f]+(?:\.[^\s@.,;:<>"()[\]\\\x00-\x1f\x7f]+)*$/i;
 
 /**
  * True when `email` is a single bare mailbox this transport will accept —

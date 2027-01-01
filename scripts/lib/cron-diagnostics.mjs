@@ -47,6 +47,7 @@ const CONTEXTS = new Map(Object.entries({
 	'consent e-mail retention sweep': { sweep: 'sweepError', operation: 'consent_retention', service: 'database', provider: 'turso' },
 	'commenter-handle retention sweep': { sweep: 'handleSweepError', operation: 'handle_retention', service: 'database', provider: 'turso' },
 	'hosted welcome email sweep': { sweep: 'welcomeEmailSweepError', operation: 'welcome_email', service: 'mail' },
+	'signup alert send': { sweep: 'signupAlertSweepError', operation: 'signup_alert', service: 'mail' },
 	'contact notification retry': { sweep: 'contactNotificationSweepError', operation: 'contact_notification', service: 'mail' },
 	'stripe deletion outbox retry': { sweep: 'stripeDeletionSweepError', operation: 'stripe_deletion', service: 'payments', provider: 'stripe' },
 	'stripe scrub outbox retry': { sweep: 'stripeScrubSweepError', operation: 'stripe_scrub', service: 'payments', provider: 'stripe' },
