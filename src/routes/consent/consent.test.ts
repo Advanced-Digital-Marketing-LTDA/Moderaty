@@ -339,6 +339,6 @@ test('overlapping sign-ups by one person make one account, one welcome and one a
 			expect(after.welcomeEmails).toHaveLength(1);
 			expect(after.signupAlerts).toHaveLength(1);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });

@@ -91,7 +91,7 @@ test('every rule the engine refuses is named by its row, and then nothing is tes
 			const rows = rules.flatMap((rule, i) => (refusal(rule) ? [`rule #${i + 1} has ${refusal(rule)}`] : []));
 			expect(run).toEqual({ ok: false, errors: rows.map((row) => expect.stringContaining(row)) });
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 

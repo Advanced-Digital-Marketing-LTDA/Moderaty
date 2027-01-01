@@ -91,7 +91,7 @@ test('nothing is judged before the visitor submits', () => {
 			expect(form + results).not.toContain('role="alert"');
 			expect(results).not.toContain('<dl');
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -142,7 +142,7 @@ test('an unexpected fault is logged and shown only as a generic message', async 
 			expect(shown).not.toContain(secret);
 			expect(logged).toHaveBeenCalledWith(expect.any(String), engine.fault);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 

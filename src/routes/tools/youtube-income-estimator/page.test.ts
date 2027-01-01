@@ -25,7 +25,7 @@ test('the retired estimator URL serves the calculator, naming the calculator URL
 			expect(sitemapXml()).not.toContain(ESTIMATOR_PATH);
 			expect(llmsTxt()).not.toContain(ESTIMATOR_PATH);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 	// It still needs no database, so old links keep working through an outage.
 	expect(PUBLIC_BLOG_ROUTE_IDS).toContain(ESTIMATOR_PATH.slice(0, -1));

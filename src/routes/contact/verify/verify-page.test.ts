@@ -132,6 +132,6 @@ test('a visit or confirmation without a token is refused', async () => {
 			await expect(view(token)).rejects.toMatchObject({ status: 400 });
 			await expect(post(token, confirm)).rejects.toMatchObject({ status: 400 });
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });

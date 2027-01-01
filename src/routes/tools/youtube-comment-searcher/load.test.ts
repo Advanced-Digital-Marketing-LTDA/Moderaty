@@ -72,7 +72,7 @@ test('only an address naming a video is kept out of search engines, and only a v
 			expect(setHeaders.mock.calls).toEqual(input === null ? [] : [[{ 'X-Robots-Tag': 'noindex' }]]);
 			expect(calls()).toEqual([]);
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -95,7 +95,7 @@ test('any other way of writing a video redirects to the short address, keeping t
 			expect(Object.fromEntries(target.searchParams)).toEqual(q.trim() ? { v: id, q: q.trim() } : { v: id });
 			expect(calls()).toEqual([]);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -124,7 +124,7 @@ test('the address loads that video, and a non-blank q runs the first page of the
 			expect(searchCall.searchParams.get('searchTerms')).toBe(wanted);
 			expect(searchCall.searchParams.has('pageToken')).toBe(false);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -144,7 +144,7 @@ test('each YouTube failure is shown, keeping the video when it was found', async
 			expect(search!.video?.id ?? null).toBe(failure.found ? id : null);
 			expect(calls()).toHaveLength(failure.calls);
 		}),
-		{ numRuns: 15 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -176,6 +176,6 @@ test('each visitor or account loads up to its allowance of different videos a da
 				expect(allowance).toEqual({ ok: true, allowance: { used: seen.size, limit, tier } });
 			}
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });

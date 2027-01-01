@@ -64,7 +64,7 @@ test('every deployment describes the software at its own address with the visibl
 				for (const { q } of entries) expect(body).toContain(q);
 			}
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -81,7 +81,7 @@ test('only the official site names an operator or sells anything', () => {
 				expect(JSON.stringify(documents)).not.toContain(`${OFFICIAL}/`);
 			}
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 

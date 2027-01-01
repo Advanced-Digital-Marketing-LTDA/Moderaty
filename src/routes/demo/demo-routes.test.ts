@@ -105,7 +105,7 @@ test('the data a demo load serves is all fictional fixtures for the one demo cha
 			// The pages have something to show, so none of the checks above passed on nothing.
 			for (const [what, count] of Object.entries(seen)) expect(count, what).toBeGreaterThan(0);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 

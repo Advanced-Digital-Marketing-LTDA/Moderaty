@@ -78,7 +78,7 @@ test('each public page has one canonical address, its own or the layout’s, und
 			}
 			expect(cards).toBeGreaterThan(0);
 		}),
-		{ numRuns: 5 }
+		{ numRuns: 100 }
 	);
 });
 
