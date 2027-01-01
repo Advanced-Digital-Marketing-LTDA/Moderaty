@@ -112,7 +112,7 @@ function tally(values) {
 function expectedReport(world) {
 	const rows = rowsOf(world);
 	const { users, organizations, channels, comments, credit_transactions: ledger, stripe_subscription_periods: periods, stripe_lifetime_entitlements: entitlements } = rows;
-	const isGrant = ({ grant }) => grant !== null && grant.ownOrg && grant.reason === 'purchase' && grant.ref_type === 'checkout_session' && grant.delta > 0 && inside(grant.created_at);
+	const isGrant = ({ grant }) => grant?.ownOrg && grant.reason === 'purchase' && grant.ref_type === 'checkout_session' && grant.delta > 0 && inside(grant.created_at);
 	const starts = Object.values(Object.groupBy(periods, (period) => period.subscription_id)).map((group) => group.map((period) => period.created_at).sort()[0]);
 	const live = ({ google_sub }) => !google_sub.startsWith('deleted:');
 	const failed = channels.filter((channel) => channel.last_run_status === 'failed');
@@ -262,7 +262,7 @@ test('a read that fails, or gives no usable number, stops the report and release
 			stderr.mockClear();
 			const { value, error, seen } = await report(url, {
 				rollbackFails,
-				onRead: (sql, result, i) => (i === index ? damages[damage]({ k: 'name', n: 1, s: 1 }) : result)
+				onRead: (_, result, i) => (i === index ? damages[damage]({ k: 'name', n: 1, s: 1 }) : result)
 			});
 			const sql = seen.reads[index];
 			// An empty breakdown is a true zero, and a plain count has no name or total to lose.

@@ -112,7 +112,9 @@ test('causes that refer back to each other still end in an answer', () => {
 	fc.assert(
 		fc.property(fc.integer({ min: 1, max: 6 }), (size) => {
 			const errors = Array.from({ length: size }, () => new Error(SECRET));
-			errors.forEach((error, index) => (error.cause = errors[(index + 1) % size]));
+			errors.forEach((error, index) => {
+				error.cause = errors[(index + 1) % size];
+			});
 			expect(welcomeOperationDiagnostic(errors[0])).toBe(welcomeOperationDiagnostic(new Error('x')));
 		})
 	);

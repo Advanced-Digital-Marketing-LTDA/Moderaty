@@ -21,7 +21,9 @@ function streamOf(text, step) {
 				controller.enqueue(bytes.slice(seen.sent, seen.sent + step));
 				seen.sent += step;
 			},
-			cancel: () => void (seen.cancelled = true)
+			cancel: () => {
+				seen.cancelled = true;
+			}
 		},
 		{ highWaterMark: 0 }
 	);
@@ -113,7 +115,10 @@ test('an endless reply is cut off and its stream closed', async () => {
 		fc.asyncProperty(shaArb, fc.integer({ min: 1, max: 9000 }), async (sha, size) => {
 			let sent = 0;
 			const cancel = vi.fn();
-			const endless = () => new Response(new ReadableStream({ pull: (controller) => void controller.enqueue(new Uint8Array(size).fill(32, 0, (sent += size) && size)), cancel }, { highWaterMark: 0 }));
+			const endless = () => new Response(new ReadableStream({ pull: (controller) => {
+				sent += size;
+				controller.enqueue(new Uint8Array(size).fill(32));
+			}, cancel }, { highWaterMark: 0 }));
 			const report = await runPreflight('https://app.example', sha, async () => endless());
 			expect(report.ok).toBe(false);
 			expect(cancel).toHaveBeenCalledTimes(2);

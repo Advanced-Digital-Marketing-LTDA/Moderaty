@@ -9,7 +9,9 @@ import { loadEnvIfPresent } from './tone-eval.mjs';
 const folder = temporaryFolders('tone-eval');
 const PREFIX = 'TONE_EVAL_TEST_';
 const loaded = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith(PREFIX)));
-const forget = () => Object.keys(loaded()).forEach((name) => delete process.env[name]);
+const forget = () => Object.keys(loaded()).forEach((name) => {
+	delete process.env[name];
+});
 
 beforeEach(() => void vi.spyOn(console, 'log').mockImplementation(() => {}));
 afterEach(() => {
