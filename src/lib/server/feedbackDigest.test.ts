@@ -62,11 +62,12 @@ async function store(rows: Array<Source & Partial<typeof comments.$inferInsert>>
 /** An organization per way to pay, and whether a comment costs it anything. */
 const PERIOD = { orgId: 'org-1', subscriptionId: 'sub', invoiceId: 'in', periodKey: 'p', periodStart: '2020-01-01T00:00:00.000Z', periodEnd: '2099-01-01T00:00:00.000Z' };
 const FUNDING = {
-	credits: { org: { plan: 'free', creditsRemaining: 50 }, pays: true },
-	'hosted plan': { org: { plan: 'hosted', creditsRemaining: null }, pays: true },
-	subscription: { org: { plan: 'free', creditsRemaining: null, stripeSubscriptionId: 'sub' }, pays: true },
-	lifetime: { org: { plan: 'lifetime', creditsRemaining: null, openaiKeyEnc: 'org', stripeSubscriptionId: 'sub' }, pays: false },
-	'never billed': { org: { plan: 'free', creditsRemaining: null }, pays: false }
+	credits: { org: { plan: 'free', creditsRemaining: 50 }, pays: true, period: false },
+	'hosted plan': { org: { plan: 'hosted', creditsRemaining: null }, pays: true, period: true },
+	subscription: { org: { plan: 'free', creditsRemaining: null, stripeSubscriptionId: 'sub' }, pays: true, period: true },
+	lifetime: { org: { plan: 'lifetime', creditsRemaining: null, openaiKeyEnc: 'org', stripeSubscriptionId: 'sub' }, pays: false, period: true },
+	'lifetime alone': { org: { plan: 'lifetime', creditsRemaining: null, openaiKeyEnc: 'org' }, pays: false, period: false },
+	'never billed': { org: { plan: 'free', creditsRemaining: null }, pays: false, period: true }
 } as const;
 const servePage = (sources: Source[], nextPageToken: string | null = null) => mocks.fetchNewComments.mockResolvedValue({ comments: sources, nextPageToken, reachedCursor: nextPageToken === null });
 
@@ -140,12 +141,12 @@ test('a run digests exactly the uncovered comments, pays once for each, and leav
 			const { mergeBroken, ...preferences } = settings;
 			const sources = stored.map(({ entry }, index) => sourceOf(entry, index));
 			const batch = oldestFirst(sources.filter((_, index) => stored[index].state === 'pending'));
-			const { org, pays } = FUNDING[funding];
+			const { org, pays, period } = FUNDING[funding];
 			const short = tight && pays && batch.length > 1;
 			const budget = short ? batch.length - 1 : 50;
 			const before = await reset(preferences, funding === 'credits' ? { ...org, creditsRemaining: budget } : org);
-			// Everyone but the buyer of credits has a paid period; only a subscriber may spend its allowance.
-			if (funding !== 'credits') await testDb().db.insert(stripeSubscriptionPeriods).values({ ...PERIOD, includedCredits: budget });
+			// The others have a paid period, which only a subscriber may spend; a lifetime plan needs none.
+			if (period) await testDb().db.insert(stripeSubscriptionPeriods).values({ ...PERIOD, includedCredits: budget });
 			await store(sources.map((source, index) => ({ ...source, ...(stored[index].state === 'foreign' ? { channelId: 'UC2' } : {}), parentId: stored[index].state === 'reply' ? 'parent' : null, feedbackDigestedAt: stored[index].state === 'digested' ? EPOCH : null })));
 			if (prior.length) await testDb().db.insert(feedbackDigests).values(prior.map((row) => ({ ...row, windowStart: EPOCH })));
 			const start = await world();
@@ -184,14 +185,14 @@ test('a run digests exactly the uncovered comments, pays once for each, and leav
 				expect(classifier.classified.toSorted()).toEqual(batch.map(({ text }) => text).toSorted());
 				// A category that cannot reach a finding is never worth a merge request.
 				expect(classifier.merged).toHaveLength(analysis.merges);
-				const key = funding === 'lifetime' ? 'decrypted:org' : 'deployment-key';
+				const key = org.plan === 'lifetime' ? 'decrypted:org' : 'deployment-key';
 				for (const [, init] of classifier.fetch.mock.calls) expect(init.headers).toMatchObject({ Authorization: `Bearer ${key}` });
 				expect(stopped()).toEqual([]);
 			}
 			expect(after.charges).toEqual(short || paid === 0 ? [] : batch.map(({ id }) => id).sort());
 			expect(after.chargedFor).toEqual(after.charges.length ? ['feedback'] : []);
 			expect(after.credits).toBe(start.credits === null ? null : start.credits! - after.charges.length);
-			expect((await testDb().db.select().from(stripeSubscriptionPeriods).all()).map(({ consumedCredits }) => consumedCredits)).toEqual(funding === 'credits' ? [] : [after.charges.length]);
+			expect((await testDb().db.select().from(stripeSubscriptionPeriods).all()).map(({ consumedCredits }) => consumedCredits)).toEqual(period ? [after.charges.length] : []);
 		}),
 		{ numRuns: 250 }
 	);

@@ -1,7 +1,7 @@
 import fc from 'fast-check';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { alternationArb, backreferenceArb } from './testarbitraries';
-import { matchPreparedRule, matchRule, prepareRules, validateRule, type RuleRow } from './rules';
+import { matchPreparedRule, matchRule, prepareRules, validateRule, type RuleRow } from '$lib/rules';
 
 // recheck is the real one unless a test makes it fail.
 const recheck = vi.hoisted(() => ({ failure: null as unknown }));
