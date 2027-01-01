@@ -159,7 +159,7 @@ test('a paid purchase is fulfilled once however often the page loads, and never 
 			if (expected === 'granted') expect(await attemptStatus()).toBe('fulfilled');
 			else expect(await attemptStatus()).not.toBe('fulfilled');
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -176,7 +176,7 @@ test('the webhook and the page agree on a test checkout whichever org plan it la
 			expect(outcomeOf(await loadPage(sessionId))).toBe(plan === 'lifetime' ? 'refunded' : 'granted');
 			expect(await testDb().db.select().from(creditTransactions)).toHaveLength(plan === 'lifetime' ? 0 : 1);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 

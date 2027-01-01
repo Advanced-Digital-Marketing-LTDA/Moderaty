@@ -187,7 +187,7 @@ test('a recovery must be confirmed and name the binding its owner saw', async ()
 			expect(await snapshot(TABLES)).toEqual(before);
 			expect(youtube.requests).toEqual([]);
 		}),
-		{ numRuns: 80 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -202,7 +202,7 @@ test('a reserved comment is left alone', async () => {
 			expect(await snapshot(TABLES)).toEqual(before);
 			expect(youtube.requests).toEqual([]);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -220,7 +220,7 @@ test('of any number of simultaneous restores exactly one is recorded and sent', 
 			expect(await audits()).toHaveLength(1);
 			expect(remote.writes).toHaveLength(1);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -304,7 +304,7 @@ test('a restore overtaken by a newer decision neither writes over it nor release
 			expect(await audits()).toHaveLength(race === 'reserved before the write' ? 1 : 2);
 			expect(remote.accepted).toEqual([]);
 		}),
-		{ numRuns: 15 }
+		{ numRuns: 100 }
 	);
 });
 

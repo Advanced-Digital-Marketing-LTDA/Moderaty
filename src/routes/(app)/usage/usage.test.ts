@@ -492,7 +492,7 @@ test('a purchase the org can never complete is refused with its own reason befor
 			await noCheckout();
 			expect(mocks.customersCreate).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -512,7 +512,7 @@ test('only a signed-in owner can spend or change billing, and only the operator 
 			expect(mocks.portalCreate).not.toHaveBeenCalled();
 			await noCheckout();
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 

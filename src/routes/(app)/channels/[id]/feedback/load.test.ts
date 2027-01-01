@@ -77,7 +77,7 @@ test('paging lists every finished digest and whatever is newer than the last com
 			} while (cursor !== null);
 			expect(listed).toEqual(mine.filter((row) => finished(row) || current.includes(row)).toReversed());
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -89,7 +89,7 @@ test('a cursor that is not a digest number shows the first page', async () => {
 		fc.asyncProperty(fc.oneof(fc.constantFrom('', '0', '1.5', 'abc', '1e20', '9007199254740992'), fc.integer({ max: 0 }).map(String)), async (cursor) => {
 			expect(await read(`?history=${cursor}`)).toEqual(first);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -129,7 +129,7 @@ test('the chosen digest is shown with its own findings, best supported first; an
 			// The exact words and the comment behind them stay on the server until revealed.
 			expect(JSON.stringify(page)).not.toMatch(/raw words|private-comment/);
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -155,7 +155,7 @@ test('the page gets the channel’s own state and settings, and none of its secr
 			});
 			expect(JSON.stringify(page)).not.toContain('secret');
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 

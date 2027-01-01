@@ -261,7 +261,7 @@ test('a data fault is thrown, never shown as a form failure', async () => {
 			await seedTeam({ role });
 			await expect(run('invite', ctx(TEST_OWNER, { role: 'member' }))).rejects.toThrow(`unknown membership role: ${role}`);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 

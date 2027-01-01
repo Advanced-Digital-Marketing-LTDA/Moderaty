@@ -63,7 +63,7 @@ test('only the channel’s own team can read or change its rules and handles', a
 			expect(await snapshot(TABLES)).toEqual(before);
 			expect(provider.resolve).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -81,7 +81,7 @@ test('the page gets this channel’s rules and handles, newest handle first, and
 			// The layout explains an outage, so this load must not fail on the missing user.
 			expect(await read({ user: null, dbDown: true })).toEqual({ ch: { id: 'UC1', title: '' }, rs: [], handles: [], maintenance: true });
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 

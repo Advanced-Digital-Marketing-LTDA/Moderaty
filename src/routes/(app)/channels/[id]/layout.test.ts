@@ -75,7 +75,7 @@ test('the channel reaches the browser with every field the page reads and no tok
 			expect(data.maintenance).toBe(false);
 			expect(JSON.stringify(data)).not.toContain('secret-');
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -101,7 +101,7 @@ test('the counts are this channel’s pending comments and bans, and the tab fol
 			expect(data.tab).toBe(section || 'overview');
 			expect(data.orgRole).toBe(orgRole);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -119,7 +119,7 @@ test('reply checks read as paused exactly on a Pacific day with a quota refusal'
 
 			expect(data.replyPause).toBe(refused && offset === 0 ? 'paused-quota-today' : null);
 		}),
-		{ numRuns: 16, examples: [[0, true, 0]] }
+		{ numRuns: 100, examples: [[0, true, 0]] }
 	);
 });
 
@@ -155,7 +155,7 @@ test('a database failure part-way degrades to maintenance and is logged, while a
 			expect(data).toMatchObject({ maintenance: true, ch: { id: 'UC1' } });
 			expect(log).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message }));
 		}),
-		{ numRuns: 12 }
+		{ numRuns: 100 }
 	);
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 2, max: 4 }), fc.integer({ min: 400, max: 599 }), async (nth, status) => {
@@ -165,6 +165,6 @@ test('a database failure part-way degrades to maintenance and is logged, while a
 			spy.mockRestore();
 			expect(log).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
 });

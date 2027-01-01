@@ -66,7 +66,7 @@ test('the team’s channels, whoever connected them, reach the browser with no t
 			expect([data.maintenance, data.orgRole]).toEqual([false, TEST_OWNER.orgRole]);
 			expect(JSON.stringify(data)).not.toContain('secret-');
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -95,7 +95,7 @@ test('comments are counted by status and bans by ban event, for the team’s cha
 			expect(data.bans).toHaveLength(banned.size);
 			for (const [channelId, n] of banned) expect(data.bans).toContainEqual({ channelId, n });
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -106,7 +106,7 @@ test('the deployment’s dry-run flag is passed through', async () => {
 			testEnv.DRY_RUN = String(dryRun);
 			expect((await open()).dryRunDeployment).toBe(dryRun);
 		}),
-		{ numRuns: 6, examples: [[true], [false]] }
+		{ numRuns: 100, examples: [[true], [false]] }
 	);
 });
 
@@ -136,7 +136,7 @@ test('a database failure part-way degrades to maintenance and is logged, while a
 			spy.mockRestore();
 			expect(log).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message }));
 		}),
-		{ numRuns: 9 }
+		{ numRuns: 100 }
 	);
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 1, max: 3 }), fc.integer({ min: 400, max: 599 }), async (nth, status) => {
@@ -146,6 +146,6 @@ test('a database failure part-way degrades to maintenance and is logged, while a
 			spy.mockRestore();
 			expect(log).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 6 }
+		{ numRuns: 100 }
 	);
 });

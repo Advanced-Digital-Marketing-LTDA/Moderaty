@@ -54,7 +54,7 @@ test('the queue holds exactly this channel’s pending comments, newest first, w
 			// The whole payload: no author, and no channel secret.
 			expect(result).toEqual({ ch: { id: 'UCmine', title: 'Mine' }, pending: expected });
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -68,7 +68,7 @@ test('a queue longer than the page holds only the newest hundred', async () => {
 			const { pending } = await queue('UCmine');
 			expect(pending.map((row) => row.id)).toEqual(Array.from({ length: Math.min(count, 100) }, (_, index) => `c${count - 1 - index}`));
 		}),
-		{ numRuns: 6, examples: [[101]] }
+		{ numRuns: 100, examples: [[101]] }
 	);
 });
 
@@ -78,7 +78,7 @@ test('another team’s channel reads as not found, and an outage asks the databa
 		fc.asyncProperty(fc.constantFrom('UCtheirs', 'UCmissing'), async (id) => {
 			await expect(queue(id)).rejects.toMatchObject({ status: 404 });
 		}),
-		{ numRuns: 4 }
+		{ numRuns: 100 }
 	);
 	const select = vi.spyOn(testDb().db, 'select');
 	await fc.assert(

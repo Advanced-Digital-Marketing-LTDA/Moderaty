@@ -211,7 +211,7 @@ test('a claim that cannot be recorded whole is not made at all', async () => {
 			expect(await snapshot(TABLES)).toEqual(before);
 			expect(youtube.requests).toEqual([]);
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -235,6 +235,6 @@ test('a decision overtaken by a newer one neither writes over it nor releases it
 			expect(await testDb().db.select().from(auditLog).all()).toHaveLength(race === 'reserved before the write' ? 1 : 2);
 			expect(remote.accepted).toEqual([]);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });

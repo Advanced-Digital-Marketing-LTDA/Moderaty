@@ -57,6 +57,6 @@ test('a signed-in reader searches on their own allowance inside the dashboard; d
 				else expect(search).toBeNull();
 			}
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });

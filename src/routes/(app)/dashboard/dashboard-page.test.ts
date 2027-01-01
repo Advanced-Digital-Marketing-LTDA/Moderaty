@@ -178,6 +178,6 @@ test('the page offers connecting and nothing destructive, warns on a dry-run dep
 				expect(body).not.toContain('<a ');
 			}
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });

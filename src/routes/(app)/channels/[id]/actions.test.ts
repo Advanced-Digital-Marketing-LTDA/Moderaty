@@ -243,7 +243,7 @@ test('a history request whose access check fails at any step is reported as unve
 			expectHiddenCause(reply);
 			expect(await everything()).toEqual(before);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -352,7 +352,7 @@ test('of any number of simultaneous previews exactly one runs', async () => {
 			expect(replies.filter(({ status }) => status === 409)).toHaveLength(clicks - 1);
 			expect(mocks.runChannel).toHaveBeenCalledTimes(1);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -437,6 +437,6 @@ test('disconnecting asks an admin to confirm, revokes the grant and erases that 
 				expect(logs.info).toHaveBeenCalledWith(expect.stringMatching(/UC1.*user-1/));
 			}
 		),
-		{ numRuns: 80 }
+		{ numRuns: 100 }
 	);
 });

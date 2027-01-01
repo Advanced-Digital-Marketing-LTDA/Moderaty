@@ -63,6 +63,6 @@ test('the layout load passes the deployment’s dry-run flag through, with the c
 			expect(data.ch.connectedAt).toBe(connectedAt);
 			delete testEnv.DRY_RUN;
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });

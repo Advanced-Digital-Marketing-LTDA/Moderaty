@@ -22,6 +22,6 @@ test('a queued comment is marked as a reply exactly when it has a parent', async
 				Object.fromEntries(list.map((parentId, index) => [`c${index}`, parentId !== null]))
 			);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });

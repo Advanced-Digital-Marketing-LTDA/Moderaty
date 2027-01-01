@@ -324,7 +324,7 @@ test('the preview button stays disabled while the preview runs', async () => {
 			await done({ update: async () => {} });
 			expect(overview.handles.read().dryRunPending).toBe(false);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 
