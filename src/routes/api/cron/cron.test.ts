@@ -9,7 +9,7 @@ import { ChannelDeactivatedError } from '$lib/server/pipeline/enforcement';
 import { encrypt } from '$lib/server/crypto';
 import { expectInformativeLogs, loggedFields } from '$lib/server/testlogs';
 import { channelRun, cronEvent, seedPendingFeedbackPreview, withTestTrigger } from '$lib/server/cronTestSupport';
-import '$lib/server/testarbitraries';
+import { idArb } from '$lib/server/testarbitraries';
 
 // Everything a tick hands work to is mocked; the claim, the leases, the bookkeeping and the response are real.
 const mocks = vi.hoisted(() => ({
@@ -224,28 +224,38 @@ test('every maintenance sweep runs once inside the shared budget, reports its ow
 });
 
 test('a dry run skips every sweep and the quota write, names each one, and still previews the channel', async () => {
-	mocks.env.DRY_RUN = 'true';
-	await seedChannel('UC');
-	mocks.runChannel.mockResolvedValue(channelRun({ dryRun: true }));
-	const body = await run();
-	for (const name of NAMES) {
-		expect(mocks[name]).not.toHaveBeenCalled();
-		expect(body[SWEEPS[name].error]).toBeNull();
-		for (const field of Object.keys(SWEEPS[name].counts)) expect(body[field]).toBe(0);
-	}
-	expect(new Set(log.info.mock.calls.flat().filter((line) => /^dry run: \S.* skipped$/.test(line))).size).toBe(NAMES.length);
-	expect(mocks.flush).not.toHaveBeenCalled();
-	expect(body).toMatchObject({ ok: true, dryRun: true, results: { UC: { dryRun: true } } });
+	await fc.assert(
+		fc.asyncProperty(idArb, async (id) => {
+			await reset();
+			mocks.env.DRY_RUN = 'true';
+			await seedChannel(id);
+			mocks.runChannel.mockResolvedValue(channelRun({ dryRun: true }));
+			const body = await run();
+			for (const name of NAMES) {
+				expect(mocks[name]).not.toHaveBeenCalled();
+				expect(body[SWEEPS[name].error]).toBeNull();
+				for (const field of Object.keys(SWEEPS[name].counts)) expect(body[field]).toBe(0);
+			}
+			expect(new Set(log.info.mock.calls.flat().filter((line) => /^dry run: \S.* skipped$/.test(line))).size).toBe(NAMES.length);
+			expect(mocks.flush).not.toHaveBeenCalled();
+			expect(body).toMatchObject({ ok: true, dryRun: true, results: { [id]: { dryRun: true } } });
+		})
+	);
 });
 
 test('a failure a sweep reports and recovers from reaches the response without turning the tick red', async () => {
-	mocks.autoTopup.mockImplementation(async (_limit, _deadline, diagnostics) => {
-		diagnostics.report('paused auto top-up recovery', new Error(PRIVATE));
-		return 1;
-	});
-	const body = await run();
-	expect(body).toMatchObject({ ok: true, autoTopupsTriggered: 1, autoTopupSweepError: null });
-	expect(reported(body)).toEqual(['auto_topup.paused_recovery']);
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 0, max: 25 }), fc.string(), async (triggered, detail) => {
+			await reset();
+			mocks.autoTopup.mockImplementation(async (_limit, _deadline, diagnostics) => {
+				diagnostics.report('paused auto top-up recovery', new Error(`${PRIVATE} ${detail}`));
+				return triggered;
+			});
+			const body = await run();
+			expect(body).toMatchObject({ ok: true, autoTopupsTriggered: triggered, autoTopupSweepError: null });
+			expect(reported(body)).toEqual(['auto_topup.paused_recovery']);
+		})
+	);
 });
 
 // What providers say, by what the channel's owner can do about it. A quota refusal often arrives as a 403.
@@ -408,13 +418,18 @@ test('after the live run come the reply recheck, one page of a waiting preview a
 });
 
 test('a channel deleted while it was being checked gets no reply recheck', async () => {
-	await seedChannel('UC', { moderateRepliesSince: SINCE });
-	mocks.runChannel.mockImplementation(async () => {
-		await testDb().db.delete(channels);
-		return channelRun();
-	});
-	expect(await run()).toMatchObject({ bookkeepingError: true });
-	expect(mocks.replySweep).not.toHaveBeenCalled();
+	await fc.assert(
+		fc.asyncProperty(idArb, async (id) => {
+			await reset();
+			await seedChannel(id, { moderateRepliesSince: SINCE });
+			mocks.runChannel.mockImplementation(async () => {
+				await testDb().db.delete(channels);
+				return channelRun();
+			});
+			expect(await run()).toMatchObject({ bookkeepingError: true });
+			expect(mocks.replySweep).not.toHaveBeenCalled();
+		})
+	);
 });
 
 test('channels take turns: each gets one run per round, however many of the others keep failing', async () => {
@@ -508,12 +523,18 @@ test('previews that can no longer finish are closed, oldest first and 25 a tick,
 });
 
 test('a cleanup that fails turns the tick red but the channel is still checked', async () => {
-	await seedChannel('UC');
-	await seedPendingFeedbackPreview('gone', dead);
-	const refuse = `BEFORE UPDATE ON feedback_digests BEGIN SELECT RAISE(ABORT, '${PRIVATE}'); END`;
-	const body = await withTestTrigger('refuse_cleanup', refuse, run);
-	expect(body).toMatchObject({ ok: false, feedbackPreviewSweepError: true, results: { UC: channelRun() } });
-	expect(reported(body)).toEqual(['preview_cleanup']);
+	await fc.assert(
+		fc.asyncProperty(fc.stringMatching(/^[a-z0-9]{1,8}$/), async (suffix) => {
+			await reset();
+			const id = `UC${suffix}`;
+			await seedChannel(id);
+			await seedPendingFeedbackPreview('gone', dead);
+			const refuse = `BEFORE UPDATE ON feedback_digests BEGIN SELECT RAISE(ABORT, '${PRIVATE}'); END`;
+			const body = await withTestTrigger('refuse_cleanup', refuse, run);
+			expect(body).toMatchObject({ ok: false, feedbackPreviewSweepError: true, results: { [id]: channelRun() } });
+			expect(reported(body)).toEqual(['preview_cleanup']);
+		})
+	);
 });
 
 test('a tick that gets no work, loses it, or claims it too late starts nothing and leaves every channel as it was', async () => {
@@ -524,56 +545,56 @@ test('a tick that gets no work, loses it, or claims it too late starts nothing a
 		expect(mocks.preview).not.toHaveBeenCalled();
 		return body;
 	};
-	expect(await idle()).toMatchObject({ ok: true });
-	const nothing = log.info.mock.calls.flat().at(-1);
+	const kindArb = fc.constantFrom('live' as const, 'preview' as const);
+	// The budget can run out before the claim's first write, or only once it is committed.
+	const endingArb = fc.constantFrom('lost' as const, 'failed' as const, 'before' as const, 'after' as const, 'after, and the lease is stuck' as const);
+	await fc.assert(
+		fc.asyncProperty(kindArb, endingArb, async (kind, ending) => {
+			await reset();
+			expect(await idle()).toMatchObject({ ok: true });
+			const nothing = log.info.mock.calls.flat().at(-1);
 
-	for (const kind of ['live', 'preview'] as const) {
-		const arrange = async () => {
 			await reset();
 			await seedChannel('UC');
 			if (kind === 'preview') await seedPendingFeedbackPreview('UC');
-			return channel('UC');
-		};
-		let before = await arrange();
-		const lost = await withTestTrigger('lose_claim', 'BEFORE UPDATE ON channels BEGIN SELECT RAISE(IGNORE); END', idle);
-		expect(lost).toMatchObject({ ok: true, claimed: false });
-		expect(log.info.mock.calls.flat().at(-1)).toMatch(/\bUC\b/);
-		expect(log.info.mock.calls.flat()).not.toContain(nothing);
-		expect(await channel('UC')).toEqual(before);
-
-		before = await arrange();
-		const failed = await withTestTrigger('fail_claim', `BEFORE UPDATE ON channels BEGIN SELECT RAISE(ABORT, '${PRIVATE}'); END`, () => idle(500));
-		expect(failed).toMatchObject({ ok: false, schedulerError: true });
-		expect(reported(failed)).toEqual(['workload_claim']);
-		expect(await channel('UC')).toEqual(before);
-
-		// The budget can run out before the claim's first write, or only once it is committed.
-		for (const moment of ['before', 'after', 'after, and the lease is stuck'] as const) {
-			before = await arrange();
-			const database = testDb().db;
-			const original = database.transaction.bind(database);
-			const transaction = vi.spyOn(database, 'transaction').mockImplementation((async (...args: Parameters<typeof original>) => {
-				if (moment === 'before') vi.setSystemTime(START + BUDGET);
-				const claim = await original(...args);
-				vi.setSystemTime(START + BUDGET);
-				return claim;
-			}) as typeof database.transaction);
-			const stuck = moment.endsWith('stuck');
-			const refuse = `BEFORE UPDATE ON channels WHEN NEW.lease_expires_at IS NULL BEGIN SELECT RAISE(ABORT, '${PRIVATE}'); END`;
-			const late = await (stuck ? withTestTrigger('refuse_release', refuse, idle) : idle()).finally(() => transaction.mockRestore());
-			expect(late).toMatchObject({ budgetExhausted: true });
-			expect(late.bookkeepingError ?? false).toBe(stuck);
-			expect(reported(late)).toEqual(stuck ? ['lease_release'] : []);
-			expect(log.error).toHaveBeenCalled();
-			expect({ ...(await channel('UC')), leaseExpiresAt: null }).toEqual(before);
-			if (!stuck) expect((await channel('UC')).leaseExpiresAt).toBeNull();
-		}
-	}
-});
+			const before = await channel('UC');
+			if (ending === 'lost') {
+				const lost = await withTestTrigger('lose_claim', 'BEFORE UPDATE ON channels BEGIN SELECT RAISE(IGNORE); END', idle);
+				expect(lost).toMatchObject({ ok: true, claimed: false });
+				expect(log.info.mock.calls.flat().at(-1)).toMatch(/\bUC\b/);
+				expect(log.info.mock.calls.flat()).not.toContain(nothing);
+				expect(await channel('UC')).toEqual(before);
+			} else if (ending === 'failed') {
+				const failed = await withTestTrigger('fail_claim', `BEFORE UPDATE ON channels BEGIN SELECT RAISE(ABORT, '${PRIVATE}'); END`, () => idle(500));
+				expect(failed).toMatchObject({ ok: false, schedulerError: true });
+				expect(reported(failed)).toEqual(['workload_claim']);
+				expect(await channel('UC')).toEqual(before);
+			} else {
+				const database = testDb().db;
+				const original = database.transaction.bind(database);
+				const transaction = vi.spyOn(database, 'transaction').mockImplementation((async (...args: Parameters<typeof original>) => {
+					if (ending === 'before') vi.setSystemTime(START + BUDGET);
+					const claim = await original(...args);
+					vi.setSystemTime(START + BUDGET);
+					return claim;
+				}) as typeof database.transaction);
+				const stuck = ending.endsWith('stuck');
+				const refuse = `BEFORE UPDATE ON channels WHEN NEW.lease_expires_at IS NULL BEGIN SELECT RAISE(ABORT, '${PRIVATE}'); END`;
+				const late = await (stuck ? withTestTrigger('refuse_release', refuse, idle) : idle()).finally(() => transaction.mockRestore());
+				expect(late).toMatchObject({ budgetExhausted: true });
+				expect(late.bookkeepingError ?? false).toBe(stuck);
+				expect(reported(late)).toEqual(stuck ? ['lease_release'] : []);
+				expect(log.error).toHaveBeenCalled();
+				expect({ ...(await channel('UC')), leaseExpiresAt: null }).toEqual(before);
+				if (!stuck) expect((await channel('UC')).leaseExpiresAt).toBeNull();
+			}
+		})
+	);
+}, 180_000);
 
 test('a live tick writes its YouTube quota use exactly once, however it ends, and a failed write is reported without touching the run\'s health', async () => {
-	for (const ending of ['idle', 'checked', 'failed', 'refused'] as const) {
-		for (const flushFails of [false, true]) {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('idle' as const, 'checked' as const, 'failed' as const, 'refused' as const), fc.boolean(), async (ending, flushFails) => {
 			await reset();
 			if (ending !== 'idle') await seedChannel('UC');
 			if (ending === 'failed') mocks.runChannel.mockRejectedValue(new Error(PRIVATE));
@@ -587,6 +608,6 @@ test('a live tick writes its YouTube quota use exactly once, however it ends, an
 				if (ending === 'checked') expect(await channel('UC')).toMatchObject({ lastRunStatus: 'success', lastRunError: null });
 			}
 			expect(mocks.flush.mock.calls).toEqual([[testDb().db]]);
-		}
-	}
+		})
+	);
 });

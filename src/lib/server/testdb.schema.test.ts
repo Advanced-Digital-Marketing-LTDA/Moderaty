@@ -110,21 +110,26 @@ describe('test database schema', () => {
 		}), { numRuns: 100 });
 	});
 
-	test('every table the tests use has the columns, keys and checks the migrations build', async () => {
+test('every table the tests use has the columns, keys and checks the migrations build', async () => {
 		const names = await tables(fixture);
 		const built = await tables(migrated);
-		const differences: Record<string, unknown> = {};
-		for (const name of names) {
-			if (!built.includes(name)) {
-				differences[name] = 'not built by the migrations';
-				continue;
-			}
-			const [expected, actual] = [await shape(migrated, name), await shape(fixture, name)];
-			const onlyMigrations = expected.filter((line) => !actual.includes(line));
-			const onlyTestDb = actual.filter((line) => !expected.includes(line));
-			if (onlyMigrations.length + onlyTestDb.length) differences[name] = { onlyMigrations, onlyTestDb };
-		}
 		expect(names.length).toBeGreaterThan(0);
-		expect(differences).toEqual({});
-	});
+		// Every run compares every table, in any order.
+		await fc.assert(
+			fc.asyncProperty(fc.shuffledSubarray(names, { minLength: names.length }), async (order) => {
+				const differences: Record<string, unknown> = {};
+				for (const name of order) {
+					if (!built.includes(name)) {
+						differences[name] = 'not built by the migrations';
+						continue;
+					}
+					const [expected, actual] = [await shape(migrated, name), await shape(fixture, name)];
+					const onlyMigrations = expected.filter((line) => !actual.includes(line));
+					const onlyTestDb = actual.filter((line) => !expected.includes(line));
+					if (onlyMigrations.length + onlyTestDb.length) differences[name] = { onlyMigrations, onlyTestDb };
+				}
+				expect(differences).toEqual({});
+			})
+		);
+	}, 180_000);
 });

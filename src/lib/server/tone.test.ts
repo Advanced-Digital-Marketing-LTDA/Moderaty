@@ -88,13 +88,18 @@ test('only one number from 0 to 1 is accepted as a score', async () => {
 
 test('a failed request is an error, and without a key from the caller nothing is sent', async () => {
 	const context = { videoTitle: 't', videoDescription: 'd' };
-	for (const [body, status, message] of [['denied', 403, 'tone failed: 403'], ['<html>', 200, 'tone returned invalid JSON']] as const) {
-		stubReply(body, status);
-		await expect(scoreTone('text', context, undefined, {}, 'sk-org')).rejects.toThrow(message);
-	}
-	const fetch = stubReply(reply('{"score":0}'));
-	for (const key of [undefined, '']) await expect(scoreTone('text', context, undefined, {}, key)).rejects.toThrow('OPENAI_API_KEY is required');
-	await expect(scoreTone('text', context)).rejects.toThrow('OPENAI_API_KEY is required');
-	await expect(scoreTone('text', context, Date.now() - 1, {}, 'sk-org')).rejects.toThrow('deadline');
-	expect(fetch).not.toHaveBeenCalled();
+	const failureArb = fc.oneof(
+		fc.tuple(fc.constantFrom(400, 401, 403, 404), fc.string()).map(([status, body]) => ({ status, body, key: 'sk-org', ago: 0, message: `tone failed: ${status}`, sent: true })),
+		fc.constantFrom('<html>', '', 'not json', '{', 'undefined').map((body) => ({ status: 200, body, key: 'sk-org', ago: 0, message: 'tone returned invalid JSON', sent: true })),
+		fc.constantFrom(undefined, '').map((key) => ({ status: 200, body: reply('{"score":0}'), key, ago: 0, message: 'OPENAI_API_KEY is required', sent: false })),
+		fc.integer({ min: 1, max: 1_000_000_000 }).map((ago) => ({ status: 200, body: reply('{"score":0}'), key: 'sk-org', ago, message: 'deadline', sent: false }))
+	);
+	await fc.assert(
+		fc.asyncProperty(failureArb, async ({ status, body, key, ago, message, sent }) => {
+			const fetch = stubReply(body, status);
+			await expect(scoreTone('text', context, ago ? Date.now() - ago : undefined, {}, key)).rejects.toThrow(message);
+			if (key === undefined) await expect(scoreTone('text', context)).rejects.toThrow('OPENAI_API_KEY is required');
+			expect(fetch.mock.calls.length > 0).toBe(sent);
+		})
+	);
 });

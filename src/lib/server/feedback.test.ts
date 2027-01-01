@@ -89,16 +89,20 @@ test('a verdict with any missing, mistyped or oversized part is refused, never r
 });
 
 test('a failed or late request is an error, and without a key from the caller nothing is sent', async () => {
-	stubChat(() => new Response('denied', { status: 403 }));
-	await expect(classifyFeedback('text', CONTEXT, undefined, 'sk-org')).rejects.toThrow('feedback failed: 403');
-	stubChat(() => new Response('<html>'));
-	await expect(classifyFeedback('text', CONTEXT, undefined, 'sk-org')).rejects.toThrow('feedback returned invalid JSON');
-	const late = stubChat(() => Promise.reject(new DeadlineExceededError()));
-	await expect(classifyFeedback('text', CONTEXT, Date.now() + 60_000, 'sk-org')).rejects.toBeInstanceOf(DeadlineExceededError);
-	expect(late).toHaveBeenCalled();
-
-	const fetch = stubChat(() => chatReply('{}'));
-	await expect(classifyFeedback('text', CONTEXT, Date.now() - 1, 'sk-org')).rejects.toBeInstanceOf(DeadlineExceededError);
-	for (const key of [undefined, '']) await expect(classifyFeedback('text', CONTEXT, undefined, key)).rejects.toThrow('OPENAI_API_KEY is required');
-	expect(fetch).not.toHaveBeenCalled();
+	type Failure = { reply: () => Response | Promise<Response>; deadlineIn?: number; key?: string; error: string | typeof DeadlineExceededError; sent: boolean };
+	const answered = () => chatReply('{}');
+	const failureArb: fc.Arbitrary<Failure> = fc.oneof(
+		fc.tuple(fc.constantFrom(400, 401, 403, 404), fc.string()).map(([status, body]) => ({ reply: () => new Response(body, { status }), key: 'sk-org', error: `feedback failed: ${status}`, sent: true })),
+		fc.constantFrom('<html>', '', 'not json', '{', 'undefined').map((body) => ({ reply: () => new Response(body), key: 'sk-org', error: 'feedback returned invalid JSON', sent: true })),
+		fc.integer({ min: 30_000, max: 600_000 }).map((deadlineIn) => ({ reply: () => Promise.reject(new DeadlineExceededError()), deadlineIn, key: 'sk-org', error: DeadlineExceededError, sent: true })),
+		fc.integer({ min: 1, max: 1_000_000_000 }).map((ago) => ({ reply: answered, deadlineIn: -ago, key: 'sk-org', error: DeadlineExceededError, sent: false })),
+		fc.constantFrom(undefined, '').map((key) => ({ reply: answered, key, error: 'OPENAI_API_KEY is required', sent: false }))
+	);
+	await fc.assert(
+		fc.asyncProperty(failureArb, async ({ reply, deadlineIn, key, error, sent }) => {
+			const fetch = stubChat(reply);
+			await expect(classifyFeedback('text', CONTEXT, deadlineIn === undefined ? undefined : Date.now() + deadlineIn, key)).rejects.toThrow(error);
+			expect(fetch.mock.calls.length > 0).toBe(sent);
+		})
+	);
 });

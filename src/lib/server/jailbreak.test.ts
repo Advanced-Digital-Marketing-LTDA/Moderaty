@@ -145,12 +145,16 @@ test('a run that crosses its deadline reports the deadline, and any earlier fail
 });
 
 test('a signal the guardrail client passes still cancels the request', async () => {
-	const controller = new AbortController();
-	mocks.runGuardrails.mockImplementationOnce(async (_data: unknown, _bundle: unknown, context: Client) => context.guardrailLlm.chat.completions.create({}, { signal: controller.signal }));
-	const fetch = vi.fn((_url: URL, init: Init) => new Promise<Response>((_resolve, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true })));
-	vi.stubGlobal('fetch', fetch);
-	const detection = detectJailbreak('text', 'sk-org');
-	controller.abort();
-	await expect(detection).rejects.toBe(controller.signal.reason);
-	expect(fetch.mock.calls[0][1].signal!.aborted).toBe(true);
+	await fc.assert(
+		fc.asyncProperty(fc.string({ minLength: 1 }), fc.string(), async (text, why) => {
+			const controller = new AbortController();
+			mocks.runGuardrails.mockImplementationOnce(async (_data: unknown, _bundle: unknown, context: Client) => context.guardrailLlm.chat.completions.create({}, { signal: controller.signal }));
+			const fetch = vi.fn((_url: URL, init: Init) => new Promise<Response>((_resolve, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true })));
+			vi.stubGlobal('fetch', fetch);
+			const detection = detectJailbreak(text, 'sk-org');
+			controller.abort(new Error(why));
+			await expect(detection).rejects.toBe(controller.signal.reason);
+			expect(fetch.mock.calls[0][1].signal!.aborted).toBe(true);
+		})
+	);
 });

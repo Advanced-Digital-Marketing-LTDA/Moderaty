@@ -133,36 +133,51 @@ test('a provider failure or unreadable reply keeps every original claim and says
 });
 
 test('running out of time, a missing key and internal faults are errors, never quiet recovery', async () => {
-	const fetch = stubChat(() => themesReply([{ claim: 'Sound', members: [0, 1] }]));
-	await expect(clusterClaims(twoRows, Date.now() - 1, KEY)).rejects.toBeInstanceOf(DeadlineExceededError);
-	for (const key of [undefined, '']) await expect(clusterClaims(twoRows, undefined, key)).rejects.toThrow('OPENAI_API_KEY is required');
-	expect(fetch).not.toHaveBeenCalled();
-
-	const body = { choices: [{ message: { content: '{"themes":[]}' } }] };
-	const deadline = Date.now() + 60_000;
-	const late = (outcome: () => unknown) => async () => {
-		vi.spyOn(Date, 'now').mockReturnValue(deadline);
-		return outcome();
-	};
 	const fail = (cause: Error) => () => {
 		throw cause;
 	};
-	const cases: Array<[() => Promise<unknown>, unknown]> = [
+	const messageArb = fc.string({ minLength: 1 });
+	const faultArb = fc.oneof(
+		fc.integer({ min: 1, max: 1_000_000_000 }).map((ago) => ({ kind: 'past' as const, ago })),
+		fc.constantFrom(undefined, '').map((key) => ({ kind: 'key' as const, key })),
 		// The reply, or its failure, lands after the deadline.
-		[late(() => body), expect.any(DeadlineExceededError)],
-		[late(fail(new HttpTransportError('reset'))), expect.any(DeadlineExceededError)],
-		[async () => fail(new DeadlineExceededError())(), expect.any(DeadlineExceededError)],
-		...[new ReferenceError('bug'), new TypeError('type bug')].map((cause): [() => Promise<unknown>, unknown] => [async () => fail(cause)(), cause])
-	];
-	for (const [jsonResponse, expected] of cases) {
-		const spy = vi.spyOn(http, 'jsonResponse').mockImplementationOnce(jsonResponse);
-		await expect(clusterClaims(twoRows, deadline, KEY)).rejects.toEqual(expected);
-		vi.spyOn(Date, 'now').mockRestore();
-		spy.mockRestore();
-	}
-	vi.spyOn(feedbackGroup, 'normalizeClaimKey').mockImplementation(fail(new Error('grouping bug')));
-	await expect(clusterClaims(twoRows, undefined, KEY)).rejects.toThrow('grouping bug');
-	expect(console.warn).not.toHaveBeenCalled();
+		fc.constantFrom('reply' as const, 'transport' as const, 'deadline' as const).map((kind) => ({ kind })),
+		fc.tuple(fc.constantFrom(ReferenceError, TypeError), messageArb).map(([Kind, message]) => ({ kind: 'internal' as const, cause: new Kind(message) })),
+		messageArb.map((message) => ({ kind: 'grouping' as const, cause: new Error(message) }))
+	);
+	await fc.assert(
+		fc.asyncProperty(faultArb, async (fault) => {
+			vi.restoreAllMocks();
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const fetch = stubChat(() => themesReply([{ claim: 'Sound', members: [0, 1] }]));
+			const deadline = Date.now() + 60_000;
+			const during = (jsonResponse: () => Promise<unknown>) => vi.spyOn(http, 'jsonResponse').mockImplementationOnce(jsonResponse);
+			const late = (outcome: () => unknown) =>
+				during(async () => {
+					vi.spyOn(Date, 'now').mockReturnValue(deadline);
+					return outcome();
+				});
+			if (fault.kind === 'past') {
+				await expect(clusterClaims(twoRows, Date.now() - fault.ago, KEY)).rejects.toBeInstanceOf(DeadlineExceededError);
+				expect(fetch).not.toHaveBeenCalled();
+			} else if (fault.kind === 'key') {
+				await expect(clusterClaims(twoRows, undefined, fault.key)).rejects.toThrow('OPENAI_API_KEY is required');
+				expect(fetch).not.toHaveBeenCalled();
+			} else if (fault.kind === 'internal') {
+				during(async () => fail(fault.cause)());
+				await expect(clusterClaims(twoRows, deadline, KEY)).rejects.toBe(fault.cause);
+			} else if (fault.kind === 'grouping') {
+				vi.spyOn(feedbackGroup, 'normalizeClaimKey').mockImplementation(fail(fault.cause));
+				await expect(clusterClaims(twoRows, undefined, KEY)).rejects.toBe(fault.cause);
+			} else {
+				if (fault.kind === 'reply') late(() => ({ choices: [{ message: { content: '{"themes":[]}' } }] }));
+				else if (fault.kind === 'transport') late(fail(new HttpTransportError('reset')));
+				else during(async () => fail(new DeadlineExceededError())());
+				await expect(clusterClaims(twoRows, deadline, KEY)).rejects.toBeInstanceOf(DeadlineExceededError);
+			}
+			expect(warn).not.toHaveBeenCalled();
+		})
+	);
 });
 
 test('claims reach the model only inside a fresh data marker, on the configured model and the caller\'s key', async () => {
@@ -186,9 +201,13 @@ test('claims reach the model only inside a fresh data marker, on the configured 
 });
 
 test('fewer than two claims have nothing to merge, so nothing is sent', async () => {
-	const fetch = stubChat(() => themesReply([]));
-	for (const rows of [[], twoRows.slice(0, 1)]) expect(await clusterClaims(rows)).toEqual({ assignments: rows.map(original), degraded: false });
-	expect(fetch).not.toHaveBeenCalled();
+	await fc.assert(
+		fc.asyncProperty(fc.array(rowArb, { maxLength: 1 }), async (rows) => {
+			const fetch = stubChat(() => themesReply([]));
+			expect(await clusterClaims(rows)).toEqual({ assignments: rows.map(original), degraded: false });
+			expect(fetch).not.toHaveBeenCalled();
+		})
+	);
 });
 
 test('each enabled category that can reach the threshold is merged alone, and one failing never affects another', async () => {
@@ -222,7 +241,12 @@ test('each enabled category that can reach the threshold is merged alone, and on
 });
 
 test('a batch merge passes on the deadline and refuses to run without a key', async () => {
-	stubChat(() => themesReply([]));
-	await expect(clusterClassifiedClaims(twoRows, ['question'], 2, Date.now() - 1, KEY)).rejects.toBeInstanceOf(DeadlineExceededError);
-	await expect(clusterClassifiedClaims(twoRows, ['question'], 2)).rejects.toThrow('OPENAI_API_KEY is required');
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 1_000_000_000 }), fc.constantFrom(...CATEGORIES), fc.constantFrom(undefined, ''), async (ago, category, key) => {
+			stubChat(() => themesReply([]));
+			const rows = twoRows.map((row) => ({ ...row, category }));
+			await expect(clusterClassifiedClaims(rows, [category], 2, Date.now() - ago, KEY)).rejects.toBeInstanceOf(DeadlineExceededError);
+			await expect(clusterClassifiedClaims(rows, [category], 2, undefined, key)).rejects.toThrow('OPENAI_API_KEY is required');
+		})
+	);
 });

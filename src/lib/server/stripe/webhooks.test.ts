@@ -1221,21 +1221,27 @@ describe('customer portal card changes', () => {
 		expect(await handleStripeEvent(stripeEvent('customer.updated', { id: 'cus_1', invoice_settings: { default_payment_method: 'pm_2' } }, { created: tomorrow() - 10 }))).toBe(true);
 	});
 
-	test('an enable that lands during a card change is still turned off', async () => {
-		await seedOrg({ stripeCustomerId: 'cus_1', stripeDefaultPmId: 'pm_1', autoTopupEnabled: 0, autoTopupState: 'idle' });
-		const restore = intercept(
-			(sql) => sql.startsWith('update "organizations"'),
-			async (run) => {
-				await testDb().client.execute("UPDATE organizations SET auto_topup_enabled = 1, auto_topup_state = 'idle'");
-				return run();
-			}
+test('an enable that lands during a card change is still turned off', async () => {
+		const suffix = fc.stringMatching(/^[a-z0-9]{1,8}$/);
+		await fc.assert(
+			fc.asyncProperty(suffix, suffix, fc.integer({ min: 1, max: 1_700_000_000 }), async (before, after, created) => {
+				await fresh();
+				await seedOrg({ stripeCustomerId: 'cus_1', stripeDefaultPmId: `pm_old_${before}`, autoTopupEnabled: 0, autoTopupState: 'idle' });
+				const restore = intercept(
+					(sql) => sql.startsWith('update "organizations"'),
+					async (run) => {
+						await testDb().client.execute("UPDATE organizations SET auto_topup_enabled = 1, auto_topup_state = 'idle'");
+						return run();
+					}
+				);
+				try {
+					expect(await handleStripeEvent(stripeEvent('customer.updated', { id: 'cus_1', invoice_settings: { default_payment_method: `pm_new_${after}` } }, { created }))).toBe(true);
+				} finally {
+					restore();
+				}
+				expect(await orgRow()).toMatchObject({ stripeDefaultPmId: `pm_new_${after}`, autoTopupEnabled: 0, autoTopupState: 'disabled' });
+			})
 		);
-		try {
-			expect(await handleStripeEvent(stripeEvent('customer.updated', { id: 'cus_1', invoice_settings: { default_payment_method: 'pm_2' } }, { created: 100 }))).toBe(true);
-		} finally {
-			restore();
-		}
-		expect(await orgRow()).toMatchObject({ stripeDefaultPmId: 'pm_2', autoTopupEnabled: 0, autoTopupState: 'disabled' });
 	});
 
 	test('a detach clears only the org card it names, even with no customer, and never a card saved mid-flight', async () => {
@@ -1603,29 +1609,41 @@ describe('disputes', () => {
 		);
 	});
 
-	test('winning after the org went unmetered closes the dispute without granting credits', async () => {
-		await seedOrg();
-		await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', chargeId: 'ch_1' });
-		world.charges.set('ch_1', { id: 'ch_1', amount: 500, amount_refunded: 0 });
-		world.disputes.set('du_1', { id: 'du_1', charge: 'ch_1', status: 'needs_response' });
-		await handleStripeEvent(stripeEvent('charge.dispute.created', { id: 'du_1' }));
-		await testDb().db.update(organizations).set({ plan: 'lifetime' });
-		world.disputes.set('du_1', { id: 'du_1', charge: 'ch_1', status: 'won' });
-		expect(await restoreWonDispute('du_1')).toBe(true);
-		expect(await restoreWonDispute('du_1')).toBe(false);
-		expect(await getCredits('org-1')).toBe(0);
-		expect(await testDb().db.select().from(stripeDisputeReversals)).toMatchObject([{ status: 'restored', restoredAt: expect.any(String) }]);
+test('winning after the org went unmetered closes the dispute without granting credits', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.integer({ min: 1, max: 100_000 }), fc.integer({ min: 1, max: 100_000 }), async (credits, paid) => {
+				await fresh();
+				await seedOrg();
+				await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: credits, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', chargeId: 'ch_1' });
+				world.charges.set('ch_1', { id: 'ch_1', amount: paid, amount_refunded: 0 });
+				world.disputes.set('du_1', { id: 'du_1', charge: 'ch_1', status: 'needs_response' });
+				await handleStripeEvent(stripeEvent('charge.dispute.created', { id: 'du_1' }));
+				await testDb().db.update(organizations).set({ plan: 'lifetime' });
+				world.disputes.set('du_1', { id: 'du_1', charge: 'ch_1', status: 'won' });
+				expect(await restoreWonDispute('du_1')).toBe(true);
+				expect(await restoreWonDispute('du_1')).toBe(false);
+				expect(await getCredits('org-1')).toBe(0);
+				expect(await testDb().db.select().from(stripeDisputeReversals)).toMatchObject([{ status: 'restored', restoredAt: expect.any(String) }]);
+			})
+		);
 	});
 
-	test('a dispute with no charge is reported and ignored', async () => {
-		world.disputes.set('du_1', { id: 'du_1', charge: null, status: 'needs_response' });
-		expect(await handleStripeEvent(stripeEvent('charge.dispute.created', { id: 'du_1' }))).toBe(true);
-		expect(logged()).toContain('has no charge');
-		expect(await reverseDispute('du_1')).toBe(false);
-		expect(mocks.chargesRetrieve).not.toHaveBeenCalled();
-		await expect(reverseCharge('ch_x', 'dispute')).rejects.toThrow();
-		world.charges.set('ch_x', { id: 'ch_x' });
-		await expect(reverseCharge('ch_x', 'dispute')).rejects.toThrow('missing dispute id');
+test('a dispute with no charge is reported and ignored', async () => {
+		const suffix = fc.stringMatching(/^[a-z0-9]{1,8}$/);
+		await fc.assert(
+			fc.asyncProperty(suffix, suffix, fc.constantFrom('needs_response', 'under_review', 'warning_needs_response'), async (dispute, charge, status) => {
+				await fresh();
+				const id = `du_${dispute}`;
+				world.disputes.set(id, { id, charge: null, status });
+				expect(await handleStripeEvent(stripeEvent('charge.dispute.created', { id }))).toBe(true);
+				expect(logged()).toContain('has no charge');
+				expect(await reverseDispute(id)).toBe(false);
+				expect(mocks.chargesRetrieve).not.toHaveBeenCalled();
+				await expect(reverseCharge(`ch_${charge}`, 'dispute')).rejects.toThrow();
+				world.charges.set(`ch_${charge}`, { id: `ch_${charge}` });
+				await expect(reverseCharge(`ch_${charge}`, 'dispute')).rejects.toThrow('missing dispute id');
+			})
+		);
 	});
 });
 
@@ -1701,11 +1719,17 @@ describe('delayed payments, automatic top-up and refund outcomes', () => {
 		);
 	});
 
-	test('a failed automatic top-up reaches the failure record', async () => {
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupEnabled: 1 });
-		world.intents.set('pi_9', { id: 'pi_9', status: 'requires_payment_method', metadata: { type: 'auto_topup', org_id: 'org-1' }, last_payment_error: { code: 'card_declined' } });
-		expect(await handleStripeEvent(stripeEvent('payment_intent.payment_failed', { id: 'pi_9' }))).toBe(true);
-		expect((await orgRow()).autoTopupFailures).toBeGreaterThan(0);
+test('a failed automatic top-up reaches the failure record', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.stringMatching(/^[a-z0-9]{1,8}$/), fc.constantFrom('card_declined', 'expired_card', 'insufficient_funds', 'authentication_required'), async (suffix, code) => {
+				await fresh();
+				await seedOrg({ autoTopupState: 'in_flight', autoTopupEnabled: 1 });
+				const id = `pi_${suffix}`;
+				world.intents.set(id, { id, status: 'requires_payment_method', metadata: { type: 'auto_topup', org_id: 'org-1' }, last_payment_error: { code } });
+				expect(await handleStripeEvent(stripeEvent('payment_intent.payment_failed', { id }))).toBe(true);
+				expect((await orgRow()).autoTopupFailures).toBeGreaterThan(0);
+			})
+		);
 	});
 
 	test('only a dead refund of ours is escalated: it stays unprocessed and marks its checkout for a manual refund', async () => {
