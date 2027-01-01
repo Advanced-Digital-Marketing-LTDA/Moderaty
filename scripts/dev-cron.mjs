@@ -65,6 +65,7 @@ const SWEEP_ERROR_FIELDS = [
 	'zeroCreditSweepError',
 	'contactNotificationSweepError',
 	'welcomeEmailSweepError',
+	'signupAlertSweepError',
 	'feedbackPreviewSweepError',
 	'complimentaryAccessError'
 ];
@@ -193,6 +194,9 @@ function detailProblems(payload) {
 	}
 	if (typeof payload.welcomeEmailAmbiguous === 'number' && payload.welcomeEmailAmbiguous > 0) {
 		problems.push('welcomeEmailAmbiguous: reconciliation required');
+	}
+	if (typeof payload.signupAlertErrors === 'number' && payload.signupAlertErrors > 0) {
+		problems.push(`signupAlertErrors: ${payload.signupAlertErrors} delivery attempt(s) failed`);
 	}
 	problems.push(...channelRunProblems(payload));
 	return problems;

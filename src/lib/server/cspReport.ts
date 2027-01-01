@@ -42,6 +42,7 @@ export function createRouteMatcher(routeIds: readonly string[]): (pathname: stri
 }
 
 // Only the keys (route file paths) are used; the lazy loaders are never called.
+// Stryker disable next-line all: Vite replaces import.meta.glob at build time and cannot parse an instrumented call.
 const PAGE_ROUTE_IDS = Object.keys(import.meta.glob('/src/routes/**/+page.svelte', { query: '?raw', import: 'default' })).map((file) =>
 	file.slice('/src/routes'.length, -'/+page.svelte'.length) || '/'
 );
