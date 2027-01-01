@@ -29658,7 +29658,7 @@
 				"name": "netlify welcome delivery health > names the actionable welcome problem in a 200 response ({\"welcomeEmailSweepError\":\"database unavailable\"})"
 			},
 			"to": null,
-			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in netlify/cron.test.mjs."
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in scripts/netlify-cron.test.mjs."
 		},
 		{
 			"from": {
@@ -29666,7 +29666,7 @@
 				"name": "netlify welcome delivery health > names the actionable welcome problem in a 200 response ({\"welcomeEmailErrors\":1})"
 			},
 			"to": null,
-			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in netlify/cron.test.mjs."
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in scripts/netlify-cron.test.mjs."
 		},
 		{
 			"from": {
@@ -29674,7 +29674,7 @@
 				"name": "netlify welcome delivery health > names the actionable welcome problem in a 200 response ({\"welcomeEmailEnrollmentErrors\":1})"
 			},
 			"to": null,
-			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in netlify/cron.test.mjs."
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in scripts/netlify-cron.test.mjs."
 		},
 		{
 			"from": {
@@ -29682,7 +29682,7 @@
 				"name": "netlify welcome delivery health > names the actionable welcome problem in a 200 response ({\"welcomeEmailAmbiguous\":1})"
 			},
 			"to": null,
-			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in netlify/cron.test.mjs."
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in scripts/netlify-cron.test.mjs."
 		},
 		{
 			"from": {
@@ -29690,7 +29690,7 @@
 				"name": "netlify welcome delivery health > does not suppress welcome failures behind an owner-actionable channel error"
 			},
 			"to": null,
-			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in netlify/cron.test.mjs."
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in scripts/netlify-cron.test.mjs."
 		},
 		{
 			"from": {
@@ -29698,7 +29698,7 @@
 				"name": "netlify welcome delivery health > zero welcome counters remain healthy"
 			},
 			"to": null,
-			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in netlify/cron.test.mjs."
+			"reason": "Covered by \"an invocation fails exactly when the reply holds something for the operator, and says what\" in scripts/netlify-cron.test.mjs."
 		},
 		{
 			"from": {

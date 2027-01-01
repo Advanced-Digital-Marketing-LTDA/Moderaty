@@ -42,6 +42,12 @@ test('a tick fails exactly when the reply holds something for the operator, and 
 			expect(fetch).toHaveBeenCalledTimes(1);
 			if (outcome.error) expect(outcome.error instanceof CronTickProblemsError).toBe(reply.verdict === 'problems');
 			else expect(outcome.value).toEqual(reply.payload);
+			// The tick's log line carries a problem summary exactly when there is something to name.
+			const named = reply.verdict === 'problems' && !reply.says.includes('no safe diagnostic');
+			const { problems } = JSON.parse(log.mock.calls[0][0].split(' tick → ')[1]);
+			expect(problems === undefined).toBe(!named);
+			if (named) expect(problems).toEqual(expect.stringMatching(/\S/));
+			if (outcome.error) expect(outcome.error.message.includes('ok:false')).toBe(reply.says.includes('ok:false'));
 			if (reply.verdict === 'owner') for (const { error: category } of Object.values(reply.payload.results)) expect(warn.mock.calls[0][0]).toContain(category);
 		}),
 		{ numRuns: 400 }
@@ -82,7 +88,10 @@ test('an unreachable app and a reply that breaks off are told apart, each with i
 			const failure = await tickOnce().catch((thrown) => thrown);
 			expectClean(failure.message);
 			expect(failure).not.toBeInstanceOf(CronTickProblemsError);
-			expect(failure.message).toContain(code);
+			const words = failure.message.split(' ');
+			const operation = status === undefined ? 'cron_request' : 'cron_response_body';
+			for (const word of [`code=${code}`, 'syscall=connect', 'service=cron', `operation=${operation}`]) expect(words).toContain(word);
+			expect(failure.message).not.toContain('undefined');
 			expect(failure.message).toContain(status === undefined ? 'unreachable' : `body read failed (HTTP ${status})`);
 			expect(fetch).toHaveBeenCalledTimes(1);
 		})
@@ -111,6 +120,8 @@ test('a summary of any length stays bounded, on one line, with the run and the f
 			const summary = formatTickFailure({ cronRunId, failureDiagnostics }, problems);
 			expectClean(summary);
 			expect(summary.length).toBeLessThanOrEqual(5_500);
+			// A reply with nothing wrong in it has no summary.
+			for (const quiet of [null, {}, { cronRunId, failureDiagnostics: [] }]) expect(formatTickFailure(quiet, [])).toBe('');
 			if (failureDiagnostics.length + problems.length === 0) {
 				expect(summary).toBe('');
 				return;
@@ -122,7 +133,12 @@ test('a summary of any length stays bounded, on one line, with the run and the f
 			const truncated = details.at(-1) === 'details truncated';
 			const shown = details.filter((detail) => /^\w+: /.test(detail)).map((detail) => detail.split(':')[0]);
 			expect(shown).toEqual(truncated ? wanted.slice(0, shown.length) : wanted);
-			if (!truncated) expect(details).toHaveLength(wanted.length + problems.length);
+			if (truncated) expect(summary.length).toBeGreaterThan(5_400);
+			else {
+				expect(details).toHaveLength(wanted.length + problems.length);
+				// A line break becomes a space, so words stay apart.
+				expect(details.slice(wanted.length)).toEqual(problems.map((problem) => problem.replace(/[\r\n\u2028\u2029]/g, ' ').slice(0, 500)));
+			}
 			// The cut may fall inside the separator that follows a full-length detail.
 			for (const detail of details) expect((truncated ? detail.replace(/;$/, '') : detail).length).toBeLessThanOrEqual(500);
 		}),
@@ -150,8 +166,10 @@ test('the monitor is pinged only when configured, gets a problem report as the b
 			if (failed) {
 				const line = error.mock.calls[0].join(' ');
 				expectClean(line);
-				expect(line).toContain(String(monitor.code ?? monitor));
-				expect(line).toContain('healthcheck');
+				expect(error.mock.calls[0][0]).toMatch(/^healthcheck /);
+				expect(line).not.toContain('undefined');
+				if (typeof monitor === 'number') expect(line).toContain(String(monitor));
+				else for (const word of [`code=${monitor.code}`, 'operation=healthcheck_ping', 'service=monitoring']) expect(line.split(' ')).toContain(word);
 			}
 		})
 	);

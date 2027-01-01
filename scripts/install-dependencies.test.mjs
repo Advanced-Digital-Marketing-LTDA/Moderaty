@@ -223,7 +223,7 @@ test('an install is tried again only after a network failure, up to three times 
 
 			const waits = wait.mock.calls.map(([delay]) => delay);
 			expect(waits).toHaveLength(tries - 1);
-			for (const [index, delay] of waits.entries()) expect(delay).toBeGreaterThan(waits[index - 1] ?? 0);
+			for (const [index, delay] of waits.entries()) expect(delay).toBeGreaterThan(waits[index - 1] ?? 1_000);
 			const lines = log.mock.calls.map(([line]) => line);
 			const reason = ({ error, signal, errorCode, code: exit }) => error?.message ?? signal ?? errorCode ?? String(exit);
 			for (const failure of results.slice(0, tries - 1)) expect(lines.some((line) => line.includes(reason(failure)) && line.includes('retrying'))).toBe(true);

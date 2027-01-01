@@ -94,7 +94,10 @@ test('a release passes only when its database is healthy and it serves the expec
 
 			const requests = fetch.mock.calls.map(([url, options]) => ({ url: new URL(url), options }));
 			expect(requests.map(({ url }) => url.origin + url.pathname)).toEqual([`${origin}/api/health`, `${origin}/__moderaty_commit.txt`]);
-			expect(requests[1].url.search).not.toBe('');
+			// The commit marker is asked for past any cache.
+			const busters = [...requests[1].url.searchParams];
+			expect(busters).toHaveLength(1);
+			for (const part of busters[0]) expect(part).not.toBe('');
 			for (const { options } of requests) {
 				expect(options).toMatchObject({ method: 'GET', redirect: 'error', credentials: 'omit', cache: 'no-store' });
 				expect(Object.keys(options.headers).sort()).toEqual(['Accept', 'Cache-Control']);
@@ -135,7 +138,8 @@ test('an address that is not a plain https origin and an incomplete commit are r
 	await fc.assert(
 		fc.asyncProperty(badArgumentsArb, async ([origin, sha]) => {
 			const fetch = vi.fn();
-			await expect(runPreflight(origin, sha, fetch)).rejects.toThrow();
+			// The error says which of the two is wrong.
+			await expect(runPreflight(origin, sha, fetch)).rejects.toThrow(/^[a-f0-9]{40}$/.test(sha) ? /origin/ : /commit/);
 			expect(fetch).not.toHaveBeenCalled();
 		}),
 		{ numRuns: 200 }

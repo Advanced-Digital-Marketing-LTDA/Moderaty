@@ -129,7 +129,7 @@ export async function expectVerdict(run, reply, { log, warn }) {
 /** A network failure with its real cause wrapped inside, and the code the alert must name. */
 export const networkFailureArb = fc.record({ code: fc.constantFrom('ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'EAI_AGAIN'), depth: fc.integer({ min: 0, max: 3 }) })
 	.map(({ code, depth }) => {
-		let error = Object.assign(new Error(`https://user:${SECRET}@private-channel.example`), { code });
+		let error = Object.assign(new Error(`https://user:${SECRET}@private-channel.example`), { code, syscall: 'connect' });
 		for (let i = 0; i < depth; i++) error = new TypeError(`fetch failed ${SECRET}`, { cause: error });
 		return { code, error };
 	});
