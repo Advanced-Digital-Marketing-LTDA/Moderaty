@@ -20,7 +20,7 @@ export const CONCEALED_MESSAGE = '[concealed]';
 /** @type {Record<string, string>} */
 const LEET = {
 	'0': 'o', '1': 'i', '3': 'e', '4': 'a', '5': 's', '7': 't', '8': 'b',
-	'@': 'a', '$': 's', '!': 'i', '€': 'e', '£': 'l', '+': 't'
+	'@': 'a', '$': 's', '€': 'e', '£': 'l', '+': 't'
 };
 
 /**
@@ -42,12 +42,14 @@ function normalizeWithMap(text) {
 			const c = part.toLowerCase();
 			if (/[\u0300-\u036f]/.test(c)) continue;
 			const folded = LEET[c] ?? c;
-			const out = /[a-z0-9*]/.test(folded) ? folded : ' ';
+			const out = /[a-z0-9*!]/.test(folded) ? folded : ' ';
 			norm += out;
 			map.push(i);
 		}
 	}
-	return { norm, map };
+	// '!' stands in for an 'i' only when the word goes on ("sh!t"). After a
+	// word it is punctuation, and must end the word so the insult still matches.
+	return { norm: norm.replace(/!(?=\*?[a-z])/g, 'i').replaceAll('!', ' '), map };
 }
 
 /** @param {string} s */
