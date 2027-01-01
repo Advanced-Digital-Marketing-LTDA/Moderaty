@@ -58,7 +58,7 @@ const rows = async () => new Map((await testDb().db.select().from(comments).all(
 const claim = (index: number, kind: ClaimKind) => testDb().db.update(comments).set(CLAIMS[kind]).where(eq(comments.id, idOf(index)));
 const release = () => testDb().db.update(comments).set({ status: 'rejected', humanDispatchToken: null, humanDispatchState: null });
 
-async function seed(items: { kind: ClaimKind; when: When }[], credits: number) {
+async function arrange(items: { kind: ClaimKind; when: When }[], credits: number) {
 	await wipeTables(TABLES);
 	model.scoreComment.mockReset();
 	model.scoreComment.mockResolvedValue({ score: 0.1, scores: {} });
@@ -78,7 +78,7 @@ const stage = (batch: Awaited<ReturnType<typeof decideNewComments>>) =>
 test('a rescan spends nothing on claimed comments, preserves every claim, and marks what it visited', async () => {
 	await fc.assert(
 		fc.asyncProperty(pageArb, fc.nat(5), async (items, credits) => {
-			await seed(items, credits);
+			await arrange(items, credits);
 			model.scoreComment.mockImplementation(async (text: string) => {
 				const index = Number(text.slice(1));
 				if (items[index].when === 'duringScoring') await claim(index, items[index].kind);
@@ -121,7 +121,7 @@ test('a rescan spends nothing on claimed comments, preserves every claim, and ma
 test('a reconnected channel takes no scan mark, even on a page that is all claimed', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.array(itemArb.map((item) => ({ ...item, when: 'before' as const })), { minLength: 1, maxLength: 3 }), fc.constantFrom({ userId: 'new-owner' }, { refreshTokenEnc: 'new-grant' }, { active: 0 }), async (items, change) => {
-			await seed(items, 5);
+			await arrange(items, 5);
 			const batch = await decideNewComments('channel', page(items.length), options);
 			await testDb().db.update(channels).set(change);
 			await expect(stage(batch)).rejects.toThrow(/deactivated/);
@@ -134,7 +134,7 @@ test('a reconnected channel takes no scan mark, even on a page that is all claim
 test('a dry-run preview scores claimed comments too, and changes no row and no credit', async () => {
 	await fc.assert(
 		fc.asyncProperty(pageArb, fc.nat(3), async (items, credits) => {
-			await seed(items, credits);
+			await arrange(items, credits);
 			const before = await rows();
 			const batch = await decideNewComments('channel', page(items.length), { ...options, consumeCredits: false });
 			expect(batch.protectedIds).toEqual([]);

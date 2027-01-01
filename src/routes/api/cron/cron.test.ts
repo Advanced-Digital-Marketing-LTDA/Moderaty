@@ -527,20 +527,20 @@ test('a tick that gets no work, loses it, or claims it too late starts nothing a
 	const nothing = log.info.mock.calls.flat().at(-1);
 
 	for (const kind of ['live', 'preview'] as const) {
-		const seed = async () => {
+		const arrange = async () => {
 			await reset();
 			await seedChannel('UC');
 			if (kind === 'preview') await seedPendingFeedbackPreview('UC');
 			return channel('UC');
 		};
-		let before = await seed();
+		let before = await arrange();
 		const lost = await withTestTrigger('lose_claim', 'BEFORE UPDATE ON channels BEGIN SELECT RAISE(IGNORE); END', idle);
 		expect(lost).toMatchObject({ ok: true, claimed: false });
 		expect(log.info.mock.calls.flat().at(-1)).toMatch(/\bUC\b/);
 		expect(log.info.mock.calls.flat()).not.toContain(nothing);
 		expect(await channel('UC')).toEqual(before);
 
-		before = await seed();
+		before = await arrange();
 		const failed = await withTestTrigger('fail_claim', `BEFORE UPDATE ON channels BEGIN SELECT RAISE(ABORT, '${PRIVATE}'); END`, () => idle(500));
 		expect(failed).toMatchObject({ ok: false, schedulerError: true });
 		expect(reported(failed)).toEqual(['workload_claim']);
@@ -548,7 +548,7 @@ test('a tick that gets no work, loses it, or claims it too late starts nothing a
 
 		// The budget can run out before the claim's first write, or only once it is committed.
 		for (const moment of ['before', 'after', 'after, and the lease is stuck'] as const) {
-			before = await seed();
+			before = await arrange();
 			const database = testDb().db;
 			const original = database.transaction.bind(database);
 			const transaction = vi.spyOn(database, 'transaction').mockImplementation((async (...args: Parameters<typeof original>) => {

@@ -34,9 +34,9 @@ test('a migrated database holds its seed, checks references, and is closed with 
 	const schema = await schemaBefore(CONTRACT);
 	await fc.assert(
 		fc.asyncProperty(fc.uniqueArray(wordArb, { maxLength: 4 }), fc.integer({ min: 1, max: 3 }), async (ids, count) => {
-			const seed = ids.map((id) => `INSERT INTO channels (id, title, refresh_token_enc) VALUES ('${id}', 'title', 'token');`).join('');
+			const inserts = ids.map((id) => `INSERT INTO channels (id, title, refresh_token_enc) VALUES ('${id}', 'title', 'token');`).join('');
 			const clients = [];
-			for (let i = 0; i < count; i++) clients.push(await applyMigration(schema, CONTRACT, seed));
+			for (let i = 0; i < count; i++) clients.push(await applyMigration(schema, CONTRACT, inserts));
 			for (const client of clients) {
 				expect((await client.execute('SELECT id FROM channels ORDER BY id')).rows.map((row) => row.id)).toEqual([...ids].sort());
 				expect((await client.execute('PRAGMA foreign_keys')).rows).toEqual([{ foreign_keys: 1 }]);
@@ -67,10 +67,10 @@ test('the checks used on migrations refuse a database without the contract, and 
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom(...changes), wordArb, async ([sql, complaint], id) => {
 			madeUp.sql = sql;
-			const seed = { channels: [{ id, title: 'title', refresh_token_enc: 'token', cursor: 'here' }] };
-			await expect(expectOnlyAdds(CONTRACT, seed, {})).rejects.toThrow(complaint);
+			const existing = { channels: [{ id, title: 'title', refresh_token_enc: 'token', cursor: 'here' }] };
+			await expect(expectOnlyAdds(CONTRACT, existing, {})).rejects.toThrow(complaint);
 			madeUp.sql = 'CREATE TABLE fresh (id text);';
-			expect((await expectOnlyAdds(CONTRACT, seed, {})).created).toEqual(['fresh']);
+			expect((await expectOnlyAdds(CONTRACT, existing, {})).created).toEqual(['fresh']);
 			closeMigratedDbs();
 		}),
 		{ numRuns: 25 }

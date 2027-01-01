@@ -46,7 +46,7 @@ const rowsArb = fc.array(rowArb, { minLength: 1, maxLength: 8 });
 const idOf = (index: number) => `c${String(index).padStart(2, '0')}`;
 const enforce = () => runEnforcement('UC1', 'token', undefined, null, 0);
 
-async function seed(rows: Row[], channel: Partial<typeof channels.$inferInsert> = {}) {
+async function arrange(rows: Row[], channel: Partial<typeof channels.$inferInsert> = {}) {
 	await wipeTables(TABLES);
 	youtube.reset();
 	const db = testDb().db;
@@ -78,7 +78,7 @@ const claimArb = fc.constantFrom<Partial<typeof comments.$inferInsert> | null>(n
 test('a refused reply write parks just the replies for the owner, who keeps any decision made meanwhile', async () => {
 	await fc.assert(
 		fc.asyncProperty(rowsArb, parkableArb, claimArb, async (rows, [status, reason], claim) => {
-			const remote = await seed(rows);
+			const remote = await arrange(rows);
 			const replies = idsWhere(rows, (row) => row.reply);
 			const claimed = claim ? replies[0] : undefined;
 			remote.intercept = async (write) => {
@@ -112,7 +112,7 @@ test('a failure a later run can clear stops the run and parks nothing', async ()
 	await fc.assert(
 		fc.asyncProperty(rowsArb, runLevelArb, async (rows, fault) => {
 			fc.pre(rows.some((row) => row.reply));
-			const remote = await seed(rows);
+			const remote = await arrange(rows);
 			remote.intercept = async (write) => {
 				if (!isReply(rows)(write.ids)) return;
 				if (fault === 'deadline') throw new DeadlineExceededError();
@@ -138,7 +138,7 @@ test('a refused top-level write stops the run before any reply is written', asyn
 	await fc.assert(
 		fc.asyncProperty(rowsArb, parkableArb, async (rows, fault) => {
 			fc.pre(rows.some((row) => row.reply) && rows.some((row) => !row.reply));
-			const remote = await seed(rows);
+			const remote = await arrange(rows);
 			remote.intercept = async (write) => (isReply(rows)(write.ids) ? undefined : refusal(...fault));
 			await expect(enforce()).rejects.toThrow(`failed: ${fault[0]}`);
 			expect(written(remote).filter((id) => rows[Number(id.slice(1))].reply)).toEqual([]);
@@ -154,7 +154,7 @@ test('the owner’s decision on a parked reply reaches YouTube and replaces the 
 	const choiceArb = fc.constantFrom(['approve', 'approved', 'published'], ['reject', 'rejected', 'rejected'], ['ban', 'rejected', 'rejected'], ['del', 'deleted', 'deleted']);
 	await fc.assert(
 		fc.asyncProperty(verbArb, choiceArb, async (verb, [choice, status, shown]) => {
-			const remote = await seed([{ verb, reply: true, state: 'failed' }]);
+			const remote = await arrange([{ verb, reply: true, state: 'failed' }]);
 			await testDb().db.update(comments).set({ status: 'pending', decidedBy: 'none' });
 			await expect(enforce()).resolves.toMatchObject({ acted: 0, replyActionFailures: 0 });
 			expect(remote.writes).toEqual([]);
@@ -173,7 +173,7 @@ test('replies are written only while reply moderation is on and quota remains, w
 	const many = fc.record({ verb: fc.oneof({ weight: 3, arbitrary: fc.constant<Verb>('delete') }, verbArb), reply: fc.oneof({ weight: 4, arbitrary: fc.constant(true) }, fc.constant(false)), state: fc.constant<State>('pending') });
 	await fc.assert(
 		fc.asyncProperty(fc.array(many, { minLength: 1, maxLength: 24, size: 'max' }), fc.boolean(), fc.boolean(), fc.nat(5_000_000), async (rows, on, exhausted, units) => {
-			const remote = await seed(rows, on ? {} : { moderateRepliesSince: null });
+			const remote = await arrange(rows, on ? {} : { moderateRepliesSince: null });
 			const now = Date.now();
 			await testDb().db.insert(youtubeQuotaUsage).values({ day: pacificDay(now), units, exhaustedAt: exhausted ? new Date(now).toISOString() : null });
 			await enforce();
@@ -194,7 +194,7 @@ test('without a usable protected identity, a pending removal becomes a hold, a s
 	const destructive = fc.record({ verb: fc.constantFrom<Verb>('reject', 'ban', 'delete'), reply: fc.boolean(), state: fc.constantFrom<State>('pending', 'dispatched') });
 	await fc.assert(
 		fc.asyncProperty(fc.array(destructive, { minLength: 1, maxLength: 6 }), async (rows) => {
-			const remote = await seed(rows);
+			const remote = await arrange(rows);
 			await testDb().db.insert(channelAllowedHandles).values({ channelId: 'UC1', handle: 'protected-person' });
 			const stuck = rows.some((row) => !row.reply && row.state === 'dispatched');
 			const failure = await enforce().then(() => null, (error: Error) => error.message);
@@ -228,7 +228,7 @@ test('the protection guard costs the same number of statements however many acti
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 2, max: 40 }), async (size) => {
 			const cost = async (count: number) => {
-				await seed(Array.from({ length: count }, (): Row => ({ verb: 'reject', reply: false, state: 'pending' })));
+				await arrange(Array.from({ length: count }, (): Row => ({ verb: 'reject', reply: false, state: 'pending' })));
 				await testDb().db.insert(channelAllowedHandles).values({ channelId: 'UC1', handle: 'protected-person' });
 				const measured = await countDbStatements(testDb().db, enforce);
 				expect(measured.value.acted).toBe(count);
@@ -243,7 +243,7 @@ test('the protection guard costs the same number of statements however many acti
 test('a run reports how many replies it parked, and parking never moves the scan checkpoint', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 1, max: 4 }), fc.boolean(), fc.constantFrom(null, 'page-2'), async (count, refused, pageToken) => {
-			const remote = await seed(Array.from({ length: count }, (): Row => ({ verb: 'hold', reply: true, state: 'pending' })));
+			const remote = await arrange(Array.from({ length: count }, (): Row => ({ verb: 'hold', reply: true, state: 'pending' })));
 			youtube.handlers.threads = () => listPage([thread('new-comment', '2026-02-01T00:00:00.000Z')], pageToken);
 			remote.intercept = async (write) => (refused && !write.ids.includes('new-comment') ? refusal(400, 'operationNotSupported') : undefined);
 			const result = await runChannel('UC1');

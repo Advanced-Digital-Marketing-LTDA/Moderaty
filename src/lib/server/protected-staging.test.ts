@@ -38,7 +38,7 @@ type Protection = 'none' | 'verified' | 'missing';
 const entryArb = fc.record({ verb: fc.constantFrom<Verb>(...VERBS), protection: fc.constantFrom<Protection>('none', 'none', 'verified', 'missing') });
 type Entry = { verb: Verb; protection: Protection };
 
-async function seed(entries: Entry[]) {
+async function arrange(entries: Entry[]) {
 	await wipeTables(TABLES);
 	youtube.reset();
 	await testDb().db.insert(channels).values({ id: 'owner', title: 'Channel', refreshTokenEnc: 'grant' });
@@ -76,7 +76,7 @@ const entriesArb = fc.array(entryArb, { minLength: 1, maxLength: 5 });
 test('protection added after scoring replaces the stale verdict before anything is staged', async () => {
 	await fc.assert(
 		fc.asyncProperty(entriesArb, async (entries) => {
-			await seed(entries);
+			await arrange(entries);
 			const decisions = await scored(entries);
 			await protect(entries);
 			await stage(decisions);
@@ -102,7 +102,7 @@ test('a protection that cannot be resolved, or is removed, after scoring leaves 
 	await fc.assert(
 		fc.asyncProperty(entriesArb, fc.boolean(), async (entries, removed) => {
 			fc.pre(entries.some((entry) => entry.protection === 'verified'));
-			await seed(entries);
+			await arrange(entries);
 			if (removed) await protect(entries);
 			const resolve = async (handle: string) => authorOf(handle.slice('person-'.length));
 			const decisions = await scored(entries, removed ? resolve : undefined);
@@ -134,7 +134,7 @@ test('protection added after staging stops every removal of that author, and und
 	await fc.assert(
 		fc.asyncProperty(fc.array(fc.record({ verb: fc.constantFrom<Verb>(...VERBS), protection: fc.constantFrom<Protection>('none', 'verified'), sent: fc.boolean() }), { minLength: 1, maxLength: 5 }), async (entries) => {
 			fc.pre(entries.some((entry) => entry.protection === 'verified'));
-			const remote = await seed(entries);
+			const remote = await arrange(entries);
 			await stage(await scored(entries));
 			for (const [index, entry] of entries.entries()) {
 				// A dispatched write may already be live; a deletion cannot be undone, so none is sent here.
@@ -173,7 +173,7 @@ test('when authors cannot be looked up, holds still go out and every removal wai
 	await fc.assert(
 		fc.asyncProperty(fc.array(entryArb.map((entry) => ({ ...entry, protection: 'none' as const })), { minLength: 1, maxLength: 6 }), async (entries) => {
 			fc.pre(entries.some((entry) => entry.verb !== 'hold'));
-			const remote = await seed(entries);
+			const remote = await arrange(entries);
 			await stage(await scored(entries));
 			await protect([{ verb: 'hold', protection: 'verified' }]);
 			youtube.handlers.identities = () => refusal(403, 'quotaExceeded');

@@ -27,7 +27,7 @@ type World = typeof worldArb extends fc.Arbitrary<infer T> ? T : never;
 const usedColumn = (feature: (typeof FEATURES)[number]) => (feature === 'moderation' ? 'moderationDryRunUsedAt' : 'feedbackDryRunUsedAt');
 const rowOf = (id: string) => testDb().db.select().from(channels).where(eq(channels.id, id)).get();
 
-async function seed(world: World) {
+async function arrange(world: World) {
 	await wipeTables(['channels']);
 	const { active, moderationDryRunUsedAt, feedbackDryRunUsedAt, refreshTokenEnc } = world;
 	const row = { userId: 'user-1', title: 'Channel', refreshTokenEnc, active, moderationDryRunUsedAt, feedbackDryRunUsedAt, leaseExpiresAt: world.lease.at };
@@ -40,7 +40,7 @@ test('a claim is granted once per feature to an active, free channel of the call
 		fc.asyncProperty(worldArb, async (world) => {
 			vi.restoreAllMocks();
 			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-			await seed(world);
+			await arrange(world);
 			const [before, neighbour] = [await rowOf('UC1'), await rowOf('UC2')];
 			const visible = world.row === 'present';
 			const used = world[usedColumn(world.feature)] !== null;

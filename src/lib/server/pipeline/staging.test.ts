@@ -16,7 +16,7 @@ beforeEach(() => vi.spyOn(console, 'warn').mockImplementation(() => {}));
 
 const IDENTITY = { userId: 'user', refreshTokenEnc: 'grant' };
 
-async function seed(credits: number | null, plan = 'free', channel: Partial<typeof channels.$inferInsert> = {}) {
+async function arrange(credits: number | null, plan = 'free', channel: Partial<typeof channels.$inferInsert> = {}) {
 	await wipeTables(TABLES);
 	await testDb().db.insert(organizations).values({ id: 'org', name: 'Org', creditsRemaining: credits, plan });
 	await testDb().db.insert(channels).values({ id: 'UC1', title: 'Channel', orgId: 'org', ...IDENTITY, ...channel });
@@ -44,7 +44,7 @@ const AUDIT_KEYS: (keyof typeof auditLog.$inferSelect)[] = ['channelId', 'commen
 test('a live run stores each comment without its author, one pending action per remote verdict, and each billable comment charged once', async () => {
 	await fc.assert(
 		fc.asyncProperty(decisionSetArb, fc.constantFrom(null, 100), fc.constantFrom('free', 'lifetime'), async (decisions, credits, plan) => {
-			await seed(credits, plan);
+			await arrange(credits, plan);
 			await expect(stageOrAuditDecisions('UC1', decisions, false, { orgId: 'org', expected: IDENTITY })).resolves.toEqual(counts(decisions));
 			const after = await written();
 			const sorted = byId(decisions, (d) => d.comment.id);
@@ -69,7 +69,7 @@ test('a live run stores each comment without its author, one pending action per 
 test('a dry run writes only audit rows, one per decision, with the text cut to 500', async () => {
 	await fc.assert(
 		fc.asyncProperty(decisionSetArb, async (decisions) => {
-			await seed(100);
+			await arrange(100);
 			await expect(stageOrAuditDecisions('UC1', decisions, true, { orgId: 'org', expected: IDENTITY })).resolves.toEqual(counts(decisions));
 			const { audits, ...rest } = await written();
 			expect(rest).toEqual({ comments: [], actions: [], charges: [], balance: 100 });
@@ -85,7 +85,7 @@ test('a balance that runs out during the run stages nothing at all', async () =>
 		fc.asyncProperty(decisionSetArb, fc.nat(7), async (decisions, balance) => {
 			const billable = decisions.filter((d) => d.billable);
 			fc.pre(billable.length > balance);
-			await seed(balance);
+			await arrange(balance);
 			const failure = await stageOrAuditDecisions('UC1', decisions, false, { orgId: 'org', expected: IDENTITY }).catch((error: Error) => error.message);
 			// The first comment left uncharged is named.
 			expect(failure).toContain(`comment ${billable[balance].comment.id}`);
@@ -99,7 +99,7 @@ test('a channel paused, reconnected or taken over during the run takes no writes
 	const changeArb = fc.constantFrom<Partial<typeof channels.$inferInsert>>({ active: 0 }, { userId: 'someone-else' }, { userId: null }, { refreshTokenEnc: 'new-grant' });
 	await fc.assert(
 		fc.asyncProperty(decisionSetArb, changeArb, fc.boolean(), async (decisions, change, dryRun) => {
-			await seed(100, 'free', change);
+			await arrange(100, 'free', change);
 			await expect(stageOrAuditDecisions('UC1', decisions, dryRun, { orgId: 'org', expected: IDENTITY })).rejects.toThrow('UC1');
 			expect(await written()).toEqual({ comments: [], actions: [], audits: [], charges: [], balance: 100 });
 		}),
@@ -110,7 +110,7 @@ test('a channel paused, reconnected or taken over during the run takes no writes
 test('the number of database statements does not grow with the batch', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 20, max: 300 }), async (size) => {
-			await seed(1000);
+			await arrange(1000);
 			const batch = (count: number, prefix: string): Decision[] => Array.from({ length: count }, (_, i) => ({
 				comment: { id: `${prefix}-${i}`, threadId: 't', videoId: null, authorChannelId: 'a', authorName: 'Ann', text: 'words', publishedAt: '2026-01-01T00:00:00.000Z' },
 				status: 'pending', decidedBy: 'ai', matchedRuleId: null, aiScore: '{}', auditAction: 'queue', reason: 'why', youtubeAction: 'hold', billable: true

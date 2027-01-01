@@ -84,7 +84,7 @@ async function fresh() {
 }
 
 /** A channel with reply moderation on. Its organization may ingest even at a zero balance: its paid period is fully spent. */
-async function seed(channel: Partial<typeof channels.$inferInsert> = {}, creditsRemaining: number | null = 1000) {
+async function arrange(channel: Partial<typeof channels.$inferInsert> = {}, creditsRemaining: number | null = 1000) {
 	await testDb().db.insert(organizations).values({ id: ORG, name: 'Org', creditsRemaining });
 	if (creditsRemaining !== null) {
 		await testDb().db.insert(stripeSubscriptionPeriods).values({
@@ -154,7 +154,7 @@ test('a gate that applies skips the check, the first in order giving the reason,
 		fc.asyncProperty(fc.subarray([...GATES]), fc.integer({ min: 0, max: 7999 }), fc.nat(5_000_000), async (gates, shortMs, units) => {
 			const { token, callsWhenAsked, warn } = await fresh();
 			const on = (gate: (typeof GATES)[number]) => gates.includes(gate);
-			await seed(
+			await arrange(
 				{
 					...(on('off') ? { moderateRepliesSince: null } : {}),
 					...(on('history-running') ? { historyBoundary: iso(NOW - DAY) } : {}),
@@ -191,7 +191,7 @@ test('a DRY_RUN value other than true or false stops the check with an error', a
 	await fc.assert(
 		fc.asyncProperty(fc.option(fc.string().filter((value) => value !== 'true' && value !== 'false'), { nil: undefined }), async (value) => {
 			const { token } = await fresh();
-			await seed();
+			await arrange();
 			mocks.env.DRY_RUN = value;
 
 			await expect(tick(token)).rejects.toThrow('DRY_RUN must be true or false');
@@ -225,7 +225,7 @@ test('a pass resumes while young, restarts when stale or unrecorded, waits an ho
 					lastAt: world.lastAge === null ? null : iso(NOW - world.lastAge),
 					shortfall: world.shortfall
 				};
-				await seed({ moderateRepliesSince: iso(NOW - world.sinceAge), replySweepBoundary: prior.boundary, replySweepPageToken: prior.token, replySweepLastAt: prior.lastAt, replySweepShortfall: prior.shortfall });
+				await arrange({ moderateRepliesSince: iso(NOW - world.sinceAge), replySweepBoundary: prior.boundary, replySweepPageToken: prior.token, replySweepLastAt: prior.lastAt, replySweepShortfall: prior.shortfall });
 				const resumes = prior.boundary !== null && world.lastAge !== null && world.lastAge <= 6 * HOUR;
 				const idle = prior.boundary === null && world.lastAge !== null && world.lastAge < HOUR;
 				const pass = resumes
@@ -274,7 +274,7 @@ test('each new viewer reply since replies were turned on is stored and charged o
 	await fc.assert(
 		fc.asyncProperty(repliesArb, fc.oneof(fc.integer({ min: 0, max: 6 }), fc.constant(500)), fc.nat(2), fc.nat(3), fc.boolean(), async (replies, balance, unreachable, shortfall, listedTwice) => {
 			const { token, warn } = await fresh();
-			await seed({ replySweepBoundary: iso(NOW - 6 * HOUR), replySweepLastAt: iso(NOW - HOUR), replySweepShortfall: shortfall }, balance);
+			await arrange({ replySweepBoundary: iso(NOW - 6 * HOUR), replySweepLastAt: iso(NOW - HOUR), replySweepShortfall: shortfall }, balance);
 			await addRule('hold');
 			const items = replies.map((reply, index) => ({
 				...reply,
@@ -334,7 +334,7 @@ test('a staged count that does not add up to the processed replies stops the pas
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: -3, max: 3 }).filter((error) => error !== 0), async (error) => {
 			const { token } = await fresh();
-			await seed();
+			await arrange();
 			serve(oneReply());
 			vi.mocked(decideAndStage).mockImplementationOnce(async (...args) => {
 				const real = await actual.decideAndStage(...args);
@@ -362,7 +362,7 @@ test('a check sends at most ten reply deletes, hides the rest, and records the u
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 0, max: 16 }), fc.nat(3), async (size, unreachable) => {
 			const { token } = await fresh();
-			await seed();
+			await arrange();
 			await addRule('delete');
 			const ids = Array.from({ length: size }, (_, index) => `r${String(index).padStart(2, '0')}`);
 			serve([thread('top-1', iso(NOW - 2 * HOUR), ids.map((id) => resource(id, iso(NOW - HOUR), `viewer-${id}`, 'spam')), unreachable)]);
@@ -412,7 +412,7 @@ test('a quota refusal stamps the day, keeps the pass in flight and reaches the c
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom('quotaExceeded', 'dailyLimitExceeded'), fc.constantFrom('threads', 'moderation'), fc.boolean(), async (why, route, stampFails) => {
 			const { token, error } = await fresh();
-			await seed(IN_FLIGHT);
+			await arrange(IN_FLIGHT);
 			await addRule('hold');
 			serve(oneReply('spam'));
 			youtube.handlers[route] = () => refusal(403, why);
@@ -446,7 +446,7 @@ test('a listing that fails for any reason but quota reaches the caller and stamp
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom(400, 403, 404, 500), tokenArb, async (status, why) => {
 			const { token } = await fresh();
-			await seed(IN_FLIGHT);
+			await arrange(IN_FLIGHT);
 			youtube.handlers.threads = () => refusal(status, `other-${why}`);
 
 			await expect(tick(token)).rejects.toThrow(String(status));
@@ -461,7 +461,7 @@ test('running out of time or losing the channel stops the pass at its start, wit
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom('deadline', 'deactivated'), fc.constantFrom('threads', 'moderation'), async (why, route) => {
 			const { token, error } = await fresh();
-			await seed();
+			await arrange();
 			await addRule('hold');
 			serve(oneReply('spam'), 'page-2');
 			const answer = youtube.handlers[route];
@@ -489,7 +489,7 @@ test('a failed reply write is parked for the owner, except a credential or throt
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom(204, 400, 403, 500, 503, 401, 429), async (status) => {
 			const { token, error } = await fresh();
-			await seed();
+			await arrange();
 			await addRule('hold');
 			serve(oneReply('spam'));
 			if (status !== 204) youtube.handlers.moderation = () => refusal(status, 'synthetic');
@@ -525,7 +525,7 @@ test('a change to the pass made while YouTube was answering wins over the checkp
 			fc.option(tokenArb),
 			async (concurrent, nextToken) => {
 				const { token } = await fresh();
-				await seed(IN_FLIGHT);
+				await arrange(IN_FLIGHT);
 				serve([thread('top-1', iso(NOW - 2 * HOUR))], nextToken);
 				const answer = youtube.handlers.threads;
 				let changed: Awaited<ReturnType<typeof row>>;

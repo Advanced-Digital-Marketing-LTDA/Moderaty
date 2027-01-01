@@ -39,7 +39,7 @@ type Team = { funding: (typeof FUNDING)[number]; draining: boolean; ran: number 
 const teamArb = fc.record({ funding: fc.constantFrom(...FUNDING), draining: fc.boolean(), ran: fc.integer({ min: 1, max: 3 }) });
 
 /** One channel per team; channel UC<n> belongs to org-<n>, owned by owner<n>. */
-async function seed(teams: Team[]) {
+async function arrange(teams: Team[]) {
 	await wipeTables(TABLES);
 	for (const [index, { funding, draining, ran }] of teams.entries()) {
 		const orgId = `org-${index}`;
@@ -55,7 +55,7 @@ async function seed(teams: Team[]) {
 test('an unpaid team’s channel is never picked for a live run unless it has a preview to finish', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.array(teamArb, { minLength: 1, maxLength: 4 }), fc.constantFrom('valid', 'valid', 'unset', 'malformed'), async (teams, list) => {
-			await seed(teams);
+			await arrange(teams);
 			if (list === 'unset') mocks.env.UNLIMITED_ACCESS_EMAILS = undefined;
 			if (list === 'malformed') mocks.env.UNLIMITED_ACCESS_EMAILS = `listed0@example.test,private-entry`;
 			const unpaid = (funding: Team['funding']) => funding === 'none' || (funding === 'complimentary' && list !== 'valid');
@@ -77,7 +77,7 @@ test('an unpaid team’s leftover preview is picked once, reads nothing from You
 	vi.spyOn(console, 'warn').mockImplementation(() => {});
 	await fc.assert(
 		fc.asyncProperty(fc.option(fc.stringMatching(/^page-[a-z]{3}$/), { nil: null, freq: 2 }), async (pageToken) => {
-			await seed([{ funding: 'none', draining: true, ran: 1 }]);
+			await arrange([{ funding: 'none', draining: true, ran: 1 }]);
 			await testDb().db.update(channels).set({ dryRunPageToken: pageToken });
 			vi.mocked(console.warn).mockClear();
 			const claim = await claimNow();
@@ -97,7 +97,7 @@ test('an unpaid team’s leftover preview is picked once, reads nothing from You
 
 test('a claim takes the same number of statements however many teams are unpaid', async () => {
 	const statements = async (teams: number) => {
-		await seed(Array.from({ length: teams }, () => ({ funding: 'none', draining: false, ran: 1 }) as const));
+		await arrange(Array.from({ length: teams }, () => ({ funding: 'none', draining: false, ran: 1 }) as const));
 		return (await countDbStatements(testDb().db, () => claimNow())).count;
 	};
 	const one = await statements(1);
@@ -107,7 +107,7 @@ test('a claim takes the same number of statements however many teams are unpaid'
 });
 
 test('a claim repeated because the database was busy neither reads the gate again nor leaves a trace of the first try', async () => {
-	await seed([{ funding: 'credits', draining: false, ran: 1 }, { funding: 'none', draining: false, ran: 2 }]);
+	await arrange([{ funding: 'credits', draining: false, ran: 1 }, { funding: 'none', draining: false, ran: 2 }]);
 	mocks.env.UNLIMITED_ACCESS_EMAILS = 'private-entry';
 	const transact = testDb().db.transaction.bind(testDb().db);
 	const transaction = vi.spyOn(testDb().db, 'transaction').mockImplementationOnce((callback, config) =>

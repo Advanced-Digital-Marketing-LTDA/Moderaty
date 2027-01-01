@@ -24,7 +24,7 @@ const provider = (answers: Map<string, Answer>) =>
 	});
 const failed = (answer: Answer) => answer === 'outage' || answer === 'padded' || answer === 'empty';
 
-async function seed(mine: string[], others: string[] = []) {
+async function arrange(mine: string[], others: string[] = []) {
 	await wipeTables(['channel_allowed_handles']);
 	const rows = [...mine.map((handle) => ({ channelId: 'mine', handle })), ...others.map((handle) => ({ channelId: 'other', handle }))];
 	for (const row of rows) await testDb().db.insert(channelAllowedHandles).values({ ...row, createdAt: '2026-01-01T00:00:00.000Z' });
@@ -35,7 +35,7 @@ test('each configured handle protects whoever holds it now, the newest handle na
 	await fc.assert(
 		fc.asyncProperty(handlesArb, fc.uniqueArray(fc.stringMatching(/^[a-z]{9}$/), { maxLength: 3 }), async (entries, others) => {
 			vi.mocked(console.error).mockClear();
-			await seed(entries.map(([handle]) => handle), others);
+			await arrange(entries.map(([handle]) => handle), others);
 			const resolve = provider(new Map(entries));
 			const result = await loadProtectedIdentities('mine', undefined, resolve);
 
@@ -58,7 +58,7 @@ test('each configured handle protects whoever holds it now, the newest handle na
 test('a later snapshot asks again only about failed, new or re-added handles', async () => {
 	await fc.assert(
 		fc.asyncProperty(handlesArb, fc.stringMatching(/^[a-z]{9}$/), answerArb, async (entries, added, later) => {
-			await seed(entries.map(([handle]) => handle));
+			await arrange(entries.map(([handle]) => handle));
 			const first = await loadProtectedIdentities('mine', undefined, provider(new Map(entries)));
 			await testDb().db.insert(channelAllowedHandles).values({ channelId: 'mine', handle: added, createdAt: '2026-01-02T00:00:00.000Z' });
 			const resolve = provider(new Map([...entries.map(([handle]) => [handle, later] as [string, Answer]), [added, later]]));
@@ -73,7 +73,7 @@ test('a later snapshot asks again only about failed, new or re-added handles', a
 test('without a way to look handles up every configured channel is unresolved, and a deadline aborts', async () => {
 	await fc.assert(
 		fc.asyncProperty(handlesArb.filter((entries) => entries.length > 0), async (entries) => {
-			await seed(entries.map(([handle]) => handle));
+			await arrange(entries.map(([handle]) => handle));
 			await expect(loadProtectedIdentities('mine')).resolves.toMatchObject({ unresolved: true, configured: true, byChannelId: new Map() });
 			const expired = new DeadlineExceededError();
 			await expect(loadProtectedIdentities('mine', undefined, async () => { throw expired; })).rejects.toBe(expired);
@@ -85,7 +85,7 @@ test('without a way to look handles up every configured channel is unresolved, a
 test('a configuration over the supported size fails instead of protecting part of it', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 1, max: 5 }), async (extra) => {
-			await seed(Array.from({ length: MAX_HANDLES_PER_CHANNEL + extra }, (_, i) => `handle-${i}`));
+			await arrange(Array.from({ length: MAX_HANDLES_PER_CHANNEL + extra }, (_, i) => `handle-${i}`));
 			await expect(loadProtectedIdentities('mine', undefined, async () => 'id-ann')).rejects.toThrow('limit');
 		}),
 		{ numRuns: 3 }

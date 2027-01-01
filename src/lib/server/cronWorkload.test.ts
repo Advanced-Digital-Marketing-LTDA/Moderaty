@@ -31,7 +31,7 @@ const digestArb = fc.record({ on: fc.nat({ max: 3 }), status: fc.constantFrom('d
 const worldArb = fc.record({ channels: fc.array(channelArb, { minLength: 1, maxLength: 4 }), digests: fc.array(digestArb, { maxLength: 4 }), turn: fc.constantFrom(undefined, 'preview', 'live') });
 type Seed = typeof worldArb extends fc.Arbitrary<infer T> ? T : never;
 
-async function seed({ channels: rows, digests, turn }: Seed) {
+async function arrange({ channels: rows, digests, turn }: Seed) {
 	await wipeTables(TABLES);
 	await testDb().db.insert(channels).values(rows.map(({ active, lease, ran }, index) => ({ id: `UC${index}`, title: 'Channel', refreshTokenEnc: 'enc', active, leaseExpiresAt: lease === null ? null : iso(lease), lastRunAt: ran === null ? null : iso(-ran * 60_000) })));
 	if (digests.length) await testDb().db.insert(feedbackDigests).values(digests.map(({ on, status, attempted }, index) => ({ id: index + 1, channelId: `UC${on}`, windowStart: iso(-1e9), windowEnd: iso(0), status, attemptedAt: attempted === null ? null : iso(-attempted) })));
@@ -44,7 +44,7 @@ test('each claim takes the oldest free work, alternating previews and live runs 
 	await fc.assert(
 		fc.asyncProperty(worldArb, fc.array(fc.constantFrom('crash', 'release', 'wait out the lease'), { maxLength: 4 }), async (seeded, endings) => {
 			vi.setSystemTime(START);
-			await seed(seeded);
+			await arrange(seeded);
 			for (const ending of [...endings, 'crash']) {
 				const before = await world();
 				const free = before.channels.filter(({ active, leaseExpiresAt }) => active === 1 && (leaseExpiresAt === null || Date.parse(leaseExpiresAt) < Date.now()));
@@ -82,7 +82,7 @@ test('each claim takes the oldest free work, alternating previews and live runs 
 });
 
 test('claims made at the same moment never share a channel or both spend the contested turn', async () => {
-	await seed(contested);
+	await arrange(contested);
 	const claims = await Promise.all([claimNow(), claimNow()]);
 	expect(claims.map(({ kind }) => kind).toSorted()).toEqual(['live', 'preview']);
 	expect(new Set(claims.map((claim) => ('channel' in claim ? claim.channel.id : null))).size).toBe(2);
@@ -94,7 +94,7 @@ test('claims made at the same moment never share a channel or both spend the con
 test('a claim that fails at any write or loses its channel leaves everything as it was', async () => {
 	const fail = (table: string) => `BEFORE UPDATE ON ${table} BEGIN SELECT RAISE(ABORT, 'write refused'); END`;
 	for (const table of ['channels', 'feedback_digests', 'cron_workload_state']) {
-		await seed(contested);
+		await arrange(contested);
 		const before = await world();
 		await withTestTrigger('stop_claim', fail(table), async () => {
 			await expect(claimNow()).rejects.toMatchObject({ cause: { message: expect.stringContaining('write refused') } });
@@ -103,7 +103,7 @@ test('a claim that fails at any write or loses its channel leaves everything as 
 		expect((await claimNow()).kind).toBe('preview');
 	}
 
-	await seed(contested);
+	await arrange(contested);
 	const before = await world();
 	await withTestTrigger('stop_claim', 'BEFORE UPDATE ON channels BEGIN SELECT RAISE(IGNORE); END', async () => {
 		expect(await claimNow()).toEqual({ kind: 'claim-lost', channelId: 'UC0' });
@@ -116,7 +116,7 @@ test('a claim whose time runs out after any step before the lease is taken chang
 	const { client } = testDb();
 	const begin = client.transaction.bind(client);
 	for (let steps = 0; ; steps++) {
-		await seed(contested);
+		await arrange(contested);
 		const before = await world();
 		vi.setSystemTime(steps === 0 ? deadline : START);
 		let [taken, leased] = [0, false];
@@ -151,7 +151,7 @@ test('releasing a claim never frees a channel that has since been claimed again'
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom(null, 1, LEASE, 2 * LEASE), async (successor) => {
 			vi.setSystemTime(START);
-			await seed(contested);
+			await arrange(contested);
 			const claim = await claimNow();
 			await testDb().db.update(channels).set({ leaseExpiresAt: successor === null ? null : iso(LEASE + successor) });
 			const before = await world();
