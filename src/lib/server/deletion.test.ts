@@ -6,8 +6,7 @@ const mocks = vi.hoisted(() => ({
 	customersDel: vi.fn(),
 	customersUpdate: vi.fn(),
 	subscriptionsList: vi.fn(),
-	subscriptionsCancel: vi.fn(),
-	revokeGoogleToken: vi.fn()
+	subscriptionsCancel: vi.fn()
 }));
 
 vi.mock('$lib/server/stripe/client', () => ({
@@ -16,8 +15,6 @@ vi.mock('$lib/server/stripe/client', () => ({
 		subscriptions: { list: mocks.subscriptionsList, cancel: mocks.subscriptionsCancel }
 	})
 }));
-
-vi.mock('./google', () => ({ revokeGoogleToken: mocks.revokeGoogleToken }));
 
 vi.mock('$env/dynamic/private', () => ({ env: { ENCRYPTION_KEY: 'deletion-test-key' } }));
 
@@ -760,11 +757,15 @@ test('a grant leaves the revocation outbox only once Google confirms, on first t
 					grants.push({ id: row.channel, refreshTokenEnc, outboxId: stored.id });
 				}
 				const deadline = budget === undefined ? undefined : start + budget * 1000;
-				const revokedTokens: unknown[][] = [];
-				mocks.revokeGoogleToken.mockImplementation(async (token: string, label: string, given?: number) => {
-					revokedTokens.push([token, label, given]);
+				const revoked: string[] = [];
+				const limits = vi.spyOn(AbortSignal, 'timeout');
+				vi.stubGlobal('fetch', async (url: string, init: { body: URLSearchParams }) => {
+					expect(url).toBe('https://oauth2.googleapis.com/revoke');
+					const token = init.body.get('token')!;
+					revoked.push(token);
 					clock += 1000;
 					if (rows.find((row) => row.token === token)!.fails) throw new Error('google down');
+					return new Response('');
 				});
 				if (marksBreak) await testDb().client.execute("CREATE TRIGGER no_marks BEFORE UPDATE ON google_revocation_outbox BEGIN SELECT RAISE(ABORT, 'broken'); END");
 
@@ -777,7 +778,9 @@ test('a grant leaves the revocation outbox only once Google confirms, on first t
 				}
 
 				const tried = (firstTry ? rows : dueRows(rows, limit)).slice(0, budget);
-				expect(revokedTokens).toEqual(tried.map((row) => [row.token, expect.stringContaining(row.channel), deadline]));
+				expect(revoked).toEqual(tried.map((row) => row.token));
+				// Each call gets what is left of the shared deadline, ten seconds at most.
+				expect(limits.mock.calls.map(([limit]) => limit)).toEqual(tried.map((_, i) => Math.min(10_000, deadline === undefined ? Infinity : deadline - start - i * 1000)));
 				if (!firstTry) expect(confirmed).toBe(tried.filter((row) => !row.fails).length);
 				const outbox = await db().select().from(googleRevocationOutbox).all();
 				for (const row of rows) {

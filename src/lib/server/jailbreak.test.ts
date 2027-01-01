@@ -9,8 +9,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
-vi.mock('@openai/guardrails', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('@openai/guardrails')>();
+vi.mock(import('@openai/guardrails'), async (importOriginal) => {
+	const actual = await importOriginal();
 	mocks.actual = actual.runGuardrails as never;
 	return { ...actual, runGuardrails: mocks.runGuardrails };
 });

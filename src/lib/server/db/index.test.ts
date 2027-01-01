@@ -8,7 +8,7 @@ import * as schema from '$lib/server/db/schema';
 // vi.stubEnv cannot unset them; mock the module instead.
 const fakeEnv = vi.hoisted(() => ({ values: {} as Record<string, string | undefined> }));
 vi.mock('$env/dynamic/private', () => ({ env: fakeEnv.values }));
-vi.mock('@libsql/client', async (importOriginal) => ({ ...(await importOriginal<typeof import('@libsql/client')>()), createClient: vi.fn() }));
+vi.mock(import('@libsql/client'), async (importOriginal) => ({ ...(await importOriginal()), createClient: vi.fn() }));
 const openClient = vi.mocked(createClient);
 /** Stands in for a connection; these tests only build queries. */
 class Connection {}

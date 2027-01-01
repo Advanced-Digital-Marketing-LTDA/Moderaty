@@ -4,14 +4,15 @@ import { DrizzleQueryError, eq } from 'drizzle-orm';
 
 const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined>, send: vi.fn() }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
-vi.mock('./protonMail', async (original) => ({ ...(await original<typeof import('./protonMail')>()), sendProtonMailEmail: mocks.send }));
+vi.mock('nodemailer', async () => (await import('./testsmtp')).mailServer((mail, timeout) => mocks.send(mail, timeout)));
 
 import { countDbStatements, setupTestDb, statementSql, testDb, wipeTables } from './testdb';
 import './testarbitraries';
+import { SMTP_ENV, smtpError } from './testsmtp';
 import { expectInformativeLogs } from './testlogs';
 import { HOSTED, isOpen, iso, kindArb, paceCampaign, seedAccounts, SWITCHED_OFF, WELCOME_TABLES, welcomes } from './testwelcome';
 import { memberships, organizations, welcomeEmails } from './db/schema';
-import { ProtonMailSubmissionError, type ProtonMailMessage } from './protonMail';
+import type { ProtonMailMessage } from './protonMail';
 import * as backfill from './welcomeBackfill';
 import { enqueueWelcome, sweepWelcomeEmails } from './welcomeEmail';
 
@@ -26,7 +27,7 @@ const accept = async () => ({ messageId: '<accepted@moderaty.com>' });
 beforeEach(() => {
 	vi.useFakeTimers({ toFake: ['Date'] });
 	vi.setSystemTime(START);
-	Object.assign(mocks.env, HOSTED);
+	Object.assign(mocks.env, HOSTED, SMTP_ENV);
 	mocks.send.mockReset().mockImplementation(accept);
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -74,7 +75,7 @@ test('a run frees what dead workers left, sends the longest-waiting welcome, and
 			if (target && result === 'suppressed') await testDb().client.execute({ sql: `UPDATE users SET email = 'nobody' WHERE id = ?`, args: [target.id] });
 			mocks.send.mockReset().mockImplementation(async () => {
 				if (result === 'accepted') return accept();
-				throw result === 'failed' ? new ProtonMailSubmissionError('permanent', 'rejected', 'private') : new Error('private');
+				throw result === 'failed' ? smtpError('permanent/rejected', 'private') : new Error('private');
 			});
 			const before = await welcomes();
 

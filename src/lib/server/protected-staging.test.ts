@@ -105,7 +105,7 @@ const including = <T>(entries: T[], has: (entry: T) => boolean, make: (entry: T)
 test('a protection that cannot be resolved, or is removed, after scoring leaves the comment to a person', async () => {
 	await fc.assert(
 		fc.asyncProperty(entriesArb, fc.boolean(), async (drawn, removed) => {
-			const entries = including(drawn, (entry) => entry.protection === 'verified', (entry) => ({ ...entry, protection: 'verified' }));
+			const entries = including(drawn, (entry) => entry.protection === 'verified', (entry) => ({ ...entry, protection: 'verified' as const }));
 			await arrange(entries);
 			if (removed) await protect(entries);
 			const resolve = async (handle: string) => authorOf(handle.slice('person-'.length));
@@ -137,7 +137,7 @@ test('a protection that cannot be resolved, or is removed, after scoring leaves 
 test('protection added after staging stops every removal of that author, and undoes one already sent', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.array(fc.record({ verb: fc.constantFrom<Verb>(...VERBS), protection: fc.constantFrom<Protection>('none', 'verified'), sent: fc.boolean() }), { minLength: 1, maxLength: 5 }), async (drawn) => {
-			const entries = including(drawn, (entry) => entry.protection === 'verified', (entry) => ({ ...entry, protection: 'verified' }));
+			const entries = including(drawn, (entry) => entry.protection === 'verified', (entry) => ({ ...entry, protection: 'verified' as const }));
 			const remote = await arrange(entries);
 			await stage(await scored(entries));
 			for (const [index, entry] of entries.entries()) {

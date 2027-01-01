@@ -14,21 +14,20 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 
-vi.mock('./protonMail', () => ({ sendProtonMailEmail: mocks.sendProtonMailEmail }));
+vi.mock('nodemailer', async () => (await import('./testsmtp')).mailServer((mail, timeout) => mocks.sendProtonMailEmail(mail, timeout)));
 
-vi.mock('./google', () => ({ revokeGoogleToken: mocks.revokeGoogleToken }));
-
-vi.mock('./stripe/client', () => ({
-	getStripe: () => ({
-		checkout: { sessions: { retrieve: mocks.sessionsRetrieve } },
-		customers: { update: mocks.customersUpdate }
-	})
+vi.mock('stripe', () => ({
+	default: class {
+		checkout = { sessions: { retrieve: mocks.sessionsRetrieve } };
+		customers = { update: mocks.customersUpdate };
+	}
 }));
 
 import { encrypt } from './crypto';
 import { setupTestDb, testDb, wipeTables } from './testdb';
 import { channels, googleRevocationOutbox, memberships, organizations, stripeCheckoutAttempts, stripeSubscriptionPeriods, users } from './db/schema';
 import './testarbitraries';
+import { SMTP_ENV } from './testsmtp';
 import { DeadlineExceededError } from './http';
 import { handleStripeEvent } from './stripe/webhooks';
 import { buildZeroCreditDeletedEmail, buildZeroCreditWarningEmail, sweepZeroCreditAccounts } from './zeroCredits';
@@ -79,7 +78,7 @@ async function fresh(now: number): Promise<void> {
 	vi.setSystemTime(now);
 	await wipeTables(TABLES);
 	for (const key of Object.keys(mocks.env)) delete mocks.env[key];
-	Object.assign(mocks.env, {
+	Object.assign(mocks.env, SMTP_ENV, {
 		APP_URL,
 		ENCRYPTION_KEY: 'zc-test-key',
 		STRIPE_SECRET_KEY: 'sk_test',
@@ -88,6 +87,10 @@ async function fresh(now: number): Promise<void> {
 	});
 	mocks.sendProtonMailEmail.mockReset().mockResolvedValue({ messageId: '<m@moderaty.app>' });
 	mocks.revokeGoogleToken.mockReset().mockResolvedValue(undefined);
+	vi.stubGlobal('fetch', async (_url: string, init: { body: URLSearchParams }) => {
+		await mocks.revokeGoogleToken(init.body.get('token'));
+		return new Response('');
+	});
 	mocks.sessionsRetrieve.mockReset();
 	mocks.customersUpdate.mockReset().mockResolvedValue({});
 	spies.error = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -493,13 +496,14 @@ test('a warning that could not be sent or recorded stays due and goes out on the
 			fc.integer({ min: 8 * DAY, max: GRACE - 2 * DAY }),
 			fc.option(fc.integer({ min: NOTICE, max: 3 * NOTICE }), { nil: null }),
 			fc.constantFrom('%s', '%d', '%o', '%j'),
-			async (now, failure, age, notifiedAgo, specifier) => {
+			fc.integer({ min: 2_000, max: 9_999 }),
+			async (now, failure, age, notifiedAgo, specifier, room) => {
 				await fresh(now);
 				const first = `a${specifier}`;
 				const before: Stamps = { since: iso(now - age), notifiedAt: notifiedAgo === null ? null : iso(now - notifiedAgo), warnedAt: null };
 				await seedBroke(first, before);
 				await seedBroke('b', before);
-				const deadline = now + DAY;
+				const deadline = now + room;
 				if (failure === 'mail') mocks.sendProtonMailEmail.mockRejectedValueOnce(new Error('smtp down'));
 				if (failure === 'appUrl') delete mocks.env.APP_URL;
 				if (failure === 'deadlineInSend') mocks.sendProtonMailEmail.mockRejectedValueOnce(new DeadlineExceededError());
@@ -520,11 +524,11 @@ test('a warning that could not be sent or recorded stays due and goes out on the
 					if (failure === 'deadlineInSend') expect(logged('error')).toContain('deadline');
 					expect((await userRow('b')).zeroCreditsCheckedAt).toBeNull();
 					expect(mails()).toHaveLength(failure === 'deadlineInSend' ? 1 : 0);
-					if (failure === 'deadlineInSend') expect(mocks.sendProtonMailEmail.mock.calls[0][1]).toBe(deadline);
+					if (failure === 'deadlineInSend') expect(mocks.sendProtonMailEmail.mock.calls[0][1]).toBe(room);
 				} else {
 					const call = spies.error.mock.calls.find((args: unknown[]) => String(args[0]).includes('evaluation failed'))!;
 					expect(format(...(call as unknown[]))).toContain(first);
-					expect(format(...(call as unknown[]))).toMatch(/smtp down|marker write|APP_URL|zero_credits_warned_at/);
+					expect(format(...(call as unknown[]))).toMatch(/SMTP failure|marker write|APP_URL|zero_credits_warned_at/);
 				}
 
 				vi.restoreAllMocks();
@@ -631,14 +635,16 @@ test('deletion erases the account, revokes or keeps queued every grant, and only
 			fc.boolean(),
 			fc.option(fc.integer({ min: 1, max: 3 }), { nil: null }),
 			fc.constantFrom('%s', '%d', '%o'),
-			async (now, grantsFail, noticeFails, outOfTimeAfter, specifier) => {
+			fc.integer({ min: 2_000, max: 9_999 }),
+			async (now, grantsFail, noticeFails, outOfTimeAfter, specifier, room) => {
 				await fresh(now);
 				const id = `d${specifier}`;
 				await seedBroke(id, dueForDeletion());
 				for (const i of grantsFail.keys()) {
 					await testDb().db.insert(channels).values({ id: `UC-${i}`, userId: id, orgId: `org-${id}`, title: 'c', refreshTokenEnc: encrypt(`tok-${i}`) });
 				}
-				const deadline = now + DAY;
+				const deadline = now + room;
+				const limits = vi.spyOn(AbortSignal, 'timeout');
 				let attempts = 0;
 				mocks.revokeGoogleToken.mockImplementation(async (token: string) => {
 					attempts += 1;
@@ -657,13 +663,16 @@ test('deletion erases the account, revokes or keeps queued every grant, and only
 				expect(await testDb().db.select().from(organizations)).toEqual([]);
 				expect(await testDb().db.select().from(memberships)).toEqual([]);
 				expect(await testDb().db.select().from(channels)).toEqual([]);
-				expect(goneAtSend).toEqual([true]);
+				// A run that spent its time revoking has none left for the notice.
+				const late = outOfTimeAfter !== null && outOfTimeAfter <= grantsFail.length;
+				expect(goneAtSend).toEqual(late ? [] : [true]);
 				const tried = Math.min(grantsFail.length, outOfTimeAfter ?? Infinity);
 				expect(mocks.revokeGoogleToken).toHaveBeenCalledTimes(tried);
-				for (const call of mocks.revokeGoogleToken.mock.calls) expect(call[2]).toBe(deadline);
+				// Each revocation gets the time left before the deadline.
+				expect(limits.mock.calls.map(([limit]) => limit)).toEqual(Array(tried).fill(room));
 				const revoked = mocks.revokeGoogleToken.mock.calls.filter((call) => !grantsFail[Number(String(call[0]).slice(4))]).length;
 				expect(await testDb().db.select().from(googleRevocationOutbox)).toHaveLength(grantsFail.length - revoked);
-				if (noticeFails) {
+				if (noticeFails || late) {
 					const call = spies.error.mock.calls.find((args: unknown[]) => String(args[0]).includes('post-deletion notice'))!;
 					expect(format(...(call as unknown[]))).toContain(id);
 				}

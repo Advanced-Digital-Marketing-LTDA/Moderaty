@@ -2,19 +2,18 @@ import fc from 'fast-check';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ send: vi.fn() }));
-vi.mock('./protonMail', async (importOriginal) => ({
-	...(await importOriginal<typeof import('./protonMail')>()),
-	sendProtonMailEmail: mocks.send
-}));
+const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined>, send: vi.fn() }));
+vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
+vi.mock('nodemailer', async () => (await import('./testsmtp')).mailServer((mail, timeout) => mocks.send(mail, timeout)));
 
 import { setupTestDb, testDb, wipeTables } from './testdb';
 import './testarbitraries';
+import { SMTP_ENV } from './testsmtp';
 import { expectInformativeLogs } from './testlogs';
 import { contactInputArb, markupArb, visibleText } from './testmail';
 import { contactSubmissions } from './db/schema';
 import { DeadlineExceededError } from './http';
-import { ProtonMailConfigurationError, type ProtonMailMessage } from './protonMail';
+import type { ProtonMailMessage } from './protonMail';
 import { createOrReusePendingSubmission, verifyContactToken } from './contact';
 import { buildContactNotification, deliverContactNotification, retryContactNotifications } from './contactNotification';
 
@@ -31,6 +30,7 @@ const change = (id: number, values: Partial<typeof contactSubmissions.$inferInse
 beforeEach(() => {
 	vi.useFakeTimers({ toFake: ['Date'] });
 	vi.setSystemTime(START);
+	Object.assign(mocks.env, SMTP_ENV);
 	mocks.send.mockReset();
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 	vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -106,15 +106,16 @@ test('each confirmed request is announced once: the oldest due first, failures a
 				const candidate = by === 'cron' ? model.filter(isDue).sort((a, b) => a.dueAt! - b.dueAt! || a.id - b.id)[0] : clicked;
 				const target = candidate && isDue(candidate) && (by === 'click' || budget > 0) ? candidate : undefined;
 
-				const mails: [ProtonMailMessage, number | undefined][] = [];
+				const mails: [ProtonMailMessage, number][] = [];
+				// A transport without its token fails before it reaches the server.
+				mocks.env.PROTON_SMTP_TOKEN = outcome === 'misconfigured' ? undefined : SMTP_ENV.PROTON_SMTP_TOKEN;
 				mocks.send.mockReset();
-				mocks.send.mockImplementation(async (mail: ProtonMailMessage, deadline?: number) => {
-					mails.push([mail, deadline]);
+				mocks.send.mockImplementation(async (mail: ProtonMailMessage, timeout: number) => {
+					mails.push([mail, timeout]);
 					// The request is already stored as claimed, with its retry queued, before anything is sent.
 					const row = (await stored()).find(({ id }) => id === target?.id);
 					expect(row).toMatchObject({ status: 'verified', notificationSentAt: null, notificationClaim: expect.stringMatching(/^[a-f0-9]{32}$/), notificationDueAt: new Date(now + MINUTE).toISOString() });
 					if (outcome === 'refused') throw new Error(SECRET);
-					if (outcome === 'misconfigured') throw new ProtonMailConfigurationError('token is not configured');
 					if (outcome === 'deadline') throw new DeadlineExceededError();
 					if (outcome === 'stolen') await change(target!.id, { notificationClaim: 'newer' });
 				});
@@ -132,7 +133,8 @@ test('each confirmed request is announced once: the oldest due first, failures a
 					const owed = clicked.dueAt !== null && !delivered;
 					expect(await verifyContactToken(clicked.token)).toMatchObject({ status: owed ? 'delivery_pending' : fresh ? 'verified' : 'already_verified' });
 				}
-				expect(mails).toEqual(target ? [[buildContactNotification(row), by === 'click' ? undefined : now + budget]] : []);
+				// The connection gets the time the caller has left, ten seconds at most.
+				expect(mails).toEqual(target && outcome !== 'misconfigured' ? [[buildContactNotification(row), by === 'click' ? 10_000 : Math.min(10_000, budget)]] : []);
 
 				if (target) {
 					if (delivered) Object.assign(target, { sentAt: now, dueAt: null, claim: null });
@@ -145,7 +147,7 @@ test('each confirmed request is announced once: the oldest due first, failures a
 				expectInformativeLogs(console.error, console.info);
 				if (failed) expect(said).toContain(`"id":${target!.id}`);
 				expect(said).not.toContain(SECRET);
-				expect(said.includes('token is not configured')).toBe(failed && outcome === 'misconfigured');
+				expect(said.includes('PROTON_SMTP_TOKEN is not configured')).toBe(failed && outcome === 'misconfigured');
 				const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString());
 				expect(await stored()).toMatchObject(
 					model.map(({ id, verified, dueAt, claim, sentAt }) => ({ id, status: verified ? 'verified' : 'pending', notificationDueAt: iso(dueAt), notificationClaim: claim, notificationSentAt: iso(sentAt) }))
@@ -196,7 +198,7 @@ test('the notice carries the details as they stand when the request is confirmed
 			await verifyContactToken(token);
 			const [{ id }] = await stored();
 			const { name, message } = edits.at(-1)!;
-			expect(mocks.send.mock.calls).toEqual([[buildContactNotification({ id, verificationToken: token, email: 'ann@example.com', name, message }), undefined]]);
+			expect(mocks.send.mock.calls).toEqual([[buildContactNotification({ id, verificationToken: token, email: 'ann@example.com', name, message }), 10_000]]);
 		}),
 		{ numRuns: 100 }
 	);

@@ -15,11 +15,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 vi.mock('$lib/server/moderation', () => ({ scoreComment: mocks.scoreComment, serializeScores: () => '{}' }));
 vi.mock('$lib/server/jailbreak', () => ({ detectJailbreak: mocks.detectJailbreak }));
-// A pass-through spy: the real staging runs, and one property changes its returned count.
-vi.mock('./run', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('./run')>();
-	return { ...actual, decideAndStage: vi.fn(actual.decideAndStage) };
-});
 
 import { channels, comments, moderationActions, organizations, rules, stripeSubscriptionPeriods, youtubeQuotaUsage, creditTransactions } from '$lib/server/db/schema';
 import { readYoutubeUnitsToday, YOUTUBE_UNIT_COST } from '$lib/server/quota';
@@ -29,7 +24,6 @@ import '$lib/server/testarbitraries';
 import { ChannelDeactivatedError, runEnforcement } from './enforcement';
 import { createFakeYoutube, listPage, refusal, type FakeRoute } from './fake-youtube';
 import { capReplyDeletes, runReplySweep } from './replySweep';
-import { decideAndStage } from './run';
 import type { Decision } from './types';
 
 const TABLES = ['moderation_actions', 'comments', 'audit_log', 'rules', 'channel_allowed_handles', 'channels', 'stripe_subscription_periods', 'credit_transactions', 'organizations', 'youtube_quota_usage'];
@@ -69,7 +63,6 @@ async function fresh() {
 	Object.assign(mocks.env, { DRY_RUN: 'false', MODERATY_DEPLOYMENT: 'official-hosted', UNLIMITED_ACCESS_EMAILS: '', OPENAI_API_KEY: 'test-openai-key' });
 	mocks.scoreComment.mockReset().mockResolvedValue({ score: 0.1, scores: {} });
 	mocks.detectJailbreak.mockReset().mockResolvedValue({ flagged: false, confidence: 0.1 });
-	vi.mocked(decideAndStage).mockClear();
 	const callsWhenAsked: number[] = [];
 	return {
 		warn: vi.spyOn(console, 'warn').mockImplementation(() => {}),
@@ -329,19 +322,28 @@ test('each new viewer reply since replies were turned on is stored and charged o
 	);
 });
 
-test('a staged count that does not add up to the processed replies stops the pass where it was', async () => {
-	const actual = await vi.importActual<typeof import('./run')>('./run');
+test('replies another run stores mid-check stop the pass where it was', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.integer({ min: -3, max: 3 }).filter((error) => error !== 0), async (error) => {
+		fc.asyncProperty(fc.integer({ min: 1, max: 5 }), fc.nat(), async (replies, pick) => {
 			const { token } = await fresh();
 			await arrange();
-			serve(oneReply());
-			vi.mocked(decideAndStage).mockImplementationOnce(async (...args) => {
-				const real = await actual.decideAndStage(...args);
-				return { ...real, stagedCount: real.stagedCount + error };
-			});
+			const ids = Array.from({ length: replies }, (_, i) => `reply-${i}`);
+			const taken = ids.slice(0, 1 + (pick % replies));
+			serve([thread('top-1', iso(NOW - 2 * HOUR), ids.map((id) => resource(id, iso(NOW - HOUR), 'viewer-b', 'words')))]);
+			const client = testDb().client;
+			const execute = client.execute.bind(client);
+			let raced = false;
+			vi.spyOn(client, 'execute').mockImplementation((async (statement: { sql: string }) => {
+				const result = await execute(statement);
+				// Right after the pass has picked its fresh replies, another run stores some of them.
+				if (!raced && statement.sql.includes('from "comments"')) {
+					raced = true;
+					await testDb().db.insert(comments).values(taken.map((id) => ({ id, channelId: CHANNEL, text: 'stored', publishedAt: iso(NOW), status: 'approved', decidedBy: 'ai' })));
+				}
+				return result;
+			}) as never);
 
-			await expect(tick(token)).rejects.toThrow(`reply recheck staged ${1 + error} of 1 fresh replies for channel ${CHANNEL}; not advancing`);
+			await expect(tick(token)).rejects.toThrow(`reply recheck staged ${replies - taken.length} of ${replies} fresh replies for channel ${CHANNEL}; not advancing`);
 
 			expect(await position()).toEqual({ boundary: iso(NOW - 6 * HOUR), token: null, lastAt: iso(NOW), shortfall: 0 });
 		})
