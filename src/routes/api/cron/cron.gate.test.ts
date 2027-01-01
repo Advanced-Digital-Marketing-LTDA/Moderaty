@@ -1,90 +1,105 @@
+// The tick with the real billing gate, retention sweeps and quota write. Only outbound work is faked.
+import fc from 'fast-check';
 import { beforeEach, expect, test, vi } from 'vitest';
-import { organizations, channels, youtubeQuotaUsage } from '$lib/server/db/schema';
-import { encrypt } from '$lib/server/crypto';
-import { flushYoutubeUnits, recordYoutubeUnits } from '$lib/server/quota';
-import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { asc } from 'drizzle-orm';
+import { DAY_MS, seedConsent, seedUser, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
+import { auditLog, channels, consents, moderationActions, organizations, youtubeQuotaUsage } from '$lib/server/db/schema';
+import { AUDIT_HANDLE_RETENTION_MS, CONSENT_EMAIL_RETENTION_MS } from '$lib/server/deletion';
+import { recordYoutubeUnits } from '$lib/server/quota';
+import { channelRun, cronEvent } from '$lib/server/cronTestSupport';
+import '$lib/server/testarbitraries';
 
-// The real claim, billing gate and response builder run. Only the outbound
-// channel run and the e-mail, digest and payment boundaries are mocked.
-const mocks = vi.hoisted(() => ({
-	env: {
-		CRON_SECRET: 'test-secret',
-		DRY_RUN: 'false',
-		ENCRYPTION_KEY: 'cron-gate-test-key',
-		MODERATY_DEPLOYMENT: 'official-hosted',
-		UNLIMITED_ACCESS_EMAILS: 'not-an-email'
-	} as Record<string, string | undefined>,
-	runChannel: vi.fn(),
-	generateFeedbackDigest: vi.fn(),
-	runFeedbackPreview: vi.fn(),
-	sweepWelcomeEmails: vi.fn(async () => ({ scanned: 0, queued: 0, enrollmentErrors: 0, accepted: 0, errors: 0, ambiguous: 0, suppressed: 0 })),
-	retryContactNotifications: vi.fn(async () => ({ sent: 0, errors: 0 }))
-}));
-
+const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined>, runChannel: vi.fn() }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
-vi.mock('$lib/server/welcomeEmail', () => ({ sweepWelcomeEmails: mocks.sweepWelcomeEmails }));
-vi.mock('$lib/server/contactNotification', () => ({ retryContactNotifications: mocks.retryContactNotifications }));
+vi.mock('$lib/server/welcomeEmail', () => ({ sweepWelcomeEmails: vi.fn(async () => null) }));
+vi.mock('$lib/server/contactNotification', () => ({ retryContactNotifications: vi.fn(async () => null) }));
+vi.mock('$lib/server/signupAlert', () => ({ sendDueSignupAlert: vi.fn(async () => null) }));
 vi.mock('$lib/server/pipeline', () => ({ runChannel: mocks.runChannel }));
-vi.mock('$lib/server/feedbackDigest', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('$lib/server/feedbackDigest')>();
-	return { ...actual, generateFeedbackDigest: mocks.generateFeedbackDigest, runFeedbackPreview: mocks.runFeedbackPreview };
-});
+vi.mock('$lib/server/feedbackDigest', async (original) => ({ ...(await original<object>()), generateFeedbackDigest: vi.fn(async () => ({ status: 'skipped' })) }));
 
 import { GET } from './+server';
 
-setupTestDb(['cron_workload_state', 'channels', 'organizations', 'feedback_digests', 'youtube_quota_usage']);
+const TABLES = ['cron_workload_state', 'feedback_digests', 'channels', 'organizations', 'youtube_quota_usage', 'consents', 'audit_log', 'moderation_actions', 'users'];
+setupTestDb(TABLES);
 
-beforeEach(() => {
-	vi.clearAllMocks();
-	mocks.env.DRY_RUN = 'false';
-	mocks.env.MODERATY_DEPLOYMENT = 'official-hosted';
-	mocks.env.UNLIMITED_ACCESS_EMAILS = 'not-an-email';
-	mocks.generateFeedbackDigest.mockResolvedValue({ status: 'skipped', reason: 'disabled' });
-	mocks.runFeedbackPreview.mockResolvedValue({ commentsClassified: 0, commentsFailed: 0, pooled: 0, hasMore: false, findings: [] });
-	mocks.runChannel.mockResolvedValue({ fetched: 0, acted: 0, queued: 0, partial: false, skipped: false, dryRun: false });
-});
-
-function call() {
-	const url = new URL('http://localhost/api/cron');
-	return GET({ url, request: new Request(url, { headers: { authorization: 'Bearer test-secret' } }) } as never);
+async function reset(dryRun = false) {
+	await wipeTables(TABLES);
+	mocks.runChannel.mockReset().mockResolvedValue(channelRun());
+	Object.assign(mocks.env, { CRON_SECRET: 'synthetic-cron-secret', DRY_RUN: String(dryRun), ENCRYPTION_KEY: 'synthetic-key', MODERATY_DEPLOYMENT: 'official-hosted', UNLIMITED_ACCESS_EMAILS: '' });
 }
+beforeEach(async () => {
+	for (const method of ['info', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => {});
+	await reset();
+});
+const tick = async (secret = 'synthetic-cron-secret') => (await GET(cronEvent({ authorization: `Bearer ${secret}` }))).json();
 
-test('a request with a bad secret writes no quota row, even with units already pending in this process', async () => {
-	recordYoutubeUnits('comments.list', Date.now());
-	const url = new URL('http://localhost/api/cron');
-	try {
-		await expect(GET({ url, request: new Request(url, { headers: { authorization: 'Bearer wrong-secret' } }) } as never)).rejects.toMatchObject({ status: 401 });
-		expect(await testDb().db.select().from(youtubeQuotaUsage).all()).toEqual([]);
-	} finally {
-		await flushYoutubeUnits(testDb().db);
-		await wipeTables(['youtube_quota_usage']);
-	}
+test('YouTube use waiting to be written is written by the next live tick, once, and never by a refused request', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 5 }), async (calls) => {
+			await reset();
+			const written = () => testDb().db.select().from(youtubeQuotaUsage);
+			for (let call = 0; call < calls; call++) recordYoutubeUnits('comments.list', Date.now());
+			await expect(tick('wrong')).rejects.toMatchObject({ status: 401 });
+			expect(await written()).toEqual([]);
+			await tick();
+			const [row, ...others] = await written();
+			expect(others).toEqual([]);
+			expect(row).toMatchObject({ units: calls });
+			await tick();
+			expect(await written()).toEqual([row]);
+		}),
+		{ numRuns: 20 }
+	);
 });
 
-test('a malformed complimentary list turns the tick red, reports the list, and still runs the funded channel', async () => {
-	await testDb().db.insert(organizations).values([
-		{ id: 'org-funded', name: 'Funded', creditsRemaining: 5 },
-		{ id: 'org-unpaid', name: 'Unpaid', creditsRemaining: null }
-	]);
-	// The unpaid channel is older, so it would be the least-recently-run pick if the gate did not exclude it.
-	await testDb().db.insert(channels).values([
-		{ id: 'UC-funded', userId: 'owner-funded', orgId: 'org-funded', title: 'Funded', refreshTokenEnc: encrypt('refresh-token'), lastRunAt: '2026-06-01T00:00:00.000Z' },
-		{ id: 'UC-unpaid', userId: 'owner-unpaid', orgId: 'org-unpaid', title: 'Unpaid', refreshTokenEnc: encrypt('refresh-token'), lastRunAt: '2026-01-01T00:00:00.000Z' }
-	]);
-	const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+test('ticks go only to channels whose organization can pay, and an unreadable complimentary list turns them red without stopping those', async () => {
+	const teamArb = fc.record({ credits: fc.constantFrom(null, 1, 100), ran: fc.option(fc.nat({ max: 3 }), { nil: null }) });
+	await fc.assert(
+		fc.asyncProperty(fc.array(teamArb, { minLength: 1, maxLength: 4 }), fc.boolean(), async (teams, unreadable) => {
+			await reset();
+			if (unreadable) mocks.env.UNLIMITED_ACCESS_EMAILS = 'not-an-email';
+			for (const [index, { credits, ran }] of teams.entries()) {
+				await testDb().db.insert(organizations).values({ id: `org${index}`, name: 'Team', creditsRemaining: credits });
+				await testDb().db.insert(channels).values({ id: `UC${index}`, title: 'Channel', refreshTokenEnc: 'enc', userId: `owner${index}`, orgId: `org${index}`, lastRunAt: ran === null ? null : new Date(ran).toISOString() });
+			}
+			// The list only matters once some team has not paid.
+			const unclear = unreadable && teams.some(({ credits }) => credits === null);
+			for (const _ of teams) {
+				const body = await tick();
+				expect(body.ok).toBe(!unclear);
+				expect(body.complimentaryAccessError ?? false).toBe(unclear);
+				expect(body.failureDiagnostics.some(({ operation }: { operation: string }) => operation === 'complimentary_access')).toBe(unclear);
+			}
+			const paying = teams.flatMap(({ credits }, index) => (credits === null ? [] : [`UC${index}`]));
+			expect([...new Set(mocks.runChannel.mock.calls.map(([id]) => id))].toSorted()).toEqual(paying);
+		}),
+		{ numRuns: 50 }
+	);
+});
 
-	try {
-		const response = await call();
-		expect(response.status).toBe(200);
-		const body = await response.json();
+test('personal details past their retention period are erased by a live tick, which counts them and keeps the records; a dry run erases nothing', async () => {
+	const ageArb = fc.array(fc.boolean(), { maxLength: 5 });
+	await fc.assert(
+		fc.asyncProperty(ageArb, ageArb, ageArb, fc.boolean(), async (consentAges, auditAges, actionAges, dry) => {
+			await reset(dry);
+			const at = (expired: boolean, period: number) => new Date(Date.now() - period + (expired ? -DAY_MS : DAY_MS)).toISOString();
+			for (const [index, expired] of consentAges.entries()) await seedConsent(await seedUser(`u${index}`), at(expired, CONSENT_EMAIL_RETENTION_MS));
+			const record = { channelId: 'UC', reason: 'rule', authorHandle: '@handle' };
+			for (const [index, expired] of auditAges.entries()) await testDb().db.insert(auditLog).values({ ...record, commentId: `a${index}`, action: 'reject', actor: 'system', createdAt: at(expired, AUDIT_HANDLE_RETENTION_MS) });
+			for (const [index, expired] of actionAges.entries()) await testDb().db.insert(moderationActions).values({ ...record, commentId: `m${index}`, action: 'ban', state: 'completed', createdAt: at(expired, AUDIT_HANDLE_RETENTION_MS) });
+			const world = async () => [await testDb().db.select().from(consents).orderBy(asc(consents.userId)), await testDb().db.select().from(auditLog).orderBy(asc(auditLog.commentId)), await testDb().db.select().from(moderationActions).orderBy(asc(moderationActions.commentId))] as const;
+			const [consentRows, auditRows, actionRows] = await world();
 
-		expect(body.ok).toBe(false);
-		expect(body.failureDiagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ operation: 'complimentary_access' })]));
-		expect(body.results['UC-funded']).toBeDefined();
-		const ranChannelIds = mocks.runChannel.mock.calls.map((call) => call[0]);
-		expect(ranChannelIds).toContain('UC-funded');
-		expect(ranChannelIds).not.toContain('UC-unpaid');
-	} finally {
-		errorSpy.mockRestore();
-	}
+			const body = await tick();
+
+			const due = (ages: boolean[]) => (dry ? 0 : ages.filter(Boolean).length);
+			expect(body).toMatchObject({ ok: true, dryRun: dry, consentEmailsNulled: due(consentAges), auditHandlesNulled: due(auditAges), actionHandlesNulled: due(actionAges) });
+			expect(await world()).toEqual([
+				consentRows.map((row, index) => (!dry && consentAges[index] ? { ...row, email: null } : row)),
+				auditRows.map((row, index) => (!dry && auditAges[index] ? { ...row, authorHandle: null } : row)),
+				actionRows.map((row, index) => (!dry && actionAges[index] ? { ...row, authorHandle: null } : row))
+			]);
+		}),
+		{ numRuns: 50 }
+	);
 });

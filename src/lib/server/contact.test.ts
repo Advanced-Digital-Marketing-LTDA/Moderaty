@@ -1,463 +1,341 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import fc from 'fast-check';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-import { eq } from 'drizzle-orm';
-
-const mocks = vi.hoisted(() => ({
-	env: {
-		APP_URL: 'https://moderaty.app'
-	} as Record<string, string | undefined>,
-	sendProtonMailEmail: vi.fn()
-}));
-
+const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined>, send: vi.fn() }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
-
 vi.mock('./protonMail', async (importOriginal) => ({
 	...(await importOriginal<typeof import('./protonMail')>()),
-	sendProtonMailEmail: mocks.sendProtonMailEmail
+	sendProtonMailEmail: mocks.send
 }));
 
-import { setupTestDb, testDb } from './testdb';
+import { DAY_MS, setupTestDb, testDb, wipeTables } from './testdb';
+import './testarbitraries';
+import { expectInformativeLogs } from './testlogs';
+import { contactInputArb, localArb, markupArb, visibleText } from './testmail';
 import { contactSubmissions } from './db/schema';
+import { isBareAddress } from './protonMail';
 import {
-	CONTACT_OPT_IN_TEXT,
-	buildVerificationEmail,
+	CONTACT_VERIFICATION_TTL_MS,
 	createOrReusePendingSubmission,
+	getContactVerificationStatus,
 	isUniqueViolation,
+	MAX_MESSAGE_LENGTH,
+	MAX_NAME_LENGTH,
 	parseContactForm,
 	submitContactRequest,
 	verifyContactToken
 } from './contact';
 
-setupTestDb(['contact_submissions']);
+const TABLES = ['contact_submissions'];
+setupTestDb(TABLES);
 
-const SUBMIT = { name: 'Fan', email: 'Fan@Example.com', consentText: CONTACT_OPT_IN_TEXT, ip: '127.0.0.1', userAgent: 'test' };
-
-async function rows() {
-	return testDb().db.select().from(contactSubmissions);
-}
+const START = Date.UTC(2030, 0, 1);
+const stored = () => testDb().db.select().from(contactSubmissions).orderBy(contactSubmissions.id).all();
 
 beforeEach(() => {
+	vi.useFakeTimers({ toFake: ['Date'] });
+	vi.setSystemTime(START);
 	mocks.env.APP_URL = 'https://moderaty.app';
-	mocks.sendProtonMailEmail.mockReset();
-	mocks.sendProtonMailEmail.mockResolvedValue({ messageId: '<msg-1@moderaty.app>' });
+	mocks.send.mockReset();
+	mocks.send.mockResolvedValue({ messageId: '<accepted@example.com>' });
+	vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
-
 afterEach(() => {
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 });
 
-describe('parseContactForm', () => {
-	/** Builds the {name, e-mail, opt_in} form body and parses it — the shared submit shape every field case exercises. */
-	function formResult(fields: { name?: string; email?: string; optIn?: boolean }) {
-		const form = new FormData();
-		form.set('name', fields.name ?? 'Fan');
-		form.set('email', fields.email ?? 'fan@example.com');
-		if (fields.optIn !== false) form.set('opt_in', 'on');
-		return parseContactForm(form);
-	}
+// ---------------------------------------------------------------------------
+// The form
+// ---------------------------------------------------------------------------
 
-	test('accepts name, e-mail, and the ticked opt-in box; normalizes case and whitespace', () => {
-		const form = new FormData();
-		form.set('name', '  Fan  ');
-		form.set('email', '  Fan@Example.com ');
-		form.set('opt_in', 'on');
-		expect(parseContactForm(form)).toEqual({ ok: true, name: 'Fan', email: 'fan@example.com', message: null });
-	});
+type Entry = string | Blob;
+type Fields = { name: Entry[]; email: Entry[]; message: Entry[]; opt_in: Entry[] };
 
-	test('rejects an unticked opt-in box even with valid name and e-mail', () => {
-		const form = new FormData();
-		form.set('name', 'Fan');
-		form.set('email', 'fan@example.com');
-		const result = parseContactForm(form);
-		expect(result.ok).toBe(false);
-		if (!result.ok) expect(result.error).toMatch(/opt-in/);
-	});
+function parse(fields: Fields) {
+	const form = new FormData();
+	for (const [name, values] of Object.entries(fields)) for (const value of values) form.append(name, value);
+	return parseContactForm(form);
+}
 
-	test('rejects an empty name', () => {
-		const form = new FormData();
-		form.set('name', '   ');
-		form.set('email', 'fan@example.com');
-		form.set('opt_in', 'on');
-		const result = parseContactForm(form);
-		expect(result.ok).toBe(false);
-		if (!result.ok) expect(result.error).toMatch(/name/i);
-	});
-
-	test('rejects an over-long name', () => {
-		const form = new FormData();
-		form.set('name', 'x'.repeat(201));
-		form.set('email', 'fan@example.com');
-		form.set('opt_in', 'on');
-		const result = parseContactForm(form);
-		expect(result.ok).toBe(false);
-		if (!result.ok) expect(result.error).toMatch(/201|characters/);
-	});
-
-	test.each([
-		'not-an-email',
-		'a@b',
-		'a b@example.com',
-		'@example.com',
-		'a@',
-		'a@b.example,c@d.example', // address list the transport guard rejects
-		'a@b.example;c@d.example', // semicolon list
-		'Fan <fan@example.com>', // display-name form
-		'a,b@example.com',
-		'a;b@example.com',
-		'x"y@example.com',
-		'a\\b@example.com'
-	])('rejects invalid e-mail %s', (email) => {
-		// The submit path validates the same contract the sender enforces —
-		// a form-accepted address the transport rejects would 500 on every
-		// retry with the pending row already written (codex+cubic+codeant).
-		const result = formResult({ email });
-		expect(result.ok).toBe(false);
-		if (!result.ok) expect(result.error).toMatch(/e-mail/i);
-	});
-
-	test("accepts a legal apostrophe local part — the transport can send it", () => {
-		// The form and the SMTP recipient guard must agree: a persisted pending
-		// row whose verification e-mail can never send is a permanent 500 loop
-		// (cubic/codex PR #171).
-		expect(formResult({ email: "o'connor@example.com" })).toEqual({
-			ok: true,
-			name: 'Fan',
-			email: "o'connor@example.com",
-			message: null
-		});
-	});
-
-	test('keeps submitted values on error so the form can re-render them', () => {
-		const form = new FormData();
-		form.set('name', 'Fan');
-		form.set('email', 'bad-address');
-		form.set('opt_in', 'on');
-		const result = parseContactForm(form);
-		expect(result).toEqual({ ok: false, error: expect.any(String), name: 'Fan', email: 'bad-address', message: '' });
-	});
+const padArb = fc.constantFrom('', ' ', '\t ', '\r\n');
+const lineArb = fc.string({ maxLength: 20 }).filter((line) => !/[\r\n]/.test(line));
+/** A message as a browser sends it, next to the same message with plain line breaks. */
+const messageArb = fc.tuple(fc.array(lineArb, { minLength: 1, maxLength: 4 }), fc.constantFrom('\r\n', '\r', '\n')).map(([lines, lineBreak]) => ({
+	sent: lines.join(lineBreak),
+	kept: lines.join('\n')
+}));
+const addressArb = fc.tuple(localArb, fc.domain()).map(([local, domain]) => `${local}@${domain}`).filter((email) => email.length <= 254);
+const nameArb = fc.oneof(fc.string({ minLength: 1, maxLength: MAX_NAME_LENGTH }), fc.constant('x'.repeat(MAX_NAME_LENGTH))).filter((name) => name.trim() !== '');
+const formArb = fc.record({ name: nameArb, email: addressArb, message: fc.option(messageArb, { freq: 4 }) });
+const fieldsOf = (form: { name: string; email: string; message: { sent: string } | null }): Fields => ({
+	name: [form.name],
+	email: [form.email],
+	message: form.message ? [form.message.sent] : [],
+	opt_in: ['on']
 });
 
-describe('createOrReusePendingSubmission', () => {
-	test('the database enforces at most one pending row per e-mail (partial unique index)', async () => {
-		const future = new Date(Date.now() + 86_400_000).toISOString();
-		await testDb().db.insert(contactSubmissions).values({
-			email: 'fan@example.com',
-			name: 'A',
-			status: 'pending',
-			verificationToken: 'a'.repeat(64),
-			expiresAt: future,
-			consentText: 'x',
-			ip: '1.1.1.1',
-			userAgent: 'test'
-		});
-		// A second pending row for the same address must be rejected — without
-		// the partial unique index this insert succeeds and the check-then-act
-		// race yields two rows with two tokens (human review).
-		await expect(
-			testDb().db.insert(contactSubmissions).values({
-				email: 'fan@example.com',
-				name: 'B',
-				status: 'pending',
-				verificationToken: 'b'.repeat(64),
-				expiresAt: future,
-				consentText: 'x',
-				ip: '2.2.2.2',
-				userAgent: 'test'
-			})
-		).rejects.toThrow();
-	});
-
-	test('two concurrent submissions for the same address converge on one row and one token', async () => {
-		const [first, second] = await Promise.all([
-			createOrReusePendingSubmission(SUBMIT),
-			createOrReusePendingSubmission(SUBMIT)
-		]);
-		const stored = await rows();
-		expect(stored).toHaveLength(1);
-		expect(first.id).toBe(second.id);
-		expect(first.verificationToken).toBe(second.verificationToken);
-		expect(first.reused || second.reused).toBe(true);
-	});
-
-	test('a verified submission frees the pending slot for a fresh one', async () => {
-		const first = await createOrReusePendingSubmission(SUBMIT);
-		await verifyContactToken(first.verificationToken);
-		const second = await createOrReusePendingSubmission(SUBMIT);
-		expect(second.reused).toBe(false);
-		expect(second.verificationToken).not.toBe(first.verificationToken);
-		const stored = await rows();
-		expect(stored).toHaveLength(2);
-		expect(stored.filter((r) => r.status === 'pending')).toHaveLength(1);
-		expect(stored.filter((r) => r.status === 'verified')).toHaveLength(1);
-	});
-
-	test('inserts a pending row with a random token and 7-day expiry', async () => {
-		const submission = await createOrReusePendingSubmission(SUBMIT);
-		expect(submission.reused).toBe(false);
-		expect(submission.verificationToken).toMatch(/^[0-9a-f]{64}$/);
-		const stored = await rows();
-		expect(stored).toHaveLength(1);
-		expect(stored[0]).toMatchObject({
-			email: 'fan@example.com',
-			name: 'Fan',
-			status: 'pending',
-			consentText: CONTACT_OPT_IN_TEXT,
-			ip: '127.0.0.1',
-			userAgent: 'test'
-		});
-		const ttl = Date.parse(stored[0].expiresAt) - Date.now();
-		expect(ttl).toBeGreaterThan(6.9 * 24 * 60 * 60 * 1000);
-		expect(ttl).toBeLessThanOrEqual(7 * 24 * 60 * 60 * 1000);
-	});
-
-	test('reuses the unexpired pending row for the same e-mail (same token) and refreshes it', async () => {
-		const first = await createOrReusePendingSubmission(SUBMIT);
-		const second = await createOrReusePendingSubmission({ ...SUBMIT, name: 'Fan Updated' });
-		expect(second.reused).toBe(true);
-		expect(second.verificationToken).toBe(first.verificationToken);
-		expect(second.id).toBe(first.id);
-		const stored = await rows();
-		expect(stored).toHaveLength(1);
-		expect(stored[0].name).toBe('Fan Updated');
-	});
-
-	test('reuses the pending row after expiry (slides the expiry) — one pending row per e-mail', async () => {
-		// Partial-unique-index contract (human review): an expired pending row
-		// still holds the slot; the resubmission refreshes it (the e-mail is
-		// re-sent with the same link) instead of creating a second pending row.
-		const first = await createOrReusePendingSubmission(SUBMIT);
-		await testDb()
-			.db.update(contactSubmissions)
-			.set({ expiresAt: new Date(Date.now() - 1000).toISOString() })
-			.where(eq(contactSubmissions.id, first.id));
-		const second = await createOrReusePendingSubmission(SUBMIT);
-		expect(second.reused).toBe(true);
-		expect(second.id).toBe(first.id);
-		expect(second.verificationToken).toBe(first.verificationToken);
-		const stored = await rows();
-		expect(stored).toHaveLength(1);
-		expect(new Date(stored[0].expiresAt).getTime()).toBeGreaterThan(Date.now());
-	});
-
-	test('logs the conflict and reuses the pending row when a concurrent insert collides', async () => {
-		// The conflict path is the recovery for the partial unique index: an
-		// expired row still holds the pending slot, so the fast path misses it,
-		// the insert collides, and the winner is refreshed. That recovery is a
-		// real server event and must be logged, never silent.
-		const first = await createOrReusePendingSubmission(SUBMIT);
-		await testDb()
-			.db.update(contactSubmissions)
-			.set({ expiresAt: new Date(Date.now() - 1000).toISOString() })
-			.where(eq(contactSubmissions.id, first.id));
-		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-		try {
-			const second = await createOrReusePendingSubmission(SUBMIT);
-			expect(second.reused).toBe(true);
-			expect(second.id).toBe(first.id);
-			expect(second.verificationToken).toBe(first.verificationToken);
-			expect(warn).toHaveBeenCalledWith('[contact] pending submission insert conflicted; reusing the existing pending row');
-			// The submitter e-mail is PII — the conflict log must never include it.
-			expect(warn).not.toHaveBeenCalledWith(expect.stringContaining(SUBMIT.email));
-		} finally {
-			warn.mockRestore();
-		}
-	});
-
-	test('creates a NEW row after the previous one was verified', async () => {
-		const first = await createOrReusePendingSubmission(SUBMIT);
-		await testDb()
-			.db.update(contactSubmissions)
-			.set({ status: 'verified', verifiedAt: new Date().toISOString() })
-			.where(eq(contactSubmissions.id, first.id));
-		const second = await createOrReusePendingSubmission(SUBMIT);
-		expect(second.reused).toBe(false);
-		expect(await rows()).toHaveLength(2);
-	});
+test('a complete form is accepted with its address in one canonical form and its message intact, or null when blank', () => {
+	fc.assert(
+		fc.property(formArb, padArb, padArb, ({ name, email, message }, before, after) => {
+			const fields = { ...fieldsOf({ name, email, message }), name: [before + name + after], email: [before + email + after] };
+			expect(parse(fields)).toEqual({ ok: true, name: name.trim(), email: email.toLowerCase(), message: message?.kept.trim() ? message.kept : null });
+		})
+	);
 });
 
-describe('isUniqueViolation', () => {
-	test('detects a SQLITE_CONSTRAINT code or UNIQUE message at any depth of the cause chain', () => {
-		expect(isUniqueViolation({ code: 'SQLITE_CONSTRAINT_UNIQUE' })).toBe(true);
-		expect(isUniqueViolation({ message: 'UNIQUE constraint failed: contact_submissions.email' })).toBe(true);
-		const nested = new Error('Failed query');
-		(nested as { cause?: unknown }).cause = new Error('UNIQUE constraint failed: contact_submissions.email');
-		expect(isUniqueViolation(nested)).toBe(true);
-	});
-
-	test('returns false for unrelated errors and non-string messages', () => {
-		expect(isUniqueViolation(new Error('boom'))).toBe(false);
-		expect(isUniqueViolation({ message: 123 })).toBe(false);
-		expect(isUniqueViolation({})).toBe(false);
-	});
-
-	test('does not treat non-unique SQLite constraints as unique violations', () => {
-		// Only a UNIQUE conflict enters the reuse path; foreign-key, check, and
-		// not-null violations must propagate instead of being retried as
-		// idempotency conflicts.
-		expect(isUniqueViolation({ code: 'SQLITE_CONSTRAINT_FOREIGNKEY' })).toBe(false);
-		expect(isUniqueViolation({ code: 'SQLITE_CONSTRAINT_CHECK' })).toBe(false);
-		expect(isUniqueViolation({ code: 'SQLITE_CONSTRAINT_NOTNULL' })).toBe(false);
-	});
-
-	test('terminates on a cause cycle that does not include the original error', () => {
-		// b.cause = c and c.cause = b form a cycle that never returns to the
-		// first error; the bounded walk must stop instead of spinning a request
-		// thread forever (a plain `current === error` guard cannot see it).
-		const first = new Error('first');
-		const b = new Error('b');
-		const c = new Error('c');
-		(b as { cause?: unknown }).cause = c;
-		(c as { cause?: unknown }).cause = b;
-		(first as { cause?: unknown }).cause = b;
-		expect(isUniqueViolation(first)).toBe(false);
-	});
+test('the message limit counts each line break once and is exact', () => {
+	fc.assert(
+		fc.property(formArb, fc.integer({ min: 0, max: 50 }), fc.constantFrom(-1, 0, 1, 40), fc.constantFrom('\r\n', '\r', '\n'), fc.constantFrom('x', ' '), (form, breaks, over, lineBreak, filler) => {
+			const rest = filler.repeat(MAX_MESSAGE_LENGTH + over - breaks);
+			const result = parse({ ...fieldsOf(form), message: [lineBreak.repeat(breaks) + rest] });
+			expect(result.ok).toBe(over <= 0);
+			if (!result.ok) expect(result).toMatchObject({ error: expect.stringContaining(String(MAX_MESSAGE_LENGTH)), message: '\n'.repeat(breaks) + rest });
+		})
+	);
 });
 
-describe('verifyContactToken', () => {
-	async function seedPending(token: string, overrides: Partial<typeof SUBMIT> = {}) {
-		// The fixture e-mail is deliberately mixed-case; the domain normalizes
-		// it to lowercase, so queries must use the canonical form.
-		await createOrReusePendingSubmission({ ...SUBMIT, ...overrides });
-		await testDb().db.update(contactSubmissions).set({ verificationToken: token }).where(eq(contactSubmissions.email, 'fan@example.com'));
-		return testDb().db.select().from(contactSubmissions).where(eq(contactSubmissions.verificationToken, token)).get();
-	}
+interface Flaw {
+	broken: Partial<Fields>;
+	says: RegExp;
+}
 
-	test('marks a valid unexpired token verified and stamps verified_at', async () => {
-		const row = await seedPending('tok-valid');
-		const result = await verifyContactToken('tok-valid');
-		expect(result).toEqual({ status: 'verified', email: 'fan@example.com' });
-		const stored = await testDb().db.select().from(contactSubmissions).where(eq(contactSubmissions.id, row!.id)).get();
-		expect(stored!.status).toBe('verified');
-		expect(stored!.verifiedAt).toEqual(expect.any(String));
-	});
+const flawArb: fc.Arbitrary<Flaw> = fc.oneof(
+	fc.constantFrom<Entry[]>([], ['off'], ['true'], ['']).map((opt_in) => ({ broken: { opt_in }, says: /opt-in/ })),
+	fc.constantFrom<Entry[]>([], [''], [' \t\n']).map((name) => ({ broken: { name }, says: /\bname\b/ })),
+	fc.integer({ min: 1, max: 50 }).map((over) => ({ broken: { name: ['x'.repeat(MAX_NAME_LENGTH + over)] }, says: new RegExp(`Name.*${MAX_NAME_LENGTH}`) })),
+	fc
+		.tuple(fc.oneof(fc.string(), fc.constant(new Blob(['file']))), fc.array(fc.oneof(fc.string(), fc.constant(new Blob(['file']))), { maxLength: 2 }))
+		.filter(([first, rest]) => rest.length > 0 || typeof first !== 'string')
+		.map(([first, rest]) => ({ broken: { message: [first, ...rest] }, says: /message/ })),
+	// No address, two addresses, a display name, or any character that could break a mail header.
+	fc
+		.tuple(localArb, fc.domain(), fc.constantFrom(',', ';', ':', '<', '>', '"', '(', ')', '[', ']', '\\', ' ', '\n', '\x00', '\x7f', '@'), fc.nat())
+		.map(([local, domain, bad, at]) => {
+			const index = 1 + (at % (local.length + domain.length));
+			const email = `${local}@${domain}z`;
+			return { broken: { email: [email.slice(0, index) + bad + email.slice(index)] }, says: /e-mail/ };
+		}),
+	fc.tuple(localArb, fc.domain()).chain(([local, domain]) =>
+		fc.constantFrom('', local, `@${domain}`, `${local}@`, `${local}@${domain.split('.')[0]}`, `${local}@.`, `${'x'.repeat(254 - domain.length)}@${domain}`).map((email) => ({ broken: { email: [email] }, says: /e-mail/ }))
+	)
+);
 
-	test('re-verifying an already verified token reports already_verified (idempotent)', async () => {
-		await seedPending('tok-done');
-		await verifyContactToken('tok-done');
-		const result = await verifyContactToken('tok-done');
-		expect(result).toEqual({ status: 'already_verified', email: 'fan@example.com' });
-	});
-
-	test('reports expired for an unverified token past its expiry', async () => {
-		const row = await seedPending('tok-old');
-		await testDb().db.update(contactSubmissions).set({ expiresAt: new Date(Date.now() - 1000).toISOString() }).where(eq(contactSubmissions.id, row!.id));
-		const result = await verifyContactToken('tok-old');
-		expect(result).toEqual({ status: 'expired', email: 'fan@example.com' });
-		// Expired verification must not flip the row.
-		const stored = await testDb().db.select().from(contactSubmissions).where(eq(contactSubmissions.id, row!.id)).get();
-		expect(stored!.status).toBe('pending');
-	});
-
-	test('reports invalid for an unknown token', async () => {
-		expect(await verifyContactToken('nope')).toEqual({ status: 'invalid' });
-	});
+test('any one broken field refuses the form, says which one, and hands back what was typed', () => {
+	fc.assert(
+		fc.property(formArb, flawArb, (form, { broken, says }) => {
+			const fields: Fields = { ...fieldsOf(form), ...broken };
+			const typed = (values: Entry[]) => (typeof values[0] === 'string' ? values[0] : '');
+			const result = parse(fields);
+			expect(result).toEqual({
+				ok: false,
+				error: expect.stringMatching(says),
+				name: typed(fields.name).trim(),
+				email: typed(fields.email).trim(),
+				message: typed(fields.message).replace(/\r\n?/g, '\n')
+			});
+		}),
+		{ numRuns: 500 }
+	);
 });
 
-describe('submitContactRequest', () => {
-	test('records the pending row FIRST, then sends the verification e-mail with the APP_URL link', async () => {
-		// Ordering is asserted from inside the send: the durable row must
-		// already exist when the provider call runs — a send that precedes
-		// the write would leave a delivered link with no row to verify.
-		mocks.sendProtonMailEmail.mockImplementation(async () => {
-			expect(await rows()).toHaveLength(1);
-			return { messageId: '<msg-1@moderaty.app>' };
-		});
-		const result = await submitContactRequest(SUBMIT);
-
-		expect(mocks.sendProtonMailEmail).toHaveBeenCalledTimes(1);
-		const sent = mocks.sendProtonMailEmail.mock.calls[0][0];
-		expect(sent.toEmail).toBe('fan@example.com');
-		// The transport contract carries no recipient display name — names stay
-		// in the escaped body, never in a header (MOD-116).
-		expect(sent).not.toHaveProperty('toName');
-		expect(sent.subject).toContain('Confirm');
-		const expectedUrl = `https://moderaty.app/contact/verify?token=${result.verificationToken}`;
-		expect(sent.textPart).toContain(expectedUrl);
-		expect(sent.htmlPart).toContain(expectedUrl);
-		expect(result.verifyUrl).toBe(expectedUrl);
-		expect((await rows())[0].status).toBe('pending');
-	});
-
-	test('propagates a send failure loudly and leaves the pending row for retry', async () => {
-		mocks.sendProtonMailEmail.mockRejectedValue(new Error('e-mail could not be sent (SMTP failure)'));
-		await expect(submitContactRequest(SUBMIT)).rejects.toThrow(/could not be sent/);
-		const stored = await rows();
-		expect(stored).toHaveLength(1);
-		expect(stored[0].status).toBe('pending');
-	});
-
-	test('fails loudly when APP_URL is not configured, before touching the database', async () => {
-		mocks.env.APP_URL = undefined;
-		await expect(submitContactRequest(SUBMIT)).rejects.toThrow(/APP_URL is not configured/);
-		expect(await rows()).toHaveLength(0);
-		expect(mocks.sendProtonMailEmail).not.toHaveBeenCalled();
-	});
+test('the form never accepts an address the mail transport would refuse to send to', () => {
+	const near = fc.array(fc.constantFrom('a', 'Z', '1', '.', "'", '@', ',', ';', '<', '>', ' ', '"', '\\', '\x01'), { maxLength: 8 }).map((parts) => parts.join(''));
+	fc.assert(
+		fc.property(fc.tuple(near, near).map(([local, domain]) => `${local}@${domain}.z`), (email) => {
+			const result = parse({ name: ['Fan'], email: [email], message: [], opt_in: ['on'] });
+			if (result.ok) expect(isBareAddress(result.email)).toBe(true);
+			else expect(isBareAddress(email.trim()) && /^[^@]+@[^@]+\.z$/.test(email.trim())).toBe(false);
+		}),
+		{ numRuns: 1000 }
+	);
 });
 
-describe('buildVerificationEmail', () => {
-	test('embeds the link in subject-agnostic text and HTML parts', () => {
-		const email = buildVerificationEmail({ name: 'A & B', verifyUrl: 'https://moderaty.app/contact/verify?token=t' });
-		expect(email.textPart).toContain('https://moderaty.app/contact/verify?token=t');
-		expect(email.htmlPart).toContain('https://moderaty.app/contact/verify?token=t');
-		// HTML-escaped name in the HTML part, raw name in the text part.
-		expect(email.htmlPart).toContain('A &amp; B');
-		expect(email.textPart).toContain('A & B');
-	});
+// ---------------------------------------------------------------------------
+// Requests waiting for confirmation
+// ---------------------------------------------------------------------------
+
+const visitorArb = fc.constantFrom('ann@example.com', 'bob@example.com');
+const stepArb = fc.oneof(
+	{ weight: 3, arbitrary: fc.record({ kind: fc.constant('send' as const), email: visitorArb, shout: fc.boolean(), input: contactInputArb }) },
+	fc.record({ kind: fc.constant('confirm' as const), email: visitorArb }),
+	fc.record({ kind: fc.constant('wait' as const), ms: fc.constantFrom(1, DAY_MS, CONTACT_VERIFICATION_TTL_MS - 1, CONTACT_VERIFICATION_TTL_MS) })
+);
+
+interface Waiting {
+	id: number;
+	token: string;
+	expires: number;
+	input: object;
+}
+
+test('an address has one open request at a time, which keeps its link and takes the latest details until it is confirmed', async () => {
+	expect(CONTACT_VERIFICATION_TTL_MS).toBe(7 * DAY_MS);
+	await fc.assert(
+		fc.asyncProperty(fc.array(stepArb, { minLength: 2, maxLength: 10 }), async (steps) => {
+			await wipeTables(TABLES);
+			let now = START;
+			const open = new Map<string, Waiting>();
+			const confirmed = new Map<string, string>();
+			const tokens = new Set<string>();
+			for (const step of steps) {
+				vi.setSystemTime(now);
+				if (step.kind === 'wait') now += step.ms;
+				else if (step.kind === 'send') {
+					vi.mocked(console.warn).mockClear();
+					const before = open.get(step.email);
+					const email = step.shout ? ` ${step.email.toUpperCase()} ` : step.email;
+					const request = await createOrReusePendingSubmission({ ...step.input, email });
+					expect(request).toMatchObject({ email: step.email, name: step.input.name, reused: before !== undefined });
+					if (before) expect([request.id, request.verificationToken]).toEqual([before.id, before.token]);
+					else expect(tokens).not.toContain(request.verificationToken);
+					expect(request.verificationToken).toMatch(/^[0-9a-f]{64}$/);
+					expect(Date.parse(request.expiresAt)).toBe(now + CONTACT_VERIFICATION_TTL_MS);
+					tokens.add(request.verificationToken);
+					// Only a lapsed request is found by colliding with it, and that is logged without the address.
+					const lapsed = before !== undefined && before.expires <= now;
+					expect(vi.mocked(console.warn).mock.calls).toHaveLength(lapsed ? 1 : 0);
+					expectInformativeLogs(console.warn);
+					expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain(step.email);
+					open.set(step.email, { id: request.id, token: request.verificationToken, expires: now + CONTACT_VERIFICATION_TTL_MS, input: step.input });
+				} else {
+					const request = open.get(step.email);
+					const done = confirmed.get(step.email);
+					if (done) {
+						expect(await getContactVerificationStatus(done)).toEqual({ status: 'already_verified', email: step.email });
+						expect(await verifyContactToken(done)).toEqual({ status: 'already_verified', email: step.email });
+					}
+					if (!request) continue;
+					const live = request.expires > now;
+					expect(await getContactVerificationStatus(request.token)).toEqual({ status: live ? 'pending' : 'expired', email: step.email });
+					expect(await verifyContactToken(request.token)).toEqual({ status: live ? 'verified' : 'expired', email: step.email });
+					if (live) {
+						const row = (await stored()).find(({ id }) => id === request.id);
+						expect(row).toMatchObject({ status: 'verified', verifiedAt: new Date(now).toISOString() });
+						open.delete(step.email);
+						confirmed.set(step.email, request.token);
+					}
+				}
+				const pending = (await stored()).filter((row) => row.status === 'pending');
+				expect(pending).toHaveLength(open.size);
+				for (const [email, { id, token, expires, input }] of open) {
+					expect(pending).toContainEqual(expect.objectContaining({ ...input, id, email, verificationToken: token, expiresAt: new Date(expires).toISOString(), verifiedAt: null }));
+				}
+			}
+			expect(await stored()).toHaveLength(tokens.size);
+		})
+	);
 });
 
-
-describe('optional contact message', () => {
-	function form(message?: string | Blob) {
-		const data = new FormData();
-		data.set('name', 'Fan'); data.set('email', 'fan@example.com'); data.set('opt_in', 'on');
-		if (message !== undefined) data.set('message', message);
-		return data;
-	}
-	test.each([undefined, '', ' \n\t '])('stores blank message as null (%s)', (message) => {
-		expect(parseContactForm(form(message))).toMatchObject({ ok: true, message: null });
-	});
-	test('preserves multiline text and accepts exactly 2000 characters', () => {
-		const message = ' First line\nSecond line ';
-		expect(parseContactForm(form(message))).toMatchObject({ ok: true, message });
-		expect(parseContactForm(form('x'.repeat(2000)))).toMatchObject({ ok: true, message: 'x'.repeat(2000) });
-	});
-	test.each(['x'.repeat(2001), ' '.repeat(2001)])('rejects all over-limit values without trimming (case %#)', (message) => {
-		expect(parseContactForm(form(message))).toMatchObject({ ok: false, error: expect.stringContaining('2000'), message });
-	});
-	test('rejects multipart file values', () => {
-		expect(parseContactForm(form(new Blob(['hello'])))).toMatchObject({ ok: false, error: expect.stringMatching(/message/i) });
-	});
-	test('persists and refreshes multiline messages, then clears a blank resubmission', async () => {
-		const first = await createOrReusePendingSubmission({ ...SUBMIT, message: 'First\nmessage' });
-		expect((await rows())[0].message).toBe('First\nmessage');
-		const updated = await createOrReusePendingSubmission({ ...SUBMIT, message: 'Updated\nmessage' });
-		expect(updated.id).toBe(first.id);
-		expect((await rows())[0].message).toBe('Updated\nmessage');
-		await createOrReusePendingSubmission({ ...SUBMIT, message: null });
-		expect((await rows())[0].message).toBeNull();
-	});
-	test('verification send failure preserves message and retry uses the same row without exposing it in mail', async () => {
-		mocks.sendProtonMailEmail.mockRejectedValueOnce(new Error('SMTP unavailable'));
-		const input = { ...SUBMIT, message: 'Private\nrequest' };
-		await expect(submitContactRequest(input)).rejects.toThrow('SMTP unavailable');
-		const first = (await rows())[0];
-		expect(first.message).toBe(input.message);
-		await submitContactRequest(input);
-		expect(await rows()).toHaveLength(1);
-		expect((await rows())[0].id).toBe(first.id);
-		for (const [mail] of mocks.sendProtonMailEmail.mock.calls) {
-			expect(mail.textPart).not.toContain(input.message);
-			expect(mail.htmlPart).not.toContain('Private');
-		}
-	});
+test('a link nobody was sent is invalid and changes nothing', async () => {
+	await fc.assert(
+		fc.asyncProperty(contactInputArb, fc.string(), async (input, token) => {
+			await wipeTables(TABLES);
+			await createOrReusePendingSubmission({ ...input, email: 'ann@example.com' });
+			const before = await stored();
+			expect(await getContactVerificationStatus(token)).toEqual({ status: 'invalid' });
+			expect(await verifyContactToken(token)).toEqual({ status: 'invalid' });
+			expect(await stored()).toEqual(before);
+		}),
+		{ numRuns: 30 }
+	);
 });
 
+test('requests sent at the same moment, even while the link is being confirmed, never open two', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 2, max: 6 }), fc.boolean(), contactInputArb, async (count, confirming, input) => {
+			await wipeTables(TABLES);
+			const send = () => createOrReusePendingSubmission({ ...input, email: 'ann@example.com' });
+			const first = confirming ? await send() : undefined;
+			const [results] = await Promise.all([Promise.all(Array.from({ length: count }, send)), first && verifyContactToken(first.verificationToken)]);
+			const rows = await stored();
+			const pending = rows.filter((row) => row.status === 'pending');
+			expect(pending.length).toBeLessThanOrEqual(1);
+			expect(rows).toHaveLength(pending.length + (first ? 1 : 0));
+			for (const { id, verificationToken } of results) expect(rows).toContainEqual(expect.objectContaining({ id, verificationToken }));
+			if (!first) expect(results.filter((result) => !result.reused)).toHaveLength(1);
+			// The database itself refuses a second open request.
+			if (pending.length) {
+				const { id: _, ...copy } = pending[0];
+				await expect(testDb().db.insert(contactSubmissions).values({ ...copy, verificationToken: 'another' })).rejects.toThrow();
+			}
+		}),
+		{ numRuns: 40 }
+	);
+});
 
-test('rejects duplicate message values, including a text value followed by a file', () => {
-	for (const extra of [new Blob(['payload']), 'second text']) {
-		const form = new FormData();
-		form.set('name', 'Fan'); form.set('email', 'fan@example.com'); form.set('opt_in', 'on');
-		form.append('message', 'first text'); form.append('message', extra);
-		expect(parseContactForm(form)).toMatchObject({ ok: false, error: expect.stringMatching(/message/i) });
-	}
+test('only a uniqueness conflict counts as one, however deep it is wrapped, and a loop of causes ends', () => {
+	const conflict = fc.constantFrom<object>(
+		{ code: 'SQLITE_CONSTRAINT_UNIQUE' },
+		new Error('UNIQUE constraint failed: contact_submissions.email')
+	);
+	const other = fc.oneof(
+		fc.constantFrom('SQLITE_CONSTRAINT_FOREIGNKEY', 'SQLITE_CONSTRAINT_CHECK', 'SQLITE_CONSTRAINT_NOTNULL', 'SQLITE_BUSY').map((code) => ({ code })),
+		fc.constantFrom<object>(new Error('NOT NULL constraint failed: contact_submissions.email'), { message: 123 }, { code: 5 }, {})
+	);
+	const wrap = (error: unknown, depth: number): unknown => (depth === 0 ? error : new Error('Failed query', { cause: wrap(error, depth - 1) }));
+	fc.assert(
+		fc.property(conflict, other, fc.integer({ min: 0, max: 6 }), fc.integer({ min: 1, max: 4 }), (unique, unrelated, depth, loop) => {
+			expect(isUniqueViolation(wrap(unique, depth))).toBe(true);
+			expect(isUniqueViolation(wrap(unrelated, depth))).toBe(false);
+			const end = new Error('end');
+			end.cause = wrap(end, loop);
+			expect(isUniqueViolation(wrap(end, depth))).toBe(false);
+		})
+	);
+	for (const nothing of [null, undefined]) expect(isUniqueViolation(nothing)).toBe(false);
+});
+
+// ---------------------------------------------------------------------------
+// The confirmation e-mail
+// ---------------------------------------------------------------------------
+
+test('a request is stored before its link is mailed, and a failed mail is retried with the same link', async () => {
+	await fc.assert(
+		fc.asyncProperty(contactInputArb, markupArb, fc.webUrl(), fc.array(fc.boolean(), { maxLength: 3 }), async (input, secret, appUrl, attempts) => {
+			await wipeTables(TABLES);
+			mocks.env.APP_URL = appUrl;
+			const request = { ...input, message: `private ${secret}`, email: 'ann@example.com' };
+			const links: string[] = [];
+			for (const delivers of [...attempts, true]) {
+				mocks.send.mockReset();
+				mocks.send.mockImplementation(async (mail) => {
+					const [row, ...extra] = await stored();
+					expect(extra).toEqual([]);
+					expect(row).toMatchObject({ ...request, status: 'pending' });
+					const link = new URL('/contact/verify', appUrl);
+					link.searchParams.set('token', row.verificationToken);
+					links.push(link.href);
+					expect(mail).toEqual({ toEmail: request.email, subject: expect.stringMatching(/\S/), textPart: expect.any(String), htmlPart: expect.any(String) });
+					for (const part of [mail.textPart, visibleText(mail.htmlPart)]) {
+						expect(part).toContain(request.name);
+						expect(part).toContain(link.href);
+						expect(part).not.toContain(request.message);
+					}
+					expect(mail.htmlPart).toContain(`href="${link.href.replaceAll('&', '&amp;').replaceAll("'", '&#39;')}"`);
+					expect(mail.htmlPart.replace(/<\/?p>|<a href="[^"<>]*">|<\/a>/g, '')).not.toMatch(/[<>]/);
+					if (!delivers) throw new Error('SMTP unavailable');
+				});
+				const sending = submitContactRequest(request);
+				if (delivers) expect(await sending).toMatchObject({ email: request.email, verifyUrl: links[0], expiresAt: expect.any(String) });
+				else await expect(sending).rejects.toThrow('SMTP unavailable');
+				expect(mocks.send).toHaveBeenCalledTimes(1);
+				expect(await stored()).toMatchObject([{ status: 'pending', message: request.message }]);
+			}
+			expect(new Set(links).size).toBe(1);
+		}),
+		{ numRuns: 50 }
+	);
+});
+
+test('without a public address nothing is stored or sent, and the error names the setting', async () => {
+	await fc.assert(
+		fc.asyncProperty(contactInputArb, fc.constantFrom(undefined, ''), async (input, appUrl) => {
+			mocks.env.APP_URL = appUrl;
+			await expect(submitContactRequest({ ...input, email: 'ann@example.com' })).rejects.toThrow('APP_URL is not configured');
+			expect(await stored()).toEqual([]);
+			expect(mocks.send).not.toHaveBeenCalled();
+		}),
+		{ numRuns: 10 }
+	);
 });
