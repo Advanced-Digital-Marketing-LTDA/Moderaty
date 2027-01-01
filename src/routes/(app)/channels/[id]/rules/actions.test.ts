@@ -34,7 +34,7 @@ afterEach(() => {
 const handleArb = fc.stringMatching(/^[a-z0-9._-]{3,30}$/);
 const roleArb = fc.constantFrom('member', 'admin', 'owner');
 const channelRow = (id: string, orgId = 'org-1', refreshTokenEnc = CIPHERTEXT) => ({ id, userId: 'user-1', orgId, title: `Channel ${id}`, refreshTokenEnc });
-async function seed(orgId = 'org-1', refreshTokenEnc = CIPHERTEXT) {
+async function arrange(orgId = 'org-1', refreshTokenEnc = CIPHERTEXT) {
 	await wipeTables(TABLES);
 	// Clearing the spies would hide what earlier inputs logged from the check after the test.
 	expectInformativeLogs(error);
@@ -52,7 +52,7 @@ test('only the channel’s own team can read or change its rules and handles', a
 	const forms = { add: { type: 'keyword', pattern: 'spam', action: 'hold' }, remove: { ruleId: '1' }, addHandle: { handle: 'someuser' }, removeHandle: { handleId: '1' } };
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom(...(Object.keys(forms) as (keyof typeof forms)[])), fc.constantFrom('signed out', 'foreign', 'missing'), async (name, caller) => {
-			await seed(caller === 'foreign' ? 'org-2' : 'org-1');
+			await arrange(caller === 'foreign' ? 'org-2' : 'org-1');
 			await testDb().db.insert(rules).values({ id: 1, channelId: 'UC1', type: 'keyword', pattern: 'spam', action: 'hold' });
 			await testDb().db.insert(channelAllowedHandles).values({ id: 1, channelId: 'UC1', handle: 'someuser' });
 			const before = await snapshot(TABLES);
@@ -71,7 +71,7 @@ test('the page gets this channel’s rules and handles, newest handle first, and
 	const ruleArb = fc.record({ row: ruleConfigRowArb, channelId: fc.constantFrom('UC1', 'UC2') });
 	await fc.assert(
 		fc.asyncProperty(fc.array(ruleArb, { maxLength: 5 }), fc.uniqueArray(handleArb, { maxLength: 4 }), fc.uniqueArray(handleArb, { maxLength: 2 }), async (stored, mine, others) => {
-			await seed();
+			await arrange();
 			for (const { row, channelId } of stored) await testDb().db.insert(rules).values({ type: row.type, pattern: row.pattern, action: row.action, channelId });
 			const handles = await addHandles('UC1', mine);
 			await addHandles('UC2', others);
@@ -103,7 +103,7 @@ test('a rule is stored without surrounding spaces exactly when it is safe to run
 	const spaceArb = fc.constantFrom('', ' ', '\t ');
 	await fc.assert(
 		fc.asyncProperty(formArb, spaceArb, roleArb, async ({ type, body: { pattern, flaw }, action }, space, orgRole) => {
-			await seed();
+			await arrange();
 			const before = await snapshot(TABLES);
 			const rule = { type: type ?? '', pattern: (pattern ?? '').trim(), action: action ?? '' };
 			// What is wrong is reported in this order.
@@ -135,7 +135,7 @@ test('a rule is stored without surrounding spaces exactly when it is safe to run
 test('removing takes away exactly the named rule or handle of this channel', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom('remove', 'removeHandle'), targetArb, fc.integer({ min: 1, max: 4 }), async (name, target, count) => {
-			await seed();
+			await arrange();
 			const handles = Array.from({ length: count }, (_, index) => `user${index}`);
 			const values = (channelId: string) => handles.map((pattern) => ({ channelId, type: 'user', pattern, action: 'ban' }));
 			const add = async (channelId: string) => (name === 'remove' ? testDb().db.insert(rules).values(values(channelId)).returning() : addHandles(channelId, handles));
@@ -171,7 +171,7 @@ test('a handle is protected only after YouTube confirms it for the channel’s c
 		fc.asyncProperty(
 			fc.constantFrom('verified', 'verified', 'verified', ...Object.keys(REFUSALS)), handleArb, fc.constantFrom('', '@', ' @'), fc.boolean(), isoTimestampArb,
 			async (outcome, handle, prefix, alreadyThere, createdAt) => {
-				await seed('org-1', outcome === 'token unreadable' ? 'not-ciphertext' : CIPHERTEXT);
+				await arrange('org-1', outcome === 'token unreadable' ? 'not-ciphertext' : CIPHERTEXT);
 				if (outcome === 'full') await addHandles('UC1', Array.from({ length: MAX_HANDLES_PER_CHANNEL }, (_, index) => `${index}`.padStart(31, 'x')));
 				else if (alreadyThere) await testDb().db.insert(channelAllowedHandles).values({ channelId: 'UC1', handle, createdAt });
 				const before = await snapshot(TABLES);
@@ -211,7 +211,7 @@ test('a handle is protected only after YouTube confirms it for the channel’s c
 });
 
 test('a handle that cannot be removed stays protected and the cause stays on the server', async () => {
-	await seed();
+	await arrange();
 	const [{ id }] = await addHandles('UC1', ['someuser']);
 	const before = await snapshot(TABLES);
 	vi.spyOn(testDb().db, 'delete').mockImplementation(() => {

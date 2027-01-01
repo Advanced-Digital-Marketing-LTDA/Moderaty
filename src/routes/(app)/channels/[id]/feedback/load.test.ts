@@ -32,7 +32,7 @@ interface Page {
 const read = async (query = '', locals: object = { user: TEST_OWNER }, id = 'UC1') =>
 	(await load({ params: { id }, locals, url: new URL(`http://localhost/channels/${id}/feedback${query}`) } as never)) as unknown as Page;
 
-async function seed(channel: Partial<typeof channels.$inferInsert> = {}, org: Partial<typeof organizations.$inferInsert> | null = {}) {
+async function arrange(channel: Partial<typeof channels.$inferInsert> = {}, org: Partial<typeof organizations.$inferInsert> | null = {}) {
 	await wipeTables(TABLES);
 	if (org) await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', creditsRemaining: 100, ...org });
 	await testDb().db.insert(channels).values([{ id: 'UC1', userId: 'user-1', orgId: 'org-1', title: 'Mine', refreshTokenEnc: 'secret-grant', ...channel }]);
@@ -54,7 +54,7 @@ const historyArb = fc.oneof(rowsArb(['complete', 'complete', 'complete', ...STAT
 test('paging lists every finished digest and whatever is newer than the last complete one, newest first, with the banners on every page', async () => {
 	await fc.assert(
 		fc.asyncProperty(historyArb, async (rows) => {
-			await seed();
+			await arrange();
 			const ids = await addDigests(rows);
 			const mine = rows.flatMap(({ status, channelId }, index) => (channelId === 'UC1' ? [{ id: ids[index], status }] : []));
 			const latest = newest(mine.filter(({ status }) => status === 'complete'));
@@ -82,7 +82,7 @@ test('paging lists every finished digest and whatever is newer than the last com
 });
 
 test('a cursor that is not a digest number shows the first page', async () => {
-	await seed();
+	await arrange();
 	await addDigests(Array.from({ length: PAGE + 5 }, () => ({ status: 'complete' })));
 	const first = await read();
 	await fc.assert(
@@ -99,7 +99,7 @@ test('the chosen digest is shown with its own findings, best supported first; an
 	const digestArb = fc.record({ status: fc.constantFrom(...STATUSES), channelId: fc.constantFrom('UC1', 'UC1', 'UC1', 'UC2'), findings: findingsArb });
 	await fc.assert(
 		fc.asyncProperty(fc.array(digestArb, { maxLength: 5 }), fc.oneof(fc.nat(4), fc.constantFrom('abc', '99999', '1.5', null)), async (rows, choice) => {
-			await seed();
+			await arrange();
 			const ids = await addDigests(rows);
 			const contents = new Map<number, Page['findings']>();
 			for (const [index, { findings }] of rows.entries()) {
@@ -141,7 +141,7 @@ test('the page gets the channel’s own state and settings, and none of its secr
 	});
 	await fc.assert(
 		fc.asyncProperty(channelArb, fc.constantFrom(null, 0, 5), fc.constantFrom('true', 'false', undefined), async (channel, creditsRemaining, dryRun) => {
-			await seed({ ...channel, feedbackHistoryPageToken: 'secret-page-token' }, { creditsRemaining });
+			await arrange({ ...channel, feedbackHistoryPageToken: 'secret-page-token' }, { creditsRemaining });
 			mocks.env.DRY_RUN = dryRun;
 			const comment = { id: 'secret-comment', channelId: 'UC1', text: 'secret words', publishedAt: '2026-01-01T00:00:00.000Z' };
 			await testDb().db.insert(comments).values({ ...comment, status: 'approved', decidedBy: 'ai' });
@@ -161,14 +161,14 @@ test('the page gets the channel’s own state and settings, and none of its secr
 
 test('the page belongs to the team, survives an outage, and fails loudly when the billing state cannot be read', async () => {
 	const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-	await seed();
+	await arrange();
 	await expect(read('', { user: null })).rejects.toMatchObject({ status: 401 });
 	await expect(read('', undefined, 'UC-missing')).rejects.toMatchObject({ status: 404 });
 	expect(await read('', { user: null, dbDown: true })).toEqual({ ch: { id: 'UC1', title: '' }, maintenance: true });
 	await testDb().db.update(channels).set({ orgId: 'org-2' }).where(eq(channels.id, 'UC1'));
 	await expect(read()).rejects.toMatchObject({ status: 404 });
 	expect(error).not.toHaveBeenCalled();
-	await seed({}, null);
+	await arrange({}, null);
 	await expect(read()).rejects.toMatchObject({ status: 500, body: { message: expect.stringMatching(/billing state/) } });
 	expect(error.mock.calls).toEqual([[expect.any(String), 'org-1', expect.any(Error)]]);
 	expectInformativeLogs(error);
@@ -176,7 +176,7 @@ test('the page belongs to the team, survives an outage, and fails loudly when th
 
 test('however long the history is, a page reads a bounded number of digests in a fixed number of queries', async () => {
 	const cost = async (digests: number) => {
-		await seed();
+		await arrange();
 		await addDigests(Array.from({ length: digests }, () => ({ status: 'complete' })));
 		const { client, db } = testDb();
 		const execute = vi.spyOn(client, 'execute');

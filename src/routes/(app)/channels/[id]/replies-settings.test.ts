@@ -33,7 +33,7 @@ const boxArb = fc.constantFrom(TICKED, TICKED, ['false'], ['false']);
 
 const rowOf = (id: string) => testDb().db.select().from(channels).where(eq(channels.id, id)).get();
 const save = (enabled: string[], options: Partial<Parameters<typeof submit>[1]> = {}) => submit(actions.setModerateReplies, { id: 'UC1', fields: { enabled }, ...options });
-async function seed(state: Partial<typeof channels.$inferInsert> = {}) {
+async function arrange(state: Partial<typeof channels.$inferInsert> = {}) {
 	await wipeTables(TABLES);
 	mocks.env.DRY_RUN = 'false';
 	await testDb().db.insert(channels).values(['UC1', 'UC2'].map((id) => ({ id, userId: 'user-1', orgId: 'org-1', title: id, refreshTokenEnc: 'enc', ...state })));
@@ -50,7 +50,7 @@ test('only the team owner may change reply moderation, only on a channel of the 
 	await fc.assert(
 		fc.asyncProperty(replyStateArb, boxArb, requestArb, async (state, box, request) => {
 			const { why, role } = request;
-			await seed({ ...state, ...(why === 'foreign' ? { orgId: 'org-2' } : {}) });
+			await arrange({ ...state, ...(why === 'foreign' ? { orgId: 'org-2' } : {}) });
 			if (why === 'dry run') mocks.env.DRY_RUN = 'true';
 			if ('dryRun' in request) mocks.env.DRY_RUN = request.dryRun;
 			const before = await snapshot(TABLES);
@@ -67,7 +67,7 @@ test('only the team owner may change reply moderation, only on a channel of the 
 test('after any series of saves the enable time is that of the last switch from off to on, and an open pass survives a repeated save', async () => {
 	await fc.assert(
 		fc.asyncProperty(replyStateArb, fc.array(fc.tuple(boxArb, fc.integer({ min: 1, max: 90 * 86_400_000 })), { minLength: 1, maxLength: 4 }), async (state, saves) => {
-			await seed(state);
+			await arrange(state);
 			vi.useFakeTimers({ toFake: ['Date'] });
 			const neighbour = await rowOf('UC2');
 			let [expected, now] = [(await rowOf('UC1'))!, Date.now()];
@@ -88,7 +88,7 @@ test('after any series of saves the enable time is that of the last switch from 
 
 test('a save that fails, or whose channel disappears meanwhile, is reported and the cause stays on the server', async () => {
 	const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-	await seed();
+	await arrange();
 	const before = await snapshot(TABLES);
 	const update = vi.spyOn(testDb().db, 'update').mockImplementation(() => {
 		throw new Error('raw upstream detail');

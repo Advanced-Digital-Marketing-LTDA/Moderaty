@@ -48,7 +48,7 @@ const press = (verb: Verb, commentId: string | null, over: Partial<Parameters<ty
 const holdOf = async (commentId: string) => (await testDb().db.select().from(moderationActions).where(eq(moderationActions.commentId, commentId)).get())?.state ?? null;
 
 /** Queued comment `id` and an untouched neighbour, both held on YouTube. */
-async function seed(id: string, { hold = null, dryRun = 'false', ...row }: { hold?: string | null; dryRun?: string } & Partial<typeof comments.$inferInsert> = {}) {
+async function arrange(id: string, { hold = null, dryRun = 'false', ...row }: { hold?: string | null; dryRun?: string } & Partial<typeof comments.$inferInsert> = {}) {
 	await wipeTables(TABLES);
 	youtube.reset();
 	expectInformativeLogs(console.warn, console.error);
@@ -79,7 +79,7 @@ test('a decision needs a signed-in caller, a comment id, and a comment waiting i
 		fc.asyncProperty(verbArb, fc.constantFrom('true', 'false'), requestArb, async (verb, dryRun, request) => {
 			const { why } = request;
 			const reserved: { humanDispatchToken?: string; humanDispatchState?: 'uncertain' } = why === 'token held' ? { humanDispatchToken: 'owner' } : why === 'state held' ? { humanDispatchState: 'uncertain' } : {};
-			await seed('c1', { dryRun, ...('status' in request ? { status: request.status } : {}), ...(why === 'other channel' ? { channelId: 'UC2' } : {}), ...reserved });
+			await arrange('c1', { dryRun, ...('status' in request ? { status: request.status } : {}), ...(why === 'other channel' ? { channelId: 'UC2' } : {}), ...reserved });
 			if (why === 'foreign channel') await testDb().db.update(channels).set({ orgId: 'org-2' });
 			const before = await snapshot(TABLES);
 			const reply = press(verb, 'id' in request ? request.id : why === 'unknown' ? 'c-unknown' : 'c1', why === 'signed out' ? { user: null, fields: {} } : {});
@@ -97,7 +97,7 @@ test('a decision reaches YouTube once, with the request already on record, and t
 		fc.asyncProperty(
 			fc.record({ verb: verbArb, id: idArb, role: roleArb, hold: holdArb, parentId: fc.constantFrom(null, 'top-1'), gone: fc.constantFrom(false, false, true), padding: fc.constantFrom('', ' ', '\t'), dryRun: fc.constantFrom('false', 'false', 'true') }),
 			async ({ verb, id, role, hold, parentId, gone, padding, dryRun }) => {
-				const remote = await seed(id, { hold, parentId, dryRun });
+				const remote = await arrange(id, { hold, parentId, dryRun });
 				if (gone) remote.comments.delete(id);
 				const [before, neighbour] = [await commentRow(id), await neighbourOf()];
 				const { action, remote: shown, status, says } = VERBS[verb];
@@ -152,7 +152,7 @@ const FAULTS = {
 test('a failed decision returns to the queue only when YouTube certainly did not apply it, and otherwise stays claimed', async () => {
 	await fc.assert(
 		fc.asyncProperty(verbArb, fc.constantFrom(...(Object.keys(FAULTS) as (keyof typeof FAULTS)[])), holdArb, fc.constantFrom(403, 429), fc.constantFrom(null, 500, 503), async (verb, fault, hold, refused, broken) => {
-			const remote = await seed('c1', { hold });
+			const remote = await arrange('c1', { hold });
 			const [before, neighbour] = [await commentRow('c1'), await neighbourOf()];
 			const pause = () => testDb().db.update(channels).set({ active: 0 });
 			if (fault === 'channel paused') await pause();
@@ -200,7 +200,7 @@ test('a failed decision returns to the queue only when YouTube certainly did not
 test('a claim that cannot be recorded whole is not made at all', async () => {
 	await fc.assert(
 		fc.asyncProperty(verbArb, async (verb) => {
-			await seed('c1');
+			await arrange('c1');
 			const before = await snapshot(TABLES);
 			await testDb().client.execute(`CREATE TRIGGER fail_binding BEFORE UPDATE OF restore_intent_id ON comments WHEN NEW.restore_intent_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'binding failed'); END`);
 			try {
@@ -218,7 +218,7 @@ test('a claim that cannot be recorded whole is not made at all', async () => {
 test('a decision overtaken by a newer one neither writes over it nor releases it', async () => {
 	await fc.assert(
 		fc.asyncProperty(verbArb, fc.constantFrom('replaced before the write', 'reserved before the write', 'refresh fails after replacement', 'refused after replacement'), async (verb, race) => {
-			const remote = await seed('c1');
+			const remote = await arrange('c1');
 			let newer: Partial<typeof comments.$inferInsert> = {};
 			const overtake = async () => {
 				newer = race === 'reserved before the write' ? { humanDispatchToken: 'other', humanDispatchState: 'in_flight' } : { restoreIntentId: await seedAudit('c1', 'restore') };

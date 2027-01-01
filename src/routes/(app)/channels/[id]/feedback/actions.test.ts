@@ -41,7 +41,7 @@ const post = (name: keyof typeof actions, fields: Fields, over: Partial<Paramete
 const everything = () => snapshot(TABLES);
 const rowOf = async (id: string) => (await testDb().db.select().from(channels).where(eq(channels.id, id)).get())!;
 
-async function seed({ channel = {}, org = {} }: { channel?: Partial<typeof channels.$inferInsert>; org?: Partial<typeof organizations.$inferInsert> } = {}) {
+async function arrange({ channel = {}, org = {} }: { channel?: Partial<typeof channels.$inferInsert>; org?: Partial<typeof organizations.$inferInsert> } = {}) {
 	await wipeTables(TABLES);
 	// Clearing the spies would hide what earlier inputs logged from the check after the test.
 	expectInformativeLogs(logs.error, logs.warn);
@@ -68,7 +68,7 @@ test('everything that spends credits is for the owner, and nobody reaches anothe
 	const fields: Record<keyof typeof actions, Fields> = { settings: SETTINGS, analyzeHistory: { months: '3' }, dryRun: { months: '3' }, generate: {}, reveal: { evidenceId: '1' } };
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom(...(Object.keys(fields) as (keyof typeof actions)[])), fc.constantFrom('signed out', 'member', 'admin', 'foreign', 'missing'), async (name, caller) => {
-			await seed(caller === 'foreign' ? { channel: { orgId: 'org-2' } } : {});
+			await arrange(caller === 'foreign' ? { channel: { orgId: 'org-2' } } : {});
 			const before = await everything();
 			const user = caller === 'signed out' ? null : { ...TEST_OWNER, orgRole: caller === 'member' || caller === 'admin' ? caller : ('owner' as const) };
 			const reply = post(name, fields[name], { user, ...(caller === 'missing' ? { id: 'UC-missing' } : {}) });
@@ -92,7 +92,7 @@ test('settings are stored as chosen, with the categories in one fixed order, and
 	});
 	await fc.assert(
 		fc.asyncProperty(formArb, fc.constantFrom(0, 1, null), async (form, feedbackEnabled) => {
-			await seed({ channel: { feedbackEnabled } });
+			await arrange({ channel: { feedbackEnabled } });
 			const [before, row] = [await everything(), await rowOf('UC1')];
 			const reply = await post('settings', form);
 			const threshold = Number(form.threshold);
@@ -124,7 +124,7 @@ test('a history scan is queued from the chosen window only when it can run, is p
 		fc.asyncProperty(
 			fc.record({ state: stateArb, dryRun: envArb, months: fc.oneof({ weight: 4, arbitrary: presetArb.map(String) }, badMonthsArb, fc.constantFrom('all', null)), payer: payerArb, busyUntil: fc.option(futureIsoArb(NOW + 60_000), { nil: null, freq: 2 }), lease: fc.option(pastIsoArb(NOW), { nil: null }) }),
 			async ({ state, dryRun, months, payer, busyUntil, lease }) => {
-				await seed({ channel: { ...state, leaseExpiresAt: busyUntil ?? lease }, org: payer.org });
+				await arrange({ channel: { ...state, leaseExpiresAt: busyUntil ?? lease }, org: payer.org });
 				mocks.env.DRY_RUN = dryRun;
 				const [before, row] = [await everything(), await rowOf('UC1')];
 				const from = Date.now();
@@ -178,7 +178,7 @@ test('a preview starts once on a usable channel and answers before it finishes, 
 				funded: fc.boolean(), freeRunSpent: fc.constantFrom(false, false, false, true), refusal: fc.constantFrom(null, null, null, null, 'busy', 'paused', 'used'), outcome: fc.constantFrom('finishes', 'finishes', 'dies', 'cannot start'), leaseLost: fc.boolean()
 			}),
 			async ({ months, dryRun, funded, freeRunSpent, refusal, outcome, leaseLost }) => {
-				await seed({ org: { creditsRemaining: funded ? 5 : null, freeDryRunUsedAt: freeRunSpent ? new Date(NOW - DAY_MS).toISOString() : null }, channel: refusal ? REFUSED[refusal] : {} });
+				await arrange({ org: { creditsRemaining: funded ? 5 : null, freeDryRunUsedAt: freeRunSpent ? new Date(NOW - DAY_MS).toISOString() : null }, channel: refusal ? REFUSED[refusal] : {} });
 				mocks.env.DRY_RUN = dryRun;
 				const runner = Promise.withResolvers<object>();
 				mocks.runFeedbackPreview.mockReturnValue(runner.promise);
@@ -246,7 +246,7 @@ test('a preview starts once on a usable channel and answers before it finishes, 
 });
 
 test('a preview that cannot be claimed, or whose claim cannot be released, is reported without its cause', async () => {
-	await seed();
+	await arrange();
 	const update = testDb().db.update.bind(testDb().db);
 	const broken = vi.spyOn(testDb().db, 'update').mockImplementation(() => {
 		throw new Error(SECRET);
@@ -276,7 +276,7 @@ test('evidence shows the words its digest read, asks first when they are abusive
 			fc.record({ pinned: textArb, snapshotText: textArb, live: textArb, hasAbuse: fc.constantFrom(0, 1), confirmedAbuse: fc.constantFrom('yes', 'yes', 'no', null), digest: fc.constantFrom('own', 'own', 'own', 'other channel'), storesOf: fc.constantFrom('UC1', 'UC1', 'UC2'), role: fc.constantFrom('member', 'admin', 'owner') }),
 			fc.oneof({ weight: 6, arbitrary: fc.constant(null) }, fc.constantFrom('1.5', '0', '-1', '9007199254740992', 'x', '')),
 			async ({ pinned, snapshotText, live, hasAbuse, confirmedAbuse, digest, storesOf, role }, badId) => {
-				await seed();
+				await arrange();
 				const stored = { id: 'c1', channelId: storesOf, publishedAt: '2026-01-01T00:00:00.000Z' };
 				if (snapshotText !== null) await testDb().db.insert(feedbackHistoryComments).values({ ...stored, text: snapshotText });
 				if (live !== null) await testDb().db.insert(comments).values({ ...stored, text: live, authorName: 'Author Secret', authorChannelId: 'author-secret', status: 'approved', decidedBy: 'ai' });

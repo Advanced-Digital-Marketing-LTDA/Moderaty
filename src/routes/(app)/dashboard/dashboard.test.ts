@@ -49,7 +49,7 @@ const stored = fc.record({
 });
 const stores = fc.uniqueArray(stored, { selector: (one) => one.id, maxLength: 4 });
 
-async function seed(rows: (typeof stored extends fc.Arbitrary<infer T> ? T : never)[]) {
+async function arrange(rows: (typeof stored extends fc.Arbitrary<infer T> ? T : never)[]) {
 	await wipeTables(TABLES);
 	for (const row of rows) await testDb().db.insert(channels).values({ ...row, refreshTokenEnc: 'secret-refresh' });
 }
@@ -57,7 +57,7 @@ async function seed(rows: (typeof stored extends fc.Arbitrary<infer T> ? T : nev
 test('the team’s channels, whoever connected them, reach the browser with no token or credential', async () => {
 	await fc.assert(
 		fc.asyncProperty(stores, async (rows) => {
-			await seed(rows);
+			await arrange(rows);
 
 			const data = await open();
 
@@ -76,7 +76,7 @@ test('comments are counted by status and bans by ban event, for the team’s cha
 	const logged = fc.array(fc.tuple(at, fc.constantFrom('ban', 'reject', 'dry-run', 'hold')), { maxLength: 10 });
 	await fc.assert(
 		fc.asyncProperty(stores.filter((rows) => rows.length === 3), held, logged, async (rows, status, actions) => {
-			await seed(rows);
+			await arrange(rows);
 			for (const [index, [target, value]] of status.entries()) {
 				await testDb().db.insert(comments).values({ id: `c${index}`, channelId: rows[target].id, text: 't', publishedAt: NOW, status: value, decidedBy: 'ai' });
 			}
@@ -118,7 +118,7 @@ test('a signed-out request is refused, while an outage is answered without askin
 });
 
 test('a database failure part-way degrades to maintenance and is logged, while a deliberate HTTP error passes through', async () => {
-	await seed([]);
+	await arrange([]);
 	await testDb().db.insert(channels).values({ id: 'UC1', userId: TEST_OWNER.id, orgId: TEST_OWNER.orgId, title: 't', refreshTokenEnc: 'enc' });
 	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 	const select = testDb().db.select.bind(testDb().db) as (...args: unknown[]) => unknown;

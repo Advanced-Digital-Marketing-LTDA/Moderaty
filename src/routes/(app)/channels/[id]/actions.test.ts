@@ -41,7 +41,7 @@ const rowOf = (id: string) => testDb().db.select().from(channels).where(eq(chann
 const everything = () => snapshot(TABLES);
 
 /** The caller's channel UC1 and its neighbour UC2, in an organization that can pay unless told otherwise. */
-async function seed({ channel = {}, org = {} }: { channel?: Partial<typeof channels.$inferInsert>; org?: Partial<typeof organizations.$inferInsert> } = {}) {
+async function arrange({ channel = {}, org = {} }: { channel?: Partial<typeof channels.$inferInsert>; org?: Partial<typeof organizations.$inferInsert> } = {}) {
 	await wipeTables(TABLES);
 	// Clearing the spies would hide what earlier inputs logged from the check after the test.
 	expectInformativeLogs(...Object.values(logs));
@@ -86,7 +86,7 @@ test('no action touches a channel for a signed-out caller, or one that is missin
 			fc.constantFrom('signed out', 'foreign', 'missing', 'unnamed'),
 			fc.constantFrom(null, 100),
 			async (name, caller, creditsRemaining) => {
-				await seed({ org: { creditsRemaining }, channel: caller === 'foreign' ? { orgId: 'org-2' } : {} });
+				await arrange({ org: { creditsRemaining }, channel: caller === 'foreign' ? { orgId: 'org-2' } : {} });
 				// The text a mutation run puts in place of an empty default, so an unnamed channel can never match one.
 				await testDb().db.insert(channels).values({ id: 'Stryker was here!', userId: 'user-1', orgId: 'org-1', title: 'Decoy', refreshTokenEnc: 'enc' });
 				const before = await everything();
@@ -113,7 +113,7 @@ test('no action touches a channel for a signed-out caller, or one that is missin
 test('the sensitivity becomes the chosen level, and any other value is refused and changes nothing', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.option(fc.constantFrom(1, 2), { nil: null }), fc.oneof({ weight: 2, arbitrary: fc.constantFrom('1', '2') }, fc.constantFrom('0', '3', '1.5', ''), fc.string()), roleArb, async (toneLevel, value, role) => {
-			await seed({ channel: { toneLevel } });
+			await arrange({ channel: { toneLevel } });
 			const [before, row] = [await everything(), (await rowOf('UC1'))!];
 			const reply = await submit(actions.setToneLevel, { fields: { channelId: 'UC1', toneLevel: value }, user: userOf(role) });
 			const valid = [1, 2].includes(Number(value));
@@ -125,7 +125,7 @@ test('the sensitivity becomes the chosen level, and any other value is refused a
 });
 
 test('a sensitivity that cannot be saved is reported without the database detail', async () => {
-	await seed();
+	await arrange();
 	vi.spyOn(testDb().db, 'update').mockImplementation(() => {
 		throw new Error(SECRET);
 	});
@@ -139,7 +139,7 @@ test('each protection is on exactly when its box is ticked, whatever it was befo
 	const boxArb = fc.constantFrom('on', null);
 	await fc.assert(
 		fc.asyncProperty(fc.record({ protectLgbtqia: flagArb, protectWomen: flagArb }), fc.record({ protectLgbtqia: boxArb, protectWomen: boxArb }), roleArb, async (flags, boxes, role) => {
-			await seed({ channel: flags });
+			await arrange({ channel: flags });
 			const [before, row] = [await everything(), (await rowOf('UC1'))!];
 			expect(await submit(actions.setProtections, { fields: { channelId: 'UC1', ...boxes }, user: userOf(role) })).toEqual({ ok: true });
 			await expectOnlyChannelChange(before, row, { protectLgbtqia: boxes.protectLgbtqia ? 1 : 0, protectWomen: boxes.protectWomen ? 1 : 0 });
@@ -151,7 +151,7 @@ test('pausing and resuming change only the running state, and only a real resume
 	const healthArb = fc.record({ active: fc.constantFrom(0, 1), lastRunStatus: fc.constantFrom('success', 'failed'), lastRunError: fc.constantFrom(null, 'quota'), lastSuccessAt: isoTimestampArb, lastRunAt: isoTimestampArb, cursor: isoTimestampArb });
 	await fc.assert(
 		fc.asyncProperty(healthArb, fc.constantFrom('true', 'false', 'true', 'false', 'yes', '1', '', null), roleArb, async (health, paused, role) => {
-			await seed({ channel: health });
+			await arrange({ channel: health });
 			const [before, row] = [await everything(), (await rowOf('UC1'))!];
 			const reply = await submit(actions.setPaused, { fields: { channelId: 'UC1', paused }, user: userOf(role) });
 			if (paused !== 'true' && paused !== 'false') {
@@ -179,7 +179,7 @@ test('a history scan restarts from the chosen window when it can run and is paid
 		fc.asyncProperty(
 			fc.record({ scan: scanStateArb, dryRun: envArb, months: fc.oneof({ weight: 4, arbitrary: presetArb.map(String) }, badMonthsArb, fc.constantFrom('all', null)), payer: payerArb, busyUntil: fc.option(futureIsoArb(NOW + 60_000), { nil: null, freq: 2 }), lease: freeLeaseArb, role: roleArb }),
 			async ({ scan, dryRun, months, payer, busyUntil, lease, role }) => {
-				await seed({ channel: { ...scan, leaseExpiresAt: busyUntil ?? lease }, org: payer.org });
+				await arrange({ channel: { ...scan, leaseExpiresAt: busyUntil ?? lease }, org: payer.org });
 				mocks.env.DRY_RUN = dryRun;
 				const [before, row] = [await everything(), (await rowOf('UC1'))!];
 				const request = () => submit(actions.analyzeHistory, { fields: { channelId: 'UC1', months }, user: userOf(role) });
@@ -223,7 +223,7 @@ test('a history scan restarts from the chosen window when it can run and is paid
 test('a history request whose access check fails at any step is reported as unverified, never as unpaid', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom('free', 'lifetime'), fc.nat(), async (plan, step) => {
-			await seed({ org: { plan, openaiKeyEnc: encrypt('sk-stored') } });
+			await arrange({ org: { plan, openaiKeyEnc: encrypt('sk-stored') } });
 			const db = testDb().db;
 			const select = db.select.bind(db);
 			const request = () => submit(actions.analyzeHistory, { fields: { channelId: 'UC1', months: '3' } });
@@ -249,7 +249,7 @@ test('a history request whose access check fails at any step is reported as unve
 
 test('a stored key that cannot be read, or a lost organization, is an unverified check too', async () => {
 	for (const org of [{ plan: 'lifetime', openaiKeyEnc: 'not-ciphertext' }, null]) {
-		await seed({ org: org ?? {} });
+		await arrange({ org: org ?? {} });
 		if (!org) await testDb().db.delete(organizations).where(eq(organizations.id, 'org-1'));
 		const before = await everything();
 		expect(await submit(actions.analyzeHistory, { fields: { channelId: 'UC1', months: '3' } })).toMatchObject({ status: 503, data: { scope: 'history' } });
@@ -277,7 +277,7 @@ test('a preview runs once on a usable channel, hands a longer window to the back
 	await fc.assert(
 		fc.asyncProperty(previewArb, async ({ months, dryRun, funded, freeRunSpent, refusal, drain, outcome, leaseLost, counts, role }) => {
 			const spentAt = freeRunSpent ? new Date(NOW - DAY_MS).toISOString() : null;
-			await seed({ org: { creditsRemaining: funded ? 5 : null, freeDryRunUsedAt: spentAt }, channel: { ...drain, ...(refusal ? REFUSED[refusal] : {}) } });
+			await arrange({ org: { creditsRemaining: funded ? 5 : null, freeDryRunUsedAt: spentAt }, channel: { ...drain, ...(refusal ? REFUSED[refusal] : {}) } });
 			mocks.env.DRY_RUN = dryRun;
 			const [before, row] = [await everything(), (await rowOf('UC1'))!];
 			const stolen = new Date(NOW + 2 * DAY_MS).toISOString();
@@ -345,7 +345,7 @@ test('a preview runs once on a usable channel, hands a longer window to the back
 test('of any number of simultaneous previews exactly one runs', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 2, max: 5 }), async (clicks) => {
-			await seed();
+			await arrange();
 			mocks.runChannel.mockResolvedValue({ windowComplete: true });
 			const replies = await Promise.all(Array.from({ length: clicks }, () => submit(actions.dryRun, { fields: { channelId: 'UC1' } })));
 			expect(replies.filter(({ ok }) => ok)).toHaveLength(1);
@@ -359,7 +359,7 @@ test('of any number of simultaneous previews exactly one runs', async () => {
 test('a refused preview that cannot give the free run back says both, and one that cannot start hides the cause', async () => {
 	const request = () => submit(actions.dryRun, { fields: { channelId: 'UC1' } });
 	const unpaidAndBusy = { org: { creditsRemaining: null }, channel: REFUSED.busy };
-	await seed(unpaidAndBusy);
+	await arrange(unpaidAndBusy);
 	const usual = String((await request()).data!.error);
 	expect(logs.error).not.toHaveBeenCalled();
 	const LOST = {
@@ -367,7 +367,7 @@ test('a refused preview that cannot give the free run back says both, and one th
 		'a newer claim holds the run': { trigger: `AFTER UPDATE ON organizations WHEN NEW.free_dry_run_used_at IS NOT NULL BEGIN UPDATE organizations SET free_dry_run_used_at = 'newer' WHERE id = NEW.id; END`, logged: { orgId: 'org-1' } }
 	};
 	for (const { trigger, logged } of Object.values(LOST)) {
-		await seed(unpaidAndBusy);
+		await arrange(unpaidAndBusy);
 		await testDb().client.execute(`CREATE TRIGGER lose_run ${trigger}`);
 		try {
 			const lost = String((await request()).data!.error);
@@ -380,7 +380,7 @@ test('a refused preview that cannot give the free run back says both, and one th
 		}
 	}
 
-	await seed();
+	await arrange();
 	vi.spyOn(testDb().db, 'update').mockImplementation(() => {
 		throw new Error(SECRET);
 	});
@@ -404,7 +404,7 @@ test('disconnecting asks an admin to confirm, revokes the grant and erases that 
 		fc.asyncProperty(
 			fc.record({ role: roleArb, confirm: fc.constantFrom('on', 'on', 'on', 'yes', null), token: fc.option(idArb, { nil: null, freq: 3 }), google: fc.constantFrom('ok', 'ok', 'refuses', 'offline', 'moves channel') }),
 			async ({ role, confirm, token, google }) => {
-				await seed({ channel: { refreshTokenEnc: token === null ? 'not-ciphertext' : encrypt(token) } });
+				await arrange({ channel: { refreshTokenEnc: token === null ? 'not-ciphertext' : encrypt(token) } });
 				for (const id of ['UC1', 'UC2']) await seedOwnedRows(id);
 				const revoke = vi.fn(async (_url: string, _init: RequestInit) => {
 					if (google === 'offline') throw new Error(SECRET);
