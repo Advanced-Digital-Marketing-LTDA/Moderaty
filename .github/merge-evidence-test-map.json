@@ -28003,6 +28003,958 @@
 			},
 			"to": null,
 			"reason": "Covered by \"a failure is filed under what broke, up to four wrappers deep, without repeating any of its text\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/index.test.ts",
+				"name": "db module imports without env vars; first use throws loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"a missing setting stops the first query, never the build, and is named\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/index.test.ts",
+				"name": "remote URL without auth token throws loudly at first use"
+			},
+			"to": null,
+			"reason": "Covered by \"a missing setting stops the first query, never the build, and is named\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/index.test.ts",
+				"name": "local database URL needs no token and works at first use"
+			},
+			"to": null,
+			"reason": "Covered by \"the database named in the settings is opened once, on first use, with its token if it has one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/index.test.ts",
+				"name": "file: URL is treated as local and needs no token"
+			},
+			"to": null,
+			"reason": "Covered by \"the database named in the settings is opened once, on first use, with its token if it has one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/index.test.ts",
+				"name": "createClient receives authToken undefined for a local URL without token"
+			},
+			"to": null,
+			"reason": "Covered by \"the database named in the settings is opened once, on first use, with its token if it has one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/index.test.ts",
+				"name": "createClient receives the provided authToken unchanged"
+			},
+			"to": null,
+			"reason": "Covered by \"the database named in the settings is opened once, on first use, with its token if it has one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/index.test.ts",
+				"name": "drizzle is created with the schema (db.query table API available)"
+			},
+			"to": null,
+			"reason": "Covered by \"the database named in the settings is opened once, on first use, with its token if it has one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/index.test.ts",
+				"name": "destructured db methods stay bound to the real instance"
+			},
+			"to": null,
+			"reason": "Covered by \"the database named in the settings is opened once, on first use, with its token if it has one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/index.test.ts",
+				"name": "non-function properties are returned without binding"
+			},
+			"to": null,
+			"reason": "Covered by \"the database named in the settings is opened once, on first use, with its token if it has one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/contact-upgrades.test.ts",
+				"name": "upgrades the synthetic base at 58 through the real journal exactly once"
+			},
+			"to": null,
+			"reason": "Covered by \"requests, previews and handles from any earlier release survive the upgrade, none is queued for a mail, and the deploy check passes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/contact-upgrades.test.ts",
+				"name": "upgrades the synthetic base at 60 through the real journal exactly once"
+			},
+			"to": null,
+			"reason": "Covered by \"requests, previews and handles from any earlier release survive the upgrade, none is queued for a mail, and the deploy check passes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "users > table shape"
+			},
+			"to": null,
+			"reason": "Covered by \"every column the code reads is there with the same type, key, default and need for a value, and an extra one may stay empty\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "users > zero-credit countdown columns are nullable and rotation-indexed"
+			},
+			"to": null,
+			"reason": "Covered by \"every column the code reads is there with the same type, key, default and need for a value, and an extra one may stay empty\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "users > google_sub is unique and plan defaults to free"
+			},
+			"to": null,
+			"reason": "Covered by \"every index and unique key the code names exists as described, and none is unknown to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "users > created_at default is the UTC strftime expression"
+			},
+			"to": null,
+			"reason": "Covered by \"every column the code reads is there with the same type, key, default and need for a value, and an extra one may stay empty\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "sessions > table shape"
+			},
+			"to": null,
+			"reason": "Covered by \"every column the code reads is there with the same type, key, default and need for a value, and an extra one may stay empty\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "sessions > user_id cascades to users.id and is indexed"
+			},
+			"to": null,
+			"reason": "Covered by \"rows point to the same tables, and go with them in the same way\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "organizations > table shape"
+			},
+			"to": null,
+			"reason": "Covered by \"every column the code reads is there with the same type, key, default and need for a value, and an extra one may stay empty\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "organizations > personal_for is unique and plan defaults to free"
+			},
+			"to": null,
+			"reason": "Covered by \"every index and unique key the code names exists as described, and none is unknown to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "stripeSubscriptionPeriods > table shape and period uniqueness"
+			},
+			"to": null,
+			"reason": "Covered by \"every column the code reads is there with the same type, key, default and need for a value, and an extra one may stay empty\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "stripeLifetimeSlots > table shape and slot key"
+			},
+			"to": null,
+			"reason": "Covered by \"every column the code reads is there with the same type, key, default and need for a value, and an extra one may stay empty\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "stripeLifetimeEntitlements > table shape, active uniqueness, and payment indexes"
+			},
+			"to": null,
+			"reason": "Covered by \"every index and unique key the code names exists as described, and none is unknown to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "stripeCheckoutAttempts > durable attempt identity and Stripe session uniqueness"
+			},
+			"to": null,
+			"reason": "Covered by \"every index and unique key the code names exists as described, and none is unknown to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "memberships > composite primary key and cascading FKs"
+			},
+			"to": null,
+			"reason": "Covered by \"rows point to the same tables, and go with them in the same way\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "invites > table shape and FKs"
+			},
+			"to": null,
+			"reason": "Covered by \"rows point to the same tables, and go with them in the same way\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "channels > table shape"
+			},
+			"to": null,
+			"reason": "Covered by \"every column the code reads is there with the same type, key, default and need for a value, and an extra one may stay empty\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "channels > flag defaults"
+			},
+			"to": null,
+			"reason": "Covered by \"every column the code reads is there with the same type, key, default and need for a value, and an extra one may stay empty\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "channels > indexes and tenancy check"
+			},
+			"to": null,
+			"reason": "Covered by \"the database enforces every rule the code states\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "rules > table shape with autoincrement id"
+			},
+			"to": null,
+			"reason": "Covered by \"every column the code reads is there with the same type, key, default and need for a value, and an extra one may stay empty\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "comments > table shape"
+			},
+			"to": null,
+			"reason": "Covered by \"every column the code reads is there with the same type, key, default and need for a value, and an extra one may stay empty\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "moderation_actions > table shape and composite state index"
+			},
+			"to": null,
+			"reason": "Covered by \"every index and unique key the code names exists as described, and none is unknown to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "audit_log > table shape with autoincrement id and composite index"
+			},
+			"to": null,
+			"reason": "Covered by \"every column the code reads is there with the same type, key, default and need for a value, and an extra one may stay empty\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "channel_allowed_handles > table shape with autoincrement id and channel index, no FKs"
+			},
+			"to": null,
+			"reason": "Covered by \"every index and unique key the code names exists as described, and none is unknown to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "consents > table shape"
+			},
+			"to": null,
+			"reason": "Covered by \"every column the code reads is there with the same type, key, default and need for a value, and an extra one may stay empty\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "consents > user FK cascades; retention sweep index is partial on email"
+			},
+			"to": null,
+			"reason": "Covered by \"every index and unique key the code names exists as described, and none is unknown to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "contact_submissions > table shape with unique verification token and status+email index"
+			},
+			"to": null,
+			"reason": "Covered by \"every index and unique key the code names exists as described, and none is unknown to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "feedback_digests > table shape: window-keyed run record with no author columns"
+			},
+			"to": null,
+			"reason": "Covered by \"nothing kept for feedback says who wrote a comment\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "feedback_digests > transient-row anchor and latest-per-channel index"
+			},
+			"to": null,
+			"reason": "Covered by \"every index and unique key the code names exists as described, and none is unknown to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "feedback_findings > table shape with cascade FK to the digest"
+			},
+			"to": null,
+			"reason": "Covered by \"rows point to the same tables, and go with them in the same way\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "finding_evidence > table shape: comment id + sanitized excerpt, cascade to finding"
+			},
+			"to": null,
+			"reason": "Covered by \"rows point to the same tables, and go with them in the same way\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "feedback_history_comments > table shape: comment-id snapshot with no author identity"
+			},
+			"to": null,
+			"reason": "Covered by \"nothing kept for feedback says who wrote a comment\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/schema.test.ts",
+				"name": "feedback_history_comments > channel index for pending-page selection"
+			},
+			"to": null,
+			"reason": "Covered by \"every index and unique key the code names exists as described, and none is unknown to it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/protected-handles-rollout.test.ts",
+				"name": "the complete migration chain keeps the old image readable without retaining resolved identities"
+			},
+			"to": null,
+			"reason": "Covered by \"the version still running can read every protected handle, and finds no account behind any\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/migrationGuard.test.ts",
+				"name": "a current database passes, and the success is cached for the process"
+			},
+			"to": null,
+			"reason": "Covered by \"a database as new as the code, or newer, lets every request through and is asked once\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/migrationGuard.test.ts",
+				"name": "a database behind the code fails loudly with a 503 and logs the actionable counts"
+			},
+			"to": null,
+			"reason": "Covered by \"a database behind the code turns requests away with the numbers in the log only, until it is migrated\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/migrationGuard.test.ts",
+				"name": "during prerendering the guard is a no-op — the build has no database"
+			},
+			"to": null,
+			"reason": "Covered by \"the build never asks for a database\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/migrationGuard.test.ts",
+				"name": "an empty migration count result reads as 0 applied, not a crash"
+			},
+			"to": null,
+			"reason": "Covered by \"a database that cannot answer is an error, and the next request asks again; no answer counts as nothing applied\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/migrationGuard.test.ts",
+				"name": "the failure is not cached — the guard recovers as soon as the human migrates"
+			},
+			"to": null,
+			"reason": "Covered by \"a database behind the code turns requests away with the numbers in the log only, until it is migrated\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/migrationGuard.test.ts",
+				"name": "a database ahead of the code passes (expand-migrate-contract is safe that way)"
+			},
+			"to": null,
+			"reason": "Covered by \"a database as new as the code, or newer, lets every request through and is asked once\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/migrationGuard.test.ts",
+				"name": "concurrent cold-start requests share a single migration check"
+			},
+			"to": null,
+			"reason": "Covered by \"a database as new as the code, or newer, lets every request through and is asked once\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/postmerge-migrations.test.ts",
+				"name": "the combined journal creates the scheduler on a fresh upgrade and preserves legacy intent"
+			},
+			"to": null,
+			"reason": "Covered by \"whatever release a database stopped at, upgrading ends with the same tables, its rows and turn kept, and each migration recorded once\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/postmerge-migrations.test.ts",
+				"name": "recovery progress expands existing channels without changing their data and indexes only eligible claims"
+			},
+			"to": null,
+			"reason": "Covered by \"whatever release a database stopped at, upgrading ends with the same tables, its rows and turn kept, and each migration recorded once\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/postmerge-migrations.test.ts",
+				"name": "a database already at 0065 repairs the omitted scheduler migration and records its actual replay"
+			},
+			"to": null,
+			"reason": "Covered by \"whatever release a database stopped at, upgrading ends with the same tables, its rows and turn kept, and each migration recorded once\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/postmerge-migrations.test.ts",
+				"name": "repair preserves an existing scheduler turn and the metadata chain includes both merged schemas"
+			},
+			"to": null,
+			"reason": "Covered by \"migrations are numbered without gaps, each later than the last and built on its tables\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0012.test.ts",
+				"name": "migration 0012 creates the tenant tables and expand columns"
+			},
+			"to": null,
+			"reason": "Covered by \"each living account gets one team of its own, which takes its channels, and nobody else gets one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0012.test.ts",
+				"name": "backfill gives every surviving user exactly one personal org with plan and name copied"
+			},
+			"to": null,
+			"reason": "Covered by \"each living account gets one team of its own, which takes its channels, and nobody else gets one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0012.test.ts",
+				"name": "backfill gives every surviving user an owner membership in their personal org"
+			},
+			"to": null,
+			"reason": "Covered by \"each living account gets one team of its own, which takes its channels, and nobody else gets one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0012.test.ts",
+				"name": "backfill gives tombstoned users no org and no membership"
+			},
+			"to": null,
+			"reason": "Covered by \"each living account gets one team of its own, which takes its channels, and nobody else gets one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0012.test.ts",
+				"name": "backfill points every owned channel at its owner personal org and leaves orphans org-less"
+			},
+			"to": null,
+			"reason": "Covered by \"each living account gets one team of its own, which takes its channels, and nobody else gets one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0012.test.ts",
+				"name": "re-running the backfill statements changes zero rows (idempotency)"
+			},
+			"to": null,
+			"reason": "Covered by \"filling in again changes nothing, and gives back a lost ownership even to someone who joined another team\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0012.test.ts",
+				"name": "re-running the backfill repairs a missing owner membership for a user in a shared org"
+			},
+			"to": null,
+			"reason": "Covered by \"filling in again changes nothing, and gives back a lost ownership even to someone who joined another team\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0012.test.ts",
+				"name": "tenant-scoped channel lookups use the new org index, not a table scan"
+			},
+			"to": null,
+			"reason": "Covered by \"a team's channels are found without reading every team's\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migrationTestUtils.test.ts",
+				"name": "migrationStatements splits on breakpoints and strips license/comment lines"
+			},
+			"to": null,
+			"reason": "Covered by \"a migration file reads as its statements, in order and word for word, without comments or empty parts\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migrationTestUtils.test.ts",
+				"name": "migrationStatements returns 0013 in execution order, with retry-guard comments stripped"
+			},
+			"to": null,
+			"reason": "Covered by \"a migration file reads as its statements, in order and word for word, without comments or empty parts\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migrationTestUtils.test.ts",
+				"name": "migrationStatements preserves multi-line statement text exactly (0013 CREATE TABLE)"
+			},
+			"to": null,
+			"reason": "Covered by \"a migration file reads as its statements, in order and word for word, without comments or empty parts\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migrationTestUtils.test.ts",
+				"name": "migrationStatements drops chunks that are empty after comment stripping"
+			},
+			"to": null,
+			"reason": "Covered by \"a migration file reads as its statements, in order and word for word, without comments or empty parts\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migrationTestUtils.test.ts",
+				"name": "applyMigration runs DDL, seed, and migration in order with foreign keys ON"
+			},
+			"to": null,
+			"reason": "Covered by \"a migrated database holds its seed, checks references, and is closed with all the others, once\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migrationTestUtils.test.ts",
+				"name": "closeMigratedDbs closes every tracked client and is idempotent"
+			},
+			"to": null,
+			"reason": "Covered by \"a migrated database holds its seed, checks references, and is closed with all the others, once\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migrationTestUtils.test.ts",
+				"name": "expectTenancyContract passes on a contracted database"
+			},
+			"to": null,
+			"reason": "Covered by \"the checks used on migrations refuse a database without the contract, and any loss or unannounced change\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migrationTestUtils.test.ts",
+				"name": "expectTenancyContract fails loudly when the contract is missing"
+			},
+			"to": null,
+			"reason": "Covered by \"the checks used on migrations refuse a database without the contract, and any loss or unannounced change\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0062.test.ts",
+				"name": "welcome migration expands the complete current-main schema without enrolling historical users"
+			},
+			"to": null,
+			"reason": "Covered by \"nobody who signed up earlier is queued for a welcome\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0039.test.ts",
+				"name": "0039 adds the six feedback controls nullable; existing rows read NULL (feature off)"
+			},
+			"to": null,
+			"reason": "Covered by \"feedback starts unset on every channel, and its tables hold no trace of who wrote a comment\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0039.test.ts",
+				"name": "0039 creates the digest chain; a digest row is writable"
+			},
+			"to": null,
+			"reason": "Covered by \"feedback starts unset on every channel, and its tables hold no trace of who wrote a comment\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0039.test.ts",
+				"name": "0039 digest chain cascades digest → findings → evidence"
+			},
+			"to": null,
+			"reason": "Covered by \"a window has one digest per channel, and removing a digest takes its findings and evidence and nobody else's\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0039.test.ts",
+				"name": "0039 the window unique index rejects a duplicate digest for the same window"
+			},
+			"to": null,
+			"reason": "Covered by \"a window has one digest per channel, and removing a digest takes its findings and evidence and nobody else's\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0039.test.ts",
+				"name": "0039 evidence requires a real finding (FK enforced)"
+			},
+			"to": null,
+			"reason": "Covered by \"a window has one digest per channel, and removing a digest takes its findings and evidence and nobody else's\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0039.test.ts",
+				"name": "0039 the tenancy contract still bites"
+			},
+			"to": null,
+			"reason": "Covered by \"feedback starts unset on every channel, and its tables hold no trace of who wrote a comment\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0014.test.ts",
+				"name": "migration 0014 adds the history columns and preserves every row"
+			},
+			"to": null,
+			"reason": "Covered by \"only a history scan that knows both where it is and where it ends is carried over\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0014.test.ts",
+				"name": "an in-flight drain is backfilled; live-only channels stay NULL; old columns untouched"
+			},
+			"to": null,
+			"reason": "Covered by \"only a history scan that knows both where it is and where it ends is carried over\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0014.test.ts",
+				"name": "a drain row without a scan boundary is NOT backfilled"
+			},
+			"to": null,
+			"reason": "Covered by \"only a history scan that knows both where it is and where it ends is carried over\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0014.test.ts",
+				"name": "the tenancy contract still bites after 0014"
+			},
+			"to": null,
+			"reason": "Covered by \"only a history scan that knows both where it is and where it ends is carried over\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration.test.ts",
+				"name": "upgrades an existing database with scan state and moderation actions"
+			},
+			"to": null,
+			"reason": "Covered by \"channels from before the first migration are kept, none in the middle of a scan\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0053.test.ts",
+				"name": "refund recovery migrations preserve obligations, backfill customers, and remove deletion cascades"
+			},
+			"to": null,
+			"reason": "Covered by \"every refund still owed survives the rebuild, one per attempt, and outlives its team\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0063.test.ts",
+				"name": "campaign pacing migration preserves recent attempts, active leases and outage cooldowns without user retention"
+			},
+			"to": null,
+			"reason": "Covered by \"each campaign waits exactly as long as its last mail, a mail on its way or an outage demands, and keeps that after its accounts go\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0042.test.ts",
+				"name": "0042 adds nullable allowance and feedback-history checkpoint columns"
+			},
+			"to": null,
+			"reason": "Covered by \"only a preview still under way counts as the channel's used preview, whatever its log says\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0042.test.ts",
+				"name": "0042 creates a unique history-source table with no author identity columns"
+			},
+			"to": null,
+			"reason": "Covered by \"a past comment is kept once, found by channel, and never with its author\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0013.test.ts",
+				"name": "migration 0013 adds the contract and preserves rows, columns, and indexes"
+			},
+			"to": null,
+			"reason": "Covered by \"every channel survives the rebuild whole, and from then on none can have an owner without a team\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0013.test.ts",
+				"name": "the contract rejects an owned channel with no org, on INSERT and UPDATE"
+			},
+			"to": null,
+			"reason": "Covered by \"every channel survives the rebuild whole, and from then on none can have an owner without a team\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0013.test.ts",
+				"name": "a retry after a contract-aborted run starts clean (no leftover __new_channels)"
+			},
+			"to": null,
+			"reason": "Covered by \"a run stopped by a channel that breaks the contract loses nothing, and works once the channel is fixed\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0013.test.ts",
+				"name": "the contract still allows unclaimed orphans and fully-owned channels"
+			},
+			"to": null,
+			"reason": "Covered by \"every channel survives the rebuild whole, and from then on none can have an owner without a team\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0011.test.ts",
+				"name": "migration 0011 drops the soft-delete column and its index"
+			},
+			"to": null,
+			"reason": "Covered by \"each consent takes its owner's address unless the account was deleted, and only the deletion date leaves the accounts\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0011.test.ts",
+				"name": "migration 0011 adds the email column and backfills it from the owning user"
+			},
+			"to": null,
+			"reason": "Covered by \"each consent takes its owner's address unless the account was deleted, and only the deletion date leaves the accounts\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0011.test.ts",
+				"name": "migration 0011 does not backfill the tombstone sentinel from pre-migration deletions"
+			},
+			"to": null,
+			"reason": "Covered by \"each consent takes its owner's address unless the account was deleted, and only the deletion date leaves the accounts\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0011.test.ts",
+				"name": "the retention sweep query uses the new partial index, not a table scan"
+			},
+			"to": null,
+			"reason": "Covered by \"the retention sweep finds old evidence without reading the whole log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/protected-handles-upgrade.test.ts",
+				"name": "the privacy migration removes resolved IDs, retains newest duplicates and enforces per-channel uniqueness"
+			},
+			"to": null,
+			"reason": "Covered by \"each channel keeps the newest entry of each handle, without the account behind it, and refuses it twice\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0016.test.ts",
+				"name": "migration 0016 adds the composite index and preserves every row"
+			},
+			"to": null,
+			"reason": "Covered by \"the log keeps every entry\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0016.test.ts",
+				"name": "the ban-count and channel-log queries use the index"
+			},
+			"to": null,
+			"reason": "Covered by \"a channel's log, and its entries of one kind, are found without reading the whole log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0028.test.ts",
+				"name": "migration 0028 dedupes historical pending rows before creating the partial unique index"
+			},
+			"to": null,
+			"reason": "Covered by \"only the newest open request of each address stays, confirmed ones all stay, and a second open one is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0015.test.ts",
+				"name": "migration 0015 adds both protection flags and existing rows read 0"
+			},
+			"to": null,
+			"reason": "Covered by \"both protections start off on every channel, a channel always has a setting, and nothing else changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0015.test.ts",
+				"name": "new inserts default both flags to 0 and accept explicit opt-in"
+			},
+			"to": null,
+			"reason": "Covered by \"both protections start off on every channel, a channel always has a setting, and nothing else changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0015.test.ts",
+				"name": "the tenancy contract still bites after 0015"
+			},
+			"to": null,
+			"reason": "Covered by \"both protections start off on every channel, a channel always has a setting, and nothing else changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0074.test.ts",
+				"name": "free dry-run migration adds a nullable organizations column and leaves existing organizations unspent"
+			},
+			"to": null,
+			"reason": "Covered by \"every team still has its free dry run, and nothing else about it changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0047.test.ts",
+				"name": "0047 adds nullable zero-credit countdown columns to users"
+			},
+			"to": null,
+			"reason": "Covered by \"no account is already counting down when the countdown arrives, and the sweep finds the next ones by when it last looked\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0064.test.ts",
+				"name": "fair scheduler migration creates a constrained singleton without changing channel health"
+			},
+			"to": null,
+			"reason": "Covered by \"there is one turn to take, previews first, always a known kind of work, and no channel changes\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0008.test.ts",
+				"name": "migration 0008 preserves the comment rows but wipes stored author PII"
+			},
+			"to": null,
+			"reason": "Covered by \"every comment keeps all it had except who wrote it, and a new one needs no author but still needs the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0008.test.ts",
+				"name": "post-migration schema accepts inserts without author columns (new code path)"
+			},
+			"to": null,
+			"reason": "Covered by \"every comment keeps all it had except who wrote it, and a new one needs no author but still needs the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0008.test.ts",
+				"name": "post-migration schema still rejects a missing comment text"
+			},
+			"to": null,
+			"reason": "Covered by \"every comment keeps all it had except who wrote it, and a new one needs no author but still needs the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0020.test.ts",
+				"name": "migration 0020 creates channel_allowed_handles with its channel index"
+			},
+			"to": null,
+			"reason": "Covered by \"past log entries name nobody, and a channel can list handles that are found by channel\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0020.test.ts",
+				"name": "migration 0020 adds nullable audit_log.author_handle and preserves every row"
+			},
+			"to": null,
+			"reason": "Covered by \"past log entries name nobody, and a channel can list handles that are found by channel\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0027.test.ts",
+				"name": "migration 0027 keys pending reversals by (charge_id, reason) and de-uniques the events (type, object) anchor"
+			},
+			"to": null,
+			"reason": "Covered by \"a charge can wait once for each reason, and every delivery about one object is taken once\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0026.test.ts",
+				"name": "migration 0026 creates contact_submissions with token uniqueness and dedupe index"
+			},
+			"to": null,
+			"reason": "Covered by \"a request starts unconfirmed with all its evidence, and no two share a link\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0075.test.ts",
+				"name": "reply moderation migration adds nullable columns and leaves existing rows untouched"
+			},
+			"to": null,
+			"reason": "Covered by \"reply moderation starts off on every channel and no stored comment counts as a reply\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0050.test.ts",
+				"name": "0050 adds nullable clustering metadata without altering historical digests"
+			},
+			"to": null,
+			"reason": "Covered by \"past digests say nothing about how well they were grouped, and are otherwise unchanged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0057.test.ts",
+				"name": "restored migration preserves existing recovery identity and cursor"
+			},
+			"to": null,
+			"reason": "Covered by \"refunds owed keep their place in the search, and each charge has one observed refund, its team known or not\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0076.test.ts",
+				"name": "youtube quota migration creates the day-keyed meter with exact column shapes, a zero default and a unique day"
+			},
+			"to": null,
+			"reason": "Covered by \"each day has one meter, which starts at zero with quota left\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0061.test.ts",
+				"name": "contact message migration is additive, nullable, and never queues historical requests"
+			},
+			"to": null,
+			"reason": "Covered by \"no earlier contact request is queued for a notification, and the due ones are found by date\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/restore-intent-migration.test.ts",
+				"name": "restore-intent migration leaves legacy restoring rows unbound and preserves their audit history"
+			},
+			"to": null,
+			"reason": "Covered by \"a comment already being restored is tied to no request, and its history stays\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0022.test.ts",
+				"name": "migration 0022 adds the (channel_id, comment_id) index and preserves every row"
+			},
+			"to": null,
+			"reason": "Covered by \"the log keeps every entry, and a comment's entries in a channel are found without reading the channel's whole log\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/db/migration-0021.test.ts",
+				"name": "migration 0021 adds nullable moderation_actions.author_handle and preserves every row"
+			},
+			"to": null,
+			"reason": "Covered by \"actions already staged or done are kept as they were and name nobody\" in the same file."
 		}
 	]
 }
