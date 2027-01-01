@@ -28,6 +28,8 @@ export function migrationStatements(file: string): string[] {
 		.filter((chunk) => chunk.length > 0);
 }
 
+const alphabetically = (a: unknown, b: unknown) => String(a).localeCompare(String(b));
+
 // Every client opened via applyMigration is tracked here so
 // closeMigratedDbs can close them all — even when an assertion fails
 // mid-test. Register `afterEach(closeMigratedDbs)` in each test file.
@@ -171,10 +173,16 @@ export async function tableStates(client: Client): Promise<Record<string, TableS
 	for (const { name } of rows) {
 		const table = String(name);
 		const columns = (await client.execute(`SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info('${table}') ORDER BY name`)).rows;
-		const indexes = (await client.execute({ sql: "SELECT sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL AND tbl_name = ?", args: [table] })).rows;
+		// A unique or primary key written inside the table has no SQL of its own, so it is named by its columns.
+		const listed = (await client.execute(`SELECT l.name, l.origin, m.sql FROM pragma_index_list('${table}') l LEFT JOIN sqlite_master m ON m.name = l.name`)).rows;
+		const indexes: string[] = [];
+		for (const { name: index, origin, sql } of listed) {
+			if (sql !== null) indexes.push(String(sql));
+			else indexes.push(`${origin} (${(await client.execute(`SELECT name FROM pragma_index_info('${index}')`)).rows.map((column) => column.name).join(', ')})`);
+		}
 		states[table] = {
 			columns: columns.map((column) => ({ ...column })) as Row[],
-			indexes: indexes.map((index) => String(index.sql)),
+			indexes,
 			rows: await rowsIn(client, table)
 		};
 	}
@@ -213,9 +221,9 @@ export async function expectOnlyAdds(
 		const oldNames = new Set(old.columns.map((column) => column.name));
 		expect(now.columns.filter((column) => oldNames.has(column.name)), `earlier columns of ${table}`).toEqual(old.columns);
 		expect(now.indexes, `earlier indexes of ${table}`).toEqual(expect.arrayContaining(old.indexes));
-		const sorted = (rows: object[]) => rows.map((row) => JSON.stringify(Object.entries(row).sort())).sort();
+		const sorted = (rows: object[]) => rows.map((row) => JSON.stringify(Object.entries(row).sort(([a], [b]) => alphabetically(a, b)))).sort(alphabetically);
 		expect(sorted(now.rows), `rows of ${table}`).toEqual(sorted(old.rows.map((row) => ({ ...row, ...extraFor(row) }))));
-		expect(now.columns.filter((column) => !oldNames.has(column.name)).map((column) => column.name).sort(), `new columns of ${table}`).toEqual(Object.keys(extraFor({} as Row)).sort());
+		expect(now.columns.filter((column) => !oldNames.has(column.name)).map((column) => column.name).sort(alphabetically), `new columns of ${table}`).toEqual(Object.keys(extraFor({} as Row)).sort(alphabetically));
 	}
 	await expectSound(client);
 	return { client, created: Object.keys(after).filter((table) => !(table in before)) };

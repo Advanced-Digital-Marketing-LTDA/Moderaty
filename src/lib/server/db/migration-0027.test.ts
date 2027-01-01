@@ -20,12 +20,13 @@ test('a charge can wait once for each reason, and every delivery about one objec
 			}
 			for (const { charge_id, reason } of waiting) {
 				await expect(insertRow(client, 'stripe_pending_reversals', { charge_id, reason })).rejects.toThrow(/UNIQUE/);
-				await insertRow(client, 'stripe_pending_reversals', { charge_id, reason: `another${suffix}${String(reason)}` });
+				// Longer than every stored value, so it is one none of them is.
+				await insertRow(client, 'stripe_pending_reversals', { charge_id, reason: `${waiting.map((row) => row.reason).join('|')}|${String(reason)}${suffix}` });
 			}
 			for (const { event_id, event_type, object_id, object_type } of received) {
 				const about = { event_type, object_id, object_type };
 				await expect(insertRow(client, 'stripe_events', { ...about, event_id })).rejects.toThrow(/UNIQUE/);
-				await insertRow(client, 'stripe_events', { ...about, event_id: `another ${String(event_id)}${suffix.length}` });
+				await insertRow(client, 'stripe_events', { ...about, event_id: `${received.map((row) => row.event_id).join('|')}|${String(event_id)}` });
 			}
 			await expectServedBy(client, 'stripe_events', 'stripe_events_type_object_idx', 'event_type=? AND object_id=?');
 			closeMigratedDbs();

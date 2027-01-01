@@ -1,7 +1,7 @@
 import fc from 'fast-check';
 import { afterEach, expect, test, vi } from 'vitest';
 
-import { applyMigration, closeMigratedDbs, databaseBefore, expectOnlyAdds, expectTenancyContract, insertRow, migrationStatements, schemaBefore } from './migrationTestUtils';
+import { applyMigration, closeMigratedDbs, databaseBefore, expectOnlyAdds, expectTenancyContract, insertRow, migrationStatements, schemaBefore, tableStates } from './migrationTestUtils';
 
 // A migration file made up by a test; null reads the real files.
 const madeUp = vi.hoisted(() => ({ sql: null as string | null }));
@@ -71,6 +71,21 @@ test('the checks used on migrations refuse a database without the contract, and 
 			await expect(expectOnlyAdds(CONTRACT, seed, {})).rejects.toThrow(complaint);
 			madeUp.sql = 'CREATE TABLE fresh (id text);';
 			expect((await expectOnlyAdds(CONTRACT, seed, {})).created).toEqual(['fresh']);
+			closeMigratedDbs();
+		}),
+		{ numRuns: 25 }
+	);
+});
+
+test('a unique rule written inside a table is part of its state', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.uniqueArray(wordArb, { minLength: 2, maxLength: 4 }), async (words) => {
+			const client = await databaseBefore(CONTRACT);
+			const columns = words.map((word) => `c_${word}`);
+			await client.execute(`CREATE TABLE ruled (${columns.map((column) => `${column} text`).join(', ')}, UNIQUE (${columns[0]}))`);
+			const { indexes } = (await tableStates(client)).ruled;
+			expect(indexes).toHaveLength(1);
+			expect(indexes[0]).toContain(columns[0]);
 			closeMigratedDbs();
 		}),
 		{ numRuns: 25 }

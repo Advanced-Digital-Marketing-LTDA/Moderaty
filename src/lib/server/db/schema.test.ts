@@ -47,7 +47,7 @@ async function ddlOf(table: string): Promise<string> {
 
 async function indexesOf(table: string) {
 	const indexes: Record<string, object> = {};
-	for (const index of await read(`SELECT l.name, l."unique" AS only, m.sql FROM pragma_index_list('${table}') l JOIN sqlite_master m ON m.name = l.name WHERE m.sql IS NOT NULL`)) {
+	for (const index of await read(`SELECT l.name, l."unique" AS only, m.sql FROM pragma_index_list('${table}') l JOIN sqlite_master m ON m.name = l.name WHERE m.sql IS NOT NULL OR l.origin = 'u'`)) {
 		const columns = (await read(`PRAGMA index_info('${index.name}')`)).map((column) => column.name);
 		indexes[String(index.name)] = { unique: index.only === 1, columns, where: / where (.*)$/i.exec(plain(String(index.sql), table))?.[1] ?? null };
 	}
