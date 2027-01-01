@@ -106,7 +106,8 @@ test('the queue lists every comment that waits for review and no other, each alr
 	atAnyTime((now) => {
 		const { ch, pending } = demoQueueData(now);
 		expect(ch).toEqual({ id: DEMO_CHANNEL_ID, title: DEMO_CHANNEL_TITLE });
-		expect(new Set(pending.map(({ id }) => id)).size).toBe(count('pending'));
+		expect(pending).toHaveLength(count('pending'));
+		expect(new Set(pending.map(({ id }) => id)).size).toBe(pending.length);
 		expectRecentFirst(pending.map((row) => row.publishedAt), now);
 		for (const row of pending) {
 			expect(commentOf(row.id)?.status).toBe('pending');
