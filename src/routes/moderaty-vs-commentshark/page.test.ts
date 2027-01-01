@@ -51,6 +51,6 @@ test('Moderaty’s own figures follow the plan constants, and every cited source
 				expect(body).toContain(`href="${href}"`);
 			}
 		}),
-		{ numRuns: 5 }
+		{ numRuns: 100 }
 	);
 });

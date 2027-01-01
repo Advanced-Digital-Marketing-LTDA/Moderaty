@@ -85,25 +85,25 @@ test('every figure follows from views times RPM per thousand, and the goal needs
 			const perView = monthly / views;
 			const needed = target === null ? null : target / perView;
 			// Right on the calculator's view limit, rounding alone decides; the exact-answer test covers that edge.
-			fc.pre(needed === null || Math.abs(needed - MAX_MONTHLY_VIEWS) > 1);
-			if (needed !== null && needed > MAX_MONTHLY_VIEWS) {
+			const onLimit = needed !== null && Math.abs(needed - MAX_MONTHLY_VIEWS) <= 1;
+			if (needed !== null && needed > MAX_MONTHLY_VIEWS && !onLimit) {
 				expect(() => calculate(list, target)).toThrow(CalcInputError);
-				return;
-			}
-			const out = calculate(list, target);
-			near(out.monthlyUsd, monthly);
-			near(out.yearlyUsd, monthly * 12);
-			near(out.dailyUsd, monthly / 30);
-			near(out.halfRpmMonthlyUsd, monthly / 2);
-			near(out.doubleRpmMonthlyUsd, monthly * 2);
-			near(out.blendedRpm, perView * 1000);
-			near(out.perMillionUsd, perView * 1_000_000);
-			expect(out.totalViews).toBe(views);
-			if (needed === null) expect(out.viewsNeeded).toBeNull();
-			else {
-				expect(Number.isInteger(out.viewsNeeded)).toBe(true);
-				expect(out.viewsNeeded).toBeGreaterThanOrEqual(Math.max(1, needed * (1 - 1e-12)));
-				expect(out.viewsNeeded! - 1).toBeLessThan(needed);
+			} else if (!onLimit) {
+				const out = calculate(list, target);
+				near(out.monthlyUsd, monthly);
+				near(out.yearlyUsd, monthly * 12);
+				near(out.dailyUsd, monthly / 30);
+				near(out.halfRpmMonthlyUsd, monthly / 2);
+				near(out.doubleRpmMonthlyUsd, monthly * 2);
+				near(out.blendedRpm, perView * 1000);
+				near(out.perMillionUsd, perView * 1_000_000);
+				expect(out.totalViews).toBe(views);
+				if (needed === null) expect(out.viewsNeeded).toBeNull();
+				else {
+					expect(Number.isInteger(out.viewsNeeded)).toBe(true);
+					expect(out.viewsNeeded).toBeGreaterThanOrEqual(Math.max(1, needed * (1 - 1e-12)));
+					expect(out.viewsNeeded! - 1).toBeLessThan(needed);
+				}
 			}
 		}),
 		{ numRuns: 500 }
@@ -141,13 +141,13 @@ test('a niche RPM is the CPM times the monetized share times what the creator ke
 			const run = runNiche(raw, low, high);
 			if (share === null) {
 				expect(run).toEqual({ ok: false, error: expect.stringContaining('monetized') });
-				return;
+			} else {
+				expect(run.ok).toBe(true);
+				if (!run.ok) throw new Error(run.error);
+				near(run.rpmLow, (low * share * CREATOR_SHARE) / 100);
+				near(run.rpmHigh, (high * share * CREATOR_SHARE) / 100);
+				near(cpmToLongFormRpm(low, share), run.rpmLow);
 			}
-			expect(run.ok).toBe(true);
-			if (!run.ok) return;
-			near(run.rpmLow, (low * share * CREATOR_SHARE) / 100);
-			near(run.rpmHigh, (high * share * CREATOR_SHARE) / 100);
-			near(cpmToLongFormRpm(low, share), run.rpmLow);
 		})
 	);
 });
@@ -178,19 +178,18 @@ test('the calculator reads only the chosen content types, names the first field 
 			const run = runCalculator(input);
 			if (bad) {
 				expect(run).toEqual({ ok: false, error: expect.stringContaining(bad[0]) });
-				return;
+			} else {
+				const read = rows.map(([label, views, rpm]) => ({ label, views: Number(views), rpm: Number(rpm) }));
+				const target = input.goalUsd.trim() === '' ? null : Number(input.goalUsd);
+				let outputs: ReturnType<typeof calculate> | undefined;
+				try {
+					outputs = calculate(read, target);
+				} catch (error) {
+					expect(error).toBeInstanceOf(CalcInputError);
+				}
+				if (outputs === undefined) expect(run.ok).toBe(false);
+				else expect(run).toEqual({ ok: true, streams: read, outputs, goalUsd: target });
 			}
-			const read = rows.map(([label, views, rpm]) => ({ label, views: Number(views), rpm: Number(rpm) }));
-			const target = input.goalUsd.trim() === '' ? null : Number(input.goalUsd);
-			let outputs: ReturnType<typeof calculate>;
-			try {
-				outputs = calculate(read, target);
-			} catch (error) {
-				expect(error).toBeInstanceOf(CalcInputError);
-				expect(run.ok).toBe(false);
-				return;
-			}
-			expect(run).toEqual({ ok: true, streams: read, outputs, goalUsd: target });
 		}),
 		{ numRuns: 500 }
 	);

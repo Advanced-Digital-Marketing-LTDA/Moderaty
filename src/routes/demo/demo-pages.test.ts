@@ -19,6 +19,6 @@ test('at any time the real dashboard and queue pages show the demo channel and e
 			for (const comment of held) expect(queue).toContain(escaped(comment.text));
 			for (const comment of DEMO_COMMENTS) if (comment.status !== 'pending') expect(queue).not.toContain(escaped(comment.text));
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });

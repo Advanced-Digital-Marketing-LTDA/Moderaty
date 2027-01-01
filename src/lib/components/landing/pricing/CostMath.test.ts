@@ -52,18 +52,18 @@ test('the month estimate shows the plan, the use and the top-up for the numbers 
 			if (!usable(moderation) || !usable(digest)) {
 				expect(shown.total).toBeUndefined();
 				expect(shown.rows).toEqual([]);
-				return;
+			} else {
+				const estimate = cost.estimateHostedMonth(moderation!, digest!);
+				expect(shown.total).toBe(usd(estimate.cashCostUsd));
+				expect(shown.rows).toEqual([
+					usd(cost.MONTHLY_PLAN_USD),
+					n(estimate.classifications),
+					`${n(estimate.includedUsed)} / ${n(cost.INCLUDED_COMMENTS)}`,
+					n(estimate.purchasedUsed),
+					expect.stringMatching(new RegExp(`^${n(estimate.topupCredits)} \\S+ \\(\\${usd(estimate.topupCostUsd)}\\)$`)),
+					n(estimate.remainingPurchasedCredits)
+				]);
 			}
-			const estimate = cost.estimateHostedMonth(moderation!, digest!);
-			expect(shown.total).toBe(usd(estimate.cashCostUsd));
-			expect(shown.rows).toEqual([
-				usd(cost.MONTHLY_PLAN_USD),
-				n(estimate.classifications),
-				`${n(estimate.includedUsed)} / ${n(cost.INCLUDED_COMMENTS)}`,
-				n(estimate.purchasedUsed),
-				expect.stringMatching(new RegExp(`^${n(estimate.topupCredits)} \\S+ \\(\\${usd(estimate.topupCostUsd)}\\)$`)),
-				n(estimate.remainingPurchasedCredits)
-			]);
 		}),
 		{ numRuns: 300 }
 	);
@@ -79,10 +79,10 @@ test('the range forecast appears only once all three months are usable, and says
 				expect(shown.forecast).toContain(`${usd(forecast.lowCostUsd)}–${usd(forecast.highCostUsd)}`);
 				expect(shown.forecast).toContain(`${n(forecast.lowComments)}–${n(forecast.highComments)}`);
 				expect(shown.rangeError).toBe(false);
-				return;
+			} else {
+				expect(shown.forecast).toBeUndefined();
+				expect(shown.rangeError).toBe(months.some(wrong));
 			}
-			expect(shown.forecast).toBeUndefined();
-			expect(shown.rangeError).toBe(months.some(wrong));
 		}),
 		{ numRuns: 300 }
 	);

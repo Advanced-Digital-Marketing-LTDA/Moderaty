@@ -33131,6 +33131,174 @@
 			},
 			"to": null,
 			"reason": "Covered by \"a wrong type, an oversized body and a malformed report each get their own refusal, and only the last is logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > blocks git push --force origin dev"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > blocks every force push and push to main, whatever the git options and surrounding script\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > blocks git push --force-with-lease"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > blocks every force push and push to main, whatever the git options and surrounding script\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > blocks git push -f origin dev"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > blocks every force push and push to main, whatever the git options and surrounding script\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > blocks git push origin +dev"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > blocks every force push and push to main, whatever the git options and surrounding script\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > blocks git push origin main"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > blocks every force push and push to main, whatever the git options and surrounding script\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > blocks git push origin HEAD:main"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > blocks every force push and push to main, whatever the git options and surrounding script\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > blocks git push origin HEAD:refs/heads/main"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > blocks every force push and push to main, whatever the git options and surrounding script\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > blocks git push origin dev\ngit push --force"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > blocks every force push and push to main, whatever the git options and surrounding script\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > blocks git -C ../repo push --force origin dev"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > blocks every force push and push to main, whatever the git options and surrounding script\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > blocks git -c core.x=1 push origin main"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > blocks every force push and push to main, whatever the git options and surrounding script\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > blocks git --no-pager push -f"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > blocks every force push and push to main, whatever the git options and surrounding script\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > blocks git --git-dir /tmp/repo push --force"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > blocks every force push and push to main, whatever the git options and surrounding script\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > blocks git --work-tree . --git-dir=.git push origin main"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > blocks every force push and push to main, whatever the git options and surrounding script\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > allows git push -u origin claude/project-thread-tc7jie"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > allows ordinary pushes and other git commands\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > allows git push origin dev"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > allows ordinary pushes and other git commands\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > allows git push origin feature/maintain-docs"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > allows ordinary pushes and other git commands\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > allows git commit -m \"never push --force\""
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > allows ordinary pushes and other git commands\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > allows git push origin dev\ngit log main"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > allows ordinary pushes and other git commands\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > allows git push origin dev\ngit checkout -f main"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > allows ordinary pushes and other git commands\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > allows git status"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > allows ordinary pushes and other git commands\" in the same file."
+		},
+		{
+			"from": {
+				"file": ".claude/hooks/block-forbidden-push.test.mjs",
+				"name": "forbiddenPushReason > allows git -C ../repo log --oneline main"
+			},
+			"to": null,
+			"reason": "Covered by \"forbiddenPushReason > allows ordinary pushes and other git commands\" in the same file."
 		}
 	]
 }

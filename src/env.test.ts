@@ -1,6 +1,8 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { variables } from './env';
@@ -61,11 +63,11 @@ function scanFile(file: string, text: string): FileScan {
 	return { names: fromModule.names, problems: [...unsupported, ...fromModule.problems] };
 }
 
-function scan(): { uses: Map<string, Set<string>>; problems: string[] } {
+function scan(directory: string): { uses: Map<string, Set<string>>; problems: string[] } {
 	const uses = new Map<string, Set<string>>();
 	const problems: string[] = [];
-	for (const absolute of sourceFiles(srcDirectory)) {
-		const file = relative(srcDirectory, absolute);
+	for (const absolute of sourceFiles(directory)) {
+		const file = relative(directory, absolute);
 		const result = scanFile(file, readFileSync(absolute, 'utf8'));
 		problems.push(...result.problems);
 		for (const name of result.names) uses.set(name, (uses.get(name) ?? new Set<string>()).add(file));
@@ -73,10 +75,30 @@ function scan(): { uses: Map<string, Set<string>>; problems: string[] } {
 	return { uses, problems };
 }
 
+const envName = fc.stringMatching(/^[A-Z][A-Z0-9_]{0,12}$/);
+const local = fc.stringMatching(/^[a-z]{2,8}$/).map((word) => `x${word}`);
+const IMPORT = `import { env } from '${ENV_MODULE}';\n`;
+/** Every way source may read a private name and still be followed. */
+const read = fc.tuple(envName, local, fc.constantFrom('dot', 'bracket', 'destructured', 'aliased', 'renamed')).map(([name, other, way]) => {
+	const source = {
+		dot: `${IMPORT}const ${other} = env.${name};`,
+		bracket: `${IMPORT}const ${other} = env['${name}'];`,
+		destructured: `${IMPORT}const { ${name}: ${other} } = env;`,
+		aliased: `${IMPORT}const ${other} = env;\n${other}.${name};`,
+		renamed: `import { env as ${other} } from '${ENV_MODULE}';\n${other}.${name};`
+	}[way];
+	return { name, source };
+});
+
 describe('src/env.ts declarations', () => {
-	const { uses, problems } = scan();
+	const { uses, problems } = scan(srcDirectory);
 
 	it('declares every private env name the source reads', () => {
+		fc.assert(
+			fc.property(read, ({ name, source }) => {
+				expect(scanFile('a.ts', source)).toEqual({ names: [name], problems: [] });
+			})
+		);
 		const declared = new Set(Object.keys(variables));
 		const missing = [...uses]
 			.filter(([name]) => !declared.has(name))
@@ -85,10 +107,32 @@ describe('src/env.ts declarations', () => {
 	});
 
 	it('reads the env only in ways the scan can follow', () => {
+		const unfollowed = fc.oneof(
+			local.map((key) => `${IMPORT}env[${key}];`),
+			fc.constantFrom('static/private', 'static/public', 'dynamic/public').map((module) => `import { env } from '$env/${module}';`)
+		);
+		fc.assert(
+			fc.property(unfollowed, (source) => {
+				expect(scanFile('a.ts', source).problems).not.toEqual([]);
+			})
+		);
 		expect(problems).toEqual([]);
 	});
 
 	it('finds the names it guards, so an empty scan cannot pass', () => {
+		const file = fc.record({ read, ending: fc.constantFrom('.ts', '.js', '.svelte', '.test.ts', '.test.js', '.d.ts') });
+		fc.assert(
+			fc.property(fc.array(file, { maxLength: 5 }), (files) => {
+				const directory = mkdtempSync(join(tmpdir(), 'env-scan-'));
+				try {
+					for (const [index, { read: { source }, ending }] of files.entries()) writeFileSync(join(directory, `f${index}${ending}`), source);
+					const scanned = files.filter(({ ending }) => !ending.startsWith('.test') && ending !== '.d.ts');
+					expect([...scan(directory).uses.keys()].sort()).toEqual([...new Set(scanned.map(({ read: { name } }) => name))].sort());
+				} finally {
+					rmSync(directory, { recursive: true, force: true });
+				}
+			})
+		);
 		// Direct reads and an aliased read
 		// (operationalEvents.ts reads these two through `const identity = env`).
 		for (const name of ['TURSO_DATABASE_URL', 'STRIPE_SECRET_KEY', 'MODERATY_ENVIRONMENT', 'MODERATY_RELEASE']) {

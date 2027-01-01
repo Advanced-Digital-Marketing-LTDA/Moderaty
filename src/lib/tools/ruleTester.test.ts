@@ -50,7 +50,7 @@ test('each non-blank comment, in order, is decided by the longest rule that catc
 			const run = testRules(rules, comments);
 			const shown = comments.filter((one) => one.text.trim() !== '');
 			expect(run.ok).toBe(true);
-			if (!run.ok) return;
+			if (!run.ok) throw new Error(run.errors.join('; '));
 			expect(run.results.map((result) => result.text)).toEqual(shown.map((one) => one.text));
 			for (const [index, { text, authorChannelId }] of shown.entries()) {
 				const caught = rules.map((rule, i) => ({ rule, ruleNumber: i + 1, pattern: rule.pattern.trim() })).filter(({ rule }) => catches(rule, text, authorChannelId));
@@ -91,7 +91,7 @@ test('every rule the engine refuses is named by its row, and then nothing is tes
 			const rows = rules.flatMap((rule, i) => (refusal(rule) ? [`rule #${i + 1} has ${refusal(rule)}`] : []));
 			expect(run).toEqual({ ok: false, errors: rows.map((row) => expect.stringContaining(row)) });
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 

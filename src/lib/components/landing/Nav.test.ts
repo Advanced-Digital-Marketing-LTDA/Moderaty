@@ -131,27 +131,32 @@ test('the Moderaty mark sits before the wordmark exactly when a page asks for it
 test('the compact menu leads everywhere the desktop bar does, and reports its clicks as its own', () => {
 	const all = { open: true, toolsOpen: true, mobileToolsOpen: true };
 	// The menu button's name says whether it opens or closes.
-	const buttonName = (markup: string) => /<button[^>]*menu-btn[^>]*aria-label="([^"]+)"/.exec(markup)?.[1];
+	const buttonName = (markup: string) => /<button[^>]*menu-btn[^>]*aria-label="([^\x22]+)"/.exec(markup)?.[1];
 	const closed = buttonName(draw({ open: false }));
-	const body = draw(all);
-	expect(closed).toBeTruthy();
-	expect(buttonName(body)).toBeTruthy();
-	expect(buttonName(body)).not.toBe(closed);
-	const desktop = region(body, 'Primary')!;
-	const mobile = region(body, 'Mobile')!;
-	expect(hrefs(mobile)).toEqual(expect.arrayContaining(hrefs(desktop)));
-	expect(hrefs(panel(body, 'tools-menu-mobile')!)).toEqual(hrefs(panel(body, 'tools-menu')!));
-	expect(hrefs(panel(body, 'tools-menu')!).length).toBeGreaterThan(0);
-	expect(hrefs(mobile)).toContain(links.LOGIN_URL);
+	fc.assert(
+		fc.property(fc.boolean(), (mark) => {
+			Object.assign(menu.state, all);
+			const body = render(menu.Component, { props: { mark } }).body;
+			expect(closed).toBeTruthy();
+			expect(buttonName(body)).toBeTruthy();
+			expect(buttonName(body)).not.toBe(closed);
+			const desktop = region(body, 'Primary')!;
+			const mobile = region(body, 'Mobile')!;
+			expect(hrefs(mobile)).toEqual(expect.arrayContaining(hrefs(desktop)));
+			expect(hrefs(panel(body, 'tools-menu-mobile')!)).toEqual(hrefs(panel(body, 'tools-menu')!));
+			expect(hrefs(panel(body, 'tools-menu')!).length).toBeGreaterThan(0);
+			expect(hrefs(mobile)).toContain(links.LOGIN_URL);
 
-	const attributed = (markup: string) => marks(markup).map(([, href, name]) => `${name} ${href}`).toSorted();
-	const bar = body.replace(mobile, '');
-	expect(attributed(mobile)).toEqual(attributed(bar));
-	expect(attributed(bar)).toEqual([`connect_click ${links.LOGIN_URL}`, 'pricing_click /pricing', `source_click ${links.GITHUB_URL}`]);
-	for (const [markup, placement] of [[bar, 'nav'], [mobile, 'nav_mobile']]) {
-		for (const [, , name, placed] of marks(markup)) {
-			expect(placed).toBe(placement);
-			expect(parseMarketingClick(name, placed)).not.toBeNull();
-		}
-	}
+			const attributed = (markup: string) => marks(markup).map(([, href, name]) => `${name} ${href}`).toSorted();
+			const bar = body.replace(mobile, '');
+			expect(attributed(mobile)).toEqual(attributed(bar));
+			expect(attributed(bar)).toEqual([`connect_click ${links.LOGIN_URL}`, 'pricing_click /pricing', `source_click ${links.GITHUB_URL}`]);
+			for (const [markup, placement] of [[bar, 'nav'], [mobile, 'nav_mobile']]) {
+				for (const [, , name, placed] of marks(markup)) {
+					expect(placed).toBe(placement);
+					expect(parseMarketingClick(name, placed)).not.toBeNull();
+				}
+			}
+		})
+	);
 });

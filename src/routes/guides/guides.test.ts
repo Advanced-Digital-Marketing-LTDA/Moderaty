@@ -30,7 +30,7 @@ test('the guides index and its guides link to each other, and all are public', (
 				if (path !== GUIDES_INDEX.path) expect(hrefs(breadcrumb(draw(path, env.APP_URL))), path).toContain(GUIDES_INDEX.path);
 			}
 		}),
-		{ numRuns: 5 }
+		{ numRuns: 100 }
 	);
 	const listed = hrefs(draw(GUIDES_INDEX.path, env.APP_URL)).filter((href) => href.startsWith('/guides/') && href !== GUIDES_INDEX.path);
 	expect(listed.length).toBeGreaterThan(0);

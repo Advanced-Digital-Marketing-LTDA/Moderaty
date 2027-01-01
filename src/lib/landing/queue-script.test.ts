@@ -21,11 +21,19 @@ test('an arrival adds one incoming comment; any verdict adds one handled, and on
 });
 
 test('the state shown without JavaScript is where the animation ends: the last comments settled, counters final', () => {
-	expect(SCRIPT.reduce((sum, item) => applyVerdict(applyArrival(sum), item.verdict), INITIAL_COUNTS)).toEqual(FINAL_COUNTS);
-	const { rows, counts: shown } = initialQueueState();
-	expect(shown).toEqual(FINAL_COUNTS);
-	// The live panel holds four comments.
-	expect(rows.map((row) => row.item)).toEqual(SCRIPT.slice(-4));
-	expect(rows.every((row) => row.state === 'settled')).toBe(true);
-	expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+	// Every visit starts from the same state, however often it was drawn or changed before.
+	fc.assert(
+		fc.property(fc.integer({ min: 1, max: 5 }), (visits) => {
+			for (let visit = 0; visit < visits; visit++) {
+				expect(SCRIPT.reduce((sum, item) => applyVerdict(applyArrival(sum), item.verdict), INITIAL_COUNTS)).toEqual(FINAL_COUNTS);
+				const { rows, counts: shown } = initialQueueState();
+				expect(shown).toEqual(FINAL_COUNTS);
+				// The live panel holds four comments.
+				expect(rows.map((row) => row.item)).toEqual(SCRIPT.slice(-4));
+				expect(rows.every((row) => row.state === 'settled')).toBe(true);
+				expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+				rows.length = 0;
+			}
+		})
+	);
 });

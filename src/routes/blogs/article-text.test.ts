@@ -43,7 +43,6 @@ test('comments are removed, even ones that only appear once another is gone, and
 		fc.property(markup, comment, fc.stringMatching(/^[a-z ]{0,8}$/), (before, inner, after) => {
 			// Removing the inner comment assembles an outer one.
 			const nested = `${before}<!${inner}-- ${after} -->`;
-			fc.pre(!before.endsWith('<') && !before.endsWith('<!') && !before.endsWith('<!-'));
 			expect(withoutHtmlComments(nested)).toBe(before);
 		})
 	);

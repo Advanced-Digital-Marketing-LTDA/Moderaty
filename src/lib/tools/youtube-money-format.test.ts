@@ -30,10 +30,10 @@ test('an amount is shown to the nearest cent, and earnings above zero never read
 			if (value > 0 && value < 0.005) {
 				expect(shown).not.toBe('$0.00');
 				expect(shown).toContain('$0.01');
-				return;
+			} else {
+				expect(shown).toMatch(/^\$\d{1,3}(,\d{3})*\.\d{2}$/);
+				expect(Math.abs(read(shown) - value)).toBeLessThanOrEqual(0.005 + 1e-6);
 			}
-			expect(shown).toMatch(/^\$\d{1,3}(,\d{3})*\.\d{2}$/);
-			expect(Math.abs(read(shown) - value)).toBeLessThanOrEqual(0.005 + 1e-6);
 		}),
 		{ numRuns: 500 }
 	);

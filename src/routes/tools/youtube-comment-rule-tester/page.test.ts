@@ -41,6 +41,6 @@ test('however many rules and comments there are, every field and button has its 
 			for (const name of names) expect(name).toBeTruthy();
 			expect(new Set(names).size).toBe(names.length);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });

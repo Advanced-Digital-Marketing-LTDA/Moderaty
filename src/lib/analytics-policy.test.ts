@@ -121,19 +121,38 @@ test('a referrer is reduced to another site’s origin, and one that came from a
 });
 
 test('a click counts only as a reviewed event in one of its reviewed places', () => {
-	const PLACES: Record<string, string[]> = {
-		connect_click: ['nav', 'nav_mobile', 'hero', 'final_cta', 'plan_hosted', 'plan_lifetime'],
-		pricing_click: ['nav', 'nav_mobile', 'home_pricing', 'footer'],
-		source_click: ['nav', 'nav_mobile', 'footer', 'plan_self_hosted'],
-		contact_click: ['footer', 'pricing_contact']
-	};
-	const names = [...Object.keys(PLACES), 'login', '__proto__', 'constructor', 'toString', '', null];
-	const placements = [...new Set(Object.values(PLACES).flat()), 'NAV', 'token=secret', '', null];
-	// The whole grid: it is small enough to check every pair.
-	for (const name of names) {
-		for (const placement of placements) {
-			const reviewed = name !== null && placement !== null && Object.hasOwn(PLACES, name) && PLACES[name].includes(placement);
-			expect(parseMarketingClick(name, placement)).toStrictEqual(reviewed ? { name, placement } : null);
-		}
-	}
+	// Reviewed by place: the events that may be reported from it.
+	const REVIEWED = new Map<string, string[]>([
+		['nav', ['connect_click', 'pricing_click', 'source_click']],
+		['nav_mobile', ['connect_click', 'pricing_click', 'source_click']],
+		['hero', ['connect_click']],
+		['final_cta', ['connect_click']],
+		['plan_hosted', ['connect_click']],
+		['plan_lifetime', ['connect_click']],
+		['plan_self_hosted', ['source_click']],
+		['home_pricing', ['pricing_click']],
+		['footer', ['pricing_click', 'source_click', 'contact_click']],
+		['pricing_contact', ['contact_click']]
+	]);
+	const events = [...new Set([...REVIEWED.values()].flat())];
+	const other = fc.oneof(fc.string(), fc.constantFrom('login', '__proto__', 'constructor', 'toString', 'NAV', 'token=secret', ''), fc.constant(null));
+	const name = fc.oneof(fc.constantFrom(...events), other);
+	const place = fc.oneof(fc.constantFrom(...REVIEWED.keys()), other);
+	fc.assert(
+		fc.property(name, place, (event, placement) => {
+			const reviewed = event !== null && placement !== null && (REVIEWED.get(placement)?.includes(event) ?? false);
+			expect(parseMarketingClick(event, placement)).toStrictEqual(reviewed ? { name: event, placement } : null);
+		}),
+		{ numRuns: 100 }
+	);
+	// Every pair of a reviewed event and a reviewed place, so that none depends on chance.
+	fc.assert(
+		fc.property(fc.shuffledSubarray(events, { minLength: events.length }), fc.shuffledSubarray([...REVIEWED.keys()], { minLength: REVIEWED.size }), (allEvents, allPlaces) => {
+			for (const event of allEvents) {
+				for (const placement of allPlaces) {
+					expect(parseMarketingClick(event, placement)).toStrictEqual(REVIEWED.get(placement)!.includes(event) ? { name: event, placement } : null);
+				}
+			}
+		})
+	);
 });
