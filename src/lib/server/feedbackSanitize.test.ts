@@ -1,4 +1,6 @@
+import fc from 'fast-check';
 import { describe, expect, test } from 'vitest';
+import { ABUSE_TERMS } from './feedbackLexicon';
 import {
 	CONCEALED_MESSAGE,
 	REDACTION,
@@ -6,6 +8,7 @@ import {
 	redactAbuse,
 	sanitizeClaim
 } from './feedbackSanitize';
+import './testarbitraries';
 
 describe('redactAbuse', () => {
 	test('passes clean text through unchanged', () => {
@@ -144,4 +147,18 @@ describe('sanitizeClaim', () => {
 			`audio mix sounds like ${REDACTION} on mobile speakers`
 		);
 	});
+});
+
+test('an exclamation mark after an insult never hides it, and one standing in for an i still masks', () => {
+	const words = ABUSE_TERMS.filter((term) => !term.includes('*'));
+	fc.assert(
+		fc.property(fc.constantFrom(...words), fc.constantFrom('!', '!!!', '?!', '! ', '!*', '！'), fc.nat(), (term, ending, pick) => {
+			expect(redactAbuse(term + ending)).toEqual({ text: REDACTION + ending, redacted: 1 });
+			const inside = [...term.slice(0, -1).matchAll(/i(?! )/g)].map((match) => match.index);
+			if (inside.length === 0) return;
+			const at = inside[pick % inside.length];
+			expect(redactAbuse(`${term.slice(0, at)}!${term.slice(at + 1)}`)).toEqual({ text: REDACTION, redacted: 1 });
+		}),
+		{ numRuns: 500 }
+	);
 });
