@@ -36,18 +36,30 @@ test('a comment has one action at a time, never attempted at first, found by cha
 });
 
 test('no migration takes a CHECK rule away from a table it keeps', async () => {
-	const client = await databaseBefore(MIGRATION_FILES[0]);
-	let before = await tableStates(client);
-	let compared = 0;
-	for (const file of MIGRATION_FILES) {
+	// Each migration is run once; later draws of it read the result.
+	const checked = new Map<string, number>();
+	async function check(file: string): Promise<number> {
+		const client = await databaseBefore(file);
+		const before = await tableStates(client);
 		await runMigration(client, file);
 		const after = await tableStates(client);
+		let compared = 0;
 		for (const [table, old] of Object.entries(before)) {
 			if (!after[table]) continue;
 			expect(after[table].checks, `CHECK rules of ${table} after ${file}`).toEqual(expect.arrayContaining(old.checks));
 			compared += old.checks.length;
 		}
-		before = after;
+		closeMigratedDbs();
+		return compared;
 	}
-	expect(compared).toBeGreaterThan(0);
-});
+	await fc.assert(
+		fc.asyncProperty(fc.nat(MIGRATION_FILES.length - 1), async (at) => {
+			const file = MIGRATION_FILES[at];
+			if (!checked.has(file)) checked.set(file, await check(file));
+		}),
+		// Enough draws that every migration comes up.
+		{ numRuns: MIGRATION_FILES.length * 12 }
+	);
+	expect(checked.size).toBe(MIGRATION_FILES.length);
+	expect([...checked.values()].some((compared) => compared > 0)).toBe(true);
+}, 180_000);

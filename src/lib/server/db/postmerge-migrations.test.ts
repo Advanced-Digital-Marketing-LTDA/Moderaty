@@ -46,22 +46,31 @@ afterAll(() => {
 });
 
 test('new migration SQL stays free of explanatory comment blocks before deployment hashes it', () => {
-	for (const entry of entries.filter((entry) => entry.idx >= 66)) {
-		expect(drizzleFile(`${entry.tag}.sql`)).not.toMatch(/^--(?!>)/m);
-	}
+	fc.assert(
+		fc.property(fc.constantFrom(...entries.filter((entry) => entry.idx >= 66)), (entry) => {
+			expect(drizzleFile(`${entry.tag}.sql`)).not.toMatch(/^--(?!>)/m);
+		}),
+		{ numRuns: 100 }
+	);
 });
 
 test('migrations are numbered without gaps, each later than the last and built on its tables', () => {
-	expect(entries.map((entry) => entry.idx)).toEqual(entries.map((_, i) => i));
-	for (const [i, entry] of entries.entries()) {
-		expect(entry.tag).toMatch(new RegExp(`^${String(i).padStart(4, '0')}_`));
-		if (i >= ORDERED) expect(entry.when).toBeGreaterThan(Math.max(...entries.slice(0, i).map((earlier) => earlier.when)));
-		// A hash a migration records by itself is that of a migration that ships.
-		const recorded = drizzleFile(`${entry.tag}.sql`).match(/SELECT '([0-9a-f]{64})', (\d+)/);
-		if (recorded) expect(entries.map((other) => [hashOf(other), String(other.when)])).toContainEqual([recorded[1], recorded[2]]);
-	}
-	const snapshots = entries.slice(SCHEDULER).map((entry) => JSON.parse(drizzleFile(`meta/${entry.tag.slice(0, 4)}_snapshot.json`)));
-	for (const [i, snapshot] of snapshots.entries()) if (i > 0) expect(snapshot.prevId).toBe(snapshots[i - 1].id);
+	const shipped = entries.map((other) => [hashOf(other), String(other.when)]);
+	const snapshot = (entry: Entry) => JSON.parse(drizzleFile(`meta/${entry.tag.slice(0, 4)}_snapshot.json`));
+	fc.assert(
+		fc.property(fc.nat(entries.length - 1), (i) => {
+			const entry = entries[i];
+			expect(entry.idx).toBe(i);
+			expect(entry.tag).toMatch(new RegExp(`^${String(i).padStart(4, '0')}_`));
+			if (i >= ORDERED) expect(entry.when).toBeGreaterThan(Math.max(...entries.slice(0, i).map((earlier) => earlier.when)));
+			// A hash a migration records by itself is that of a migration that ships.
+			const recorded = drizzleFile(`${entry.tag}.sql`).match(/SELECT '([0-9a-f]{64})', (\d+)/);
+			if (recorded) expect(shipped).toContainEqual([recorded[1], recorded[2]]);
+			if (i > SCHEDULER) expect(snapshot(entry).prevId).toBe(snapshot(entries[i - 1]).id);
+		}),
+		// Enough draws that every migration comes up.
+		{ numRuns: entries.length * 12 }
+	);
 });
 
 test('whatever release a database stopped at, upgrading ends with the same tables, its rows and turn kept, and each migration recorded once', async () => {

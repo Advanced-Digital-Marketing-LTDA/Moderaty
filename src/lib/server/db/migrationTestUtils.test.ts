@@ -110,7 +110,13 @@ test('a rebuilt table that loses a CHECK rule or a reference is refused', async 
 });
 
 test('a row can only go where a table takes it', async () => {
-	const client = await databaseBefore(CONTRACT);
-	await expect(insertRow(client, 'channels', { id: 'channel' })).rejects.toThrow(/NOT NULL/);
-	await expect(schemaBefore('9999_missing.sql')).rejects.toThrow('no such migration');
+	await fc.assert(
+		fc.asyncProperty(fc.stringMatching(/^[a-z0-9]{1,12}$/), async (name) => {
+			const client = await databaseBefore(CONTRACT);
+			await expect(insertRow(client, 'channels', { id: name })).rejects.toThrow(/NOT NULL/);
+			await expect(schemaBefore(`9999_${name}.sql`)).rejects.toThrow('no such migration');
+			closeMigratedDbs();
+		}),
+		{ numRuns: 100 }
+	);
 });

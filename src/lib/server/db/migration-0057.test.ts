@@ -10,11 +10,18 @@ const MIGRATION = '0057_review_refund_observations.sql';
 const recoveries = await rowsOf(MIGRATION, 'stripe_auto_topup_recoveries');
 
 test('restores the exact dev-applied refund migration and its original ordering', () => {
-	const journal = JSON.parse(readFileSync(new URL('../../../../drizzle/meta/_journal.json', import.meta.url), 'utf8'));
-	const entry = journal.entries.find((row: { tag: string }) => row.tag === '0057_review_refund_observations');
-	expect(entry).toMatchObject({ idx: 57, when: 1790801496704 });
+	const { entries } = JSON.parse(readFileSync(new URL('../../../../drizzle/meta/_journal.json', import.meta.url), 'utf8')) as { entries: { tag: string; when: number }[] };
+	const at = entries.findIndex((row) => row.tag === '0057_review_refund_observations');
+	expect(entries[at]).toMatchObject({ idx: 57, when: 1790801496704 });
 	const sql = readFileSync(new URL('../../../../drizzle/0057_review_refund_observations.sql', import.meta.url));
 	expect(createHash('sha256').update(sql).digest('hex')).toBe('25563e3211b472f5c131c7c8d4be79baf301d22a86b24ed92ab72b8828d64611');
+	// It still runs after everything it was written after, and before everything written since.
+	fc.assert(
+		fc.property(fc.nat(entries.length - 1), (other) => {
+			expect(Math.sign(entries[other].when - entries[at].when)).toBe(Math.sign(other - at));
+		}),
+		{ numRuns: 100 }
+	);
 });
 
 test('refunds owed keep their place in the search, and each charge has one observed refund, its team known or not', async () => {
