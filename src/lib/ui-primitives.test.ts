@@ -32,17 +32,17 @@ test('a checkbox is always named, by its visible label or else an accessible one
 			const draw = () => render(SharpCheckbox, { props: given }).body;
 			if (!given.label && !given.ariaLabel) {
 				expect(draw).toThrow(/label/);
-				return;
+			} else {
+				const body = draw();
+				const input = /<input[^>]*>/.exec(body)![0];
+				expect(input).toContain('type="checkbox"');
+				for (const flag of ['checked', 'disabled', 'required'] as const) {
+					expect(new RegExp(`\\s${flag}(=""|[\\s/>])`).test(input)).toBe(given[flag]);
+				}
+				const visible = visibleText(body);
+				if (given.label) expect(visible).toContain(given.label);
+				else expect(input).toContain(`aria-label="${given.ariaLabel}"`);
 			}
-			const body = draw();
-			const input = /<input[^>]*>/.exec(body)![0];
-			expect(input).toContain('type="checkbox"');
-			for (const flag of ['checked', 'disabled', 'required'] as const) {
-				expect(new RegExp(`\\s${flag}(=""|[\\s/>])`).test(input)).toBe(given[flag]);
-			}
-			const visible = visibleText(body);
-			if (given.label) expect(visible).toContain(given.label);
-			else expect(input).toContain(`aria-label="${given.ariaLabel}"`);
 		})
 	);
 });

@@ -49,8 +49,7 @@ test('each non-blank comment, in order, is decided by the longest rule that catc
 		fc.property(drafts, samples, (rules, comments) => {
 			const run = testRules(rules, comments);
 			const shown = comments.filter((one) => one.text.trim() !== '');
-			expect(run.ok).toBe(true);
-			if (!run.ok) return;
+			if (!run.ok) throw new Error(run.errors.join('; '));
 			expect(run.results.map((result) => result.text)).toEqual(shown.map((one) => one.text));
 			for (const [index, { text, authorChannelId }] of shown.entries()) {
 				const caught = rules.map((rule, i) => ({ rule, ruleNumber: i + 1, pattern: rule.pattern.trim() })).filter(({ rule }) => catches(rule, text, authorChannelId));
