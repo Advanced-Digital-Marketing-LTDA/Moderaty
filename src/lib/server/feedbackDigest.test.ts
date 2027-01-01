@@ -418,19 +418,23 @@ test('a channel deleted, moved, or replanted mid-run keeps nothing from the outd
 });
 
 test('a channel deleted during a stored digest leaves no digest behind', async () => {
-	for (const size of [1, DIGEST_COMMENT_CAP + 1]) {
-		await reset();
-		await store(Array.from({ length: size }, (_, index) => plain(index)));
-		let changed: Awaited<ReturnType<typeof world>> | undefined;
-		stubClassifier({
-			beforeReply: async () => {
-				changed ??= await race('deleted');
-			}
-		});
-		expect(await generateFeedbackDigest('UC1', { force: true })).toEqual({ status: 'failed', reason: 'error' });
-		expect(await world()).toEqual({ ...changed!, charges: expect.any(Array), credits: expect.any(Number) });
-	}
-});
+	// One comment, a few, or more than one batch holds.
+	const sizeArb = fc.oneof(fc.integer({ min: 1, max: 3 }), fc.constant(DIGEST_COMMENT_CAP + 1));
+	await fc.assert(
+		fc.asyncProperty(sizeArb, async (size) => {
+			await reset();
+			await store(Array.from({ length: size }, (_, index) => plain(index)));
+			let changed: Awaited<ReturnType<typeof world>> | undefined;
+			stubClassifier({
+				beforeReply: async () => {
+					changed ??= await race('deleted');
+				}
+			});
+			expect(await generateFeedbackDigest('UC1', { force: true })).toEqual({ status: 'failed', reason: 'error' });
+			expect(await world()).toEqual({ ...changed!, charges: expect.any(Array), credits: expect.any(Number) });
+		})
+	);
+}, 180_000);
 
 test('a run that would reach the write without its reserve stops first, and one that is already late spends nothing', async () => {
 	const base = Date.now();
@@ -516,41 +520,51 @@ test('a misconfigured or unreadable run fails loudly, names the stage it reached
 		{ phase: 'key-resolution', batchSize: 1, arrange: () => db.update(organizations).set({ plan: 'lifetime' }) },
 		{ phase: 'metering', batchSize: 1, thrown: cause.message, arrange: () => vi.spyOn(ledger, 'orgIsMetered').mockRejectedValue(cause) }
 	];
-	for (const { phase, batchSize, thrown, arrange } of cases) {
-		mocks.env.DRY_RUN = 'false';
-		await reset();
-		await store([plain(1)]);
-		await arrange();
-		const { fetch } = stubClassifier();
-		const outcome = await generateFeedbackDigest('UC1', { force: true }).catch((error: Error) => error.message);
-		vi.restoreAllMocks();
-		const log = logs[0].mock.calls;
-		logs = quiet();
-		expect(outcome).toEqual(thrown ?? { status: 'failed', reason: 'no-key' });
-		expect(log).toEqual([['feedback digest stopped:', { channelId: 'UC1', phase, elapsedMs: expect.any(Number), remainingMs: null, batchSize }]]);
-		const after = await world();
-		expect(after.comments).toMatchObject([{ feedbackDigestedAt: null }]);
-		expect(after.charges).toEqual([]);
-		// A missing organization key is the owner's to fix, so it also shows on the page.
-		expect(after.digests).toEqual(thrown ? [] : [expect.objectContaining({ status: 'failed', error: 'scoring' })]);
-		expect(fetch).not.toHaveBeenCalled();
-	}
-});
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(...cases), async ({ phase, batchSize, thrown, arrange }) => {
+			mocks.env.DRY_RUN = 'false';
+			await reset();
+			await store([plain(1)]);
+			await arrange();
+			const { fetch } = stubClassifier();
+			const outcome = await generateFeedbackDigest('UC1', { force: true }).catch((error: Error) => error.message);
+			vi.restoreAllMocks();
+			const log = logs[0].mock.calls;
+			logs = quiet();
+			expect(outcome).toEqual(thrown ?? { status: 'failed', reason: 'no-key' });
+			expect(log).toEqual([['feedback digest stopped:', { channelId: 'UC1', phase, elapsedMs: expect.any(Number), remainingMs: null, batchSize }]]);
+			const after = await world();
+			expect(after.comments).toMatchObject([{ feedbackDigestedAt: null }]);
+			expect(after.charges).toEqual([]);
+			// A missing organization key is the owner's to fix, so it also shows on the page.
+			expect(after.digests).toEqual(thrown ? [] : [expect.objectContaining({ status: 'failed', error: 'scoring' })]);
+			expect(fetch).not.toHaveBeenCalled();
+		})
+	);
+}, 180_000);
 
 test('an organization upgraded to unlimited mid-run owes nothing and is not held for credits', async () => {
-	await reset({}, { creditsRemaining: 0, plan: 'metered' });
-	await testDb().db.insert(stripeSubscriptionPeriods).values({ ...PERIOD, includedCredits: 0 });
-	await store([plain(1)]);
-	stubClassifier();
-	const metered = ledger.orgIsMetered;
-	vi.spyOn(ledger, 'orgIsMetered').mockImplementation(async (orgId) => {
-		const answer = await metered(orgId);
-		await testDb().db.update(organizations).set({ plan: 'lifetime' });
-		return answer;
-	});
-	expect(await generateFeedbackDigest('UC1', { force: true })).toMatchObject({ status: 'complete', creditsUsed: 0 });
-	expect((await world()).charges).toEqual([]);
-});
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 6 }), async (size) => {
+			await reset({}, { creditsRemaining: 0, plan: 'metered' });
+			await testDb().db.insert(stripeSubscriptionPeriods).values({ ...PERIOD, includedCredits: 0 });
+			await store(Array.from({ length: size }, (_, index) => plain(index + 1)));
+			stubClassifier();
+			const metered = ledger.orgIsMetered;
+			const upgrade = vi.spyOn(ledger, 'orgIsMetered').mockImplementation(async (orgId) => {
+				const answer = await metered(orgId);
+				await testDb().db.update(organizations).set({ plan: 'lifetime' });
+				return answer;
+			});
+			try {
+				expect(await generateFeedbackDigest('UC1', { force: true })).toMatchObject({ status: 'complete', creditsUsed: 0 });
+				expect((await world()).charges).toEqual([]);
+			} finally {
+				upgrade.mockRestore();
+			}
+		})
+	);
+}, 180_000);
 
 test('a preview stores what it found as its own row, and spends no credits, coverage or checkpoint', async () => {
 	await fc.assert(
@@ -598,15 +612,27 @@ const LEASE = '2099-01-01T00:00:00.000Z';
 const CLAIM = { orgId: 'org-1', refreshTokenEnc: 'enc', leaseExpiresAt: LEASE };
 
 test('a preview is only planted for the active channel its claim was made on', async () => {
-	const cases: Array<[Partial<Channel> | 'deleted', string]> = [['deleted', 'channel not found: UC1'], [{ active: 0 }, 'channel is paused'], [{ refreshTokenEnc: 'reconnected' }, 'changed under the dry-run claim']];
-	for (const [change, message] of cases) {
-		await reset({ leaseExpiresAt: LEASE });
-		await race(change);
-		await expect(startFeedbackPreview('UC1', { boundary: BOUNDARY, claim: CLAIM })).rejects.toThrow(message);
-		expect((await world()).digests).toEqual([]);
-	}
-	await reset({ leaseExpiresAt: LEASE });
-	expect(await startFeedbackPreview('UC1', { boundary: BOUNDARY, claim: CLAIM })).toBe((await world()).digests[0].id);
+	type Case = { change: Partial<Channel> | 'deleted' | null; message?: string };
+	const caseArb: fc.Arbitrary<Case> = fc.oneof(
+		fc.constant<Case>({ change: null }),
+		fc.constant<Case>({ change: 'deleted', message: 'channel not found: UC1' }),
+		fc.constant<Case>({ change: { active: 0 }, message: 'channel is paused' }),
+		fc.string().map((token): Case => ({ change: { refreshTokenEnc: `reconnected ${token}` }, message: 'changed under the dry-run claim' }))
+	);
+	await fc.assert(
+		fc.asyncProperty(caseArb, async ({ change, message }) => {
+			await reset({ leaseExpiresAt: LEASE });
+			if (change) await race(change);
+			const planted = startFeedbackPreview('UC1', { boundary: BOUNDARY, claim: CLAIM });
+			if (message) {
+				await expect(planted).rejects.toThrow(message);
+				expect((await world()).digests).toEqual([]);
+			} else {
+				const digestId = await planted;
+				expect(digestId).toBe((await world()).digests[0].id);
+			}
+		})
+	);
 });
 
 test('a preview that cannot run says why, fails its own pending row, and never touches any other row', async () => {
@@ -624,32 +650,43 @@ test('a preview that cannot run says why, fails its own pending row, and never t
 		{ message: 'not found for channel UC2', arrange: () => {}, row: 'dry-run-pending', channelId: 'UC2' },
 		...['dry-run', 'dry-run-failed', 'failed', 'complete'].map((status) => ({ message: `is ${status}, not pending`, arrange: setStatus(status), row: status }))
 	];
-	for (const { message, arrange, row = 'dry-run-failed', channelId = 'UC1', boundary = BOUNDARY, fetches = 0 } of cases) {
-		await reset({ leaseExpiresAt: LEASE });
-		await seedChannel({ id: 'UC2', leaseExpiresAt: LEASE });
-		servePage([plain(1)]);
-		stubClassifier();
-		const digestId = await startFeedbackPreview('UC1', { boundary: BOUNDARY, claim: CLAIM });
-		await arrange();
-		await expect(runFeedbackPreview(channelId, digestId, { boundary, claim: CLAIM })).rejects.toThrow(message);
-		const { digests, findings } = await world();
-		expect(digests).toMatchObject([{ id: digestId, status: row, error: row === 'dry-run-failed' && !message.includes(row) ? 'preview' : null }]);
-		expect(findings).toEqual([]);
-		expect(mocks.fetchNewComments).toHaveBeenCalledTimes(fetches);
-		expect(logs[2].mock.calls.at(-1)).toEqual([expect.any(String), channelId, digestId, expect.objectContaining({ message: expect.stringContaining(message) })]);
-	}
-});
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(...cases), async ({ message, arrange, row = 'dry-run-failed', channelId = 'UC1', boundary = BOUNDARY, fetches = 0 }) => {
+			await reset({ leaseExpiresAt: LEASE });
+			await seedChannel({ id: 'UC2', leaseExpiresAt: LEASE });
+			servePage([plain(1)]);
+			stubClassifier();
+			const digestId = await startFeedbackPreview('UC1', { boundary: BOUNDARY, claim: CLAIM });
+			await arrange();
+			await expect(runFeedbackPreview(channelId, digestId, { boundary, claim: CLAIM })).rejects.toThrow(message);
+			const { digests, findings } = await world();
+			expect(digests).toMatchObject([{ id: digestId, status: row, error: row === 'dry-run-failed' && !message.includes(row) ? 'preview' : null }]);
+			expect(findings).toEqual([]);
+			expect(mocks.fetchNewComments).toHaveBeenCalledTimes(fetches);
+			expect(logs[2].mock.calls.at(-1)).toEqual([expect.any(String), channelId, digestId, expect.objectContaining({ message: expect.stringContaining(message) })]);
+		}),
+		{ numRuns: 150 }
+	);
+}, 180_000);
 
 test('a preview failure that cannot be recorded is logged and still reported to the caller', async () => {
-	await reset();
-	const digestId = await startFeedbackPreview('UC1', { boundary: BOUNDARY });
-	const [cause, markCause] = [new Error('youtube down'), new Error('database is read-only')];
-	mocks.fetchNewComments.mockRejectedValue(cause);
-	vi.spyOn(testDb().db, 'update').mockImplementation(() => {
-		throw markCause;
-	});
-	await expect(runFeedbackPreview('UC1', digestId, { boundary: BOUNDARY })).rejects.toBe(cause);
-	expect(logs[2].mock.calls).toEqual([[expect.any(String), 'UC1', digestId, cause], [expect.any(String), digestId, markCause]]);
+	await fc.assert(
+		fc.asyncProperty(fc.string(), fc.string(), async (why, whyMark) => {
+			await reset();
+			const digestId = await startFeedbackPreview('UC1', { boundary: BOUNDARY });
+			const [cause, markCause] = [new Error(`youtube down ${why}`), new Error(`database is read-only ${whyMark}`)];
+			mocks.fetchNewComments.mockRejectedValue(cause);
+			const update = vi.spyOn(testDb().db, 'update').mockImplementation(() => {
+				throw markCause;
+			});
+			try {
+				await expect(runFeedbackPreview('UC1', digestId, { boundary: BOUNDARY })).rejects.toBe(cause);
+				expect(logs[2].mock.calls).toEqual([[expect.any(String), 'UC1', digestId, cause], [expect.any(String), digestId, markCause]]);
+			} finally {
+				update.mockRestore();
+			}
+		})
+	);
 });
 
 test('a digest is due on its cadence, and a requested history scan is always due', async () => {
