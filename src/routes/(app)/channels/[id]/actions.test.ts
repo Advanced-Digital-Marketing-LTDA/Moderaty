@@ -125,13 +125,20 @@ test('the sensitivity becomes the chosen level, and any other value is refused a
 });
 
 test('a sensitivity that cannot be saved is reported without the database detail', async () => {
-	await arrange();
-	vi.spyOn(testDb().db, 'update').mockImplementation(() => {
-		throw new Error(SECRET);
-	});
-	const reply = await submit(actions.setToneLevel, { fields: { channelId: 'UC1', toneLevel: '2' } });
-	expect(reply).toMatchObject({ status: 502, data: { error: expect.stringMatching(/\w/) } });
-	expectHiddenCause(reply);
+	await fc.assert(
+		fc.asyncProperty(fc.option(fc.constantFrom(1, 2), { nil: null }), fc.constantFrom('1', '2'), roleArb, async (toneLevel, chosen, role) => {
+			await arrange({ channel: { toneLevel } });
+			const before = await everything();
+			const broken = vi.spyOn(testDb().db, 'update').mockImplementation(() => {
+				throw new Error(SECRET);
+			});
+			const reply = await submit(actions.setToneLevel, { fields: { channelId: 'UC1', toneLevel: chosen }, user: userOf(role) });
+			broken.mockRestore();
+			expect(reply).toMatchObject({ status: 502, data: { error: expect.stringMatching(/\w/) } });
+			expectHiddenCause(reply);
+			expect(await everything()).toEqual(before);
+		})
+	);
 });
 
 test('each protection is on exactly when its box is ticked, whatever it was before', async () => {
@@ -248,14 +255,18 @@ test('a history request whose access check fails at any step is reported as unve
 });
 
 test('a stored key that cannot be read, or a lost organization, is an unverified check too', async () => {
-	for (const org of [{ plan: 'lifetime', openaiKeyEnc: 'not-ciphertext' }, null]) {
-		await arrange({ org: org ?? {} });
-		if (!org) await testDb().db.delete(organizations).where(eq(organizations.id, 'org-1'));
-		const before = await everything();
-		expect(await submit(actions.analyzeHistory, { fields: { channelId: 'UC1', months: '3' } })).toMatchObject({ status: 503, data: { scope: 'history' } });
-		expect(await everything()).toEqual(before);
-		expect(logs.error).toHaveBeenCalledWith(expect.any(String), 'UC1', expect.any(Error));
-	}
+	// A string is a stored key that cannot be decrypted; null is an organization that is gone.
+	const damage = fc.option(fc.stringMatching(/^[a-z-]{1,24}$/));
+	await fc.assert(
+		fc.asyncProperty(damage, presetArb.map(String), async (unreadable, months) => {
+			await arrange({ org: unreadable === null ? {} : { plan: 'lifetime', openaiKeyEnc: unreadable } });
+			if (unreadable === null) await testDb().db.delete(organizations).where(eq(organizations.id, 'org-1'));
+			const before = await everything();
+			expect(await submit(actions.analyzeHistory, { fields: { channelId: 'UC1', months } })).toMatchObject({ status: 503, data: { scope: 'history' } });
+			expect(await everything()).toEqual(before);
+			expect(logs.error).toHaveBeenCalledWith(expect.any(String), 'UC1', expect.any(Error));
+		})
+	);
 });
 
 const previewArb = fc.record({
@@ -356,37 +367,41 @@ test('of any number of simultaneous previews exactly one runs', async () => {
 });
 
 test('a refused preview that cannot give the free run back says both, and one that cannot start hides the cause', async () => {
-	const request = () => submit(actions.dryRun, { fields: { channelId: 'UC1' } });
+	const request = (months: string) => submit(actions.dryRun, { fields: { channelId: 'UC1', months } });
 	const unpaidAndBusy = { org: { creditsRemaining: null }, channel: REFUSED.busy };
-	await arrange(unpaidAndBusy);
-	const usual = String((await request()).data!.error);
-	expect(logs.error).not.toHaveBeenCalled();
 	const LOST = {
 		'the release fails': { trigger: `BEFORE UPDATE ON organizations WHEN NEW.free_dry_run_used_at IS NULL BEGIN SELECT RAISE(ABORT, '${SECRET}'); END`, logged: { orgId: 'org-1', cause: expect.any(Error) } },
 		'a newer claim holds the run': { trigger: `AFTER UPDATE ON organizations WHEN NEW.free_dry_run_used_at IS NOT NULL BEGIN UPDATE organizations SET free_dry_run_used_at = 'newer' WHERE id = NEW.id; END`, logged: { orgId: 'org-1' } }
 	};
-	for (const { trigger, logged } of Object.values(LOST)) {
-		await arrange(unpaidAndBusy);
-		await testDb().client.execute(`CREATE TRIGGER lose_run ${trigger}`);
-		try {
-			const lost = String((await request()).data!.error);
-			expect(lost.startsWith(usual)).toBe(true);
-			expect(lost.length).toBeGreaterThan(usual.length);
-			expect(lost).not.toContain(SECRET);
-			expect(logs.error.mock.calls).toEqual([[expect.any(String), logged]]);
-		} finally {
-			await testDb().client.execute('DROP TRIGGER lose_run');
-		}
-	}
+	await fc.assert(
+		fc.asyncProperty(presetArb.map(String), fc.constantFrom(...(Object.keys(LOST) as (keyof typeof LOST)[])), async (months, lossName) => {
+			await arrange(unpaidAndBusy);
+			const usual = String((await request(months)).data!.error);
+			expect(logs.error).not.toHaveBeenCalled();
+			const { trigger, logged } = LOST[lossName];
+			await arrange(unpaidAndBusy);
+			await testDb().client.execute(`CREATE TRIGGER lose_run ${trigger}`);
+			try {
+				const lost = String((await request(months)).data!.error);
+				expect(lost.startsWith(usual)).toBe(true);
+				expect(lost.length).toBeGreaterThan(usual.length);
+				expect(lost).not.toContain(SECRET);
+				expect(logs.error.mock.calls).toEqual([[expect.any(String), logged]]);
+			} finally {
+				await testDb().client.execute('DROP TRIGGER lose_run');
+			}
 
-	await arrange();
-	vi.spyOn(testDb().db, 'update').mockImplementation(() => {
-		throw new Error(SECRET);
-	});
-	const reply = await request();
-	expect(reply).toEqual({ status: 500, data: { scope: 'dryRun', channelId: 'UC1', error: expect.stringMatching(/\w/) } });
-	expectHiddenCause(reply);
-	expect(mocks.runChannel).not.toHaveBeenCalled();
+			await arrange();
+			const broken = vi.spyOn(testDb().db, 'update').mockImplementation(() => {
+				throw new Error(SECRET);
+			});
+			const reply = await request(months);
+			broken.mockRestore();
+			expect(reply).toEqual({ status: 500, data: { scope: 'dryRun', channelId: 'UC1', error: expect.stringMatching(/\w/) } });
+			expectHiddenCause(reply);
+			expect(mocks.runChannel).not.toHaveBeenCalled();
+		})
+	);
 });
 
 /** One row in every table a channel owns, so a partial erase shows. */

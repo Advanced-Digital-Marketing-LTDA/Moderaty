@@ -186,7 +186,8 @@ test('blocked lists page independently with bounded payloads and visible continu
 		}
 	}
 
-	const count = fc.integer({ min: 0, max: 230 });
+	// Half the draws sit on the page boundary.
+	const count = fc.oneof(fc.integer({ min: 0, max: 230 }), fc.constantFrom(99, 100, 101));
 	await fc.assert(
 		fc.asyncProperty(count, count, async (dispatching, blocked) => {
 			await seedChannels();
@@ -216,7 +217,7 @@ test('blocked lists page independently with bounded payloads and visible continu
 			const offered = (await loadPage()).entries.filter((entry) => entry.action === 'hold').map((entry) => [entry.commentId, entry.undoable]);
 			expect(Object.fromEntries(offered)).toEqual({ 'z-dispatch': null, 'z-restore': 'full' });
 		}),
-		{ numRuns: 100, examples: [[101, 101], [99, 100]] }
+		{ numRuns: 100 }
 	);
 });
 
@@ -224,10 +225,11 @@ test('following the cursor visits every entry once, newest first, even while new
 	const actions = ['hold', 'approve', 'reject', 'restore', 'ban', 'delete'];
 	await fc.assert(
 		fc.asyncProperty(
-			fc.integer({ min: 150, max: 450 }),
-			fc.integer({ min: 1, max: 90 }),
-			fc.integer({ min: 1, max: 997 }),
-			fc.integer({ min: 40, max: 120 }),
+			// Each is drawn at its edge often: one full page exactly and one over, all ties and almost none.
+			fc.oneof(fc.integer({ min: 150, max: 450 }), fc.constantFrom(200, 201)),
+			fc.oneof(fc.integer({ min: 1, max: 90 }), fc.constantFrom(1, 90)),
+			fc.oneof(fc.integer({ min: 1, max: 997 }), fc.constantFrom(1, 7)),
+			fc.oneof(fc.integer({ min: 40, max: 120 }), fc.constant(40)),
 			async (count, times, step, pool) => {
 				await seedChannels();
 				// Few distinct times in a scrambled order: ties and out-of-order clocks.
@@ -253,7 +255,7 @@ test('following the cursor visits every entry once, newest first, even while new
 				expect(seen).toEqual(rows.map((row) => [row.id, undoable(undefined, row.action, rows.find((other) => other.commentId === row.commentId) === row)]));
 			}
 		),
-		{ numRuns: 100, examples: [[200, 1, 1, 40], [201, 90, 7, 40]] }
+		{ numRuns: 100 }
 	);
 });
 

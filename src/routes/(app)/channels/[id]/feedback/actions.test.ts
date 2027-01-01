@@ -245,27 +245,31 @@ test('a preview starts once on a usable channel and answers before it finishes, 
 });
 
 test('a preview that cannot be claimed, or whose claim cannot be released, is reported without its cause', async () => {
-	await arrange();
-	const update = testDb().db.update.bind(testDb().db);
-	const broken = vi.spyOn(testDb().db, 'update').mockImplementation(() => {
-		throw new Error(SECRET);
-	});
-	const reply = await post('dryRun', { months: '3' });
-	expect(reply).toEqual({ status: 500, data: { scope: 'feedbackDryRun', error: expect.stringMatching(/could not be started/) } });
-	expect(JSON.stringify(reply)).not.toContain(SECRET);
-	expect(logs.error.mock.calls).toEqual([[expect.any(String), 'UC1', expect.objectContaining({ message: SECRET })]]);
-	expect(mocks.startFeedbackPreview).not.toHaveBeenCalled();
+	await fc.assert(
+		fc.asyncProperty(presetArb.map(String), async (months) => {
+			await arrange();
+			const update = testDb().db.update.bind(testDb().db);
+			const broken = vi.spyOn(testDb().db, 'update').mockImplementation(() => {
+				throw new Error(SECRET);
+			});
+			const reply = await post('dryRun', { months });
+			expect(reply).toEqual({ status: 500, data: { scope: 'feedbackDryRun', error: expect.stringMatching(/could not be started/) } });
+			expect(JSON.stringify(reply)).not.toContain(SECRET);
+			expect(logs.error.mock.calls).toEqual([[expect.any(String), 'UC1', expect.objectContaining({ message: SECRET })]]);
+			expect(mocks.startFeedbackPreview).not.toHaveBeenCalled();
 
-	broken.mockImplementation(((table: typeof channels) => ({
-		set: (values: Partial<typeof channels.$inferInsert>) => {
-			if (values.leaseExpiresAt === null) throw new Error(SECRET);
-			return update(table).set(values);
-		}
-	})) as unknown as typeof update);
-	logs.error.mockClear();
-	expect(await post('dryRun', { months: '3' })).toMatchObject({ ok: true });
-	await vi.waitFor(() => expect(logs.error.mock.calls).toEqual([[expect.any(String), 'UC1', expect.objectContaining({ message: SECRET })]]));
-	broken.mockRestore();
+			broken.mockImplementation(((table: typeof channels) => ({
+				set: (values: Partial<typeof channels.$inferInsert>) => {
+					if (values.leaseExpiresAt === null) throw new Error(SECRET);
+					return update(table).set(values);
+				}
+			})) as unknown as typeof update);
+			logs.error.mockClear();
+			expect(await post('dryRun', { months })).toMatchObject({ ok: true });
+			await vi.waitFor(() => expect(logs.error.mock.calls).toEqual([[expect.any(String), 'UC1', expect.objectContaining({ message: SECRET })]]));
+			broken.mockRestore();
+		})
+	);
 });
 
 test('evidence shows the words its digest read, asks first when they are abusive, and says nothing about who wrote them', async () => {

@@ -258,7 +258,7 @@ test('a failed restore gives a fresh claim back only when YouTube certainly did 
 					if (!reached && kind !== 'recovery') await expect(reply).rejects.toThrow();
 					else {
 						const settled = await reply;
-						expect(settled).toEqual({ status: 500, data: { error: expect.stringMatching(says ?? /will retry on the next moderation run/) } });
+						expect(settled).toEqual({ status: 500, data: { error: expect.stringMatching(says ?? 'will retry on the next moderation run') } });
 						expect(JSON.stringify(settled)).not.toContain(SECRET);
 						expect(failures()).toContainEqual([expect.any(String), 'c1', expect.any(Error)]);
 					}
@@ -309,21 +309,23 @@ test('a restore overtaken by a newer decision neither writes over it nor release
 });
 
 test('a restore that cannot be recorded whole changes nothing, and a recovery then says to check the log', async () => {
-	for (const kind of ['undo', 'recoverRestore'] as const) {
-		await reset();
-		await seedComment('c1', { status: kind === 'undo' ? 'rejected' : 'restoring' });
-		const before = await snapshot(TABLES);
-		await testDb().client.execute(`CREATE TRIGGER fail_binding BEFORE UPDATE OF restore_intent_id ON comments WHEN NEW.restore_intent_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'binding failed'); END`);
-		try {
-			if (kind === 'undo') await expect(undo('c1')).rejects.toThrow();
-			else expect(await recover('c1', '')).toEqual({ status: 500, data: { error: expect.stringMatching(/check whether a restore request was recorded/) } });
-		} finally {
-			await testDb().client.execute('DROP TRIGGER fail_binding');
-		}
-		expect(await snapshot(TABLES)).toEqual(before);
-		expect(youtube.requests).toEqual([]);
-	}
-	expect(vi.mocked(console.error).mock.calls).toEqual([[expect.any(String), CLAIM_CHANNEL, expect.any(Error)]]);
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('undo', 'recoverRestore'), fc.constantFrom(...COMMENT_DECIDERS), async (kind, decidedBy) => {
+			await reset();
+			await seedComment('c1', { status: kind === 'undo' ? 'rejected' : 'restoring', decidedBy });
+			const before = await snapshot(TABLES);
+			await testDb().client.execute(`CREATE TRIGGER fail_binding BEFORE UPDATE OF restore_intent_id ON comments WHEN NEW.restore_intent_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'binding failed'); END`);
+			try {
+				if (kind === 'undo') await expect(undo('c1')).rejects.toThrow();
+				else expect(await recover('c1', '')).toEqual({ status: 500, data: { error: expect.stringMatching(/check whether a restore request was recorded/) } });
+			} finally {
+				await testDb().client.execute('DROP TRIGGER fail_binding');
+			}
+			expect(await snapshot(TABLES)).toEqual(before);
+			expect(youtube.requests).toEqual([]);
+			expect(vi.mocked(console.error).mock.calls).toEqual(kind === 'undo' ? [] : [[expect.any(String), CLAIM_CHANNEL, expect.any(Error)]]);
+		})
+	);
 });
 
 test('erasing handles clears every one stored for this channel, and nothing else, or nothing at all when it fails', async () => {

@@ -110,7 +110,7 @@ test('reply checks read as paused exactly on a Pacific day with a quota refusal'
 	await testDb().db.insert(channels).values({ id: 'UC1', userId: TEST_OWNER.id, orgId: TEST_OWNER.orgId, title: 't', refreshTokenEnc: 'enc' });
 	const day = 24 * 3_600_000;
 	await fc.assert(
-		fc.asyncProperty(fc.integer({ min: -2, max: 1 }), fc.boolean(), fc.nat(), async (offset, refused, units) => {
+		fc.asyncProperty(fc.integer({ min: -2, max: 1 }), fc.boolean(), fc.oneof(fc.constant(0), fc.nat()), async (offset, refused, units) => {
 			await wipeTables(['youtube_quota_usage']);
 			const stamped = pacificDay(Date.parse(NOW) + offset * day);
 			await testDb().db.insert(youtubeQuotaUsage).values({ day: stamped, units, exhaustedAt: refused ? NOW : null });
@@ -119,7 +119,7 @@ test('reply checks read as paused exactly on a Pacific day with a quota refusal'
 
 			expect(data.replyPause).toBe(refused && offset === 0 ? 'paused-quota-today' : null);
 		}),
-		{ numRuns: 100, examples: [[0, true, 0]] }
+		{ numRuns: 100 }
 	);
 });
 

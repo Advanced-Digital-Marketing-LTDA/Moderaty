@@ -60,7 +60,7 @@ test('the queue holds exactly this channel’s pending comments, newest first, w
 
 test('a queue longer than the page holds only the newest hundred', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.integer({ min: 90, max: 130 }), async (count) => {
+		fc.asyncProperty(fc.oneof(fc.integer({ min: 90, max: 130 }), fc.constant(101)), async (count) => {
 			await seedChannels();
 			await testDb().db.insert(comments).values(
 				Array.from({ length: count }, (_, index) => ({ id: `c${index}`, channelId: 'UCmine', text: 't', publishedAt: at(index), status: 'pending', decidedBy: 'ai' }))
@@ -68,7 +68,7 @@ test('a queue longer than the page holds only the newest hundred', async () => {
 			const { pending } = await queue('UCmine');
 			expect(pending.map((row) => row.id)).toEqual(Array.from({ length: Math.min(count, 100) }, (_, index) => `c${count - 1 - index}`));
 		}),
-		{ numRuns: 100, examples: [[101]] }
+		{ numRuns: 100 }
 	);
 });
 

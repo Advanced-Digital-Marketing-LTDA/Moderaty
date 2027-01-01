@@ -432,8 +432,14 @@ test('a database outage yields the maintenance page with no forms; a missing org
 
 test('an outage on the first statement is reported as maintenance', async () => {
 	await seedOrg();
-	vi.spyOn(testDb().client, 'execute').mockRejectedValue(new Error('hrana 502'));
-	expect((await loadData()).maintenance).toBe(true);
+	await fc.assert(
+		fc.asyncProperty(fc.string({ minLength: 1, maxLength: 40 }), fc.constantFrom('member', 'admin', 'owner'), async (cause, orgRole) => {
+			const down = vi.spyOn(testDb().client, 'execute').mockRejectedValue(new Error(cause));
+			const data = await loadData({ ...OWNER, orgRole });
+			down.mockRestore();
+			expect(data.maintenance).toBe(true);
+		})
+	);
 });
 
 const sentinelArb = fc.stringMatching(/^secret[a-z0-9]{6}$/);

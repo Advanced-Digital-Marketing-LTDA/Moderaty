@@ -88,18 +88,24 @@ test('after any series of saves the enable time is that of the last switch from 
 
 test('a save that fails, or whose channel disappears meanwhile, is reported and the cause stays on the server', async () => {
 	const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-	await arrange();
-	const before = await snapshot(TABLES);
-	const update = vi.spyOn(testDb().db, 'update').mockImplementation(() => {
-		throw new Error('raw upstream detail');
-	});
-	const failed = await save(TICKED);
-	expect(failed).toEqual({ status: 502, data: { scope: 'replies', channelId: 'UC1', error: expect.stringMatching(/\w/) } });
-	expect(JSON.stringify(failed)).not.toContain('raw upstream detail');
-	expect(error.mock.calls).toEqual([[expect.any(String), 'UC1', expect.objectContaining({ message: 'raw upstream detail' })]]);
-	expectInformativeLogs(error);
-	expect(await snapshot(TABLES)).toEqual(before);
+	await fc.assert(
+		fc.asyncProperty(boxArb, fc.stringMatching(/^upstream [a-z]{6,12}$/), async (enabled, cause) => {
+			await arrange();
+			error.mockClear();
+			const before = await snapshot(TABLES);
+			const update = vi.spyOn(testDb().db, 'update').mockImplementation(() => {
+				throw new Error(cause);
+			});
+			const failed = await save(enabled);
+			expect(failed).toEqual({ status: 502, data: { scope: 'replies', channelId: 'UC1', error: expect.stringMatching(/\w/) } });
+			expect(JSON.stringify(failed)).not.toContain(cause);
+			expect(error.mock.calls).toEqual([[expect.any(String), 'UC1', expect.objectContaining({ message: cause })]]);
+			expectInformativeLogs(error);
+			expect(await snapshot(TABLES)).toEqual(before);
 
-	update.mockImplementation((() => ({ set: () => ({ where: () => ({ returning: async () => [] }) }) })) as never);
-	expect(await save(TICKED)).toEqual({ status: 404, data: { scope: 'replies', channelId: 'UC1', error: expect.stringMatching(/not found/) } });
+			update.mockImplementation((() => ({ set: () => ({ where: () => ({ returning: async () => [] }) }) })) as never);
+			expect(await save(enabled)).toEqual({ status: 404, data: { scope: 'replies', channelId: 'UC1', error: expect.stringMatching(/not found/) } });
+			update.mockRestore();
+		})
+	);
 });

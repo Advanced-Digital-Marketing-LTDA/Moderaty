@@ -67,15 +67,15 @@ test('Generate now runs one digest under the channel’s claim and tells the own
 				expect(await row()).toEqual({ ...before, leaseExpiresAt: leaseLost ? stolen : null });
 
 				// Nothing retries a manual channel, unless its history scan is still draining.
-				const retry = channel.feedbackCadence === 'manual' && !channel.feedbackHistoryBoundary ? 'Generate now' : 'automatically';
+				const nextTry = channel.feedbackCadence === 'manual' && !channel.feedbackHistoryBoundary ? 'Generate now' : 'automatically';
 				const reason = 'reason' in result ? result.reason : undefined;
 				if (result.status === 'complete' || result.status === 'empty') {
 					expect(reply).toEqual({ ok: true, scope: 'digest', message: expect.any(String) });
 					if ('findings' in result) expect(reply.message).toMatch(new RegExp(`${result.findings}.*${result.commentsClassified}`));
 					expect(/continues in the background|runs automatically/.test(String(reply.message))).toBe('historyRemaining' in result && result.historyRemaining);
 				} else if (reason === 'unpaid') failed(402, /paused.*credits/);
-				else if (result.status === 'deferred') failed(409, new RegExp(`${reason ?? 'busy'}.*${retry}`));
-				else if (result.status === 'failed') failed(502, new RegExp(`${reason ?? 'error'}.*${retry}`));
+				else if (result.status === 'deferred') failed(409, new RegExp(`${reason ?? 'busy'}.*${nextTry}`));
+				else if (result.status === 'failed') failed(502, new RegExp(`${reason ?? 'error'}.*${nextTry}`));
 				else if (result.status === 'throws') {
 					failed(502, /failed/);
 					expect(JSON.stringify(reply)).not.toContain(SECRET);

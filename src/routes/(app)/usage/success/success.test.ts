@@ -221,12 +221,16 @@ test('when Stripe cannot be read, an unknown id is no purchase and anything else
 });
 
 test('without a session, a database or a sign-in there is nothing to report and Stripe is not asked', async () => {
-	await fresh();
-	const none = await loadPage(null);
-	expect(OUTCOMES.filter((o) => none[o])).toEqual([]);
-	expect(none.maintenance).toBe(false);
-	const url = new URL('http://localhost/usage/success?session_id=cs_1');
-	await expect(load({ locals: { dbDown: true }, url } as never)).resolves.toMatchObject({ maintenance: true, user: null, granted: false });
-	await expect(load({ locals: { user: null }, url } as never)).rejects.toMatchObject({ status: 401 });
-	expect(mocks.sessionsRetrieve).not.toHaveBeenCalled();
+	await fc.assert(
+		fc.asyncProperty(fc.stringMatching(/^cs_[A-Za-z0-9_]{1,24}$/), fc.constantFrom('free', 'lifetime'), async (sessionId, plan) => {
+			await fresh(plan);
+			const none = await loadPage(null);
+			expect(OUTCOMES.filter((o) => none[o])).toEqual([]);
+			expect(none.maintenance).toBe(false);
+			const url = new URL(`http://localhost/usage/success?session_id=${sessionId}`);
+			await expect(load({ locals: { dbDown: true }, url } as never)).resolves.toMatchObject({ maintenance: true, user: null, granted: false });
+			await expect(load({ locals: { user: null }, url } as never)).rejects.toMatchObject({ status: 401 });
+			expect(mocks.sessionsRetrieve).not.toHaveBeenCalled();
+		})
+	);
 });

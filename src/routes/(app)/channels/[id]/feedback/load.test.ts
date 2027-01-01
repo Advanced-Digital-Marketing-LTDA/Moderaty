@@ -161,17 +161,25 @@ test('the page gets the channel’s own state and settings, and none of its secr
 
 test('the page belongs to the team, survives an outage, and fails loudly when the billing state cannot be read', async () => {
 	const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-	await arrange();
-	await expect(read('', { user: null })).rejects.toMatchObject({ status: 401 });
-	await expect(read('', undefined, 'UC-missing')).rejects.toMatchObject({ status: 404 });
-	expect(await read('', { user: null, dbDown: true })).toEqual({ ch: { id: 'UC1', title: '' }, maintenance: true });
-	await testDb().db.update(channels).set({ orgId: 'org-2' }).where(eq(channels.id, 'UC1'));
-	await expect(read()).rejects.toMatchObject({ status: 404 });
-	expect(error).not.toHaveBeenCalled();
-	await arrange({}, null);
-	await expect(read()).rejects.toMatchObject({ status: 500, body: { message: expect.stringMatching(/billing state/) } });
-	expect(error.mock.calls).toEqual([[expect.any(String), 'org-1', expect.any(Error)]]);
-	expectInformativeLogs(error);
+	const query = fc.oneof(fc.constant(''), fc.integer({ min: 1, max: 500 }).map((before) => `?before=${before}`), fc.stringMatching(/^\?[a-z]{1,6}=[a-z0-9]{0,6}$/));
+	const elsewhere = fc.stringMatching(/^org-[a-z]{2,8}$/);
+	const missing = fc.stringMatching(/^UC-[a-z0-9]{1,8}$/);
+	await fc.assert(
+		fc.asyncProperty(query, elsewhere, missing, async (asked, orgId, unknown) => {
+			await arrange();
+			error.mockClear();
+			await expect(read(asked, { user: null })).rejects.toMatchObject({ status: 401 });
+			await expect(read(asked, undefined, unknown)).rejects.toMatchObject({ status: 404 });
+			expect(await read(asked, { user: null, dbDown: true })).toEqual({ ch: { id: 'UC1', title: '' }, maintenance: true });
+			await testDb().db.update(channels).set({ orgId }).where(eq(channels.id, 'UC1'));
+			await expect(read(asked)).rejects.toMatchObject({ status: 404 });
+			expect(error).not.toHaveBeenCalled();
+			await arrange({}, null);
+			await expect(read(asked)).rejects.toMatchObject({ status: 500, body: { message: expect.stringMatching(/billing state/) } });
+			expect(error.mock.calls).toEqual([[expect.any(String), 'org-1', expect.any(Error)]]);
+			expectInformativeLogs(error);
+		})
+	);
 });
 
 test('however long the history is, a page reads a bounded number of digests in a fixed number of queries', async () => {
@@ -185,7 +193,12 @@ test('however long the history is, a page reads a bounded number of digests in a
 		execute.mockRestore();
 		return { count, largest: Math.max(...sizes) };
 	};
-	const [short, long] = [await cost(PAGE * 2), await cost(PAGE * 4)];
-	expect(long).toEqual(short);
-	expect(long.largest).toBeLessThanOrEqual(PAGE + 1);
+	const short = await cost(PAGE * 2);
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: PAGE * 2, max: PAGE * 4 }), async (digests) => {
+			const long = await cost(digests);
+			expect(long).toEqual(short);
+			expect(long.largest).toBeLessThanOrEqual(PAGE + 1);
+		})
+	);
 });

@@ -211,15 +211,20 @@ test('a handle is protected only after YouTube confirms it for the channel’s c
 });
 
 test('a handle that cannot be removed stays protected and the cause stays on the server', async () => {
-	await arrange();
-	const [{ id }] = await addHandles('UC1', ['someuser']);
-	const before = await snapshot(TABLES);
-	vi.spyOn(testDb().db, 'delete').mockImplementation(() => {
-		throw new Error(SECRET);
-	});
-	const reply = await submit(actions.removeHandle, { id: 'UC1', fields: { handleId: String(id) } });
-	expect(reply).toEqual({ status: 503, data: { error: expect.stringMatching(/not changed/) } });
-	expect(JSON.stringify(reply)).not.toContain(SECRET);
-	expect(error.mock.calls).toEqual([[expect.any(String), 'UC1', expect.objectContaining({ message: SECRET })]]);
-	expect(await snapshot(TABLES)).toEqual(before);
+	await fc.assert(
+		fc.asyncProperty(fc.uniqueArray(handleArb, { minLength: 1, maxLength: 5 }), fc.nat(), fc.stringMatching(/^diagnostic [a-z]{6,12}$/), async (handles, pick, cause) => {
+			await arrange();
+			const added = await addHandles('UC1', handles);
+			const before = await snapshot(TABLES);
+			const broken = vi.spyOn(testDb().db, 'delete').mockImplementation(() => {
+				throw new Error(cause);
+			});
+			const reply = await submit(actions.removeHandle, { id: 'UC1', fields: { handleId: String(added[pick % added.length].id) } });
+			broken.mockRestore();
+			expect(reply).toEqual({ status: 503, data: { error: expect.stringMatching(/not changed/) } });
+			expect(JSON.stringify(reply)).not.toContain(cause);
+			expect(error.mock.calls).toEqual([[expect.any(String), 'UC1', expect.objectContaining({ message: cause })]]);
+			expect(await snapshot(TABLES)).toEqual(before);
+		})
+	);
 });

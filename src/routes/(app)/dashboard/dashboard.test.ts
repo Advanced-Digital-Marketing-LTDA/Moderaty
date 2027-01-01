@@ -106,15 +106,21 @@ test('the deployment’s dry-run flag is passed through', async () => {
 			testEnv.DRY_RUN = String(dryRun);
 			expect((await open()).dryRunDeployment).toBe(dryRun);
 		}),
-		{ numRuns: 100, examples: [[true], [false]] }
+		{ numRuns: 100 }
 	);
 });
 
 const MAINTENANCE = { chs: [], stats: [], bans: [], maintenance: true, orgRole: null };
 
 test('a signed-out request is refused, while an outage is answered without asking who is there', async () => {
-	await expect(open({ user: null })).rejects.toMatchObject({ status: 401 });
-	expect(await open({ user: null, dbDown: true })).toEqual(MAINTENANCE);
+	// Whoever the request claims nothing about: no user, and any other locals.
+	const extra = fc.dictionary(fc.stringMatching(/^x[a-z]{1,6}$/), fc.anything(), { maxKeys: 3 });
+	await fc.assert(
+		fc.asyncProperty(extra, fc.constantFrom(null, undefined), async (other, nobody) => {
+			await expect(open({ ...other, user: nobody })).rejects.toMatchObject({ status: 401 });
+			expect(await open({ ...other, user: nobody, dbDown: true })).toEqual(MAINTENANCE);
+		})
+	);
 });
 
 test('a database failure part-way degrades to maintenance and is logged, while a deliberate HTTP error passes through', async () => {
