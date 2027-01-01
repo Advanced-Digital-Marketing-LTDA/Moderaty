@@ -360,7 +360,9 @@ test('a channel deleted, moved, or replanted mid-run keeps nothing from the outd
 		fc.asyncProperty(changeArb, stateArb, fc.constantFrom('classifying', 'fetching an empty page', 'fetching an unreadable page'), async (change, state, moment) => {
 			await reset({ ...state, feedbackHistoryBoundary: BOUNDARY });
 			let changed: Awaited<ReturnType<typeof world>> | undefined;
-			const strike = async () => void (changed ??= await race(change));
+			const strike = async () => {
+				changed ??= await race(change);
+			};
 			mocks.fetchNewComments.mockImplementation(async () => {
 				if (moment !== 'classifying') await strike();
 				if (moment === 'fetching an unreadable page') throw new Error('unreadable');
@@ -385,7 +387,11 @@ test('a channel deleted during a stored digest leaves no digest behind', async (
 		await reset();
 		await store(Array.from({ length: size }, (_, index) => plain(index)));
 		let changed: Awaited<ReturnType<typeof world>> | undefined;
-		stubClassifier({ beforeReply: async () => void (changed ??= await race('deleted')) });
+		stubClassifier({
+			beforeReply: async () => {
+				changed ??= await race('deleted');
+			}
+		});
 		expect(await generateFeedbackDigest('UC1', { force: true })).toEqual({ status: 'failed', reason: 'error' });
 		expect(await world()).toEqual({ ...changed!, charges: expect.any(Array), credits: expect.any(Number) });
 	}

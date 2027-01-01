@@ -72,7 +72,8 @@ test('after any series of saves the enable time is that of the last switch from 
 			const neighbour = await rowOf('UC2');
 			let [expected, now] = [(await rowOf('UC1'))!, Date.now()];
 			for (const [box, wait] of saves) {
-				vi.setSystemTime((now += wait));
+				now += wait;
+				vi.setSystemTime(now);
 				expect(await save(box)).toMatchObject({ ok: true, scope: 'replies' });
 				const at = new Date(now).toISOString();
 				if (box !== TICKED) expected = { ...expected, ...OFF };

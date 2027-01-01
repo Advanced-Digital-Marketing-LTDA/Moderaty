@@ -149,7 +149,7 @@ test('a failed decision returns to the queue only when YouTube certainly did not
 			if (fault === 'outcome unknown') remote.intercept = async () => { throw new Error(SECRET); };
 			if (fault === 'channel paused during the write') remote.intercept = async () => void (await pause());
 			if (fault === 'save fails') await testDb().client.execute(`CREATE TRIGGER fail_save BEFORE UPDATE ON comments WHEN NEW.status IN ('approved', 'rejected', 'deleted') BEGIN SELECT RAISE(ABORT, 'save failed'); END`);
-			let reply;
+			let reply: Awaited<ReturnType<typeof press>>;
 			try {
 				reply = await press(verb, 'c1');
 			} finally {
