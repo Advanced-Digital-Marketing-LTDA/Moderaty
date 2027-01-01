@@ -1,8 +1,10 @@
 import fc from 'fast-check';
 import { test, expect } from './support/fixture';
-import { expectSafeOutsideLinks, expectWorkingContents, openPage, widthArb } from './support/pages';
+import { expectNoSidewaysScroll, expectSafeOutsideLinks, expectWorkingContents, openPage, widthArb } from './support/pages';
 
 const path = '/guides/youtube-comment-moderation-settings/';
+// The APP_URL that support/server.mjs gives the app.
+const siteOrigin = 'https://moderaty.invalid';
 
 test('the settings guide can be found, navigated and read at any width', async ({ app, page }) => {
 	await fc.assert(
@@ -10,8 +12,10 @@ test('the settings guide can be found, navigated and read at any width', async (
 			await openPage(page, `${app.baseURL}/guides/`, width);
 			await page.locator(`a[href="${path}"]`).click();
 			await expect(page).toHaveURL(`${app.baseURL}${path}`);
-			await openPage(page, `${app.baseURL}${path}`, width);
-			await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', new RegExp(`^https://[^/]+${path}$`));
+			// Checked on the page the click led to, without a reload.
+			await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', `${siteOrigin}${path}`);
+			await page.waitForLoadState('networkidle');
+			await expectNoSidewaysScroll(page, path);
 			await expectSafeOutsideLinks(page.locator('article.blog-article a[href^="https://"]'));
 			await expectWorkingContents(page, picks);
 		}),
