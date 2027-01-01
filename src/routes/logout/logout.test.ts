@@ -61,5 +61,19 @@ test('signing out ends that session and no other, and the browser forgets it, ev
 });
 
 test('opening the address signs nobody out and leads to the sign-in page', async () => {
-	expect(await thrownBy(() => load({} as Parameters<typeof load>[0]))).toMatchObject({ status: 308, location: '/login' });
+	await fc.assert(
+		fc.asyncProperty(fc.boolean(), fc.boolean(), fc.integer({ min: 0, max: 3 }), async (signedIn, hasCookie, others) => {
+			await wipeTables(TABLES);
+			await seedUser(TEST_OWNER.id);
+			const sessions = await Promise.all(Array.from({ length: others + 1 }, () => createSession(TEST_OWNER.id)));
+			const cookies = makeCookies();
+			if (hasCookie) cookies.set(SESSION_COOKIE, sessions[0].token, { path: '/' });
+			const locals = { user: signedIn ? TEST_OWNER : null };
+
+			expect(await thrownBy(() => load({ cookies, locals } as never))).toMatchObject({ status: 308, location: '/login' });
+
+			expect(cookies.deleteCalls).toEqual([]);
+			expect(await sessionTokens()).toEqual(sessions.map((session) => session.token).sort());
+		})
+	);
 });

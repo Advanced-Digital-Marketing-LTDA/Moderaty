@@ -91,14 +91,14 @@ test('a choice connects exactly the chosen channel to the team, once; every othe
 				expect(page.parked()).toBeNull();
 				// The same flow cannot be used twice.
 				expect(await choose(page, scenario, value)).toMatchObject({ status: 400, data: { error: expect.stringMatching(/expired/) } });
-				return;
+			} else {
+				if (refusal(scenario)) expect(reply.status).toBe(refusal(scenario));
+				else if (expired) expect(reply).toMatchObject({ status: 400, data: { error: expect.stringMatching(/expired/) } });
+				else if (!chosen) expect(reply).toMatchObject({ status: 400, data: { error: expect.stringMatching(/listed channels/) } });
+				else expect(reply).toMatchObject({ status: 409, data: { error: expect.stringMatching(/different Moderaty team/) } });
+				expect(rows).toEqual(before);
+				expect(page.parked()).toEqual(pick);
 			}
-			if (refusal(scenario)) expect(reply.status).toBe(refusal(scenario));
-			else if (expired) expect(reply).toMatchObject({ status: 400, data: { error: expect.stringMatching(/expired/) } });
-			else if (!chosen) expect(reply).toMatchObject({ status: 400, data: { error: expect.stringMatching(/listed channels/) } });
-			else expect(reply).toMatchObject({ status: 409, data: { error: expect.stringMatching(/different Moderaty team/) } });
-			expect(rows).toEqual(before);
-			expect(page.parked()).toEqual(pick);
 		}),
 		{ numRuns: 200 }
 	);

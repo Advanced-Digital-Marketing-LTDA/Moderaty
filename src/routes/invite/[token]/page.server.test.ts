@@ -95,25 +95,25 @@ test('an invite link shows its team to anyone who holds it, and joins only a sig
 					// A refusal neither spends the invite nor touches the working session.
 					expect(after).toEqual(before);
 					expect(cookies.setCalls).toHaveLength(seeded);
-					return;
+				} else {
+					expect(result).toMatchObject({ location: '/dashboard' });
+					expect(after.invites).toMatchObject([{ acceptedBy: TEST_OWNER.id }]);
+					expect(after.memberships).toContainEqual(expect.objectContaining({ userId: TEST_OWNER.id, orgId: 'org-1', role }));
+					expect(after.sessions).toMatchObject([{ userId: TEST_OWNER.id, activeOrgId: 'org-1' }]);
+					const [session] = after.sessions;
+					expect(session.id).not.toBe('sess-1');
+					expect(cookies.setCalls.at(-1)).toEqual({
+						name: SESSION_COOKIE,
+						value: session.id,
+						opts: {
+							path: '/',
+							httpOnly: true,
+							sameSite: 'lax',
+							secure: deployment === 'https',
+							expires: new Date(session.expiresAt)
+						}
+					});
 				}
-				expect(result).toMatchObject({ location: '/dashboard' });
-				expect(after.invites).toMatchObject([{ acceptedBy: TEST_OWNER.id }]);
-				expect(after.memberships).toContainEqual(expect.objectContaining({ userId: TEST_OWNER.id, orgId: 'org-1', role }));
-				expect(after.sessions).toMatchObject([{ userId: TEST_OWNER.id, activeOrgId: 'org-1' }]);
-				const [session] = after.sessions;
-				expect(session.id).not.toBe('sess-1');
-				expect(cookies.setCalls.at(-1)).toEqual({
-					name: SESSION_COOKIE,
-					value: session.id,
-					opts: {
-						path: '/',
-						httpOnly: true,
-						sameSite: 'lax',
-						secure: deployment === 'https',
-						expires: new Date(session.expiresAt)
-					}
-				});
 			}
 		),
 		{ numRuns: 200 }

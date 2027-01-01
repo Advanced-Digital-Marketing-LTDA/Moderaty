@@ -141,14 +141,9 @@ test('the page is only shown to the person the consent is for, with the sentence
 			if (!pending && situation.consented) {
 				return void expect(result).toMatchObject({ status: 302, location: '/dashboard' });
 			}
-			expect(result).toEqual({
-				kind: pending?.kind ?? 'existing',
-				displayName: pending?.kind === 'new' ? pending.displayName : null,
-				consentText: CONSENT_CHECKBOX_TEXT,
-				marketingText: MARKETING_CHECKBOX_TEXT,
-				refundText: REFUND_NOTICE_TEXT,
-				privacyText: PRIVACY_NOTICE_TEXT
-			});
+			const { consentText, marketingText, refundText, privacyText, ...who } = result as Record<string, unknown>;
+			expect(who).toEqual({ kind: pending?.kind ?? 'existing', displayName: pending?.kind === 'new' ? pending.displayName : null });
+			expect([consentText, marketingText, refundText, privacyText]).toEqual([CONSENT_CHECKBOX_TEXT, MARKETING_CHECKBOX_TEXT, REFUND_NOTICE_TEXT, PRIVACY_NOTICE_TEXT]);
 			const body = withoutHtmlComments(
 				render(Page, { props: { data: { ...(result as object), locale: 'en' }, form: null } as never }).body
 			);
@@ -233,70 +228,73 @@ test('consent is recorded, and an account or session made, only for a verified i
 			if (refused) {
 				expect(result.status).toBe(400);
 				expect(result.data?.error).toBeTruthy();
-				return untouched();
-			}
-			expect(result).toMatchObject({ status: 302, location: '/dashboard' });
-			if (!pending && situation.consented) return untouched();
+				await untouched();
+			} else if (!pending && situation.consented) {
+				expect(result).toMatchObject({ status: 302, location: '/dashboard' });
+				await untouched();
+			} else {
+				expect(result).toMatchObject({ status: 302, location: '/dashboard' });
 
-			const after = await rows();
-			const existed = pending?.kind === 'new' && before.users.some((row) => row.googleSub === pending.sub);
-			const person = !pending
-				? after.users.find((row) => row.id === user!.id)!
-				: pending.kind === 'new'
-					? after.users.find((row) => row.googleSub === pending.sub)!
-					: account!;
-			const added = after.consents.filter((row) => !before.consents.some((old) => old.id === row.id));
-			expect(added).toMatchObject([
-				{
-					userId: person.id,
-					email: !pending ? user!.email : pending.kind === 'new' ? pending.email : person.email,
-					docVersion: LEGAL_VERSION,
-					checkboxText: CONSENT_CHECKBOX_TEXT,
-					ip: sent.ip,
-					userAgent: sent.agent ?? '',
-					marketingOptIn: sent.marketing === 'on' ? 1 : 0
+				const after = await rows();
+				const existed = pending?.kind === 'new' && before.users.some((row) => row.googleSub === pending.sub);
+				const person = !pending
+					? after.users.find((row) => row.id === user!.id)!
+					: pending.kind === 'new'
+						? after.users.find((row) => row.googleSub === pending.sub)!
+						: account!;
+				const added = after.consents.filter((row) => !before.consents.some((old) => old.id === row.id));
+				expect(added).toMatchObject([
+					{
+						userId: person.id,
+						email: !pending ? user!.email : pending.kind === 'new' ? pending.email : person.email,
+						docVersion: LEGAL_VERSION,
+						checkboxText: CONSENT_CHECKBOX_TEXT,
+						ip: sent.ip,
+						userAgent: sent.agent ?? '',
+						marketingOptIn: sent.marketing === 'on' ? 1 : 0
+					}
+				]);
+				const created = pending?.kind === 'new' && !existed;
+				if (pending?.kind === 'new' && !existed) {
+					// The account and its own team are made from the identity Google verified.
+					expect(person).toMatchObject({ email: pending.email, displayName: pending.displayName, plan: 'free' });
+					expect(after.organizations.find((org) => org.personalFor === person.id)).toMatchObject({ name: pending.displayName, plan: 'free' });
+					expect(after.welcomeEmails.map((row) => row.acceptedAt)).toEqual(sent.hosted ? [null] : []);
+					expect(after.signupAlerts.map((row) => [row.claim, row.sentAt])).toEqual(sent.hosted ? [[null, null]] : []);
 				}
-			]);
-			const created = pending?.kind === 'new' && !existed;
-			if (pending?.kind === 'new' && !existed) {
-				// The account and its own team are made from the identity Google verified.
-				expect(person).toMatchObject({ email: pending.email, displayName: pending.displayName, plan: 'free' });
-				expect(after.organizations.find((org) => org.personalFor === person.id)).toMatchObject({ name: pending.displayName, plan: 'free' });
-				expect(after.welcomeEmails.map((row) => row.acceptedAt)).toEqual(sent.hosted ? [null] : []);
-				expect(after.signupAlerts.map((row) => [row.claim, row.sentAt])).toEqual(sent.hosted ? [[null, null]] : []);
-			}
-			expect(after.users).toHaveLength(before.users.length + (created ? 1 : 0));
-			expect(after.welcomeEmails.map((row) => [row.userId, row.campaign, row.state, row.source])).toEqual(
-				created && sent.hosted ? [[person.id, 'hosted-signup-welcome', 'queued', 'signup']] : []
-			);
-			expect(after.signupAlerts.map((row) => row.userId)).toEqual(created && sent.hosted ? [person.id] : []);
-
-			if (!pending) {
-				// Signed in already: the live session carries on and no new one is issued.
-				expect(after.sessions).toEqual(before.sessions);
-				expect(cookies.setCalls).toHaveLength(written);
-				return;
-			}
-			expect(after.sessions).toMatchObject([{ userId: person.id }]);
-			const [session] = after.sessions;
-			expect(cookies.setCalls.find((call) => call.name === SESSION_COOKIE)).toEqual({
-				name: SESSION_COOKIE,
-				value: session.id,
-				opts: { path: '/', httpOnly: true, sameSite: 'lax', secure: false, expires: new Date(session.expiresAt) }
-			});
-			// This flow is spent; another tab's parked identity is not.
-			expect(readPendingConsent(cookies as never, 'state-a')).toBeNull();
-			expect(readPendingConsent(cookies as never, 'state-c')).toEqual(bystander);
-
-			if (pending.kind === 'new') {
-				const own = after.organizations.find((org) => org.personalFor === person.id)!;
-				expect(after.memberships).toMatchObject([{ userId: person.id, orgId: own.id, role: 'owner' }]);
-				expect((await getSessionUser(session.id))?.user).toMatchObject({ id: person.id, orgId: own.id, orgRole: 'owner' });
-				// Channels from before accounts go to the very first person, once.
-				const claims = sent.orphan && after.users.length === 1;
-				expect(after.channels.map((row) => [row.userId, row.orgId])).toEqual(
-					sent.orphan ? [claims ? [person.id, own.id] : [null, null]] : []
+				expect(after.users).toHaveLength(before.users.length + (created ? 1 : 0));
+				expect(after.welcomeEmails.map((row) => [row.userId, row.campaign, row.state, row.source])).toEqual(
+					created && sent.hosted ? [[person.id, 'hosted-signup-welcome', 'queued', 'signup']] : []
 				);
+				expect(after.signupAlerts.map((row) => row.userId)).toEqual(created && sent.hosted ? [person.id] : []);
+
+				if (!pending) {
+					// Signed in already: the live session carries on and no new one is issued.
+					expect(after.sessions).toEqual(before.sessions);
+					expect(cookies.setCalls).toHaveLength(written);
+				} else {
+					expect(after.sessions).toMatchObject([{ userId: person.id }]);
+					const [session] = after.sessions;
+					expect(cookies.setCalls.find((call) => call.name === SESSION_COOKIE)).toEqual({
+						name: SESSION_COOKIE,
+						value: session.id,
+						opts: { path: '/', httpOnly: true, sameSite: 'lax', secure: false, expires: new Date(session.expiresAt) }
+					});
+					// This flow is spent; another tab's parked identity is not.
+					expect(readPendingConsent(cookies as never, 'state-a')).toBeNull();
+					expect(readPendingConsent(cookies as never, 'state-c')).toEqual(bystander);
+
+					if (pending.kind === 'new') {
+						const own = after.organizations.find((org) => org.personalFor === person.id)!;
+						expect(after.memberships).toMatchObject([{ userId: person.id, orgId: own.id, role: 'owner' }]);
+						expect((await getSessionUser(session.id))?.user).toMatchObject({ id: person.id, orgId: own.id, orgRole: 'owner' });
+						// Channels from before accounts go to the very first person, once.
+						const claims = sent.orphan && after.users.length === 1;
+						expect(after.channels.map((row) => [row.userId, row.orgId])).toEqual(
+							sent.orphan ? [claims ? [person.id, own.id] : [null, null]] : []
+						);
+					}
+				}
 			}
 		}),
 		{ numRuns: 400 }
