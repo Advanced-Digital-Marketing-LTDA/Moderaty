@@ -1,19 +1,14 @@
-// The shared tone-level representation (MOD-14): the type, the canonical
-// list, and the boundary guard must never disagree — a level added to
-// TONE_LEVELS widens ToneLevel, so a guard that re-hardcodes the members
-// would silently reject the new level at validation, the scoring gate, and
-// the UI (cubic, PR #142).
-
+import fc from 'fast-check';
 import { expect, test } from 'vitest';
-
+import './server/testarbitraries';
 import { TONE_LEVELS, isToneLevel } from './toneLevels';
 
-test('every canonical level passes the boundary guard — type and guard cannot drift', () => {
-	for (const level of TONE_LEVELS) expect(isToneLevel(level)).toBe(true);
-});
-
-test('non-level values are rejected at the boundary', () => {
-	for (const value of [0, 3, '1', 'strict', null, undefined, {}]) {
-		expect(isToneLevel(value)).toBe(false);
-	}
+test('a value is a level exactly when it is one of the listed levels, never something that only looks like one', () => {
+	fc.assert(
+		fc.property(fc.constantFrom(...TONE_LEVELS), fc.anything(), fc.integer({ min: -5, max: 10 }), (level, anything, number) => {
+			expect(isToneLevel(level)).toBe(true);
+			for (const lookalike of [String(level), [level], { level }, level + 0.5]) expect(isToneLevel(lookalike)).toBe(false);
+			for (const value of [anything, number]) expect(isToneLevel(value)).toBe(TONE_LEVELS.some((known) => known === value));
+		})
+	);
 });

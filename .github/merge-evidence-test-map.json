@@ -31331,6 +31331,1806 @@
 			},
 			"to": null,
 			"reason": "Covered by \"the result sits beside the form on a wide screen and under it on a narrow one, and always fits\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/connect-channel/connect-channel.test.ts",
+				"name": "load without a state param fails loudly with 400"
+			},
+			"to": null,
+			"reason": "Covered by \"the page lists the channels of the visitor's own flow and nothing else, and never the Google token\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/connect-channel/connect-channel.test.ts",
+				"name": "load without a parked pick fails loudly with 400"
+			},
+			"to": null,
+			"reason": "Covered by \"the page lists the channels of the visitor's own flow and nothing else, and never the Google token\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/connect-channel/connect-channel.test.ts",
+				"name": "load rejects a team member — connecting channels is admin+ only"
+			},
+			"to": null,
+			"reason": "Covered by \"the page lists the channels of the visitor's own flow and nothing else, and never the Google token\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/connect-channel/connect-channel.test.ts",
+				"name": "load returns the parked channels without ever exposing the refresh token"
+			},
+			"to": null,
+			"reason": "Covered by \"the page lists the channels of the visitor's own flow and nothing else, and never the Google token\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/connect-channel/connect-channel.test.ts",
+				"name": "a signed-out picker POST is rejected before any write"
+			},
+			"to": null,
+			"reason": "Covered by \"a choice connects exactly the chosen channel to the team, once; every other outcome changes nothing and can be tried again\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/connect-channel/connect-channel.test.ts",
+				"name": "a member cannot complete the picker — 403 before any write"
+			},
+			"to": null,
+			"reason": "Covered by \"a choice connects exactly the chosen channel to the team, once; every other outcome changes nothing and can be tried again\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/connect-channel/connect-channel.test.ts",
+				"name": "choosing a parked channel connects it, encrypts the token, and consumes the state"
+			},
+			"to": null,
+			"reason": "Covered by \"a choice connects exactly the chosen channel to the team, once; every other outcome changes nothing and can be tried again\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/connect-channel/connect-channel.test.ts",
+				"name": "a channel id that was never parked fails loudly with 400 and writes nothing"
+			},
+			"to": null,
+			"reason": "Covered by \"a choice connects exactly the chosen channel to the team, once; every other outcome changes nothing and can be tried again\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/connect-channel/connect-channel.test.ts",
+				"name": "a replayed state after a successful pick fails loudly with 400"
+			},
+			"to": null,
+			"reason": "Covered by \"a choice connects exactly the chosen channel to the team, once; every other outcome changes nothing and can be tried again\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/connect-channel/connect-channel.test.ts",
+				"name": "a parked channel owned by another team yields 409 and stays unchanged"
+			},
+			"to": null,
+			"reason": "Covered by \"a choice connects exactly the chosen channel to the team, once; every other outcome changes nothing and can be tried again\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/connect-channel/connect-channel.test.ts",
+				"name": "a pick parked by another user reads as expired — no cross-user completion (shared browser)"
+			},
+			"to": null,
+			"reason": "Covered by \"the page lists the channels of the visitor's own flow and nothing else, and never the Google token\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the blog index and articles each have one sitemap entry and stay indexable"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the sitemap lists exactly the public pages as absolute APP_URL URLs"
+			},
+			"to": null,
+			"reason": "Covered by \"the sitemap lists every public page once, under the configured address\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the explainer keeps its requested trailing-slash URL in the sitemap and llms index"
+			},
+			"to": null,
+			"reason": "Covered by \"llms.txt and robots.txt point only at pages and files of the configured address\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the sitemap publishes nothing private under /api/"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the sitemap publishes nothing private under /account"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the sitemap publishes nothing private under /account-deleted"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the sitemap publishes nothing private under /channels/"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the sitemap publishes nothing private under /connect-channel"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the sitemap publishes nothing private under /consent"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the sitemap publishes nothing private under /dashboard"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the sitemap publishes nothing private under /help"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the sitemap publishes nothing private under /invite/"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the sitemap publishes nothing private under /logout"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the sitemap publishes nothing private under /org"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the sitemap publishes nothing private under /usage"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "robots.txt bars only /api/ — internal pages stay crawlable so their noindex header is seen"
+			},
+			"to": null,
+			"reason": "Covered by \"llms.txt and robots.txt point only at pages and files of the configured address\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute marks /(app)/dashboard as internal"
+			},
+			"to": null,
+			"reason": "Covered by \"a new page under a private section is hidden too, and a public name that only starts alike is not\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute marks /(app)/channels/[id] as internal"
+			},
+			"to": null,
+			"reason": "Covered by \"a new page under a private section is hidden too, and a public name that only starts alike is not\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute marks /(app)/org/switch as internal"
+			},
+			"to": null,
+			"reason": "Covered by \"a new page under a private section is hidden too, and a public name that only starts alike is not\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute marks /api/cron as internal"
+			},
+			"to": null,
+			"reason": "Covered by \"every endpoint is hidden from search unless it is a published file\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute marks /api/health as internal"
+			},
+			"to": null,
+			"reason": "Covered by \"every endpoint is hidden from search unless it is a published file\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute marks /invite/[token] as internal"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute marks /consent as internal"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute marks /connect-channel as internal"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute marks /logout as internal"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute marks /account-deleted as internal"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute marks /contact/verify as internal"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute leaves / indexable"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute leaves /login indexable"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute leaves /pricing indexable"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute leaves /contact indexable"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute leaves /privacy indexable"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute leaves /terms indexable"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute leaves /dpa indexable"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute leaves /robots.txt indexable"
+			},
+			"to": null,
+			"reason": "Covered by \"every endpoint is hidden from search unless it is a published file\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute leaves /sitemap.xml indexable"
+			},
+			"to": null,
+			"reason": "Covered by \"every endpoint is hidden from search unless it is a published file\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute leaves /llms.txt indexable"
+			},
+			"to": null,
+			"reason": "Covered by \"every endpoint is hidden from search unless it is a published file\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute leaves null indexable"
+			},
+			"to": null,
+			"reason": "Covered by \"a new page under a private section is hidden too, and a public name that only starts alike is not\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute leaves undefined indexable"
+			},
+			"to": null,
+			"reason": "Covered by \"a new page under a private section is hidden too, and a public name that only starts alike is not\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "llms.txt is a markdown index whose links all resolve under APP_URL"
+			},
+			"to": null,
+			"reason": "Covered by \"llms.txt and robots.txt point only at pages and files of the configured address\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "robotsTxt fails loudly with 500 when APP_URL is not configured"
+			},
+			"to": null,
+			"reason": "Covered by \"an address that is missing or is more than an origin stops every builder, and the error never shows it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "sitemapXml fails loudly with 500 when APP_URL is not configured"
+			},
+			"to": null,
+			"reason": "Covered by \"an address that is missing or is more than an origin stops every builder, and the error never shows it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "llmsTxt fails loudly with 500 when APP_URL is not configured"
+			},
+			"to": null,
+			"reason": "Covered by \"an address that is missing or is more than an origin stops every builder, and the error never shows it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "all site-index builders reject an invalid malformed APP_URL without leaking credentials"
+			},
+			"to": null,
+			"reason": "Covered by \"an address that is missing or is more than an origin stops every builder, and the error never shows it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "all site-index builders reject an invalid file URL APP_URL without leaking credentials"
+			},
+			"to": null,
+			"reason": "Covered by \"an address that is missing or is more than an origin stops every builder, and the error never shows it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "all site-index builders reject an invalid credentials APP_URL without leaking credentials"
+			},
+			"to": null,
+			"reason": "Covered by \"an address that is missing or is more than an origin stops every builder, and the error never shows it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "all site-index builders reject an invalid path APP_URL without leaking credentials"
+			},
+			"to": null,
+			"reason": "Covered by \"an address that is missing or is more than an origin stops every builder, and the error never shows it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "all site-index builders reject an invalid query APP_URL without leaking credentials"
+			},
+			"to": null,
+			"reason": "Covered by \"an address that is missing or is more than an origin stops every builder, and the error never shows it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "site-index builders normalize valid APP_URL values to their origin"
+			},
+			"to": null,
+			"reason": "Covered by \"the sitemap lists every public page once, under the configured address\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the sitemap endpoint answers 200 application/xml with the built body"
+			},
+			"to": null,
+			"reason": "Covered by \"each file is served as what it is, with the built text\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the robots endpoint answers 200 text/plain with the built body"
+			},
+			"to": null,
+			"reason": "Covered by \"each file is served as what it is, with the built text\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the llms endpoint answers 200 text/plain with the built body"
+			},
+			"to": null,
+			"reason": "Covered by \"each file is served as what it is, with the built text\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "/pricing gets the configured-origin canonical https://moderaty.example/pricing"
+			},
+			"to": null,
+			"reason": "Covered by \"a page keeps its one address with or without a final slash, and a page that is not public has none\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "/pricing/ gets the configured-origin canonical https://moderaty.example/pricing"
+			},
+			"to": null,
+			"reason": "Covered by \"a page keeps its one address with or without a final slash, and a page that is not public has none\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "/contact gets the configured-origin canonical https://moderaty.example/contact"
+			},
+			"to": null,
+			"reason": "Covered by \"a page keeps its one address with or without a final slash, and a page that is not public has none\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "/login gets the configured-origin canonical https://moderaty.example/login"
+			},
+			"to": null,
+			"reason": "Covered by \"a page keeps its one address with or without a final slash, and a page that is not public has none\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "/privacy gets the configured-origin canonical https://moderaty.example/privacy"
+			},
+			"to": null,
+			"reason": "Covered by \"a page keeps its one address with or without a final slash, and a page that is not public has none\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "/terms gets the configured-origin canonical https://moderaty.example/terms"
+			},
+			"to": null,
+			"reason": "Covered by \"a page keeps its one address with or without a final slash, and a page that is not public has none\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "/dpa gets the configured-origin canonical https://moderaty.example/dpa"
+			},
+			"to": null,
+			"reason": "Covered by \"a page keeps its one address with or without a final slash, and a page that is not public has none\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "/ gets no layout canonical: it owns its own or is not an indexable layout page"
+			},
+			"to": null,
+			"reason": "Covered by \"every public page names its one address, and the layout and the page never both do\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "/blogs/ gets no layout canonical: it owns its own or is not an indexable layout page"
+			},
+			"to": null,
+			"reason": "Covered by \"every public page names its one address, and the layout and the page never both do\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "/blogs/how-to-deal-with-hate-comments-on-youtube/ gets no layout canonical: it owns its own or is not an indexable layout page"
+			},
+			"to": null,
+			"reason": "Covered by \"every public page names its one address, and the layout and the page never both do\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "/dashboard gets no layout canonical: it owns its own or is not an indexable layout page"
+			},
+			"to": null,
+			"reason": "Covered by \"a page keeps its one address with or without a final slash, and a page that is not public has none\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "/consent gets no layout canonical: it owns its own or is not an indexable layout page"
+			},
+			"to": null,
+			"reason": "Covered by \"a page keeps its one address with or without a final slash, and a page that is not public has none\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "/api/health gets no layout canonical: it owns its own or is not an indexable layout page"
+			},
+			"to": null,
+			"reason": "Covered by \"a page keeps its one address with or without a final slash, and a page that is not public has none\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "/unknown gets no layout canonical: it owns its own or is not an indexable layout page"
+			},
+			"to": null,
+			"reason": "Covered by \"a page keeps its one address with or without a final slash, and a page that is not public has none\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "a canonical page fails loudly when APP_URL is missing instead of emitting a relative canonical"
+			},
+			"to": null,
+			"reason": "Covered by \"an address that is missing or is more than an origin stops every builder, and the error never shows it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "every sitemap page is either canonicalised by the layout or by its own route"
+			},
+			"to": null,
+			"reason": "Covered by \"every public page names its one address, and the layout and the page never both do\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute marks the demo page /demo/dashboard as internal"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute marks the demo page /demo/channel as internal"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute marks the demo page /demo/channel/queue as internal"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute marks the demo page /demo/channel/rules as internal"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "isNoIndexRoute marks the demo page /demo/channel/log as internal"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "a public route whose name merely starts with \"demo\" stays indexable"
+			},
+			"to": null,
+			"reason": "Covered by \"a new page under a private section is hidden too, and a public name that only starts alike is not\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "demo pages never appear in the sitemap, llms.txt or the public page list"
+			},
+			"to": null,
+			"reason": "Covered by \"every page is either in the sitemap or hidden from search, never both or neither\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/siteIndex.test.ts",
+				"name": "the calculator owns its canonical, so the layout does not add a second one"
+			},
+			"to": null,
+			"reason": "Covered by \"every public page names its one address, and the layout and the page never both do\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/logout/logout.test.ts",
+				"name": "logout rejects a signed-out request with 401 and leaves cookies alone"
+			},
+			"to": null,
+			"reason": "Covered by \"signing out ends that session and no other, and the browser forgets it, even while the database is down\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/logout/logout.test.ts",
+				"name": "logout during a database outage clears the cookie and redirects — never a 401"
+			},
+			"to": null,
+			"reason": "Covered by \"signing out ends that session and no other, and the browser forgets it, even while the database is down\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/logout/logout.test.ts",
+				"name": "logout destroys the session row and clears the cookie"
+			},
+			"to": null,
+			"reason": "Covered by \"signing out ends that session and no other, and the browser forgets it, even while the database is down\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/logout/logout.test.ts",
+				"name": "GET /logout always redirects to the login page"
+			},
+			"to": null,
+			"reason": "Covered by \"opening the address signs nobody out and leads to the sign-in page\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/logout/logout.test.ts",
+				"name": "logout with no session cookie clears and redirects without a session sweep"
+			},
+			"to": null,
+			"reason": "Covered by \"signing out ends that session and no other, and the browser forgets it, even while the database is down\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/logout/logout.test.ts",
+				"name": "logout rethrows a session sweep failure outside an outage — cookie stays, no redirect"
+			},
+			"to": null,
+			"reason": "Covered by \"signing out ends that session and no other, and the browser forgets it, even while the database is down\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/logout/logout.test.ts",
+				"name": "logout during an outage swallows a session sweep failure — loudly — and still signs out"
+			},
+			"to": null,
+			"reason": "Covered by \"signing out ends that session and no other, and the browser forgets it, even while the database is down\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/securityHeaders.test.ts",
+				"name": "addConnectSource > appends the source to connect-src only"
+			},
+			"to": null,
+			"reason": "Covered by \"a source is added to connect-src and to no other directive\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/securityHeaders.test.ts",
+				"name": "addConnectSource > does not mistake a directive that merely starts with connect-src"
+			},
+			"to": null,
+			"reason": "Covered by \"a policy with no connect-src is an error, even beside a directive that starts like it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/securityHeaders.test.ts",
+				"name": "analyticsConnectOrigin > is null when ANALYTICS_ENABLED is undefined"
+			},
+			"to": null,
+			"reason": "Covered by \"the analytics address counts only when analytics is on and every setting is right\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/securityHeaders.test.ts",
+				"name": "analyticsConnectOrigin > is null when ANALYTICS_ENABLED is \"\""
+			},
+			"to": null,
+			"reason": "Covered by \"the analytics address counts only when analytics is on and every setting is right\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/securityHeaders.test.ts",
+				"name": "analyticsConnectOrigin > is null when ANALYTICS_ENABLED is \"false\""
+			},
+			"to": null,
+			"reason": "Covered by \"the analytics address counts only when analytics is on and every setting is right\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/securityHeaders.test.ts",
+				"name": "analyticsConnectOrigin > returns the validated Umami origin when analytics is on"
+			},
+			"to": null,
+			"reason": "Covered by \"the analytics address counts only when analytics is on and every setting is right\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/securityHeaders.test.ts",
+				"name": "analyticsConnectOrigin > rejects the whole hostname list when any entry is invalid, as /api/analytics does (review)"
+			},
+			"to": null,
+			"reason": "Covered by \"the analytics address counts only when analytics is on and every setting is right\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/securityHeaders.test.ts",
+				"name": "analyticsConnectOrigin > throws on an invalid switch value or a non-HTTPS Umami URL"
+			},
+			"to": null,
+			"reason": "Covered by \"the analytics address counts only when analytics is on and every setting is right\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/securityHeaders.test.ts",
+				"name": "applySecurityHeaders report-only policy > adds the Umami origin to the report-only connect-src when analytics is on"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets every security header, and the report-only policy allows analytics exactly when it is on\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/securityHeaders.test.ts",
+				"name": "applySecurityHeaders report-only policy > leaves the report-only policy unchanged when analytics is off"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets every security header, and the report-only policy allows analytics exactly when it is on\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/securityHeaders.test.ts",
+				"name": "applySecurityHeaders report-only policy > adds no report-only policy to responses that have none"
+			},
+			"to": null,
+			"reason": "Covered by \"every response gets every security header, and the report-only policy allows analytics exactly when it is on\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/securityHeaders.test.ts",
+				"name": "applySecurityHeaders report-only policy > logs a misconfigured analytics origin loudly and keeps the page policy"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong analytics setting leaves the policy as it was, and is logged with its cause at most once a minute\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/fixtures.test.ts",
+				"name": "the dashboard shows the demo channel as recently checked and healthy, with counts matching the fixture"
+			},
+			"to": null,
+			"reason": "Covered by \"the dashboard shows one healthy channel, checked minutes ago, with the counts of its comments\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/fixtures.test.ts",
+				"name": "/demo/channel maps to the overview tab"
+			},
+			"to": null,
+			"reason": "Covered by \"each demo address opens its own tab, and no other address has one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/fixtures.test.ts",
+				"name": "/demo/channel/queue maps to the queue tab"
+			},
+			"to": null,
+			"reason": "Covered by \"each demo address opens its own tab, and no other address has one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/fixtures.test.ts",
+				"name": "/demo/channel/rules maps to the rules tab"
+			},
+			"to": null,
+			"reason": "Covered by \"each demo address opens its own tab, and no other address has one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/fixtures.test.ts",
+				"name": "/demo/channel/log maps to the log tab"
+			},
+			"to": null,
+			"reason": "Covered by \"each demo address opens its own tab, and no other address has one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/fixtures.test.ts",
+				"name": "/demo/channel/feedback has no demo tab"
+			},
+			"to": null,
+			"reason": "Covered by \"each demo address opens its own tab, and no other address has one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/fixtures.test.ts",
+				"name": "/demo/channel/ has no demo tab"
+			},
+			"to": null,
+			"reason": "Covered by \"each demo address opens its own tab, and no other address has one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/fixtures.test.ts",
+				"name": "/channels/demo-channel/queue has no demo tab"
+			},
+			"to": null,
+			"reason": "Covered by \"each demo address opens its own tab, and no other address has one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/fixtures.test.ts",
+				"name": "/demo/channelx has no demo tab"
+			},
+			"to": null,
+			"reason": "Covered by \"each demo address opens its own tab, and no other address has one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/fixtures.test.ts",
+				"name": "the channel shell carries the tab, the pending count and the ban count"
+			},
+			"to": null,
+			"reason": "Covered by \"the channel page carries its tab and the same counts as its comments\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/fixtures.test.ts",
+				"name": "the queue lists only pending comments, newest first, with a reason and a completed hold"
+			},
+			"to": null,
+			"reason": "Covered by \"the queue lists every comment that waits for review and no other, each already held with a score\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/fixtures.test.ts",
+				"name": "the rules page lists the keyword rules every rule-decided comment points at"
+			},
+			"to": null,
+			"reason": "Covered by \"the log has one entry without an author for each comment, and a rule named there is on the rules page and matches the comment\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/fixtures.test.ts",
+				"name": "the log has one system entry per comment, newest first, with real reason formats and no author identity"
+			},
+			"to": null,
+			"reason": "Covered by \"the log has one entry without an author for each comment, and a rule named there is on the rules page and matches the comment\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/fixtures.test.ts",
+				"name": "demo queue and log rows are top-level comments: isReply is false on every row"
+			},
+			"to": null,
+			"reason": "Covered by \"the log has one entry without an author for each comment, and a rule named there is on the rules page and matches the comment\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/fixtures.test.ts",
+				"name": "the demo dashboard and channel shell carry this server's real DRY_RUN setting"
+			},
+			"to": null,
+			"reason": "Covered by \"the demo carries the real dry-run setting of its server\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "flag undefined is off: a plain 404 with no log"
+			},
+			"to": null,
+			"reason": "Covered by \"switched off, they look like pages that do not exist, on any deployment\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "flag \"\" is off: a plain 404 with no log"
+			},
+			"to": null,
+			"reason": "Covered by \"switched off, they look like pages that do not exist, on any deployment\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "flag \"false\" is off: a plain 404 with no log"
+			},
+			"to": null,
+			"reason": "Covered by \"switched off, they look like pages that do not exist, on any deployment\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "flag off never inspects APP_URL or the client id"
+			},
+			"to": null,
+			"reason": "Covered by \"switched off, they look like pages that do not exist, on any deployment\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "flag \"yes\" fails loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"a switch that is neither on nor off, or a missing address, is refused with the setting to fix\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "flag \"TRUE\" fails loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"a switch that is neither on nor off, or a missing address, is refused with the setting to fix\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "flag \"1\" fails loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"a switch that is neither on nor off, or a missing address, is refused with the setting to fix\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "flag \"true \" fails loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"a switch that is neither on nor off, or a missing address, is refused with the setting to fix\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "flag true on a dev host passes"
+			},
+			"to": null,
+			"reason": "Covered by \"the demo pages open only when switched on away from production\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "flag true with no Google client configured passes"
+			},
+			"to": null,
+			"reason": "Covered by \"the demo pages open only when switched on away from production\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "flag true refuses on production APP_URL https://moderaty.com"
+			},
+			"to": null,
+			"reason": "Covered by \"either sign of production keeps them shut, and the log says which one it was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "flag true refuses on production APP_URL https://www.moderaty.com"
+			},
+			"to": null,
+			"reason": "Covered by \"either sign of production keeps them shut, and the log says which one it was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "flag true refuses on production APP_URL https://MODERATY.com/"
+			},
+			"to": null,
+			"reason": "Covered by \"either sign of production keeps them shut, and the log says which one it was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "flag true refuses on production APP_URL https://moderaty.com./"
+			},
+			"to": null,
+			"reason": "Covered by \"either sign of production keeps them shut, and the log says which one it was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "a subdomain of the production domain is not blocked by the host guard"
+			},
+			"to": null,
+			"reason": "Covered by \"the demo pages open only when switched on away from production\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "flag true refuses with the production Google client, whatever the host"
+			},
+			"to": null,
+			"reason": "Covered by \"either sign of production keeps them shut, and the log says which one it was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/demo/config.test.ts",
+				"name": "flag true without APP_URL fails loudly"
+			},
+			"to": null,
+			"reason": "Covered by \"a switch that is neither on nor off, or a missing address, is refused with the setting to fix\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/crypto.test.ts",
+				"name": "round trips plaintext through AES-256-GCM encryption"
+			},
+			"to": null,
+			"reason": "Covered by \"only the secret that encrypted a text gives it back\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/crypto.test.ts",
+				"name": "encrypts the same plaintext to a different payload every time"
+			},
+			"to": null,
+			"reason": "Covered by \"no two payloads start from the same nonce, even for the same text\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/crypto.test.ts",
+				"name": "encrypt fails loudly with the exact error when ENCRYPTION_KEY is not configured"
+			},
+			"to": null,
+			"reason": "Covered by \"without a secret nothing is encrypted or decrypted, and the error names the missing setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/crypto.test.ts",
+				"name": "decrypt fails loudly with the exact error when ENCRYPTION_KEY is not configured"
+			},
+			"to": null,
+			"reason": "Covered by \"without a secret nothing is encrypted or decrypted, and the error names the missing setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/crypto.test.ts",
+				"name": "derives the encryption key from ENCRYPTION_KEY, so a wrong key cannot decrypt"
+			},
+			"to": null,
+			"reason": "Covered by \"only the secret that encrypted a text gives it back\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus > a channel that never turned replies on is off"
+			},
+			"to": null,
+			"reason": "Covered by \"off wins over everything, and a pause wins over every check\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus > off wins over a leftover checkpoint, so no pass is invented for a disabled channel"
+			},
+			"to": null,
+			"reason": "Covered by \"off wins over everything, and a pause wins over every check\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus > right after enabling, the first check is pending"
+			},
+			"to": null,
+			"reason": "Covered by \"with no pass under way, a check counts only when it is later than turning replies on, however long ago that was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus > first-check-pending holds at one hour minus a millisecond, at exactly one hour and at one hour plus a millisecond, and no completed check exists"
+			},
+			"to": null,
+			"reason": "Covered by \"with no pass under way, a check counts only when it is later than turning replies on, however long ago that was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus > a channel with no recorded check start is pending, however late the clock is"
+			},
+			"to": null,
+			"reason": "Covered by \"with no pass under way, a check counts only when it is later than turning replies on, however long ago that was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus > a pass in flight is in progress while its start is at most six hours old"
+			},
+			"to": null,
+			"reason": "Covered by \"a pass under way is in progress for its first six hours and stale after that, or when nobody knows when it started\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus > a pass in flight for more than six hours is stale"
+			},
+			"to": null,
+			"reason": "Covered by \"a pass under way is in progress for its first six hours and stale after that, or when nobody knows when it started\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus > a pass in flight with no recorded start cannot be shown as progressing, so it is stale"
+			},
+			"to": null,
+			"reason": "Covered by \"a pass under way is in progress for its first six hours and stale after that, or when nobody knows when it started\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus > a finished check is the last check, shown as such however old it is"
+			},
+			"to": null,
+			"reason": "Covered by \"with no pass under way, a check counts only when it is later than turning replies on, however long ago that was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus > a finished check exactly one hour old is shown as the last check"
+			},
+			"to": null,
+			"reason": "Covered by \"with no pass under way, a check counts only when it is later than turning replies on, however long ago that was\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus > a row missing the reply columns reads as off"
+			},
+			"to": null,
+			"reason": "Covered by \"a row without the reply columns reads the same as one where they were never set\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus > an unparseable timestamp fails loudly instead of guessing a state"
+			},
+			"to": null,
+			"reason": "Covered by \"a time that cannot be read is an error that shows it, never a guess\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckShortfall > a shortfall of null reads as 0"
+			},
+			"to": null,
+			"reason": "Covered by \"the replies a pass could not cover are shown as counted, and none when nothing was counted\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckShortfall > a shortfall of 0 reads as 0"
+			},
+			"to": null,
+			"reason": "Covered by \"the replies a pass could not cover are shown as counted, and none when nothing was counted\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckShortfall > a shortfall of 3 reads as 3"
+			},
+			"to": null,
+			"reason": "Covered by \"the replies a pass could not cover are shown as counted, and none when nothing was counted\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus with a pause > the checkpoints read as four distinct states without a pause"
+			},
+			"to": null,
+			"reason": "Covered by \"off wins over everything, and a pause wins over every check\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus with a pause > a quota pause shows as paused-quota-today over no check yet"
+			},
+			"to": null,
+			"reason": "Covered by \"off wins over everything, and a pause wins over every check\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus with a pause > a quota pause shows as paused-quota-today over a pass in flight"
+			},
+			"to": null,
+			"reason": "Covered by \"off wins over everything, and a pause wins over every check\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus with a pause > a quota pause shows as paused-quota-today over a stalled pass"
+			},
+			"to": null,
+			"reason": "Covered by \"off wins over everything, and a pause wins over every check\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus with a pause > a quota pause shows as paused-quota-today over a finished check"
+			},
+			"to": null,
+			"reason": "Covered by \"off wins over everything, and a pause wins over every check\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus with a pause > a paused-quota-today pause does not show while reply moderation is off"
+			},
+			"to": null,
+			"reason": "Covered by \"off wins over everything, and a pause wins over every check\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus with a pause > a pause of undefined leaves the checkpoint states unchanged"
+			},
+			"to": null,
+			"reason": "Covered by \"off wins over everything, and a pause wins over every check\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/replyCheckStatus.test.ts",
+				"name": "replyCheckStatus with a pause > a pause of null leaves the checkpoint states unchanged"
+			},
+			"to": null,
+			"reason": "Covered by \"off wins over everything, and a pause wins over every check\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deploymentMode.test.ts",
+				"name": "deploymentMode > is undefined when the variable is unset or empty"
+			},
+			"to": null,
+			"reason": "Covered by \"a missing mode stops billing, and everything else reads it as not hosted\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deploymentMode.test.ts",
+				"name": "deploymentMode > parses both declared modes"
+			},
+			"to": null,
+			"reason": "Covered by \"a declared mode is read the same by every reader\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deploymentMode.test.ts",
+				"name": "deploymentMode > throws on any other value"
+			},
+			"to": null,
+			"reason": "Covered by \"any other value stops every reader with an error that names the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deploymentMode.test.ts",
+				"name": "requireDeploymentMode > throws when the variable is unset instead of defaulting"
+			},
+			"to": null,
+			"reason": "Covered by \"a missing mode stops billing, and everything else reads it as not hosted\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deploymentMode.test.ts",
+				"name": "requireDeploymentMode > returns the declared mode"
+			},
+			"to": null,
+			"reason": "Covered by \"a declared mode is read the same by every reader\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/deploymentMode.test.ts",
+				"name": "isOfficialHosted keeps its welcome-email reading > is false when unset, true only for official-hosted, and still throws on an invalid value"
+			},
+			"to": null,
+			"reason": "Covered by \"any other value stops every reader with an error that names the setting\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/documentTitle.test.ts",
+				"name": "assertSingleTitle > returns a document with one title unchanged"
+			},
+			"to": null,
+			"reason": "Covered by \"a page is served unchanged when its head has exactly one title, and otherwise the error says how many it has\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/documentTitle.test.ts",
+				"name": "assertSingleTitle > counts a title that carries attributes"
+			},
+			"to": null,
+			"reason": "Covered by \"a page is served unchanged when its head has exactly one title, and otherwise the error says how many it has\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/documentTitle.test.ts",
+				"name": "assertSingleTitle > fails loudly when the document has no title"
+			},
+			"to": null,
+			"reason": "Covered by \"a page is served unchanged when its head has exactly one title, and otherwise the error says how many it has\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/documentTitle.test.ts",
+				"name": "assertSingleTitle > fails loudly when the document has two titles"
+			},
+			"to": null,
+			"reason": "Covered by \"a page is served unchanged when its head has exactly one title, and otherwise the error says how many it has\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/documentTitle.test.ts",
+				"name": "assertSingleTitle > fails loudly when the document has three titles"
+			},
+			"to": null,
+			"reason": "Covered by \"a page is served unchanged when its head has exactly one title, and otherwise the error says how many it has\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/documentTitle.test.ts",
+				"name": "assertSingleTitle > ignores an inline SVG title in the body"
+			},
+			"to": null,
+			"reason": "Covered by \"a page is served unchanged when its head has exactly one title, and otherwise the error says how many it has\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/documentTitle.test.ts",
+				"name": "assertSingleTitle > fails loudly on a document without a head end tag"
+			},
+			"to": null,
+			"reason": "Covered by \"a page whose head never ends is refused, whatever titles it has\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/documentTitle.test.ts",
+				"name": "assertSingleTitle > does not count elements whose name only starts with \"title\""
+			},
+			"to": null,
+			"reason": "Covered by \"a page is served unchanged when its head has exactly one title, and otherwise the error says how many it has\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/sensitivityPersist.test.ts",
+				"name": "a successful submit applies: no revert, no error copy"
+			},
+			"to": null,
+			"reason": "Covered by \"only a save that succeeded shows as applied; any other puts the switch back to what the server holds\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/sensitivityPersist.test.ts",
+				"name": "a validation/server failure reverts the knob to the persisted level with a visible message"
+			},
+			"to": null,
+			"reason": "Covered by \"only a save that succeeded shows as applied; any other puts the switch back to what the server holds\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/sensitivityPersist.test.ts",
+				"name": "a network or thrown-error result reverts the knob to the persisted level with a visible message"
+			},
+			"to": null,
+			"reason": "Covered by \"only a save that succeeded shows as applied; any other puts the switch back to what the server holds\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/sensitivityPersist.test.ts",
+				"name": "a generic server detail is not prefixed twice (cubic, PR #142)"
+			},
+			"to": null,
+			"reason": "Covered by \"the message says once that the save failed, with the reason the server gave when it gave one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/sensitivityPersist.test.ts",
+				"name": "a failure without server detail falls back to generic copy — never silent"
+			},
+			"to": null,
+			"reason": "Covered by \"the message says once that the save failed, with the reason the server gave when it gave one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/sensitivityPersist.test.ts",
+				"name": "the knob reverts to whatever the server persisted, not the attempted value"
+			},
+			"to": null,
+			"reason": "Covered by \"only a save that succeeded shows as applied; any other puts the switch back to what the server holds\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/toneLevels.test.ts",
+				"name": "every canonical level passes the boundary guard — type and guard cannot drift"
+			},
+			"to": null,
+			"reason": "Covered by \"a value is a level exactly when it is one of the listed levels, never something that only looks like one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/toneLevels.test.ts",
+				"name": "non-level values are rejected at the boundary"
+			},
+			"to": null,
+			"reason": "Covered by \"a value is a level exactly when it is one of the listed levels, never something that only looks like one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "blockedSource > reduces data:image/png;base64,AAAA to data:"
+			},
+			"to": null,
+			"reason": "Covered by \"anything that is not a web address is reduced to its scheme, or to a fixed word\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "blockedSource > reduces eval to eval"
+			},
+			"to": null,
+			"reason": "Covered by \"a report keeps only the directive, blocked origin, page template and disposition, and no address detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "blockedSource > reduces https://cdn.example:8443/a/b?c=d to https://cdn.example:8443"
+			},
+			"to": null,
+			"reason": "Covered by \"a report keeps only the directive, blocked origin, page template and disposition, and no address detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "blockedSource > reduces inline to inline"
+			},
+			"to": null,
+			"reason": "Covered by \"a report keeps only the directive, blocked origin, page template and disposition, and no address detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "blockedSource > reduces not a url to unparseable"
+			},
+			"to": null,
+			"reason": "Covered by \"anything that is not a web address is reduced to its scheme, or to a fixed word\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "blockedSource > reduces wss://socket.example/path to wss://socket.example"
+			},
+			"to": null,
+			"reason": "Covered by \"a report keeps only the directive, blocked origin, page template and disposition, and no address detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "createReportLogger > writes at most perMinute lines a minute, then reports the dropped count"
+			},
+			"to": null,
+			"reason": "Covered by \"the log takes a limited number of lines a minute and accounts for every dropped one\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (Reporting API format) > reads csp-violation items and counts malformed ones as skipped"
+			},
+			"to": null,
+			"reason": "Covered by \"a batch keeps every readable violation in order and counts the rest\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (Reporting API format) > rejects a body that is not an array"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > falls back to violated-directive when effective-directive is absent"
+			},
+			"to": null,
+			"reason": "Covered by \"a report keeps only the directive, blocked origin, page template and disposition, and no address detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > keeps only directive, blocked origin, document path and disposition"
+			},
+			"to": null,
+			"reason": "Covered by \"a report keeps only the directive, blocked origin, page template and disposition, and no address detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects a report that is missing blocked-uri"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects a report that is no csp-report key"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects a report that is non-directive name"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects a report that is not JSON"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects a report that is not an object"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects a report that is oversized field"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects a report that is relative document-uri"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects a report that is unknown disposition"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "parseCspReports (report-uri format) > rejects an unsupported content type"
+			},
+			"to": null,
+			"reason": "Covered by \"a body that is not a report of the announced kind is refused\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "readBodyWithin > returns the text when it fits and null when it exceeds the limit"
+			},
+			"to": null,
+			"reason": "Covered by \"a body is read in full up to the byte limit and not at all beyond it\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > builds matchers from route ids, dropping (group) segments and preferring static segments"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > keeps an invite token out of the parsed report"
+			},
+			"to": null,
+			"reason": "Covered by \"a report keeps only the directive, blocked origin, page template and disposition, and no address detail\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > reports / as /"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > reports /blogs/not-a-post as unmatched"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > reports /channels/UCsecretChannel123 as /channels/[id]"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > reports /channels/UCsecretChannel123/queue as /channels/[id]/queue"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > reports /invite/9f2c1d0b8e7a6f5c4d3b2a1908f7e6d5 as /invite/[token]"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > reports /invite/9f2c1d0b8e7a6f5c4d3b2a1908f7e6d5/ as /invite/[token]"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > reports /invite/a/b as unmatched"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/cspReport.test.ts",
+				"name": "reportedRoute (review: never log path parameters such as invite tokens) > reports /pricing/ as /pricing"
+			},
+			"to": null,
+			"reason": "Covered by \"a path is reported as the route it renders: groups left out, fixed names before parameters, never its values\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/csp-report/csp-report.test.ts",
+				"name": "POST /api/csp-report > logs a valid report without its query strings and answers 204"
+			},
+			"to": null,
+			"reason": "Covered by \"accepted reports are logged without private parts, and unreadable items are counted\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/csp-report/csp-report.test.ts",
+				"name": "POST /api/csp-report > logs an invite page violation without the invite token (review)"
+			},
+			"to": null,
+			"reason": "Covered by \"accepted reports are logged without private parts, and unreadable items are counted\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/csp-report/csp-report.test.ts",
+				"name": "POST /api/csp-report > rejects a declared oversized body with 413 before reading it"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong type, an oversized body and a malformed report each get their own refusal, and only the last is logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/csp-report/csp-report.test.ts",
+				"name": "POST /api/csp-report > rejects a malformed report with 400 and logs the rejection"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong type, an oversized body and a malformed report each get their own refusal, and only the last is logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/csp-report/csp-report.test.ts",
+				"name": "POST /api/csp-report > rejects a streamed body over 8 KB with 413"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong type, an oversized body and a malformed report each get their own refusal, and only the last is logged\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/routes/api/csp-report/csp-report.test.ts",
+				"name": "POST /api/csp-report > rejects other content types with 415"
+			},
+			"to": null,
+			"reason": "Covered by \"a wrong type, an oversized body and a malformed report each get their own refusal, and only the last is logged\" in the same file."
 		}
 	]
 }
