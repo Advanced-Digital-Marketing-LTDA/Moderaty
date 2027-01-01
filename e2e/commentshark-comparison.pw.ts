@@ -1,20 +1,14 @@
-import { test, expect } from './support/fixture';
+import fc from 'fast-check';
+import { test } from './support/fixture';
+import { expectSafeOutsideLinks, expectWorkingContents, openPage, widthArb } from './support/pages';
 
-const path = '/moderaty-vs-commentshark/';
-
-for (const viewport of [
-	{ name: 'desktop', width: 1536, height: 1000 },
-	{ name: 'mobile', width: 390, height: 844 }
-]) {
-	test(`the CommentShark comparison opens its sources safely and fits the screen on ${viewport.name}`, async ({ app, page }) => {
-		await page.setViewportSize({ width: viewport.width, height: viewport.height });
-		const response = await page.goto(`${app.baseURL}${path}`);
-		expect(response?.status()).toBe(200);
-		const article = page.locator('article.blog-article');
-		const sources = article.locator('#sources ~ ul').first().getByRole('link');
-		expect(await sources.count()).toBeGreaterThan(0);
-		for (const rel of await sources.evaluateAll((links) => links.map((link) => link.getAttribute('rel')))) expect(rel).toBe('noopener noreferrer');
-
-		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
-	});
-}
+test('the CommentShark comparison opens its sources safely and can be read at any width', async ({ app, page }) => {
+	await fc.assert(
+		fc.asyncProperty(widthArb(1440), fc.array(fc.nat(), { minLength: 1, maxLength: 2 }), async (width, picks) => {
+			await openPage(page, `${app.baseURL}/moderaty-vs-commentshark/`, width);
+			await expectSafeOutsideLinks(page.locator('article.blog-article #sources ~ ul').first().getByRole('link'));
+			await expectWorkingContents(page, picks);
+		}),
+		{ numRuns: 4 }
+	);
+});
