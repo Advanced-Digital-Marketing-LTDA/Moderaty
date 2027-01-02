@@ -150,6 +150,15 @@ test('a scan whose channel changed underneath it aborts and leaves the new state
 
 test('a channel with no scan in progress cannot be advanced', async () => {
 	const channel = await seedChannel({ feedbackHistoryBoundary: null });
-	await expect(advanceFeedbackHistory(testDb().db, channel, { batch: [], nextPageToken: null, complete: true })).rejects.toThrow('UC1 has no feedback history boundary');
-	expect(await channelRow()).toEqual(channel);
+	const pageArb = fc.record({
+		batch: fc.array(fc.record({ id: idArb, text: fc.string(), publishedAt: isoTimestampArb }), { maxLength: 4 }),
+		nextPageToken: fc.option(idArb, { nil: null }),
+		complete: fc.boolean()
+	});
+	await fc.assert(
+		fc.asyncProperty(pageArb, async (page) => {
+			await expect(advanceFeedbackHistory(testDb().db, channel, page)).rejects.toThrow('UC1 has no feedback history boundary');
+			expect(await channelRow()).toEqual(channel);
+		})
+	);
 });

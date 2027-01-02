@@ -60,5 +60,10 @@ test('filling in again changes nothing, and gives back a lost ownership even to 
 });
 
 test('a team\'s channels are found without reading every team\'s', async () => {
-	await expectServedBy(await migrated(MIGRATION), 'channels', 'channels_org_id_idx', 'org_id=?');
+	await fc.assert(
+		fc.asyncProperty(seedArb, async (seed) => {
+			await expectServedBy(await migrated(MIGRATION, seed), 'channels', 'channels_org_id_idx', 'org_id=?');
+			closeMigratedDbs();
+		})
+	);
 });

@@ -84,7 +84,7 @@ test('each requester gets its tier of different videos per Pacific day, counted 
 			const text = JSON.stringify(stored);
 			for (const secret of [...ADDRESSES, ...ACCOUNTS]) expect(text).not.toContain(secret);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -99,14 +99,13 @@ test('what is stored for a requester depends on the deployment key', async () =>
 	const original = env.ENCRYPTION_KEY;
 	try {
 		await fc.assert(
-			fc.asyncProperty(secretKey, secretKey, requesterArb, instant, async (first, second, who, now) => {
-				fc.pre(first !== second);
+			fc.asyncProperty(fc.uniqueArray(secretKey, { minLength: 2, maxLength: 2 }), requesterArb, instant, async ([first, second], who, now) => {
 				const hashes = await storedUnder(first, who, now);
 				expect(hashes).toHaveLength(1);
 				expect(await storedUnder(first, who, now)).toEqual(hashes);
 				expect(await storedUnder(second, who, now)).not.toEqual(hashes);
 			}),
-			{ numRuns: 20 }
+			{ numRuns: 100 }
 		);
 	} finally {
 		env.ENCRYPTION_KEY = original;
@@ -135,7 +134,7 @@ test('each claim sweeps a bounded batch of past rows until none is left, and non
 				left = remaining;
 			}
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -147,6 +146,6 @@ test('parallel claims never take more than the allowance', async () => {
 			const results = await Promise.all(videos.map((id) => claimVideo(db, who, id, now)));
 			expect(results.filter((result) => result.allowed)).toHaveLength(Math.min(videos.length, countOf(who).limit));
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });

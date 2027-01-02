@@ -39,7 +39,7 @@ type Team = { funding: (typeof FUNDING)[number]; draining: boolean; ran: number 
 const teamArb = fc.record({ funding: fc.constantFrom(...FUNDING), draining: fc.boolean(), ran: fc.integer({ min: 1, max: 3 }) });
 
 /** One channel per team; channel UC<n> belongs to org-<n>, owned by owner<n>. */
-async function seed(teams: Team[]) {
+async function arrange(teams: Team[]) {
 	await wipeTables(TABLES);
 	for (const [index, { funding, draining, ran }] of teams.entries()) {
 		const orgId = `org-${index}`;
@@ -55,7 +55,7 @@ async function seed(teams: Team[]) {
 test('an unpaid team’s channel is never picked for a live run unless it has a preview to finish', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.array(teamArb, { minLength: 1, maxLength: 4 }), fc.constantFrom('valid', 'valid', 'unset', 'malformed'), async (teams, list) => {
-			await seed(teams);
+			await arrange(teams);
 			if (list === 'unset') mocks.env.UNLIMITED_ACCESS_EMAILS = undefined;
 			if (list === 'malformed') mocks.env.UNLIMITED_ACCESS_EMAILS = `listed0@example.test,private-entry`;
 			const unpaid = (funding: Team['funding']) => funding === 'none' || (funding === 'complimentary' && list !== 'valid');
@@ -69,7 +69,7 @@ test('an unpaid team’s channel is never picked for a live run unless it has a 
 				if (asked) expect(onGateError.mock.calls[0][0].message).not.toMatch(/private-entry|example\.test/);
 			}
 		}),
-		{ numRuns: 80 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -77,7 +77,7 @@ test('an unpaid team’s leftover preview is picked once, reads nothing from You
 	vi.spyOn(console, 'warn').mockImplementation(() => {});
 	await fc.assert(
 		fc.asyncProperty(fc.option(fc.stringMatching(/^page-[a-z]{3}$/), { nil: null, freq: 2 }), async (pageToken) => {
-			await seed([{ funding: 'none', draining: true, ran: 1 }]);
+			await arrange([{ funding: 'none', draining: true, ran: 1 }]);
 			await testDb().db.update(channels).set({ dryRunPageToken: pageToken });
 			vi.mocked(console.warn).mockClear();
 			const claim = await claimNow();
@@ -91,35 +91,42 @@ test('an unpaid team’s leftover preview is picked once, reads nothing from You
 			expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('UC0'));
 			expect(await claimNow()).toEqual({ kind: 'none' });
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 
 test('a claim takes the same number of statements however many teams are unpaid', async () => {
 	const statements = async (teams: number) => {
-		await seed(Array.from({ length: teams }, () => ({ funding: 'none', draining: false, ran: 1 }) as const));
+		await arrange(Array.from({ length: teams }, () => ({ funding: 'none', draining: false, ran: 1 }) as const));
 		return (await countDbStatements(testDb().db, () => claimNow())).count;
 	};
 	const one = await statements(1);
 	await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 20 }), async (teams) => {
 		expect(await statements(teams)).toBe(one);
-	}), { numRuns: 6 });
+	}), { numRuns: 100 });
 });
 
 test('a claim repeated because the database was busy neither reads the gate again nor leaves a trace of the first try', async () => {
-	await seed([{ funding: 'credits', draining: false, ran: 1 }, { funding: 'none', draining: false, ran: 2 }]);
-	mocks.env.UNLIMITED_ACCESS_EMAILS = 'private-entry';
-	const transact = testDb().db.transaction.bind(testDb().db);
-	const transaction = vi.spyOn(testDb().db, 'transaction').mockImplementationOnce((callback, config) =>
-		transact(async (tx) => {
-			await callback(tx);
-			throw Object.assign(new Error('database is busy'), { code: 'SQLITE_BUSY' });
-		}, config)
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom<Team['funding']>('credits', 'lifetime', 'paid period'), fc.integer({ min: 1, max: 3 }), fc.array(fc.integer({ min: 1, max: 3 }), { minLength: 1, maxLength: 3 }), async (funding, ran, older) => {
+			vi.restoreAllMocks();
+			// Every unpaid channel has waited longer than the paid one, so each would be picked first if it counted.
+			await arrange([{ funding, draining: false, ran }, ...older.map((extra) => ({ funding: 'none' as const, draining: false, ran: ran + extra }))]);
+			mocks.env.UNLIMITED_ACCESS_EMAILS = 'private-entry';
+			const transact = testDb().db.transaction.bind(testDb().db);
+			const transaction = vi.spyOn(testDb().db, 'transaction').mockImplementationOnce((callback, config) =>
+				transact(async (tx) => {
+					await callback(tx);
+					throw Object.assign(new Error('database is busy'), { code: 'SQLITE_BUSY' });
+				}, config)
+			);
+			const onGateError = vi.fn();
+			expect(await claimNow(onGateError)).toMatchObject({ kind: 'live', channel: { id: 'UC0', leaseExpiresAt: null } });
+			expect(transaction).toHaveBeenCalledTimes(2);
+			expect(onGateError).toHaveBeenCalledTimes(1);
+			const rows = await testDb().db.select().from(channels).orderBy(asc(channels.id));
+			expect(rows.map(({ leaseExpiresAt }) => leaseExpiresAt !== null)).toEqual([true, ...older.map(() => false)]);
+		}),
+		{ numRuns: 100 }
 	);
-	const onGateError = vi.fn();
-	expect(await claimNow(onGateError)).toMatchObject({ kind: 'live', channel: { id: 'UC0', leaseExpiresAt: null } });
-	expect(transaction).toHaveBeenCalledTimes(2);
-	expect(onGateError).toHaveBeenCalledTimes(1);
-	const rows = await testDb().db.select().from(channels).orderBy(asc(channels.id));
-	expect(rows.map(({ leaseExpiresAt }) => leaseExpiresAt !== null)).toEqual([true, false]);
 });

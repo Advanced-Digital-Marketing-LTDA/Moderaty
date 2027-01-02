@@ -20,8 +20,8 @@ afterEach(closeMigratedDbs);
 test('every refund still owed survives the rebuild, one per attempt, and outlives its team', async () => {
 	await fc.assert(
 		fc.asyncProperty(organizations, recoveries, reversals, async (teams, owed, waiting) => {
-			const seed = { organizations: teams, stripe_auto_topup_recoveries: perAttempt(owed, teams), stripe_pending_reversals: waiting };
-			const { client } = await expectOnlyAdds(REBUILD, seed, {
+			const held = { organizations: teams, stripe_auto_topup_recoveries: perAttempt(owed, teams), stripe_pending_reversals: waiting };
+			const { client } = await expectOnlyAdds(REBUILD, held, {
 				stripe_auto_topup_recoveries: { customer_id: null },
 				organizations: { auto_topup_attempt_at: null, auto_topup_submitted_at: null },
 				stripe_pending_reversals: { occurred_at: null },

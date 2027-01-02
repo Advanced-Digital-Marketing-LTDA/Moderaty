@@ -70,14 +70,18 @@ test('a failed request or a body without category scores is an error, never a ze
 			stubReply(reply(scores), status);
 			await expect(scoreComment('text', undefined, 'sk-key')).rejects.toThrow(`moderation failed: ${status}`);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 
 test('without a key from the caller nothing is sent, whatever the deployment has', async () => {
-	const fetch = stubReply(reply({}));
-	for (const key of [undefined, '']) await expect(scoreComment('text', undefined, key)).rejects.toThrow('OPENAI_API_KEY is required');
-	expect(fetch).not.toHaveBeenCalled();
+	await fc.assert(
+		fc.asyncProperty(fc.string(), fc.constantFrom(undefined, ''), async (text, key) => {
+			const fetch = stubReply(reply({}));
+			await expect(scoreComment(text, undefined, key)).rejects.toThrow('OPENAI_API_KEY is required');
+			expect(fetch).not.toHaveBeenCalled();
+		})
+	);
 });
 
 test('an expired deadline stops the request before it is sent', async () => {

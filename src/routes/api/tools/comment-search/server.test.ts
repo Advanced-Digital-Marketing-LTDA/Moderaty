@@ -125,6 +125,6 @@ test('a visitor past the request limit is told how long to wait, and one past th
 			expect(fetchWithRetry).not.toHaveBeenCalled();
 			expect((await ask(videos[0], { ip: '198.51.100.9' })).status).toBe(200);
 		}),
-		{ numRuns: 15 }
+		{ numRuns: 100 }
 	);
 });

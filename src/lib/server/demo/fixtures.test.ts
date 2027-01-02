@@ -29,8 +29,8 @@ const count = (status: string) => DEMO_COMMENTS.filter((c) => c.status === statu
 const BAN_COUNT = DEMO_COMMENTS.filter((c) => c.auditAction === 'ban').length;
 const commentOf = (id: string) => DEMO_COMMENTS.find((c) => `demo-comment-${c.key}` === id);
 
-/** Checks the demo at any moment it may be opened. */
-const atAnyTime = (check: (now: number) => void) => fc.assert(fc.property(isoTimestampArb.map((iso) => Date.parse(iso)), check));
+/** Any moment the demo may be opened. */
+const momentArb = isoTimestampArb.map((iso) => Date.parse(iso));
 
 /** Newest first, all within the three days that the demo channel was read. */
 function expectRecentFirst(times: string[], now: number) {
@@ -43,7 +43,7 @@ function expectRecentFirst(times: string[], now: number) {
 }
 
 test('the fixture covers every status column, at least one ban, and stays within comment limits', () => {
-	atAnyTime((now) => {
+	fc.assert(fc.property(momentArb, (now) => {
 		const { stats, bans } = demoDashboardData(now);
 		expect(stats.filter(({ n }) => n > 0).map(({ status }) => status).sort()).toEqual([...STATUSES].sort());
 		expect(bans[0].n).toBeGreaterThan(0);
@@ -55,18 +55,25 @@ test('the fixture covers every status column, at least one ban, and stays within
 			expect(text.length).toBeGreaterThan(0);
 			expect(text.length).toBeLessThanOrEqual(500);
 		}
-	});
+	}));
 });
 
 test('the app shell shows one demo owner in one org, never in maintenance', () => {
-	const data = demoAppLayoutData();
-	expect(data.maintenance).toBe(false);
-	expect(data.user).toMatchObject({ orgRole: 'owner' });
-	expect(data.orgs).toEqual([{ orgId: data.user.orgId, name: data.user.orgName, role: 'owner' }]);
+	fc.assert(
+		fc.property(fc.constantFrom('true', 'false', undefined), (dryRun) => {
+			testEnv.DRY_RUN = dryRun;
+			const data = demoAppLayoutData();
+			expect(data.maintenance).toBe(false);
+			expect(data.user).toMatchObject({ orgRole: 'owner' });
+			expect(data.orgs).toEqual([{ orgId: data.user.orgId, name: data.user.orgName, role: 'owner' }]);
+			delete testEnv.DRY_RUN;
+		}),
+		{ numRuns: 100 }
+	);
 });
 
 test('the dashboard shows one healthy channel, checked minutes ago, with the counts of its comments', () => {
-	atAnyTime((now) => {
+	fc.assert(fc.property(momentArb, (now) => {
 		const data = demoDashboardData(now);
 		expect(data).toMatchObject({ maintenance: false, bans: [{ channelId: DEMO_CHANNEL_ID, n: BAN_COUNT }] });
 		expect(data.chs).toHaveLength(1);
@@ -77,7 +84,7 @@ test('the dashboard shows one healthy channel, checked minutes ago, with the cou
 		expect(data.chs[0].lastSuccessAt).toBe(data.chs[0].lastRunAt);
 		expect(data.stats.map(({ status, n }) => [status, n]).sort()).toEqual(STATUSES.map((status) => [status, count(status)]).sort());
 		for (const { channelId } of data.stats) expect(channelId).toBe(DEMO_CHANNEL_ID);
-	});
+	}));
 });
 
 test('each demo address opens its own tab, and no other address has one', () => {
@@ -93,17 +100,17 @@ test('each demo address opens its own tab, and no other address has one', () => 
 });
 
 test('the channel page carries its tab and the same counts as its comments', () => {
-	atAnyTime((now) => {
+	fc.assert(fc.property(momentArb, (now) => {
 		for (const tab of Object.values(TABS)) {
 			const data = demoChannelLayoutData(now, tab);
 			expect(data).toMatchObject({ tab, pending: count('pending'), banned: BAN_COUNT, maintenance: false, orgRole: 'owner' });
 			expect(data.ch).toMatchObject({ id: DEMO_CHANNEL_ID, title: DEMO_CHANNEL_TITLE, active: 1, lastRunStatus: 'success', scanning: false, dryRunScanning: false });
 		}
-	});
+	}));
 });
 
 test('the queue lists every comment that waits for review and no other, each already held with a score', () => {
-	atAnyTime((now) => {
+	fc.assert(fc.property(momentArb, (now) => {
 		const { ch, pending } = demoQueueData(now);
 		expect(ch).toEqual({ id: DEMO_CHANNEL_ID, title: DEMO_CHANNEL_TITLE });
 		expect(pending).toHaveLength(count('pending'));
@@ -113,11 +120,11 @@ test('the queue lists every comment that waits for review and no other, each alr
 			expect(commentOf(row.id)?.status).toBe('pending');
 			expect(row).toMatchObject({ holdState: 'completed', isReply: false, reason: expect.stringMatching(SCORE) });
 		}
-	});
+	}));
 });
 
 test('the log has one entry without an author for each comment, and a rule named there is on the rules page and matches the comment', () => {
-	atAnyTime((now) => {
+	fc.assert(fc.property(momentArb, (now) => {
 		const data = demoLogData(now);
 		const { rs, handles } = demoRulesData(now);
 		expect(handles).toEqual([]);
@@ -143,16 +150,17 @@ test('the log has one entry without an author for each comment, and a rule named
 			expect(rule.action).toBe(comment.auditAction);
 		}
 		expect(used.size).toBe(rs.length);
-	});
+	}));
 });
 
 test('the demo carries the real dry-run setting of its server', () => {
-	for (const dryRun of [true, false]) {
-		testEnv.DRY_RUN = String(dryRun);
-		atAnyTime((now) => {
+	fc.assert(
+		fc.property(fc.boolean(), momentArb, (dryRun, now) => {
+			testEnv.DRY_RUN = String(dryRun);
 			expect(demoDashboardData(now).dryRunDeployment).toBe(dryRun);
 			expect(demoChannelLayoutData(now, 'queue').dryRunDeployment).toBe(dryRun);
-		});
-	}
-	delete testEnv.DRY_RUN;
+			delete testEnv.DRY_RUN;
+		}),
+		{ numRuns: 100 }
+	);
 });

@@ -275,7 +275,7 @@ describe('event inbox', () => {
 				}
 				vi.useRealTimers();
 			}),
-			{ numRuns: 60 }
+			{ numRuns: 100 }
 		);
 	});
 
@@ -301,7 +301,7 @@ describe('event inbox', () => {
 				expect(await getCredits('org-1')).toBe(500);
 				expect((await orgRow()).stripeDefaultPmId).toBe('pm_1');
 			}),
-			{ numRuns: 15 }
+			{ numRuns: 100 }
 		);
 	});
 
@@ -318,7 +318,7 @@ describe('event inbox', () => {
 				for (const id of [undefined, '', 7]) await expect(handleStripeEvent(stripeEvent(funds, { id }))).rejects.toThrow('no object id');
 				expect(await testDb().db.select().from(stripeEvents)).toHaveLength(2);
 			}),
-			{ numRuns: 10 }
+			{ numRuns: 100 }
 		);
 	});
 });
@@ -364,47 +364,48 @@ describe('checkout fulfillment', () => {
 					else grant = catalog[c.bundle!] ? { credits: catalog[c.bundle!] } : null;
 					// A lifetime org cannot hold credits, and a second lifetime or hosted purchase on it is returned.
 					const ungrantable = grant !== null && c.lifetimeOrg && typeof grant === 'object';
-					if (grant === 'hosted' && c.lifetimeOrg) return; // covered by the hosted exclusivity property
-					if (ungrantable && !hasCharge) {
-						await expect(fulfillCheckout('cs_1')).rejects.toThrow('no payment intent');
-						expect(await ledger()).toEqual([]);
-						return;
-					}
-					const verdict = await fulfillCheckout('cs_1');
-					if (ungrantable) {
-						expect(verdict).toBe('refunded');
-						expect(world.refunds.get('refund:ungrantable:cs_1')).toEqual({ payment_intent: 'pi_1', metadata: { reason: 'ungrantable', org_id: 'org-1', checkout_session_id: 'cs_1' } });
-						expect(await ledger()).toEqual([]);
-						return;
-					}
-					if (grant === null) {
-						expect(verdict).toBe(refused);
-						expect(await ledger()).toEqual([]);
-						expect(await entitlements()).toEqual([]);
-						expect((await orgRow()).stripeSubscriptionId).toBeNull();
-						expect(world.refunds.size).toBe(0);
-						expect(mocks.customersUpdate).not.toHaveBeenCalled();
-						if (c.paymentStatus === 'paid' && (!c.hasOrg || c.noMetadata)) expect(logged()).toContain('cs_1');
-						if (c.paymentStatus === 'paid' && c.hasOrg && !c.noMetadata && shape && !(hasCharge && (c.charge === 'disputed' || c.charge === 'refunded')) && c.product === undefined && c.bundle === 'credits_999') expect(logged()).toContain(c.bundle);
-						return;
-					}
-					expect(verdict).toBe('granted');
-					if (c.upgradeAfter && typeof grant === 'object') await testDb().db.update(organizations).set({ plan: 'lifetime' });
-					expect(await fulfillCheckout('cs_1')).toBe('already');
-					expect(world.refunds.size).toBe(0);
-					const org = await orgRow();
-					if (grant === 'hosted') {
-						expect(org.stripeSubscriptionId).toBe('sub_1');
-						expect(org.plan).toBe('free');
-						expect(await periods()).toEqual([]);
-						expect(await ledger()).toEqual([]);
-					} else if (grant === 'lifetime') {
-						expect(org.plan).toBe('lifetime');
-						expect(await entitlements()).toMatchObject([{ status: 'active', paymentIntentId: 'pi_1', chargeId: 'ch_1' }]);
-					} else {
-						expect(await getCredits('org-1')).toBe(grant.credits);
-						expect(await ledger()).toMatchObject([{ delta: grant.credits, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', ...(hasCharge ? { paymentIntentId: 'pi_1', chargeId: 'ch_1' } : {}) }]);
-						expect(org.stripeSubscriptionId).toBeNull();
+					if (!(grant === 'hosted' && c.lifetimeOrg)) {
+						if (ungrantable && !hasCharge) {
+							await expect(fulfillCheckout('cs_1')).rejects.toThrow('no payment intent');
+							expect(await ledger()).toEqual([]);
+						} else {
+							const verdict = await fulfillCheckout('cs_1');
+							if (ungrantable) {
+								expect(verdict).toBe('refunded');
+								expect(world.refunds.get('refund:ungrantable:cs_1')).toEqual({ payment_intent: 'pi_1', metadata: { reason: 'ungrantable', org_id: 'org-1', checkout_session_id: 'cs_1' } });
+								expect(await ledger()).toEqual([]);
+							} else {
+								if (grant === null) {
+									expect(verdict).toBe(refused);
+									expect(await ledger()).toEqual([]);
+									expect(await entitlements()).toEqual([]);
+									expect((await orgRow()).stripeSubscriptionId).toBeNull();
+									expect(world.refunds.size).toBe(0);
+									expect(mocks.customersUpdate).not.toHaveBeenCalled();
+									if (c.paymentStatus === 'paid' && (!c.hasOrg || c.noMetadata)) expect(logged()).toContain('cs_1');
+									if (c.paymentStatus === 'paid' && c.hasOrg && !c.noMetadata && shape && !(hasCharge && (c.charge === 'disputed' || c.charge === 'refunded')) && c.product === undefined && c.bundle === 'credits_999') expect(logged()).toContain(c.bundle);
+								} else {
+									expect(verdict).toBe('granted');
+									if (c.upgradeAfter && typeof grant === 'object') await testDb().db.update(organizations).set({ plan: 'lifetime' });
+									expect(await fulfillCheckout('cs_1')).toBe('already');
+									expect(world.refunds.size).toBe(0);
+									const org = await orgRow();
+									if (grant === 'hosted') {
+										expect(org.stripeSubscriptionId).toBe('sub_1');
+										expect(org.plan).toBe('free');
+										expect(await periods()).toEqual([]);
+										expect(await ledger()).toEqual([]);
+									} else if (grant === 'lifetime') {
+										expect(org.plan).toBe('lifetime');
+										expect(await entitlements()).toMatchObject([{ status: 'active', paymentIntentId: 'pi_1', chargeId: 'ch_1' }]);
+									} else {
+										expect(await getCredits('org-1')).toBe(grant.credits);
+										expect(await ledger()).toMatchObject([{ delta: grant.credits, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', ...(hasCharge ? { paymentIntentId: 'pi_1', chargeId: 'ch_1' } : {}) }]);
+										expect(org.stripeSubscriptionId).toBeNull();
+									}
+								}
+							}
+						}
 					}
 				}
 			),
@@ -446,18 +447,18 @@ describe('checkout fulfillment', () => {
 					if (!saves) {
 						expect(org.stripeDefaultPmId).toBe(c.prior);
 						expect(mocks.customersUpdate).not.toHaveBeenCalled();
-						return;
+					} else {
+						expect(org).toMatchObject({ stripeDefaultPmId: 'pm_new', stripeCustomerId: 'cus_1' });
+						expect(mocks.customersUpdate).toHaveBeenLastCalledWith('cus_1', { invoice_settings: { default_payment_method: 'pm_new' } });
+						if (c.expanded) expect(mocks.paymentMethodsAttach).toHaveBeenLastCalledWith('pm_new', { customer: 'cus_1' });
+						else expect(mocks.paymentMethodsAttach).not.toHaveBeenCalled();
+						const cardChanged = c.enabled === 1 && c.prior === 'pm_old';
+						expect(org.autoTopupEnabled).toBe(cardChanged ? 0 : c.enabled);
+						expect(org.autoTopupState).toBe(cardChanged ? 'disabled' : 'idle');
 					}
-					expect(org).toMatchObject({ stripeDefaultPmId: 'pm_new', stripeCustomerId: 'cus_1' });
-					expect(mocks.customersUpdate).toHaveBeenLastCalledWith('cus_1', { invoice_settings: { default_payment_method: 'pm_new' } });
-					if (c.expanded) expect(mocks.paymentMethodsAttach).toHaveBeenLastCalledWith('pm_new', { customer: 'cus_1' });
-					else expect(mocks.paymentMethodsAttach).not.toHaveBeenCalled();
-					const cardChanged = c.enabled === 1 && c.prior === 'pm_old';
-					expect(org.autoTopupEnabled).toBe(cardChanged ? 0 : c.enabled);
-					expect(org.autoTopupState).toBe(cardChanged ? 'disabled' : 'idle');
 				}
 			),
-			{ numRuns: 80 }
+			{ numRuns: 100 }
 		);
 	});
 
@@ -477,7 +478,7 @@ describe('checkout fulfillment', () => {
 				expect(org.stripeDefaultPmId).toBe(card ? 'pm_t' : null);
 				expect(logged().includes('saved no default payment method')).toBe(!card);
 			}),
-			{ numRuns: 30 }
+			{ numRuns: 100 }
 		);
 	});
 
@@ -596,7 +597,7 @@ describe('lifetime checkout', () => {
 				expect(await entitlements()).toEqual([]);
 				expect(world.refunds.size).toBe(0);
 			}),
-			{ numRuns: 30 }
+			{ numRuns: 100 }
 		);
 	});
 
@@ -641,18 +642,18 @@ describe('lifetime checkout', () => {
 					if (at === 'claim without winner') {
 						await expect(fulfillCheckout('cs_1')).rejects.toThrow('UNIQUE constraint');
 						expect(world.refunds.size).toBe(0);
-						return;
+					} else {
+						const verdict = await fulfillCheckout('cs_1');
+						if (sameSession) expect(['granted', 'already']).toContain(verdict);
+						else expect(verdict).toBe('refunded');
+						expect(world.refunds.size).toBe(sameSession ? 0 : 1);
+						expect(await entitlements()).toHaveLength(1);
 					}
-					const verdict = await fulfillCheckout('cs_1');
-					if (sameSession) expect(['granted', 'already']).toContain(verdict);
-					else expect(verdict).toBe('refunded');
-					expect(world.refunds.size).toBe(sameSession ? 0 : 1);
-					expect(await entitlements()).toHaveLength(1);
 				} finally {
 					restore();
 				}
 			}),
-			{ numRuns: 40 }
+			{ numRuns: 100 }
 		);
 	});
 });
@@ -699,30 +700,30 @@ describe('one hosted subscription per org', () => {
 						if (duplicate && c.oldStatus === 'quixotic') {
 							await expect(fulfillCheckout('cs_h')).rejects.toThrow('unknown status');
 							expect(world.refunds.size).toBe(0);
-							return;
-						}
-						const verdict = await fulfillCheckout('cs_h');
-						const oldLive = duplicate && RUNNING.includes(c.oldStatus);
-						const expected = c.lifetime || oldLive ? 'refunded' : c.customer === 'cus_other' ? 'rejected' : c.stored === 'sub_new' ? 'already' : c.race ? 'refunded' : 'granted';
-						expect(verdict).toBe(expected);
-						const org = await orgRow();
-						expect(await periods()).toEqual([]);
-						if (expected === 'refunded') {
-							expect(world.subs.get('sub_new')?.status).toBe('canceled');
-							expect([...world.refunds.keys()]).toEqual(['refund:ungrantable:subscription:sub_new:payment:pi_new']);
-							expect([...world.refunds.values()]).toMatchObject([{ metadata: { org_id: 'org-1', checkout_session_id: 'cs_h' } }]);
-							expect(org.stripeSubscriptionId).toBe(c.race && !c.lifetime && !oldLive ? 'sub_winner' : c.stored);
-							return;
-						}
-						expect(world.refunds.size).toBe(0);
-						expect(world.subs.get('sub_new')?.status).toBe('active');
-						if (expected === 'granted') {
-							expect(org).toMatchObject({ stripeSubscriptionId: 'sub_new', stripeCustomerId: 'cus_1', stripeDefaultPmId: c.card && !c.cardSyncFails ? 'pm_s' : null });
-							expect(mocks.subscriptionsRetrieve).toHaveBeenCalledWith('sub_new', { expand: ['default_payment_method'] });
-							expect(logged().includes('subscription card sync')).toBe(c.cardSyncFails);
-							if (c.card && !c.cardSyncFails) expect(informed()).toContain('pm_s');
 						} else {
-							expect(org.stripeSubscriptionId).toBe(c.stored);
+							const verdict = await fulfillCheckout('cs_h');
+							const oldLive = duplicate && RUNNING.includes(c.oldStatus);
+							const expected = c.lifetime || oldLive ? 'refunded' : c.customer === 'cus_other' ? 'rejected' : c.stored === 'sub_new' ? 'already' : c.race ? 'refunded' : 'granted';
+							expect(verdict).toBe(expected);
+							const org = await orgRow();
+							expect(await periods()).toEqual([]);
+							if (expected === 'refunded') {
+								expect(world.subs.get('sub_new')?.status).toBe('canceled');
+								expect([...world.refunds.keys()]).toEqual(['refund:ungrantable:subscription:sub_new:payment:pi_new']);
+								expect([...world.refunds.values()]).toMatchObject([{ metadata: { org_id: 'org-1', checkout_session_id: 'cs_h' } }]);
+								expect(org.stripeSubscriptionId).toBe(c.race && !c.lifetime && !oldLive ? 'sub_winner' : c.stored);
+							} else {
+								expect(world.refunds.size).toBe(0);
+								expect(world.subs.get('sub_new')?.status).toBe('active');
+								if (expected === 'granted') {
+									expect(org).toMatchObject({ stripeSubscriptionId: 'sub_new', stripeCustomerId: 'cus_1', stripeDefaultPmId: c.card && !c.cardSyncFails ? 'pm_s' : null });
+									expect(mocks.subscriptionsRetrieve).toHaveBeenCalledWith('sub_new', { expand: ['default_payment_method'] });
+									expect(logged().includes('subscription card sync')).toBe(c.cardSyncFails);
+									if (c.card && !c.cardSyncFails) expect(informed()).toContain('pm_s');
+								} else {
+									expect(org.stripeSubscriptionId).toBe(c.stored);
+								}
+							}
 						}
 					} finally {
 						restore();
@@ -765,44 +766,45 @@ describe('one hosted subscription per org', () => {
 					if (c.tracked === 'quixotic') {
 						await expect(run()).rejects.toThrow('unknown status');
 						expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-						return;
-					}
-					if (!superseded) return; // the tracked subscription is dead: covered by the resubscribe property
-					if (isSub && c.payload === 'canceled') {
-						expect(await run()).toBe(true);
-						expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-						expect(world.refunds.size).toBe(0);
-						return;
-					}
-					const gone = c.dup === 'missing';
-					const known = isSub || c.type === 'invoice.payment_failed' ? (gone ? null : last) : last;
-					const ids = new Set<string>(known ? [known] : []);
-					if (!gone) for (const i of c.invoices.keys()) ids.add(`in_${i}`);
-					const open = [...ids].map((id) => Number(id.slice(3))).filter((i) => !c.invoices[i].honored);
-					const refunds = open.filter((i) => c.invoices[i].refs === 'intent').map((i) => `refund:ungrantable:subscription:sub_dup:payment:pi_${i}`);
-					const chargeOnly = open.some((i) => c.invoices[i].refs === 'charge');
-					const honored = [...ids].some((id) => c.invoices[Number(id.slice(3))].honored);
-					const manual = chargeOnly || (c.type === 'invoice.paid' && !refunds.length && !honored);
-					if (c.dup === 'quixotic') {
-						await expect(run()).rejects.toThrow('unknown status');
-						expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
-						expect(world.refunds.size).toBe(0);
-						return;
-					}
-					if (manual) {
-						await expect(run()).rejects.toThrow('MANUAL REFUND REQUIRED');
-						expect(logged()).toContain('MANUAL REFUND REQUIRED');
-						expect((await receipt('evt_dup'))?.processedAt).toBeNull();
 					} else {
-						expect(await run()).toBe(true);
-						expect(await run()).toBe(true);
+						if (superseded) {
+							if (isSub && c.payload === 'canceled') {
+								expect(await run()).toBe(true);
+								expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
+								expect(world.refunds.size).toBe(0);
+							} else {
+								const gone = c.dup === 'missing';
+								const known = isSub || c.type === 'invoice.payment_failed' ? (gone ? null : last) : last;
+								const ids = new Set<string>(known ? [known] : []);
+								if (!gone) for (const i of c.invoices.keys()) ids.add(`in_${i}`);
+								const open = [...ids].map((id) => Number(id.slice(3))).filter((i) => !c.invoices[i].honored);
+								const refunds = open.filter((i) => c.invoices[i].refs === 'intent').map((i) => `refund:ungrantable:subscription:sub_dup:payment:pi_${i}`);
+								const chargeOnly = open.some((i) => c.invoices[i].refs === 'charge');
+								const honored = [...ids].some((id) => c.invoices[Number(id.slice(3))].honored);
+								const manual = chargeOnly || (c.type === 'invoice.paid' && !refunds.length && !honored);
+								if (c.dup === 'quixotic') {
+									await expect(run()).rejects.toThrow('unknown status');
+									expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
+									expect(world.refunds.size).toBe(0);
+								} else {
+									if (manual) {
+										await expect(run()).rejects.toThrow('MANUAL REFUND REQUIRED');
+										expect(logged()).toContain('MANUAL REFUND REQUIRED');
+										expect((await receipt('evt_dup'))?.processedAt).toBeNull();
+									} else {
+										expect(await run()).toBe(true);
+										expect(await run()).toBe(true);
+									}
+									expect([...world.refunds.keys()].sort()).toEqual(refunds.sort());
+									for (const params of world.refunds.values()) expect(params).toMatchObject({ metadata: { reason: 'ungrantable', org_id: 'org-1' } });
+									expect(mocks.subscriptionsCancel).toHaveBeenCalledTimes(c.dup === 'active' || c.dup === 'paused' ? 1 : 0);
+									expect(world.subs.get('sub_dup')?.status).toBe(gone ? undefined : c.dup === 'incomplete_expired' ? c.dup : 'canceled');
+									expect(await orgRow()).toMatchObject({ stripeSubscriptionId: 'sub_main', stripeSubscriptionStatus: 'active', plan: 'free' });
+									expect(await periods()).toEqual(before);
+								}
+							}
+						}
 					}
-					expect([...world.refunds.keys()].sort()).toEqual(refunds.sort());
-					for (const params of world.refunds.values()) expect(params).toMatchObject({ metadata: { reason: 'ungrantable', org_id: 'org-1' } });
-					expect(mocks.subscriptionsCancel).toHaveBeenCalledTimes(c.dup === 'active' || c.dup === 'paused' ? 1 : 0);
-					expect(world.subs.get('sub_dup')?.status).toBe(gone ? undefined : c.dup === 'incomplete_expired' ? c.dup : 'canceled');
-					expect(await orgRow()).toMatchObject({ stripeSubscriptionId: 'sub_main', stripeSubscriptionStatus: 'active', plan: 'free' });
-					expect(await periods()).toEqual(before);
 				}
 			),
 			{ numRuns: 300 }
@@ -824,7 +826,7 @@ describe('one hosted subscription per org', () => {
 				expect(await orgRow()).toMatchObject({ stripeSubscriptionId: 'sub_new', stripeSubscriptionStatus: 'active', plan: 'hosted' });
 				expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
 			}),
-			{ numRuns: 12 }
+			{ numRuns: 100 }
 		);
 	});
 });
@@ -963,7 +965,7 @@ describe('subscription invoices', () => {
 				expect(await orgRow()).toEqual(before);
 				expect(await periods()).toEqual([]);
 			}),
-			{ numRuns: 8 }
+			{ numRuns: 100 }
 		);
 	});
 
@@ -978,17 +980,17 @@ describe('subscription invoices', () => {
 				mocks.subscriptionsRetrieve.mockRejectedValue(new Error('Stripe is down'));
 				if (!bySubscription && !stored) {
 					await expect(handleStripeEvent(stripeEvent('invoice.payment_failed', invoice))).rejects.toThrow('no subscription period');
-					return;
+				} else {
+					expect(await handleStripeEvent(stripeEvent('invoice.payment_failed', invoice))).toBe(true);
+					expect(await orgRow()).toMatchObject({
+						stripeSubscriptionStatus: 'past_due',
+						stripeSubscriptionPeriodStart: stored ? iso(start - 1000) : iso(start),
+						stripeSubscriptionPeriodEnd: stored ? iso(start - 1) : iso(start + 500),
+						stripeSubscriptionCancelAtPeriodEnd: canceling ? 1 : 0
+					});
 				}
-				expect(await handleStripeEvent(stripeEvent('invoice.payment_failed', invoice))).toBe(true);
-				expect(await orgRow()).toMatchObject({
-					stripeSubscriptionStatus: 'past_due',
-					stripeSubscriptionPeriodStart: stored ? iso(start - 1000) : iso(start),
-					stripeSubscriptionPeriodEnd: stored ? iso(start - 1) : iso(start + 500),
-					stripeSubscriptionCancelAtPeriodEnd: canceling ? 1 : 0
-				});
 			}),
-			{ numRuns: 40 }
+			{ numRuns: 100 }
 		);
 		await expect(handleStripeEvent(stripeEvent('invoice.payment_failed', { id: 'in_2' }))).rejects.toThrow('missing subscription and customer');
 	});
@@ -1009,7 +1011,7 @@ describe('subscription invoices', () => {
 				expect(await periods()).toEqual([]);
 				expect(mocks.subscriptionsCancel).not.toHaveBeenCalled();
 			}),
-			{ numRuns: 16 }
+			{ numRuns: 100 }
 		);
 	});
 });
@@ -1113,7 +1115,7 @@ describe('subscription snapshots', () => {
 				expect(await orgRow()).toEqual(before);
 				expect((await receipt('evt_bad'))?.processedAt).toBeNull();
 			}),
-			{ numRuns: 40 }
+			{ numRuns: 100 }
 		);
 	});
 });
@@ -1190,7 +1192,7 @@ describe('customer portal card changes', () => {
 				expect(org.stripeCustomerLastEventCreated).toBe(Math.max(first, second));
 				expect(org.stripeDefaultPmId).toBe(first === second ? liveCard : first > second ? 'pm_a' : 'pm_b');
 			}),
-			{ numRuns: 60 }
+			{ numRuns: 100 }
 		);
 	});
 
@@ -1213,27 +1215,33 @@ describe('customer portal card changes', () => {
 				expect(await orgRow()).toEqual(before);
 				expect((await receipt('evt_bad'))?.processedAt).toBeNull();
 			}),
-			{ numRuns: 50 }
+			{ numRuns: 100 }
 		);
 		await seedOrg({ stripeCustomerId: 'cus_1' }).onConflictDoNothing();
 		expect(await handleStripeEvent(stripeEvent('customer.updated', { id: 'cus_1', invoice_settings: { default_payment_method: 'pm_2' } }, { created: tomorrow() - 10 }))).toBe(true);
 	});
 
-	test('an enable that lands during a card change is still turned off', async () => {
-		await seedOrg({ stripeCustomerId: 'cus_1', stripeDefaultPmId: 'pm_1', autoTopupEnabled: 0, autoTopupState: 'idle' });
-		const restore = intercept(
-			(sql) => sql.startsWith('update "organizations"'),
-			async (run) => {
-				await testDb().client.execute("UPDATE organizations SET auto_topup_enabled = 1, auto_topup_state = 'idle'");
-				return run();
-			}
+test('an enable that lands during a card change is still turned off', async () => {
+		const suffix = fc.stringMatching(/^[a-z0-9]{1,8}$/);
+		await fc.assert(
+			fc.asyncProperty(suffix, suffix, fc.integer({ min: 1, max: 1_700_000_000 }), async (before, after, created) => {
+				await fresh();
+				await seedOrg({ stripeCustomerId: 'cus_1', stripeDefaultPmId: `pm_old_${before}`, autoTopupEnabled: 0, autoTopupState: 'idle' });
+				const restore = intercept(
+					(sql) => sql.startsWith('update "organizations"'),
+					async (run) => {
+						await testDb().client.execute("UPDATE organizations SET auto_topup_enabled = 1, auto_topup_state = 'idle'");
+						return run();
+					}
+				);
+				try {
+					expect(await handleStripeEvent(stripeEvent('customer.updated', { id: 'cus_1', invoice_settings: { default_payment_method: `pm_new_${after}` } }, { created }))).toBe(true);
+				} finally {
+					restore();
+				}
+				expect(await orgRow()).toMatchObject({ stripeDefaultPmId: `pm_new_${after}`, autoTopupEnabled: 0, autoTopupState: 'disabled' });
+			})
 		);
-		try {
-			expect(await handleStripeEvent(stripeEvent('customer.updated', { id: 'cus_1', invoice_settings: { default_payment_method: 'pm_2' } }, { created: 100 }))).toBe(true);
-		} finally {
-			restore();
-		}
-		expect(await orgRow()).toMatchObject({ stripeDefaultPmId: 'pm_2', autoTopupEnabled: 0, autoTopupState: 'disabled' });
 	});
 
 	test('a detach clears only the org card it names, even with no customer, and never a card saved mid-flight', async () => {
@@ -1265,7 +1273,7 @@ describe('customer portal card changes', () => {
 				// A detach that changes nothing is still reported, by the card it named.
 				expect(informed().includes(detached)).toBe(!named || replaced);
 			}),
-			{ numRuns: 40 }
+			{ numRuns: 100 }
 		);
 	});
 });
@@ -1311,31 +1319,31 @@ describe('refunds', () => {
 					const paused = ours && c.refunded > 0 && c.consent !== 'newer';
 					if (full && c.bought === 'subscription' && c.sub === 'quixotic') {
 						await expect(run()).rejects.toThrow('unknown status');
-						return;
+					} else {
+						const reversed = full && ours;
+						expect(await run()).toBe(reversed);
+						const org = await orgRow();
+						expect(org.autoTopupEnabled).toBe(paused ? 0 : 1);
+						expect(org.autoTopupPauseReason).toBe(paused ? 'refund' : null);
+						expect(await testDb().db.select().from(stripeAutoTopupRecoveries)).toEqual([]);
+						if (c.bought === 'bundle' || c.bought === 'topup') expect(await getCredits('org-1')).toBe(full ? 0 : 500);
+						if (c.bought === 'lifetime') {
+							expect((await entitlements())[0].status).toBe(full ? 'released' : 'active');
+							expect(org.plan).toBe(full ? 'free' : 'lifetime');
+						}
+						if (c.bought === 'subscription') expect((await periods())[0].status).toBe(full ? 'refunded' : 'paid');
+						expect(mocks.subscriptionsCancel).toHaveBeenCalledTimes(full && c.bought === 'subscription' && RUNNING.includes(c.sub) ? 1 : 0);
+						const queued = await testDb().db.select().from(stripePendingReversals);
+						expect(queued).toMatchObject(full && !ours ? [{ chargeId: 'ch_1', reason: 'refund' }] : []);
+						if (c.refunded > 0 && !full) expect(logged()).toContain('not a full refund');
+						// A replay after the owner consents again takes nothing twice and leaves the consent alone.
+						await testDb().db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupPauseReason: null, autoTopupConsentedAt: new Date(Date.now() + 3_600_000).toISOString() });
+						const rows = await ledger();
+						await run();
+						expect((await orgRow()).autoTopupEnabled).toBe(1);
+						expect(await ledger()).toEqual(rows);
+						expect(mocks.subscriptionsCancel).toHaveBeenCalledTimes(full && c.bought === 'subscription' && RUNNING.includes(c.sub) ? 1 : 0);
 					}
-					const reversed = full && ours;
-					expect(await run()).toBe(reversed);
-					const org = await orgRow();
-					expect(org.autoTopupEnabled).toBe(paused ? 0 : 1);
-					expect(org.autoTopupPauseReason).toBe(paused ? 'refund' : null);
-					expect(await testDb().db.select().from(stripeAutoTopupRecoveries)).toEqual([]);
-					if (c.bought === 'bundle' || c.bought === 'topup') expect(await getCredits('org-1')).toBe(full ? 0 : 500);
-					if (c.bought === 'lifetime') {
-						expect((await entitlements())[0].status).toBe(full ? 'released' : 'active');
-						expect(org.plan).toBe(full ? 'free' : 'lifetime');
-					}
-					if (c.bought === 'subscription') expect((await periods())[0].status).toBe(full ? 'refunded' : 'paid');
-					expect(mocks.subscriptionsCancel).toHaveBeenCalledTimes(full && c.bought === 'subscription' && RUNNING.includes(c.sub) ? 1 : 0);
-					const queued = await testDb().db.select().from(stripePendingReversals);
-					expect(queued).toMatchObject(full && !ours ? [{ chargeId: 'ch_1', reason: 'refund' }] : []);
-					if (c.refunded > 0 && !full) expect(logged()).toContain('not a full refund');
-					// A replay after the owner consents again takes nothing twice and leaves the consent alone.
-					await testDb().db.update(organizations).set({ autoTopupEnabled: 1, autoTopupState: 'idle', autoTopupPauseReason: null, autoTopupConsentedAt: new Date(Date.now() + 3_600_000).toISOString() });
-					const rows = await ledger();
-					await run();
-					expect((await orgRow()).autoTopupEnabled).toBe(1);
-					expect(await ledger()).toEqual(rows);
-					expect(mocks.subscriptionsCancel).toHaveBeenCalledTimes(full && c.bought === 'subscription' && RUNNING.includes(c.sub) ? 1 : 0);
 				}
 			),
 			{ numRuns: 300 }
@@ -1356,7 +1364,7 @@ describe('refunds', () => {
 				expect((await orgRow()).autoTopupEnabled).toBe(1);
 				expect(await getCredits('org-1')).toBe(0);
 			}),
-			{ numRuns: 20 }
+			{ numRuns: 100 }
 		);
 	});
 
@@ -1376,7 +1384,7 @@ describe('refunds', () => {
 				expect((await orgRow()).autoTopupEnabled).toBe(1);
 				expect(await getCredits('org-1')).toBe(500);
 			}),
-			{ numRuns: 30 }
+			{ numRuns: 100 }
 		);
 	});
 
@@ -1456,7 +1464,7 @@ describe('refunds', () => {
 				expect((await orgRow()).autoTopupPauseReason).toBe('refund');
 				expect(await testDb().db.select().from(stripeAutoTopupRecoveries)).toMatchObject(same ? [] : [{ orgId: 'org-1', attemptAt }]);
 			}),
-			{ numRuns: 20 }
+			{ numRuns: 100 }
 		);
 	});
 
@@ -1472,7 +1480,7 @@ describe('refunds', () => {
 				world.charges.set('ch_2', { id: 'ch_2', customer: 'cus_1', amount: 500, amount_refunded: 100 });
 				await expect(reverseCharge('ch_2', 'refund')).rejects.toThrow('invalid customer');
 			}),
-			{ numRuns: 6 }
+			{ numRuns: 100 }
 		);
 	});
 
@@ -1503,7 +1511,7 @@ describe('refunds', () => {
 				expect((await orgRow()).autoTopupEnabled).toBe(taken ? 0 : 1);
 				expect(await testDb().db.select().from(stripePendingReversals)).toEqual([]);
 			}),
-			{ numRuns: 24 }
+			{ numRuns: 100 }
 		);
 	});
 });
@@ -1597,33 +1605,45 @@ describe('disputes', () => {
 				expect(await restoreWonDispute('du_1')).toBe(false);
 				expect(await getCredits('org-1')).toBe(refunded ? 0 : credits);
 			}),
-			{ numRuns: 24 }
+			{ numRuns: 100 }
 		);
 	});
 
-	test('winning after the org went unmetered closes the dispute without granting credits', async () => {
-		await seedOrg();
-		await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: 500, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', chargeId: 'ch_1' });
-		world.charges.set('ch_1', { id: 'ch_1', amount: 500, amount_refunded: 0 });
-		world.disputes.set('du_1', { id: 'du_1', charge: 'ch_1', status: 'needs_response' });
-		await handleStripeEvent(stripeEvent('charge.dispute.created', { id: 'du_1' }));
-		await testDb().db.update(organizations).set({ plan: 'lifetime' });
-		world.disputes.set('du_1', { id: 'du_1', charge: 'ch_1', status: 'won' });
-		expect(await restoreWonDispute('du_1')).toBe(true);
-		expect(await restoreWonDispute('du_1')).toBe(false);
-		expect(await getCredits('org-1')).toBe(0);
-		expect(await testDb().db.select().from(stripeDisputeReversals)).toMatchObject([{ status: 'restored', restoredAt: expect.any(String) }]);
+test('winning after the org went unmetered closes the dispute without granting credits', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.integer({ min: 1, max: 100_000 }), fc.integer({ min: 1, max: 100_000 }), async (credits, paid) => {
+				await fresh();
+				await seedOrg();
+				await applyLedgerDelta(testDb().db, { orgId: 'org-1', delta: credits, reason: 'purchase', refType: 'checkout_session', refId: 'cs_1', chargeId: 'ch_1' });
+				world.charges.set('ch_1', { id: 'ch_1', amount: paid, amount_refunded: 0 });
+				world.disputes.set('du_1', { id: 'du_1', charge: 'ch_1', status: 'needs_response' });
+				await handleStripeEvent(stripeEvent('charge.dispute.created', { id: 'du_1' }));
+				await testDb().db.update(organizations).set({ plan: 'lifetime' });
+				world.disputes.set('du_1', { id: 'du_1', charge: 'ch_1', status: 'won' });
+				expect(await restoreWonDispute('du_1')).toBe(true);
+				expect(await restoreWonDispute('du_1')).toBe(false);
+				expect(await getCredits('org-1')).toBe(0);
+				expect(await testDb().db.select().from(stripeDisputeReversals)).toMatchObject([{ status: 'restored', restoredAt: expect.any(String) }]);
+			})
+		);
 	});
 
-	test('a dispute with no charge is reported and ignored', async () => {
-		world.disputes.set('du_1', { id: 'du_1', charge: null, status: 'needs_response' });
-		expect(await handleStripeEvent(stripeEvent('charge.dispute.created', { id: 'du_1' }))).toBe(true);
-		expect(logged()).toContain('has no charge');
-		expect(await reverseDispute('du_1')).toBe(false);
-		expect(mocks.chargesRetrieve).not.toHaveBeenCalled();
-		await expect(reverseCharge('ch_x', 'dispute')).rejects.toThrow();
-		world.charges.set('ch_x', { id: 'ch_x' });
-		await expect(reverseCharge('ch_x', 'dispute')).rejects.toThrow('missing dispute id');
+test('a dispute with no charge is reported and ignored', async () => {
+		const suffix = fc.stringMatching(/^[a-z0-9]{1,8}$/);
+		await fc.assert(
+			fc.asyncProperty(suffix, suffix, fc.constantFrom('needs_response', 'under_review', 'warning_needs_response'), async (dispute, charge, status) => {
+				await fresh();
+				const id = `du_${dispute}`;
+				world.disputes.set(id, { id, charge: null, status });
+				expect(await handleStripeEvent(stripeEvent('charge.dispute.created', { id }))).toBe(true);
+				expect(logged()).toContain('has no charge');
+				expect(await reverseDispute(id)).toBe(false);
+				expect(mocks.chargesRetrieve).not.toHaveBeenCalled();
+				await expect(reverseCharge(`ch_${charge}`, 'dispute')).rejects.toThrow();
+				world.charges.set(`ch_${charge}`, { id: `ch_${charge}` });
+				await expect(reverseCharge(`ch_${charge}`, 'dispute')).rejects.toThrow('missing dispute id');
+			})
+		);
 	});
 });
 
@@ -1672,7 +1692,7 @@ describe('delayed payments, automatic top-up and refund outcomes', () => {
 				expect((await testDb().db.select().from(stripeCheckoutAttempts).get())?.status).toBe(paymentStatus === 'paid' ? 'fulfilled' : 'open');
 				expect(await getCredits('org-1')).toBe(paymentStatus === 'paid' ? 500 : 0);
 			}),
-			{ numRuns: 10 }
+			{ numRuns: 100 }
 		);
 	});
 
@@ -1695,15 +1715,21 @@ describe('delayed payments, automatic top-up and refund outcomes', () => {
 					if (ours) expect(await orgRow()).toMatchObject({ autoTopupState: 'idle' });
 				}
 			),
-			{ numRuns: 60 }
+			{ numRuns: 100 }
 		);
 	});
 
-	test('a failed automatic top-up reaches the failure record', async () => {
-		await seedOrg({ autoTopupState: 'in_flight', autoTopupEnabled: 1 });
-		world.intents.set('pi_9', { id: 'pi_9', status: 'requires_payment_method', metadata: { type: 'auto_topup', org_id: 'org-1' }, last_payment_error: { code: 'card_declined' } });
-		expect(await handleStripeEvent(stripeEvent('payment_intent.payment_failed', { id: 'pi_9' }))).toBe(true);
-		expect((await orgRow()).autoTopupFailures).toBeGreaterThan(0);
+test('a failed automatic top-up reaches the failure record', async () => {
+		await fc.assert(
+			fc.asyncProperty(fc.stringMatching(/^[a-z0-9]{1,8}$/), fc.constantFrom('card_declined', 'expired_card', 'insufficient_funds', 'authentication_required'), async (suffix, code) => {
+				await fresh();
+				await seedOrg({ autoTopupState: 'in_flight', autoTopupEnabled: 1 });
+				const id = `pi_${suffix}`;
+				world.intents.set(id, { id, status: 'requires_payment_method', metadata: { type: 'auto_topup', org_id: 'org-1' }, last_payment_error: { code } });
+				expect(await handleStripeEvent(stripeEvent('payment_intent.payment_failed', { id }))).toBe(true);
+				expect((await orgRow()).autoTopupFailures).toBeGreaterThan(0);
+			})
+		);
 	});
 
 	test('only a dead refund of ours is escalated: it stays unprocessed and marks its checkout for a manual refund', async () => {
@@ -1731,7 +1757,7 @@ describe('delayed payments, automatic top-up and refund outcomes', () => {
 					expect((await testDb().db.select().from(stripeCheckoutAttempts).get())?.status).toBe(dead && withSession ? 'manual_refund_required' : 'fulfilled');
 				}
 			),
-			{ numRuns: 90 }
+			{ numRuns: 100 }
 		);
 	});
 });

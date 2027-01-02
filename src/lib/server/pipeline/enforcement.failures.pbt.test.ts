@@ -270,5 +270,5 @@ test('decisions submitted at the same time on one queued comment have a single w
 		} finally {
 			database.restore();
 		}
-	}), { numRuns: 60 });
+	}), { numRuns: 100 });
 });

@@ -29,7 +29,7 @@ const WINDOW = { boundary: '1970-01-01T00:00:00.000Z', pageToken: null };
 
 setupTestDb(TABLES);
 
-async function seed(row: typeof CLAIM) {
+async function arrange(row: typeof CLAIM) {
 	vi.restoreAllMocks();
 	vi.resetAllMocks();
 	await wipeTables(TABLES);
@@ -42,7 +42,7 @@ async function seed(row: typeof CLAIM) {
 test('a claimed preview of an unpaid organization reads one page and audits every comment on it', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 0, max: 100 }), fc.boolean(), async (size, more) => {
-			await seed(CLAIM);
+			await arrange(CLAIM);
 			const page = Array.from({ length: size }, (_, i) => ({ id: `c${i}`, threadId: `c${i}`, videoId: null, authorChannelId: `author-${i}`, authorName: 'Ann', text: `words ${i}`, publishedAt: '2026-01-01T00:00:00.000Z' }));
 			mocks.fetchNewComments.mockResolvedValue({ comments: page, nextPageToken: more ? 'page-2' : null, reachedCursor: !more });
 
@@ -53,7 +53,7 @@ test('a claimed preview of an unpaid organization reads one page and audits ever
 			expect(mocks.fetchNewComments.mock.calls[0][3]).toMatchObject({ maxPages: 1 });
 			expect(await testDb().db.select().from(auditLog).where(eq(auditLog.action, 'dry-run')).all()).toHaveLength(size);
 		}),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -63,7 +63,7 @@ test('a preview whose channel row changed after the claim asks YouTube nothing',
 			fc.constantFrom('orgId', 'refreshTokenEnc', 'leaseExpiresAt'),
 			fc.stringMatching(/^[a-z0-9]{1,12}$/),
 			async (field, changed) => {
-				await seed({ ...CLAIM, [field]: changed });
+				await arrange({ ...CLAIM, [field]: changed });
 
 				await expect(runChannel(CHANNEL, { forceDryRun: true, window: WINDOW, claim: CLAIM })).rejects.toThrow('changed under the dry-run claim');
 

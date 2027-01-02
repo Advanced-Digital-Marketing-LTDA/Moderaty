@@ -97,7 +97,7 @@ test('the page limit is three when none is given', async () => {
 			await expect(fetchNewComments('channel', 'token', null)).resolves.toEqual({ comments: [], reachedCursor: false, nextPageToken: 'page-3' });
 			expect(calls).toHaveLength(3);
 		}),
-		{ numRuns: 5 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -137,13 +137,13 @@ test('a degraded comment is kept and warned about, one that cannot be moderated 
 			specs.forEach((spec, i) => {
 				if (spec.id.value !== 'id' || spec.threadId.value !== 'thread' || spec.body.value !== 'body' || spec.publishedAt.value !== '2026-01-04T00:00:00.000Z') {
 					warnings += 1;
-					return;
+				} else {
+					const videoId = spec.videoId.value === 'video' ? 'video' : spec.threadVideoId.value === 'thread-video' ? 'thread-video' : null;
+					const known = (spec.channel.value as { value?: unknown })?.value === 'author';
+					const named = spec.name.value === 'Author';
+					warnings += [videoId !== null, known, named].filter((present) => !present).length;
+					expected.push({ id: `c${i}`, threadId: `thread-${i}`, videoId, authorChannelId: known ? 'author' : '', authorName: named ? 'Author' : '[unavailable author]', text: spec.text, publishedAt: '2026-01-04T00:00:00.000Z' });
 				}
-				const videoId = spec.videoId.value === 'video' ? 'video' : spec.threadVideoId.value === 'thread-video' ? 'thread-video' : null;
-				const known = (spec.channel.value as { value?: unknown })?.value === 'author';
-				const named = spec.name.value === 'Author';
-				warnings += [videoId !== null, known, named].filter((present) => !present).length;
-				expected.push({ id: `c${i}`, threadId: `thread-${i}`, videoId, authorChannelId: known ? 'author' : '', authorName: named ? 'Author' : '[unavailable author]', text: spec.text, publishedAt: '2026-01-04T00:00:00.000Z' });
 			});
 			expect(result.comments).toEqual(expected);
 			expect(console.warn).toHaveBeenCalledTimes(warnings);
@@ -164,7 +164,7 @@ test('a list response that is not well formed fails the call instead of reading 
 			stubFetch(() => new Response(body));
 			await expect(fetchNewComments('channel', 'token', null, { includeReplies })).rejects.toThrow('commentThreads.list');
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -211,7 +211,7 @@ test('video metadata is asked for in parallel batches of 50, with descriptions c
 			expect(console.warn).toHaveBeenCalledTimes(ids.length - good.length);
 			expectInformativeLogs(console.warn);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -228,7 +228,7 @@ test('a video list that fails or is not well formed fails the call', async () =>
 			expect(error!.message).toContain('videos.list');
 			expect(error!.name).toBe('Error');
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -248,7 +248,7 @@ test('a moderation change posts every id once in batches of 50, banning only whe
 				expect(call.headers.Authorization).toBe(`Bearer ${accessToken}`);
 			}
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -275,13 +275,13 @@ test('a failed write says whether YouTube refused it, cannot find the comment, o
 				expect(error).toBeInstanceOf(CommentNotFoundError);
 				expect((error as CommentNotFoundError).commentIds).toEqual(chunks(ids)[failing]);
 				expect(error!.message.split(/[\s,]+/)).toEqual(expect.arrayContaining(chunks(ids)[failing]));
-				return;
+			} else {
+				expect(error).not.toBeInstanceOf(CommentNotFoundError);
+				expect(error instanceof YoutubeWriteRefusedError).toBe([400, 401, 403, 405, 422, 429].includes(status));
+				if (error instanceof YoutubeWriteRefusedError) expect(error.name).toBe(YoutubeWriteRefusedError.name);
+				expect(error!.message).toContain(String(status));
+				expect(error!.message).toContain(detail);
 			}
-			expect(error).not.toBeInstanceOf(CommentNotFoundError);
-			expect(error instanceof YoutubeWriteRefusedError).toBe([400, 401, 403, 405, 422, 429].includes(status));
-			if (error instanceof YoutubeWriteRefusedError) expect(error.name).toBe(YoutubeWriteRefusedError.name);
-			expect(error!.message).toContain(String(status));
-			expect(error!.message).toContain(detail);
 		}),
 		{ numRuns: 200 }
 	);
@@ -303,7 +303,7 @@ test('a single-attempt write is never sent again, whatever goes wrong', async ()
 			expect(calls).toHaveLength(1);
 			vi.useRealTimers();
 		}),
-		{ numRuns: 16 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -324,7 +324,7 @@ test('outside a single attempt, a read or write that fails in transit is tried a
 			expect(calls).toHaveLength(2);
 			vi.useRealTimers();
 		}),
-		{ numRuns: 12 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -353,7 +353,7 @@ test('a refresh without a configured client sends nothing', async () => {
 			mocks.env[name] = value;
 			await expect(refreshAccessToken('refresh')).rejects.toThrow('GOOGLE_CLIENT_ID');
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 	expect(calls).toEqual([]);
 });
@@ -393,6 +393,6 @@ test('a handle answer with no channel says so, and an ambiguous or malformed one
 			const none = JSON.stringify(payload) === '{"items":[]}';
 			expect(error instanceof HandleNotFoundError).toBe(none);
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });

@@ -1,6 +1,7 @@
 import type { Client } from '@libsql/client';
 import { is, SQL } from 'drizzle-orm';
 import { getTableConfig, SQLiteSyncDialect, SQLiteTable, type SQLiteColumn } from 'drizzle-orm/sqlite-core';
+import fc from 'fast-check';
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 
 import { closeMigratedDbs, latestDatabase } from './migrationTestUtils';
@@ -128,8 +129,10 @@ test('the database enforces every rule the code states', async () => {
 
 test('nothing kept for feedback says who wrote a comment', () => {
 	const feedback = tables.filter((table) => /feedback|finding/.test(nameOf(table)));
-	expect(feedback).not.toEqual([]);
-	for (const table of feedback) {
-		expect(getTableConfig(table).columns.map((column) => column.name).filter((name) => /author|handle|avatar/.test(name))).toEqual([]);
-	}
+	fc.assert(
+		fc.property(fc.constantFrom(...feedback), (table) => {
+			expect(getTableConfig(table).columns.map((column) => column.name).filter((name) => /author|handle|avatar/.test(name))).toEqual([]);
+		}),
+		{ numRuns: 100 }
+	);
 });

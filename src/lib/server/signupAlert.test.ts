@@ -7,15 +7,13 @@ const mocks = vi.hoisted(() => ({
 	env: {} as Record<string, string | undefined>
 }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
-vi.mock('./protonMail', async (importOriginal) => ({
-	...(await importOriginal<typeof import('./protonMail')>()),
-	sendProtonMailEmail: mocks.send
-}));
+vi.mock('nodemailer', async () => (await import('./testsmtp')).mailServer((mail, timeout) => mocks.send(mail, timeout)));
 
 import { seedUser, setupTestDb, testDb, wipeTables } from './testdb';
+import { SMTP_ENV, smtpError } from './testsmtp';
 import { signupAlerts, users } from './db/schema';
 import { DeadlineExceededError } from './http';
-import { ProtonMailConfigurationError, ProtonMailSubmissionError, type ProtonMailMessage } from './protonMail';
+import type { ProtonMailMessage } from './protonMail';
 import { buildSignupAlert, enqueueSignupAlert, MAX_RETRY_DELAY_MS, retryDelayMs, sendDueSignupAlert } from './signupAlert';
 
 const TABLES = ['signup_alerts', 'users'];
@@ -30,7 +28,7 @@ const HOST = 'moderaty.com';
 const MINUTE = 60_000;
 
 function configure(deployment: string | undefined, appUrl: string | undefined) {
-	Object.assign(mocks.env, { MODERATY_DEPLOYMENT: deployment, APP_URL: appUrl });
+	Object.assign(mocks.env, SMTP_ENV, { MODERATY_DEPLOYMENT: deployment, APP_URL: appUrl });
 }
 
 const HOSTED = 'official-hosted';
@@ -145,11 +143,12 @@ test('each run sends the oldest due alert and records exactly what happened to i
 						.sort((a, b) => a.dueAt! - b.dueAt! || a.userId.localeCompare(b.userId))[0];
 					const mails: [ProtonMailMessage, number][] = [];
 					mocks.send.mockReset();
-					mocks.send.mockImplementation(async (mail: ProtonMailMessage, deadline: number) => {
-						mails.push([mail, deadline]);
+					// A transport without its token fails before it reaches the server.
+					if (result === 'misconfigured') mocks.env.PROTON_SMTP_TOKEN = undefined;
+					mocks.send.mockImplementation(async (mail: ProtonMailMessage, timeout: number) => {
+						mails.push([mail, timeout]);
 						if (result === 'refused') throw new Error('550 secret-reply for someone@example.com');
-						if (result === 'misconfigured') throw new ProtonMailConfigurationError('token is not configured');
-						if (result === 'rejected') throw new ProtonMailSubmissionError('permanent', 'rejected', 'secret-reply');
+						if (result === 'rejected') throw smtpError('permanent/rejected', 'secret-reply');
 						if (result === 'deadline') throw new DeadlineExceededError();
 						if (result === 'stolen') {
 							await testDb().db.update(signupAlerts).set({ claim: 'newer' }).where(eq(signupAlerts.userId, due.userId));
@@ -160,8 +159,8 @@ test('each run sends the oldest due alert and records exactly what happened to i
 
 					const attempted = budget > 0 && due !== undefined;
 					expect(mails).toEqual(
-						attempted && result !== 'no address'
-							? [[buildSignupAlert({ userId: due.userId, signedUpAt: due.createdAt, host: HOST }), now + budget]]
+						attempted && result !== 'no address' && result !== 'misconfigured'
+							? [[buildSignupAlert({ userId: due.userId, signedUpAt: due.createdAt, host: HOST }), budget]]
 							: []
 					);
 					const succeeded = attempted && result === 'sent';
@@ -181,7 +180,7 @@ test('each run sends the oldest due alert and records exactly what happened to i
 					const said = JSON.stringify(logged.mock.calls);
 					expect(logged.mock.calls.length > 0).toBe(failed);
 					expect(said).not.toContain('secret-reply');
-					expect(said.includes('token is not configured')).toBe(failed && result === 'misconfigured');
+					expect(said.includes('PROTON_SMTP_TOKEN is not configured')).toBe(failed && result === 'misconfigured');
 					expect(said.includes('APP_URL is not configured')).toBe(failed && result === 'no address');
 					expect(said.includes('claim was lost')).toBe(failed && result === 'stolen');
 					if (failed) expect(said).toContain(due.userId);
@@ -218,6 +217,6 @@ test('runs that overlap send one alert once', async () => {
 			expect(counts.every((run) => run.errors === 0)).toBe(true);
 			expect(await rows()).toMatchObject([{ claim: null, sentAt: expect.any(String) }]);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });

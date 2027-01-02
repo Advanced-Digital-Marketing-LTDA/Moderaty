@@ -11,7 +11,7 @@ import { encrypt } from '$lib/server/crypto';
 import { memberships, organizations, users } from '$lib/server/db/schema';
 import { countDbStatements, setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { historyAccessError } from './historyAccess';
-import './testarbitraries';
+import { idArb } from './testarbitraries';
 
 const TABLES = ['memberships', 'organizations', 'stripe_subscription_periods', 'users'];
 setupTestDb(TABLES);
@@ -39,20 +39,26 @@ test('history needs a listed owner, a usable organization key on lifetime, or cr
 				const { value, count } = await countDbStatements(testDb().db, () => historyAccessError('org-1'));
 				expect(value).toBe(listed ? null : expected);
 				// With nobody listed the answer is the same as for a stranger, without looking up the owners.
-				if (listed) return;
-				mocks.env.UNLIMITED_ACCESS_EMAILS = '';
-				const unlisted = await countDbStatements(testDb().db, () => historyAccessError('org-1'));
-				expect(unlisted.value).toBe(expected);
-				expect(unlisted.count).toBeLessThan(count);
+				if (!listed) {
+					mocks.env.UNLIMITED_ACCESS_EMAILS = '';
+					const unlisted = await countDbStatements(testDb().db, () => historyAccessError('org-1'));
+					expect(unlisted.value).toBe(expected);
+					expect(unlisted.count).toBeLessThan(count);
+				}
 			}
 		)
 	);
 });
 
 test('an organization that cannot be read, or whose stored key is broken, fails loudly instead of asking for a purchase', async () => {
-	vi.spyOn(console, 'error').mockImplementation(() => {});
-	mocks.env.UNLIMITED_ACCESS_EMAILS = '';
-	await expect(historyAccessError('org-missing')).rejects.toThrow('org-missing');
-	await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', plan: 'lifetime', openaiKeyEnc: 'broken' });
-	await expect(historyAccessError('org-1')).rejects.toThrow();
+	await fc.assert(
+		fc.asyncProperty(idArb, fc.string({ minLength: 1 }), async (orgId, stored) => {
+			vi.spyOn(console, 'error').mockImplementation(() => {});
+			await wipeTables(TABLES);
+			mocks.env.UNLIMITED_ACCESS_EMAILS = '';
+			await expect(historyAccessError(orgId)).rejects.toThrow(orgId);
+			await testDb().db.insert(organizations).values({ id: orgId, name: 'Org', plan: 'lifetime', openaiKeyEnc: stored });
+			await expect(historyAccessError(orgId)).rejects.toThrow();
+		})
+	);
 });

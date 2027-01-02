@@ -46,22 +46,34 @@ afterAll(() => {
 });
 
 test('new migration SQL stays free of explanatory comment blocks before deployment hashes it', () => {
-	for (const entry of entries.filter((entry) => entry.idx >= 66)) {
-		expect(drizzleFile(`${entry.tag}.sql`)).not.toMatch(/^--(?!>)/m);
-	}
+	const recent = entries.filter((entry) => entry.idx >= 66);
+	fc.assert(
+		fc.property(fc.shuffledSubarray(recent, { minLength: recent.length, maxLength: recent.length }), (order) => {
+			for (const entry of order) expect(drizzleFile(`${entry.tag}.sql`), entry.tag).not.toMatch(/^--(?!>)/m);
+		}),
+		{ numRuns: 100 }
+	);
 });
 
 test('migrations are numbered without gaps, each later than the last and built on its tables', () => {
-	expect(entries.map((entry) => entry.idx)).toEqual(entries.map((_, i) => i));
-	for (const [i, entry] of entries.entries()) {
-		expect(entry.tag).toMatch(new RegExp(`^${String(i).padStart(4, '0')}_`));
-		if (i >= ORDERED) expect(entry.when).toBeGreaterThan(Math.max(...entries.slice(0, i).map((earlier) => earlier.when)));
-		// A hash a migration records by itself is that of a migration that ships.
-		const recorded = drizzleFile(`${entry.tag}.sql`).match(/SELECT '([0-9a-f]{64})', (\d+)/);
-		if (recorded) expect(entries.map((other) => [hashOf(other), String(other.when)])).toContainEqual([recorded[1], recorded[2]]);
-	}
-	const snapshots = entries.slice(SCHEDULER).map((entry) => JSON.parse(drizzleFile(`meta/${entry.tag.slice(0, 4)}_snapshot.json`)));
-	for (const [i, snapshot] of snapshots.entries()) if (i > 0) expect(snapshot.prevId).toBe(snapshots[i - 1].id);
+	const shipped = entries.map((other) => [hashOf(other), String(other.when)]);
+	const recorded = entries.map((entry) => drizzleFile(`${entry.tag}.sql`).match(/SELECT '([0-9a-f]{64})', (\d+)/));
+	const snapshots = new Map(entries.slice(SCHEDULER).map((entry) => [entry.idx, JSON.parse(drizzleFile(`meta/${entry.tag.slice(0, 4)}_snapshot.json`))]));
+	const indexes = entries.map((_, i) => i);
+	fc.assert(
+		fc.property(fc.shuffledSubarray(indexes, { minLength: indexes.length, maxLength: indexes.length }), (order) => {
+			for (const i of order) {
+				const entry = entries[i];
+				expect(entry.idx).toBe(i);
+				expect(entry.tag).toMatch(new RegExp(`^${String(i).padStart(4, '0')}_`));
+				if (i >= ORDERED) expect(entry.when).toBeGreaterThan(Math.max(...entries.slice(0, i).map((earlier) => earlier.when)));
+				// A hash a migration records by itself is that of a migration that ships.
+				if (recorded[i]) expect(shipped).toContainEqual([recorded[i][1], recorded[i][2]]);
+				if (i > SCHEDULER) expect(snapshots.get(i).prevId).toBe(snapshots.get(i - 1).id);
+			}
+		}),
+		{ numRuns: 100 }
+	);
 });
 
 test('whatever release a database stopped at, upgrading ends with the same tables, its rows and turn kept, and each migration recorded once', async () => {
@@ -106,6 +118,6 @@ test('whatever release a database stopped at, upgrading ends with the same table
 				client.close();
 			}
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });

@@ -90,14 +90,13 @@ test('each requester gets their own daily videos, only well-formed requests coun
 			expect(await videoAllowance({ clientAddress: '203.0.113.7', userId: null })).toEqual({ ok: true, value: { used: used.visitor.size, limit: 3, tier: 'visitor' } });
 			expect(await videoAllowance({ clientAddress: '203.0.113.7', userId: 'user-1' })).toEqual({ ok: true, value: { used: used.account.size, limit: paid ? 25 : 3, tier: paid ? 'paid' : 'free' } });
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
 test('a visitor past the request limit is told to wait and nothing is fetched, while others are served', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.ipV4(), fc.ipV4(), fc.integer({ min: 1, max: 5 }), async (address, other, extra) => {
-			fc.pre(address !== other);
+		fc.asyncProperty(fc.uniqueArray(fc.ipV4(), { minLength: 2, maxLength: 2 }), fc.integer({ min: 1, max: 5 }), async ([address, other], extra) => {
 			await fresh();
 			const ask = (clientAddress: string) => loadVideo({ clientAddress, userId: null }, 'jNQXAC9IVRw');
 			for (let i = 0; i < COMMENT_SEARCH_LIMIT.requests; i++) expect((await ask(address)).ok).toBe(true);
@@ -112,7 +111,7 @@ test('a visitor past the request limit is told to wait and nothing is fetched, w
 			expect(youtubeCalls()).toBe(before);
 			expect((await ask(other)).ok).toBe(true);
 		}),
-		{ numRuns: 15 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -135,13 +134,13 @@ test('a request that cannot be served is a failure value, logged when unexpected
 				expect([id, key]).toEqual(['jNQXAC9IVRw', 'test-key']);
 				expect(deadline).toBeGreaterThanOrEqual(before + 15_000);
 				expect(deadline).toBeLessThanOrEqual(Date.now() + 15_000);
-				return;
+			} else {
+				expect(result).toEqual({ ok: false, failure: { kind: problem === 'no key' ? 'not_configured' : 'failed' } });
+				expect(error).toHaveBeenCalled();
+				expectInformativeLogs(error);
+				if (problem !== 'crash') expect(youtubeCalls()).toBe(0);
+				if (problem === 'unknown billing') expect(await videoAllowance(requester)).toEqual({ ok: false, failure: { kind: 'failed' } });
 			}
-			expect(result).toEqual({ ok: false, failure: { kind: problem === 'no key' ? 'not_configured' : 'failed' } });
-			expect(error).toHaveBeenCalled();
-			expectInformativeLogs(error);
-			if (problem !== 'crash') expect(youtubeCalls()).toBe(0);
-			if (problem === 'unknown billing') expect(await videoAllowance(requester)).toEqual({ ok: false, failure: { kind: 'failed' } });
 		})
 	);
 });

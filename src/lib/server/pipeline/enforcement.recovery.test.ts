@@ -176,7 +176,7 @@ test('a claim whose write is refused is reported and retried by a later tick, wh
 			await reconcile();
 			for (const [index, { verb }] of claims.entries()) expect((await commentRow(idOf(index))).status).toBe(humanFinalStatus(verb));
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -273,6 +273,6 @@ test('recovery stops or skips when its channel, lease, checkpoint or claim chang
 				}
 			}
 		),
-		{ numRuns: 80 }
+		{ numRuns: 100 }
 	);
 });

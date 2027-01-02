@@ -27,11 +27,13 @@ test('a declared mode is read the same by every reader', () => {
 });
 
 test('a missing mode stops billing, and everything else reads it as not hosted', () => {
-	for (const missing of [undefined, '']) {
-		mocks.env.MODERATY_DEPLOYMENT = missing;
-		expect([deploymentMode(), isOfficialHosted()]).toEqual([undefined, false]);
-		expect(() => requireDeploymentMode()).toThrow(/MODERATY_DEPLOYMENT must be set/);
-	}
+	fc.assert(
+		fc.property(fc.constantFrom(undefined, ''), (missing) => {
+			mocks.env.MODERATY_DEPLOYMENT = missing;
+			expect([deploymentMode(), isOfficialHosted()]).toEqual([undefined, false]);
+			expect(() => requireDeploymentMode()).toThrow(/MODERATY_DEPLOYMENT must be set/);
+		})
+	);
 });
 
 test('any other value stops every reader with an error that names the setting', () => {

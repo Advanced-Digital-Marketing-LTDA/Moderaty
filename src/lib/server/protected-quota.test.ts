@@ -28,7 +28,7 @@ const idOf = (index: number) => `c${index}`;
 const handleLookups = () => youtube.requests.filter((request) => request.params.has('forHandle')).map((request) => request.params.get('forHandle')!);
 
 /** A page of comments, one per author, every one matching the channel's ban rule. */
-async function seed(authors: number, protectedAuthors: number[], extraHandles: number) {
+async function arrange(authors: number, protectedAuthors: number[], extraHandles: number) {
 	await wipeTables(TABLES);
 	youtube.reset();
 	const db = testDb().db;
@@ -56,7 +56,7 @@ test('while the page names its authors no handle is looked up, and protected one
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 0, max: 6 }), fc.array(fc.nat(5), { maxLength: 3 }), fc.integer({ min: 0, max: 97 }), async (authors, picks, extra) => {
 			const spared = [...new Set(picks.filter((pick) => pick < authors))];
-			const remote = await seed(authors, spared, extra);
+			const remote = await arrange(authors, spared, extra);
 			for (let run = 0; run < 2; run++) await runChannel('owner', { forceDryRun: false });
 			expect(handleLookups()).toEqual([]);
 			const banned = Array.from({ length: authors }, (_, index) => index).filter((index) => !spared.includes(index)).map(idOf);
@@ -64,7 +64,7 @@ test('while the page names its authors no handle is looked up, and protected one
 			expect(remote.writes.every((write) => write.ban)).toBe(true);
 			expect((await actions()).map((action) => action.commentId).sort()).toEqual(banned);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -88,7 +88,7 @@ test('a failed handle lookup never stops moderation, and every record of it says
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 1, max: 4 }), failureArb, fc.boolean(), fc.boolean(), async (authors, failure, configured, preview) => {
 			vi.useFakeTimers({ toFake: ['setTimeout'] });
-			const remote = await seed(authors, [], configured ? 2 : 0);
+			const remote = await arrange(authors, [], configured ? 2 : 0);
 			failHandles(failure);
 			const options = preview ? { forceDryRun: true, window: { boundary: '2025-01-01T00:00:00Z', pageToken: null } } : { forceDryRun: false };
 			const result = await settle(runChannel('owner', options));
@@ -103,14 +103,14 @@ test('a failed handle lookup never stops moderation, and every record of it says
 				if (preview) expect(row.reason).toContain(WARNING);
 			}
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
 test('a deadline during the handle lookup stops the run before any write', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 1, max: 4 }), fc.boolean(), async (authors, configured) => {
-			const remote = await seed(authors, [], configured ? 2 : 0);
+			const remote = await arrange(authors, [], configured ? 2 : 0);
 			youtube.handlers.listing = () => {
 				throw new DeadlineExceededError();
 			};
@@ -118,6 +118,6 @@ test('a deadline during the handle lookup stops the run before any write', async
 			expect(remote.writes).toEqual([]);
 			expect(await actions()).toEqual([]);
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
 });

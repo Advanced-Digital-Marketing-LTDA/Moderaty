@@ -20,12 +20,19 @@ const sqlFile = (tag: string) => readFileSync(join(folder, tag + '.sql'), 'utf8'
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 
 test('keeps main migration identities and snapshot ancestry unchanged', () => {
-	expect(hash(sqlFile('0059_feedback_digests_pending_idx'))).toBe('899c27bd3f8245dbdb51b7c4011676e53edb313c3edbcf337d4401e5d18b556c');
-	expect(hash(sqlFile('0060_preview_attempted_at'))).toBe('24d124bc6099f80457dbde07f69b0429eeb3c3853846aae9c50b1808c6ce7e47');
-	expect(journal.entries[59]).toMatchObject({ idx: 59, tag: '0059_feedback_digests_pending_idx', when: 1790943374789 });
-	expect(journal.entries[60]).toMatchObject({ idx: 60, tag: '0060_preview_attempted_at', when: 1790965471083 });
-	expect(journal.entries[61]).toMatchObject({ idx: 61, tag: '0061_contact_message_delivery' });
-	expect(journal.entries[61].when).toBeGreaterThan(journal.entries[60].when);
+	const pinned = [
+		{ idx: 59, tag: '0059_feedback_digests_pending_idx', when: 1790943374789, sha: '899c27bd3f8245dbdb51b7c4011676e53edb313c3edbcf337d4401e5d18b556c' },
+		{ idx: 60, tag: '0060_preview_attempted_at', when: 1790965471083, sha: '24d124bc6099f80457dbde07f69b0429eeb3c3853846aae9c50b1808c6ce7e47' },
+		{ idx: 61, tag: '0061_contact_message_delivery' }
+	];
+	fc.assert(
+		fc.property(fc.constantFrom(...pinned), ({ sha, ...entry }) => {
+			expect(journal.entries[entry.idx]).toMatchObject(entry);
+			expect(journal.entries[entry.idx].when).toBeGreaterThan(journal.entries[entry.idx - 1].when);
+			if (sha) expect(hash(sqlFile(entry.tag))).toBe(sha);
+		}),
+		{ numRuns: 100 }
+	);
 	const snapshot = JSON.parse(readFileSync(join(folder, 'meta/0061_snapshot.json'), 'utf8'));
 	expect(snapshot.prevId).toBe('17ae629c-3fe8-4011-a60c-aa9c3b7dc69d');
 	expect(snapshot.tables.feedback_digests.columns.attempted_at).toMatchObject({ type: 'text', notNull: false });
@@ -78,6 +85,7 @@ test('requests, previews, comments and handles from any earlier release survive 
 				rmSync(dir, { recursive: true, force: true });
 			}
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
-});
+	// Each case migrates a database and runs the deploy check as its own process.
+}, 180_000);

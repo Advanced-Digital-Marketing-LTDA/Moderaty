@@ -103,14 +103,18 @@ test('every response gets every security header, and the report-only policy allo
 });
 
 test('pages cannot be framed, sniffed or loaded without HTTPS, and the enforced policy restricts only framing', () => {
-	const headers = headersAfter({}, null);
-	expect(headers.get('x-frame-options')).toBe('DENY');
-	expect(headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
-	expect(headers.get('x-content-type-options')).toBe('nosniff');
-	expect(headers.get('referrer-policy')).toMatch(/^strict-origin/);
-	const transport = headers.get('strict-transport-security')!;
-	expect(Number(/^max-age=(\d+)$/.exec(transport)?.[1])).toBeGreaterThanOrEqual(365 * 24 * 60 * 60);
-	for (const denied of headers.get('permissions-policy')!.split(', ')) expect(denied).toMatch(/^[a-z]+=\(\)$/);
+	fc.assert(
+		fc.property(onArb, offArb, fc.boolean(), fc.option(policyArb, { nil: null }), (on, off, enabled, policy) => {
+			const headers = headersAfter(enabled ? on.env : off, policy?.text.trim() ?? null);
+			expect(headers.get('x-frame-options')).toBe('DENY');
+			expect(headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
+			expect(headers.get('x-content-type-options')).toBe('nosniff');
+			expect(headers.get('referrer-policy')).toMatch(/^strict-origin/);
+			const transport = headers.get('strict-transport-security')!;
+			expect(Number(/^max-age=(\d+)$/.exec(transport)?.[1])).toBeGreaterThanOrEqual(365 * 24 * 60 * 60);
+			for (const denied of headers.get('permissions-policy')!.split(', ')) expect(denied).toMatch(/^[a-z]+=\(\)$/);
+		})
+	);
 });
 
 test('a wrong analytics setting leaves the policy as it was, and is logged with its cause at most once a minute, only for a response that has one', () => {

@@ -39,9 +39,10 @@ test('an unpaid organization reaches neither YouTube nor the database, even on a
 			expect(result).toEqual(blocked ? { status: 'deferred', reason: 'unpaid' } : { status: 'empty', historyRemaining: false });
 			expect(warn.mock.calls).toEqual(blocked ? [[expect.stringMatching(new RegExp(`UC1.*${orgId}`))]] : []);
 			expectInformativeLogs(warn);
-			if (!blocked) return;
-			expect(await testDb().db.select().from(channels).all()).toEqual(before);
-			expect(await testDb().db.select().from(feedbackDigests).all()).toEqual([]);
+			if (blocked) {
+				expect(await testDb().db.select().from(channels).all()).toEqual(before);
+				expect(await testDb().db.select().from(feedbackDigests).all()).toEqual([]);
+			}
 		})
 	);
 });

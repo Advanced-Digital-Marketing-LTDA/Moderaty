@@ -73,25 +73,25 @@ test('starting sign-in sends the browser to Google with a fresh state that joins
 				if (missing) {
 					expect(result).toMatchObject({ status: 500, body: { message: `${missing} is not configured` } });
 					expect(cookies.setCalls).toHaveLength(seeded);
-					return;
-				}
-				expect(result.status).toBe(302);
-				const target = new URL(result.location!);
-				expect(target.origin + target.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
-				const state = target.searchParams.get('state')!;
-				expect(Object.fromEntries(target.searchParams)).toEqual({
-					client_id: clientId,
-					redirect_uri: `${appUrl}/api/auth/google/login/callback`,
-					response_type: 'code',
-					scope: 'openid email profile',
-					state
-				});
-				expect(state).toMatch(/^[0-9a-f]{32}$/);
-				expect(readPendingStates(cookies as never)).toEqual([...pending, state].slice(-5));
+				} else {
+					expect(result.status).toBe(302);
+					const target = new URL(result.location!);
+					expect(target.origin + target.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
+					const state = target.searchParams.get('state')!;
+					expect(Object.fromEntries(target.searchParams)).toEqual({
+						client_id: clientId,
+						redirect_uri: `${appUrl}/api/auth/google/login/callback`,
+						response_type: 'code',
+						scope: 'openid email profile',
+						state
+					});
+					expect(state).toMatch(/^[0-9a-f]{32}$/);
+					expect(readPendingStates(cookies as never)).toEqual([...pending, state].slice(-5));
 
-				const secondTab = new URL((await start()).location!).searchParams.get('state');
-				expect(secondTab).not.toBe(state);
-				expect(readPendingStates(cookies as never)).toEqual([...pending, state, secondTab].slice(-5));
+					const secondTab = new URL((await start()).location!).searchParams.get('state');
+					expect(secondTab).not.toBe(state);
+					expect(readPendingStates(cookies as never)).toEqual([...pending, state, secondTab].slice(-5));
+				}
 			}
 		)
 	);
@@ -289,22 +289,22 @@ test('a verified identity gets a session only with current consent, and consumes
 						}
 					});
 					expect(cookies.get(PENDING_CONSENT_COOKIE)).toBeUndefined();
-					return;
+				} else {
+					expect(result.location).toBe(`/consent?state=${encodeURIComponent(state)}`);
+					expect(created).toEqual([]);
+					expect(cookies.get(SESSION_COOKIE)).toBeUndefined();
+					const address = typeof email === 'string' && email ? email : `${sub}@accounts.google.com`;
+					expect(readPendingConsent(cookies as never, state)).toEqual(
+						account === 'stale' || account === 'unconsented'
+							? { kind: 'existing', userId: 'user' }
+							: {
+									kind: 'new',
+									sub,
+									email: address,
+									displayName: typeof name === 'string' && name ? name : address
+								}
+					);
 				}
-				expect(result.location).toBe(`/consent?state=${encodeURIComponent(state)}`);
-				expect(created).toEqual([]);
-				expect(cookies.get(SESSION_COOKIE)).toBeUndefined();
-				const address = typeof email === 'string' && email ? email : `${sub}@accounts.google.com`;
-				expect(readPendingConsent(cookies as never, state)).toEqual(
-					account === 'stale' || account === 'unconsented'
-						? { kind: 'existing', userId: 'user' }
-						: {
-								kind: 'new',
-								sub,
-								email: address,
-								displayName: typeof name === 'string' && name ? name : address
-							}
-				);
 			}
 		)
 	);

@@ -33299,6 +33299,17 @@
 			},
 			"to": null,
 			"reason": "Covered by \"forbiddenPushReason > allows ordinary pushes and other git commands\" in the same file."
+		},
+		{
+			"from": {
+				"file": "src/lib/server/pipeline/replySweep.test.ts",
+				"name": "a staged count that does not add up to the processed replies stops the pass where it was"
+			},
+			"to": {
+				"file": "src/lib/server/pipeline/replySweep.test.ts",
+				"name": "replies another run stores mid-check stop the pass where it was"
+			},
+			"reason": "The same guard, reached the way it can happen in production instead of by changing the returned count."
 		}
 	]
 }

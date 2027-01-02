@@ -2,18 +2,21 @@ import fc from 'fast-check';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
-const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined>, send: vi.fn() }));
+const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined>, send: vi.fn(), connect: vi.fn() }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
-vi.mock('./protonMail', async (original) => ({ ...(await original<typeof import('./protonMail')>()), sendProtonMailEmail: mocks.send }));
+vi.mock('nodemailer', async () => (await import('./testsmtp')).mailServer((mail, timeout) => mocks.send(mail, timeout), () => mocks.connect()));
 
 import { setupTestDb, testDb, wipeTables } from './testdb';
 import './testarbitraries';
 import { expectInformativeLogs } from './testlogs';
 import { localArb, markupArb, visibleText } from './testmail';
+import { readAsExchange, SMTP_ENV, smtpError, type Exchange } from './testsmtp';
 import { closedKindArb, HOSTED, isOpen, iso, kindArb, paceCampaign, seedAccounts, SWITCHED_OFF, WELCOME_TABLES, welcomes } from './testwelcome';
 import { channels, memberships, organizations, users, welcomeCampaigns, welcomeEmails } from './db/schema';
 import { deleteUserRecords } from './deletion';
-import { ProtonMailConfigurationError, ProtonMailPreSubmissionDeadlineError, ProtonMailSubmissionError, type ProtonMailMessage } from './protonMail';
+import { DeadlineExceededError } from './http';
+import { ProtonMailSubmissionError, type ProtonMailMessage } from './protonMail';
+import { recordWelcomeFailure } from './welcomeDeliveryOutcome';
 import { deliverWelcome, enqueueWelcome } from './welcomeEmail';
 import { buildWelcomeEmail, welcomeAppOrigin, type WelcomeTeam } from './welcomeEmailTemplate';
 
@@ -28,8 +31,9 @@ const ACCEPTED = '<accepted@moderaty.com>';
 beforeEach(() => {
 	vi.useFakeTimers({ toFake: ['Date'] });
 	vi.setSystemTime(START);
-	Object.assign(mocks.env, HOSTED);
+	Object.assign(mocks.env, HOSTED, SMTP_ENV);
 	mocks.send.mockReset().mockResolvedValue({ messageId: ACCEPTED });
+	mocks.connect.mockReset();
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 afterEach(() => {
@@ -142,7 +146,7 @@ test('an account that may no longer be welcomed is passed over at the last momen
 			if (now.reason) expect(await rowOf('one')).toMatchObject({ state: 'suppressed', suppressionReason: now.reason, attempts: 0, nextRetryAt: null, claimToken: null, leaseExpiresAt: null });
 			else expect(await rowOf('one')).toEqual(before);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -151,18 +155,19 @@ test('an account that may no longer be welcomed is passed over at the last momen
 // ---------------------------------------------------------------------------
 
 const OUTAGES = ['authentication', 'tls', 'dns', 'sender_rejected'];
-type Result = { kind: 'accepted' | 'retry' | 'rejected' | 'unknown' | 'outage' | 'too late'; category: string; error?: () => Error };
-const submission = (kind: Result['kind'], outcome: 'retryable' | 'permanent' | 'unknown', category: string): Result => ({ kind, category, error: () => new ProtonMailSubmissionError(outcome, category, SECRET) });
+type Result = { kind: 'accepted' | 'transient' | 'rejected' | 'unknown' | 'outage' | 'unconfigured' | 'too late'; category: string; error?: () => Error };
+const exchanged = (kind: Result['kind'], exchange: Exchange): Result => ({ kind, category: readAsExchange(exchange)[1], error: () => smtpError(exchange, SECRET) });
 const resultArb = fc.oneof(
 	fc.constant<Result>({ kind: 'accepted', category: '' }),
-	{ weight: 3, arbitrary: fc.constantFrom('throttled', 'recipient_rejected', 'smtp').map((category) => submission('retry', 'retryable', category)) },
-	// Only a failure that is sure not to have sent anything pauses the campaign; the same fault in doubt does not.
-	{ weight: 2, arbitrary: fc.constantFrom(...OUTAGES).map((category) => submission('outage', 'retryable', category)) },
-	fc.constant<Result>({ kind: 'outage', category: 'configuration', error: () => new ProtonMailConfigurationError(SECRET) }),
-	fc.constantFrom('rejected', ...OUTAGES).map((category) => submission('rejected', 'permanent', category)),
-	fc.constantFrom('timeout', ...OUTAGES).map((category) => submission('unknown', 'unknown', category)),
-	fc.constant<Result>({ kind: 'unknown', category: 'unconfirmed_submission', error: () => new Error(SECRET) }),
-	fc.constant<Result>({ kind: 'too late', category: 'deadline_before_submission', error: () => new ProtonMailPreSubmissionDeadlineError() })
+	{ weight: 3, arbitrary: fc.constantFrom<Exchange>('retryable/throttled', 'retryable/recipient_rejected', 'retryable/smtp').map((exchange) => exchanged('transient', exchange)) },
+	// Only a failure that is sure not to have sent anything pauses the campaign.
+	{ weight: 2, arbitrary: fc.constantFrom(...OUTAGES.map((category) => `retryable/${category}` as Exchange)).map((exchange) => exchanged('outage', exchange)) },
+	fc.constant<Result>({ kind: 'unconfigured', category: 'configuration' }),
+	fc.constantFrom<Exchange>('permanent/rejected', 'permanent/recipient_rejected').map((exchange) => exchanged('rejected', exchange)),
+	fc.constantFrom<Exchange>('unknown/timeout', 'unknown/smtp').map((exchange) => exchanged('unknown', exchange)),
+	// The time ran out while the server still had the mail.
+	fc.constant<Result>({ kind: 'unknown', category: 'unconfirmed_submission', error: () => new DeadlineExceededError() }),
+	fc.constant<Result>({ kind: 'too late', category: 'deadline_before_submission' })
 );
 const stepArb = fc.record({
 	advance: fc.constantFrom(0, MINUTE - 1, MINUTE, 2 * MINUTE, 15 * MINUTE, 60 * MINUTE, 60 * MINUTE),
@@ -191,8 +196,13 @@ test('each account gets one welcome: sure failures are retried with growing paus
 				const row = model.get(who)!;
 				const ready = Object.keys(settings).length === 0 && budget > 0 && ['queued', 'retryable_failure'].includes(row.state) && Date.parse(row.nextRetryAt!) <= now && resumes <= now;
 				const mails: [ProtonMailMessage, number][] = [];
-				mocks.send.mockReset().mockImplementation(async (mail: ProtonMailMessage, deadline: number) => {
-					mails.push([mail, deadline]);
+				mocks.env.PROTON_SMTP_TOKEN = result.kind === 'unconfigured' ? undefined : SMTP_ENV.PROTON_SMTP_TOKEN;
+				// A connection that takes the whole budget leaves no time to hand the mail over.
+				mocks.connect.mockReset().mockImplementation(() => {
+					if (result.kind === 'too late') vi.setSystemTime(now + budget);
+				});
+				mocks.send.mockReset().mockImplementation(async (mail: ProtonMailMessage, timeout: number) => {
+					mails.push([mail, timeout]);
 					// The try is on record, and the campaign is held for a minute, before anything leaves.
 					expect(await rowOf(who)).toMatchObject({ state: 'in_flight', attempts: row.attempts + 1, lastAttemptAt: iso(now), lastError: null, acceptedAt: null, claimToken: expect.stringMatching(/^[a-f0-9]{32}$/), leaseExpiresAt: iso(now + MINUTE) });
 					expect(await pace()).toBe(iso(now + MINUTE));
@@ -202,36 +212,55 @@ test('each account gets one welcome: sure failures are retried with growing paus
 				});
 
 				const delivery = deliverWelcome(who, now + budget);
-				const lost = ready && interrupted;
+				// Only a mail that reaches the server can be taken over on the way.
+				const submitted = ready && result.kind !== 'unconfigured' && result.kind !== 'too late';
+				const lost = submitted && interrupted;
+				const paused = result.kind === 'outage' || result.kind === 'unconfigured';
 				if (lost && result.kind === 'accepted') await expect(delivery).rejects.toThrow(/could not be persisted/);
-				else expect(await delivery).toBe(!ready || lost || result.kind === 'too late' ? 'deferred' : { accepted: 'accepted', unknown: 'ambiguous', retry: 'failed', rejected: 'failed', outage: 'failed' }[result.kind]);
+				else expect(await delivery).toBe(!ready || lost || result.kind === 'too late' ? 'deferred' : { accepted: 'accepted', unknown: 'ambiguous', transient: 'failed', rejected: 'failed', outage: 'failed', unconfigured: 'failed' }[result.kind]);
 
-				expect(mails).toEqual(ready ? [[buildWelcomeEmail({ email: `${who}@example.com`, displayName: who, messageId: row.messageId, appUrl: 'https://moderaty.com', teams: [] }), now + budget]] : []);
+				expect(mails).toEqual(submitted ? [[buildWelcomeEmail({ email: `${who}@example.com`, displayName: who, messageId: row.messageId, appUrl: 'https://moderaty.com', teams: [] }), budget]] : []);
 				if (ready) {
 					// An outage pauses everyone, even if this account's own record was taken over meanwhile.
-					resumes = now + (result.kind === 'outage' ? 15 : 1) * MINUTE;
+					resumes = now + (paused ? 15 : 1) * MINUTE;
 					const tried = { attempts: row.attempts + 1, lastAttemptAt: iso(now), lastError: null as string | null };
 					if (lost) Object.assign(row, tried, { state: 'suppressed', suppressionReason: 'operator', nextRetryAt: null });
 					else if (result.kind === 'accepted') Object.assign(row, tried, { state: 'accepted', acceptedAt: iso(now), providerMessageId: ACCEPTED, nextRetryAt: null });
 					else if (result.kind === 'unknown') Object.assign(row, tried, { state: 'ambiguous', lastError: result.category, nextRetryAt: null });
 					else if (result.kind === 'rejected') Object.assign(row, tried, { state: 'permanent_failure', lastError: result.category, nextRetryAt: null });
-					else if (result.kind === 'retry') {
+					else if (result.kind === 'transient') {
 						const last = tried.attempts === 5;
 						Object.assign(row, tried, { state: last ? 'permanent_failure' : 'retryable_failure', lastError: last ? 'retry_exhausted' : result.category, nextRetryAt: last ? null : iso(now + [1, 2, 4, 8][row.attempts] * MINUTE) });
-					} else Object.assign(row, { state: 'queued', lastError: result.category, nextRetryAt: iso(now + (result.kind === 'outage' ? 15 : 1) * MINUTE) });
+					} else Object.assign(row, { state: 'queued', lastError: result.category, nextRetryAt: iso(Date.now() + (paused ? 15 : 1) * MINUTE) });
 				}
 				expect(await welcomes()).toEqual(model);
 				if (ready) expect(await pace()).toBe(iso(resumes));
 
-				const logged = vi.mocked(console.error).mock.calls;
+				// The transport's own diagnostics aside, one line reports what became of the delivery.
+				const logged = vi.mocked(console.error).mock.calls.filter(([line]) => !String(line).startsWith('proton mail'));
 				const failed = ready && !lost && !['accepted', 'too late'].includes(result.kind);
 				expect(logged).toHaveLength(failed ? 1 : 0);
 				if (failed) expect(logged[0][1]).toEqual({ category: row.lastError, state: row.state });
 				expectInformativeLogs(console.error);
-				expect(JSON.stringify(logged)).not.toContain(SECRET);
+				expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain(SECRET);
 			}
 		}),
 		{ numRuns: 300 }
+	);
+});
+
+test('only a fault that surely sent nothing pauses the campaign', async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom('retryable', 'permanent', 'unknown'), fc.constantFrom(...OUTAGES, 'throttled', 'smtp'), async (outcome, category) => {
+			await signUp('one');
+			await paceCampaign(iso(START)!);
+			await change('one', { state: 'in_flight', claimToken: 'mine', leaseExpiresAt: iso(START + MINUTE) });
+			const outage = outcome === 'retryable' && OUTAGES.includes(category);
+			await recordWelcomeFailure(eq(welcomeEmails.userId, 'one'), (await rowOf('one'))!, new ProtonMailSubmissionError(outcome, category, SECRET));
+			expect(await pace()).toBe(iso(START + (outage ? 15 * MINUTE : 0)));
+			expect((await rowOf('one'))!.state === 'queued').toBe(outage);
+		}),
+		{ numRuns: 100 }
 	);
 });
 
@@ -241,12 +270,12 @@ test('a longer pause already set for the campaign is not cut short by an outage'
 			await signUp('one');
 			mocks.send.mockImplementationOnce(async () => {
 				await paceCampaign(iso(START + minutes * MINUTE)!);
-				throw new ProtonMailConfigurationError(SECRET);
+				throw smtpError('retryable/authentication', SECRET);
 			});
 			expect(await deliverWelcome('one', START + BUDGET)).toBe('failed');
 			expect(await pace()).toBe(iso(START + Math.max(15, minutes) * MINUTE));
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -256,7 +285,7 @@ test('however many deliveries overlap, one mail goes out a minute, even if its a
 			await signUp('one', 'two', 'three');
 			mocks.send.mockReset().mockImplementation(async (mail: ProtonMailMessage) => {
 				if (deleted) await deleteUserRecords(mail.toEmail.split('@')[0]);
-				if (outage) throw new ProtonMailConfigurationError(SECRET);
+				if (outage) throw smtpError('retryable/authentication', SECRET);
 				return { messageId: ACCEPTED };
 			});
 			const results = await Promise.allSettled(ids.map((id) => deliverWelcome(id, START + BUDGET)));
@@ -268,7 +297,7 @@ test('however many deliveries overlap, one mail goes out a minute, even if its a
 			const rows = await welcomes();
 			expect(rows.size).toBe(deleted ? 2 : 3);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -284,7 +313,7 @@ test('a deleted account loses its welcome record and never gets another', async 
 			expect((await welcomes()).size).toBe(0);
 			expect(mocks.send).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -307,7 +336,7 @@ test('an address the app cannot be opened at stops the send before the account i
 			expect(await welcomes()).toEqual(before);
 			expect(mocks.send).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -405,6 +434,6 @@ test('the advice follows the teams and channels of the moment, and only the read
 			spy?.mockRestore();
 			expect(mocks.send.mock.calls.at(-1)![0].textPart).toBe(buildWelcomeEmail({ ...base, displayName: 'one', teams: own }).textPart);
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });

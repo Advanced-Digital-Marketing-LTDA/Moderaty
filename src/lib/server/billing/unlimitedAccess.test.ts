@@ -58,9 +58,9 @@ test('a malformed entry is reported by its position and never by its value', () 
 		fc.stringMatching(/^zz[0-9]{4}@@a\.test$/)
 	);
 	fc.assert(
-		fc.property(fc.array(email, { maxLength: 3 }), malformed, fc.array(email, { maxLength: 3 }), (before, bad, after) => {
-			// An empty value on its own means an empty list, not a bad entry.
-			fc.pre(bad !== '' || before.length + after.length > 0);
+		fc.property(fc.array(email, { maxLength: 3 }), malformed, fc.array(email, { maxLength: 3 }), email, (before, bad, drawn, other) => {
+			// An empty value on its own means an empty list, not a bad entry, so it gets a neighbour.
+			const after = bad === '' && before.length + drawn.length === 0 ? [other] : drawn;
 			mocks.env.UNLIMITED_ACCESS_EMAILS = [...before, bad, ...after].join(',');
 			let message = '';
 			try {
@@ -120,6 +120,6 @@ test('self-hosted never reads the list; an unknown deployment or an unset hosted
 			mocks.env.UNLIMITED_ACCESS_EMAILS = undefined;
 			await expect(orgHasUnlimitedAccess(testDb().db, 'org-a')).rejects.toThrow('UNLIMITED_ACCESS_EMAILS is not set');
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });

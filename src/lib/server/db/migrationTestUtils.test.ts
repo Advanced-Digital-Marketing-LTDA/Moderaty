@@ -34,9 +34,9 @@ test('a migrated database holds its seed, checks references, and is closed with 
 	const schema = await schemaBefore(CONTRACT);
 	await fc.assert(
 		fc.asyncProperty(fc.uniqueArray(wordArb, { maxLength: 4 }), fc.integer({ min: 1, max: 3 }), async (ids, count) => {
-			const seed = ids.map((id) => `INSERT INTO channels (id, title, refresh_token_enc) VALUES ('${id}', 'title', 'token');`).join('');
+			const inserts = ids.map((id) => `INSERT INTO channels (id, title, refresh_token_enc) VALUES ('${id}', 'title', 'token');`).join('');
 			const clients = [];
-			for (let i = 0; i < count; i++) clients.push(await applyMigration(schema, CONTRACT, seed));
+			for (let i = 0; i < count; i++) clients.push(await applyMigration(schema, CONTRACT, inserts));
 			for (const client of clients) {
 				expect((await client.execute('SELECT id FROM channels ORDER BY id')).rows.map((row) => row.id)).toEqual([...ids].sort());
 				expect((await client.execute('PRAGMA foreign_keys')).rows).toEqual([{ foreign_keys: 1 }]);
@@ -49,7 +49,7 @@ test('a migrated database holds its seed, checks references, and is closed with 
 			await expect((await databaseBefore(CONTRACT)).execute('SELECT 1')).resolves.toBeDefined();
 			closeMigratedDbs();
 		}),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -67,13 +67,13 @@ test('the checks used on migrations refuse a database without the contract, and 
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom(...changes), wordArb, async ([sql, complaint], id) => {
 			madeUp.sql = sql;
-			const seed = { channels: [{ id, title: 'title', refresh_token_enc: 'token', cursor: 'here' }] };
-			await expect(expectOnlyAdds(CONTRACT, seed, {})).rejects.toThrow(complaint);
+			const existing = { channels: [{ id, title: 'title', refresh_token_enc: 'token', cursor: 'here' }] };
+			await expect(expectOnlyAdds(CONTRACT, existing, {})).rejects.toThrow(complaint);
 			madeUp.sql = 'CREATE TABLE fresh (id text);';
-			expect((await expectOnlyAdds(CONTRACT, seed, {})).created).toEqual(['fresh']);
+			expect((await expectOnlyAdds(CONTRACT, existing, {})).created).toEqual(['fresh']);
 			closeMigratedDbs();
 		}),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -88,7 +88,7 @@ test('a unique rule written inside a table is part of its state', async () => {
 			expect(indexes[0]).toContain(columns[0]);
 			closeMigratedDbs();
 		}),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -105,12 +105,18 @@ test('a rebuilt table that loses a CHECK rule or a reference is refused', async 
 			madeUp.sql = [bare, `DROP TABLE ${table}`, `ALTER TABLE t_${word} RENAME TO ${table}`].join(';\n--> statement-breakpoint\n');
 			await expect(expectOnlyAdds(latest, {}, {})).rejects.toThrow(complaint);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 
 test('a row can only go where a table takes it', async () => {
-	const client = await databaseBefore(CONTRACT);
-	await expect(insertRow(client, 'channels', { id: 'channel' })).rejects.toThrow(/NOT NULL/);
-	await expect(schemaBefore('9999_missing.sql')).rejects.toThrow('no such migration');
+	await fc.assert(
+		fc.asyncProperty(fc.stringMatching(/^[a-z0-9]{1,12}$/), async (name) => {
+			const client = await databaseBefore(CONTRACT);
+			await expect(insertRow(client, 'channels', { id: name })).rejects.toThrow(/NOT NULL/);
+			await expect(schemaBefore(`9999_${name}.sql`)).rejects.toThrow('no such migration');
+			closeMigratedDbs();
+		}),
+		{ numRuns: 100 }
+	);
 });

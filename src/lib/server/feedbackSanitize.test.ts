@@ -95,9 +95,10 @@ test('an exclamation mark after an insult never hides it, and one standing in fo
 		fc.property(fc.constantFrom(...ABUSE_TERMS), fc.constantFrom('!', '!!!', '?!', '! ', '!*', '！'), fc.nat(), (term, ending, pick) => {
 			expect(redactAbuse(term + ending)).toEqual({ text: REDACTION + ending, redacted: 1 });
 			const inside = [...term.slice(0, -1).matchAll(/i(?! )/g)].map((match) => match.index);
-			if (inside.length === 0) return;
-			const at = inside[pick % inside.length];
-			expect(redactAbuse(`${term.slice(0, at)}!${term.slice(at + 1)}`)).toEqual({ text: REDACTION, redacted: 1 });
+			if (inside.length !== 0) {
+				const at = inside[pick % inside.length];
+				expect(redactAbuse(`${term.slice(0, at)}!${term.slice(at + 1)}`)).toEqual({ text: REDACTION, redacted: 1 });
+			}
 		}),
 		{ numRuns: 500 }
 	);

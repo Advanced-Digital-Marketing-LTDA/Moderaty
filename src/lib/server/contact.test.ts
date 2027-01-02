@@ -3,13 +3,11 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined>, send: vi.fn() }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
-vi.mock('./protonMail', async (importOriginal) => ({
-	...(await importOriginal<typeof import('./protonMail')>()),
-	sendProtonMailEmail: mocks.send
-}));
+vi.mock('nodemailer', async () => (await import('./testsmtp')).mailServer((mail, timeout) => mocks.send(mail, timeout)));
 
 import { DAY_MS, setupTestDb, testDb, wipeTables } from './testdb';
 import './testarbitraries';
+import { SMTP_ENV } from './testsmtp';
 import { expectInformativeLogs } from './testlogs';
 import { contactInputArb, localArb, markupArb, visibleText } from './testmail';
 import { contactSubmissions } from './db/schema';
@@ -35,6 +33,7 @@ const stored = () => testDb().db.select().from(contactSubmissions).orderBy(conta
 beforeEach(() => {
 	vi.useFakeTimers({ toFake: ['Date'] });
 	vi.setSystemTime(START);
+	Object.assign(mocks.env, SMTP_ENV);
 	mocks.env.APP_URL = 'https://moderaty.app';
 	mocks.send.mockReset();
 	mocks.send.mockResolvedValue({ messageId: '<accepted@example.com>' });
@@ -237,7 +236,7 @@ test('a link nobody was sent is invalid and changes nothing', async () => {
 			expect(await verifyContactToken(token)).toEqual({ status: 'invalid' });
 			expect(await stored()).toEqual(before);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -260,7 +259,7 @@ test('requests sent at the same moment, even while the link is being confirmed, 
 				await expect(testDb().db.insert(contactSubmissions).values({ ...copy, verificationToken: 'another' })).rejects.toThrow();
 			}
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -318,13 +317,13 @@ test('a request is stored before its link is mailed, and a failed mail is retrie
 				});
 				const sending = submitContactRequest(request);
 				if (delivers) expect(await sending).toMatchObject({ email: request.email, verifyUrl: links[0], expiresAt: expect.any(String) });
-				else await expect(sending).rejects.toThrow('SMTP unavailable');
+				else await expect(sending).rejects.toThrow('e-mail could not be sent');
 				expect(mocks.send).toHaveBeenCalledTimes(1);
 				expect(await stored()).toMatchObject([{ status: 'pending', message: request.message }]);
 			}
 			expect(new Set(links).size).toBe(1);
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -336,6 +335,6 @@ test('without a public address nothing is stored or sent, and the error names th
 			expect(await stored()).toEqual([]);
 			expect(mocks.send).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });

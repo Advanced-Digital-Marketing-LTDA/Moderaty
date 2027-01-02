@@ -51,7 +51,7 @@ test('patterns that backtrack catastrophically are rejected', () => {
 		fc.property(fc.constantFrom('a', 'b', 'x', 'z'), fc.constantFrom('+', '*'), (c, quantifier) => {
 			for (const pattern of [`(${c}|${c}${c})${quantifier}$`, `(${c}+)+$`, `(${c}|${c})${quantifier}`]) expect(verdict(pattern)).toBe(UNSAFE);
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -62,7 +62,7 @@ test('length is checked first: over 256 characters is unsafe even when it would 
 			expect(verdict(`${broken ? '(' : 'a'}${'a'.repeat(long - 1)}`)).toBe(UNSAFE);
 			expect(verdict(`(${'a'.repeat(short % 200)}`)).toContain('rule #7 has an invalid regex');
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -79,7 +79,7 @@ test('a pattern recheck cannot analyze is rejected and reported, judged without 
 			expect(verdict(pattern)).toBe('accepted');
 			expect(vi.mocked(checkSync).mock.calls).toEqual([[pattern, 'i'], [pattern, 'i']]);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -130,6 +130,6 @@ test('only regex rules are compiled', () => {
 			expect(prepared.find((p) => p.rule === broken)!.compiled).toBeNull();
 			expect(prepared.find((p) => p.rule === regex)!.compiled!.test(word.toUpperCase())).toBe(true);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });

@@ -171,8 +171,10 @@ test('a live run fetches from the stored position and moves the checkpoint past 
 
 test('a run that started before a new history request cannot overwrite that request', async () => {
 	await fc.assert(
-		fc.asyncProperty(historyArb, historyArb, fc.integer({ min: 0, max: 3 }), listingArb, async (before, after, size, next) => {
-			fc.pre(before.historyBoundary !== after.historyBoundary || before.historyScanId !== after.historyScanId);
+		fc.asyncProperty(historyArb, historyArb, tokenArb, fc.integer({ min: 0, max: 3 }), listingArb, async (before, drawn, fresher, size, next) => {
+			// A new request differs from the old one in its boundary or its scan id.
+			const same = before.historyBoundary === drawn.historyBoundary && before.historyScanId === drawn.historyScanId;
+			const after = same ? { ...drawn, historyScanId: `${before.historyScanId ?? ''}${fresher}` } : drawn;
 			await fresh();
 			await seedChannel(before);
 			mocks.fetchNewComments.mockImplementation(async () => {
@@ -277,20 +279,20 @@ test('a run that may not start asks YouTube nothing and writes nothing', async (
 			if (obstacle.kind === 'none') {
 				await expect(run).resolves.toMatchObject({ fetched: size, skipped: false });
 				expect(mocks.fetchNewComments).toHaveBeenCalledTimes(1);
-				return;
-			}
-			if (obstacle.kind === 'inactive') {
-				await expect(run).resolves.toEqual({ fetched: 0, acted: 0, queued: 0, partial: false, skipped: true, dryRun: false });
-				expect(info).toHaveBeenCalledWith(`run ${CHANNEL}: skipped — channel inactive`);
 			} else {
-				await expect(run).rejects.toThrow(
-					{ 'bad-env': 'DRY_RUN must be true or false', 'live-window': 'window mode requires dry-run', missing: 'channel not found' }[obstacle.kind]
-				);
+				if (obstacle.kind === 'inactive') {
+					await expect(run).resolves.toEqual({ fetched: 0, acted: 0, queued: 0, partial: false, skipped: true, dryRun: false });
+					expect(info).toHaveBeenCalledWith(`run ${CHANNEL}: skipped — channel inactive`);
+				} else {
+					await expect(run).rejects.toThrow(
+						{ 'bad-env': 'DRY_RUN must be true or false', 'live-window': 'window mode requires dry-run', missing: 'channel not found' }[obstacle.kind]
+					);
+				}
+				expect(mocks.refreshAccessToken).not.toHaveBeenCalled();
+				expect(mocks.fetchNewComments).not.toHaveBeenCalled();
+				expect(await written()).toEqual({ comments: [], actions: [], audit: [], charges: [] });
+				expect(await channelNow()).toEqual(before);
 			}
-			expect(mocks.refreshAccessToken).not.toHaveBeenCalled();
-			expect(mocks.fetchNewComments).not.toHaveBeenCalled();
-			expect(await written()).toEqual({ comments: [], actions: [], audit: [], charges: [] });
-			expect(await channelNow()).toEqual(before);
 		})
 	);
 });
@@ -395,23 +397,22 @@ test('a metered organization pays one credit for each AI decision it stages and 
 					await expect(runChannel(CHANNEL)).rejects.toThrow('concurrently');
 					expect(await written()).toEqual({ comments: [], actions: [], audit: [], charges: [] });
 					expect(await channelNow()).toMatchObject({ cursor: null });
-					return;
-				}
+				} else {
+					const result = await runChannel(CHANNEL);
 
-				const result = await runChannel(CHANNEL);
-
-				expect(result).toMatchObject({ partial: false, skipped: false });
-				expect(result.outOfCredits).toBe(deferred > 0 ? true : undefined);
-				expect(loggedFields(deferred > 0 ? warn : info)).toMatchObject({ fetched: String(page.length), skippedAlreadySeen: '0', rescan: 'false' });
-				const after = await written();
-				expect(sorted(after.comments.map((row) => row.id))).toEqual(sorted([...ruled, ...scored]));
-				expect(sorted(after.charges.map((row) => row.refId!))).toEqual(sorted(paid));
-				for (const charge of after.charges) expect(charge).toMatchObject({ orgId: ORG, delta: -1, reason: 'consume', refType: 'comment' });
-				if (world.account !== 'no organization') expect(await balance()).toBe(world.balance - paid.length);
-				expect((await channelNow()).cursor).toBe(deferred > 0 ? null : page.at(-1)!.publishedAt);
-				if (deferred > 0) {
-					expect(warn).toHaveBeenCalledWith(expect.stringContaining(`${deferred} comment(s) deferred, cursor parked`));
-					expect(error).toHaveBeenCalledWith(expect.stringContaining(`out of credits for org ${ORG}`));
+					expect(result).toMatchObject({ partial: false, skipped: false });
+					expect(result.outOfCredits).toBe(deferred > 0 ? true : undefined);
+					expect(loggedFields(deferred > 0 ? warn : info)).toMatchObject({ fetched: String(page.length), skippedAlreadySeen: '0', rescan: 'false' });
+					const after = await written();
+					expect(sorted(after.comments.map((row) => row.id))).toEqual(sorted([...ruled, ...scored]));
+					expect(sorted(after.charges.map((row) => row.refId!))).toEqual(sorted(paid));
+					for (const charge of after.charges) expect(charge).toMatchObject({ orgId: ORG, delta: -1, reason: 'consume', refType: 'comment' });
+					if (world.account !== 'no organization') expect(await balance()).toBe(world.balance - paid.length);
+					expect((await channelNow()).cursor).toBe(deferred > 0 ? null : page.at(-1)!.publishedAt);
+					if (deferred > 0) {
+						expect(warn).toHaveBeenCalledWith(expect.stringContaining(`${deferred} comment(s) deferred, cursor parked`));
+						expect(error).toHaveBeenCalledWith(expect.stringContaining(`out of credits for org ${ORG}`));
+					}
 				}
 			}
 		)

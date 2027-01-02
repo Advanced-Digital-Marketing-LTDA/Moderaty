@@ -118,7 +118,7 @@ test('an unset or malformed list fails closed, and reports the cause once when i
 			expect((await unpaidOrgIds(testDb().db, onListError)).sort()).toEqual(unfunded);
 			expect(onListError.mock.calls.map(([cause]) => (cause as Error).message)).toEqual(unfunded.length ? [expect.stringContaining('UNLIMITED_ACCESS_EMAILS')] : []);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -152,7 +152,7 @@ test('self-hosted blocks nobody and never reads funding or owners; an unset depl
 			if (world.orgs.some((org) => org.channels.includes(true))) await expect(list).rejects.toThrow(UNSET_DEPLOYMENT);
 			else expect(await list).toEqual([]);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -224,7 +224,7 @@ test('an unpaid hosted org gets one free dry run that only a started claim spend
 				}
 			}
 		),
-		{ numRuns: 80 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -237,7 +237,7 @@ test('claims started together for one unpaid org: exactly one wins', async () =>
 			expect(results.filter((result) => 'lease' in result)).toHaveLength(1);
 			for (const loser of results.filter((result) => !('lease' in result))) expect([402, 409]).toContain((loser as { status?: number }).status);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -284,7 +284,7 @@ test('a reserved free run goes back when the claim fails, and a run that cannot 
 			if (release === 'works') expect(stamp).toBeNull();
 			else expect(stamp).not.toBeNull();
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -298,6 +298,6 @@ test('a release clears only the stamp it was given, for that org alone', async (
 			expect(await freeDryRunStampOf('org-1')).toBe(held === released ? null : held);
 			expect(await freeDryRunStampOf('org-2')).toBe(held);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });

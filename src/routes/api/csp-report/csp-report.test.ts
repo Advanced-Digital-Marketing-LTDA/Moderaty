@@ -67,12 +67,16 @@ test('a wrong type, an oversized body and a malformed report each get their own 
 });
 
 test('a flood of reports cannot fill the log', async () => {
-	nextMinute();
-	for (let sent = 0; sent < 3; sent++) await post(JSON.stringify(Array.from({ length: 20 }, () => item('/login'))), { 'content-type': 'application/reports+json' });
-	const written = logged().length;
-	expect(written).toBeLessThan(60);
-	nextMinute();
-	await post('[]', { 'content-type': 'application/reports+json' });
-	await post(JSON.stringify({ 'csp-report': violation('/login') }), { 'content-type': 'application/csp-report' });
-	expect(logged()).toEqual([{ type: 'csp_report_dropped', count: 60 - written }, line('/login')]);
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 3, max: 6 }), pageArb, async (batches, [page, route]) => {
+			nextMinute();
+			for (let sent = 0; sent < batches; sent++) await post(JSON.stringify(Array.from({ length: 20 }, () => item(page))), { 'content-type': 'application/reports+json' });
+			const written = logged().length;
+			expect(written).toBeLessThan(60);
+			nextMinute();
+			await post('[]', { 'content-type': 'application/reports+json' });
+			await post(JSON.stringify({ 'csp-report': violation(page) }), { 'content-type': 'application/csp-report' });
+			expect(logged()).toEqual([{ type: 'csp_report_dropped', count: 20 * batches - written }, line(route)]);
+		})
+	);
 });

@@ -38,7 +38,7 @@ type Protection = 'none' | 'verified' | 'missing';
 const entryArb = fc.record({ verb: fc.constantFrom<Verb>(...VERBS), protection: fc.constantFrom<Protection>('none', 'none', 'verified', 'missing') });
 type Entry = { verb: Verb; protection: Protection };
 
-async function seed(entries: Entry[]) {
+async function arrange(entries: Entry[]) {
 	await wipeTables(TABLES);
 	youtube.reset();
 	await testDb().db.insert(channels).values({ id: 'owner', title: 'Channel', refreshTokenEnc: 'grant' });
@@ -76,7 +76,7 @@ const entriesArb = fc.array(entryArb, { minLength: 1, maxLength: 5 });
 test('protection added after scoring replaces the stale verdict before anything is staged', async () => {
 	await fc.assert(
 		fc.asyncProperty(entriesArb, async (entries) => {
-			await seed(entries);
+			await arrange(entries);
 			const decisions = await scored(entries);
 			await protect(entries);
 			await stage(decisions);
@@ -94,15 +94,19 @@ test('protection added after scoring replaces the stale verdict before anything 
 				}
 			}
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 
+/** The same entries, with the first changed when none already has what the test needs. */
+const including = <T>(entries: T[], has: (entry: T) => boolean, make: (entry: T) => T) =>
+	entries.some(has) ? entries : [make(entries[0]), ...entries.slice(1)];
+
 test('a protection that cannot be resolved, or is removed, after scoring leaves the comment to a person', async () => {
 	await fc.assert(
-		fc.asyncProperty(entriesArb, fc.boolean(), async (entries, removed) => {
-			fc.pre(entries.some((entry) => entry.protection === 'verified'));
-			await seed(entries);
+		fc.asyncProperty(entriesArb, fc.boolean(), async (drawn, removed) => {
+			const entries = including(drawn, (entry) => entry.protection === 'verified', (entry) => ({ ...entry, protection: 'verified' as const }));
+			await arrange(entries);
 			if (removed) await protect(entries);
 			const resolve = async (handle: string) => authorOf(handle.slice('person-'.length));
 			const decisions = await scored(entries, removed ? resolve : undefined);
@@ -126,15 +130,15 @@ test('a protection that cannot be resolved, or is removed, after scoring leaves 
 				expect(after.audits.filter((row) => row.commentId === id)).toEqual([expect.objectContaining({ action: 'queue', authorHandle: null })]);
 			}
 		}),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 });
 
 test('protection added after staging stops every removal of that author, and undoes one already sent', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.array(fc.record({ verb: fc.constantFrom<Verb>(...VERBS), protection: fc.constantFrom<Protection>('none', 'verified'), sent: fc.boolean() }), { minLength: 1, maxLength: 5 }), async (entries) => {
-			fc.pre(entries.some((entry) => entry.protection === 'verified'));
-			const remote = await seed(entries);
+		fc.asyncProperty(fc.array(fc.record({ verb: fc.constantFrom<Verb>(...VERBS), protection: fc.constantFrom<Protection>('none', 'verified'), sent: fc.boolean() }), { minLength: 1, maxLength: 5 }), async (drawn) => {
+			const entries = including(drawn, (entry) => entry.protection === 'verified', (entry) => ({ ...entry, protection: 'verified' as const }));
+			const remote = await arrange(entries);
 			await stage(await scored(entries));
 			for (const [index, entry] of entries.entries()) {
 				// A dispatched write may already be live; a deletion cannot be undone, so none is sent here.
@@ -165,15 +169,15 @@ test('protection added after staging stops every removal of that author, and und
 				expect(writes.map((write) => write.state)).toEqual(entry.sent && entry.verb !== 'delete' ? ['published'] : []);
 			}
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 
 test('when authors cannot be looked up, holds still go out and every removal waits', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.array(entryArb.map((entry) => ({ ...entry, protection: 'none' as const })), { minLength: 1, maxLength: 6 }), async (entries) => {
-			fc.pre(entries.some((entry) => entry.verb !== 'hold'));
-			const remote = await seed(entries);
+		fc.asyncProperty(fc.array(entryArb.map((entry) => ({ ...entry, protection: 'none' as const })), { minLength: 1, maxLength: 6 }), fc.constantFrom<Verb>(...VERBS.filter((verb) => verb !== 'hold')), async (drawn, removal) => {
+			const entries = including(drawn, (entry) => entry.verb !== 'hold', (entry) => ({ ...entry, verb: removal }));
+			const remote = await arrange(entries);
 			await stage(await scored(entries));
 			await protect([{ verb: 'hold', protection: 'verified' }]);
 			youtube.handlers.identities = () => refusal(403, 'quotaExceeded');
@@ -184,6 +188,6 @@ test('when authors cannot be looked up, holds still go out and every removal wai
 				expect(remote.comments.get(idOf(index))!.state).toBe(entry.verb === 'hold' ? 'heldForReview' : 'published');
 			}
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });

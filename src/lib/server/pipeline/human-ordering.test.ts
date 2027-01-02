@@ -80,7 +80,7 @@ test('each tick visits at most 25 claims of a fixed cycle, and a later cycle pic
 			expect((await cursor()).cycleId).not.toBe(first.cycleId);
 			expect(remote.writes.flatMap((write) => write.ids)).toContain('a-new');
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -115,7 +115,7 @@ test('reserved claims cost recovery nothing however many pile up', async () => {
 			const alone = await cost(1);
 			expect(await cost(reserved)).toBeLessThan(alone + 200);
 		}),
-		{ numRuns: 3 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -137,7 +137,7 @@ test('a deadline part-way through a page keeps the finished claims and retries o
 			expect(await cursor()).toMatchObject({ done: true });
 			vi.useRealTimers();
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -163,7 +163,7 @@ test('a claim is only dispatched when enough request time is left, and an expire
 			}
 			vi.useRealTimers();
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -235,15 +235,17 @@ test('while one write is travelling, nothing else writes or settles that comment
 			// A correction follows the decided status and leaves an older binding as it found it.
 			if (origin === 'correction') expect((await commentRow(idAt(0))).restoreIntentId).toBe(binding);
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
 test('an unconfirmed write keeps its claim and is never repeated, and one that certainly did not land can be retried', async () => {
 	const faultArb = fc.constantFrom('lost', 'expired', 'serverError', 'refused', 'notSent', 'tokenRefused', 'busy');
 	await fc.assert(
-		fc.asyncProperty(originArb, faultArb, async (origin, fault) => {
-			fc.pre(fault !== 'tokenRefused' || origin !== 'correction');
+		fc.asyncProperty(
+			// A correction asks for no token of its own, so its token cannot be refused.
+			originArb.chain((origin) => fc.tuple(fc.constant(origin), origin === 'correction' ? faultArb.filter((fault) => fault !== 'tokenRefused') : faultArb)),
+			async ([origin, fault]) => {
 			const remote = await prepare(origin, false);
 			const audits = (await testDb().db.select().from(auditLog).all()).length;
 			remote.intercept = async () => {
@@ -293,26 +295,26 @@ test('an unconfirmed write keeps its claim and is never repeated, and one that c
 				await reconcile();
 				expect(remote.writes).toHaveLength(sent);
 				expect(await commentRow(idAt(0))).toMatchObject({ humanDispatchState: 'uncertain', humanDispatchToken: after.humanDispatchToken });
-				return;
-			}
-			expect(after).toMatchObject({ humanDispatchToken: null, humanDispatchState: null });
-			if (fault === 'busy') {
-				expect(after.status).toBe(RESULT[origin].status);
-				return;
-			}
-			if (origin === 'correction') {
-				expect((await testDb().db.select().from(moderationActions).get())!.state).toBe('cancelling');
-				await reconcile();
-				expect((await testDb().db.select().from(moderationActions).get())!.state).toBe('superseded');
 			} else {
-				// The click is undone whole: the comment is back where it was, with no intent left behind.
-				if (origin !== 'undo') expect(after).toMatchObject({ status: 'pending', restoreIntentId: null });
-				expect(await testDb().db.select().from(auditLog).all()).toHaveLength(audits);
-				await start(origin);
-				expect((await commentRow(idAt(0))).status).toBe(RESULT[origin].status);
+				expect(after).toMatchObject({ humanDispatchToken: null, humanDispatchState: null });
+				if (fault === 'busy') {
+					expect(after.status).toBe(RESULT[origin].status);
+				} else {
+					if (origin === 'correction') {
+						expect((await testDb().db.select().from(moderationActions).get())!.state).toBe('cancelling');
+						await reconcile();
+						expect((await testDb().db.select().from(moderationActions).get())!.state).toBe('superseded');
+					} else {
+						// The click is undone whole: the comment is back where it was, with no intent left behind.
+						if (origin !== 'undo') expect(after).toMatchObject({ status: 'pending', restoreIntentId: null });
+						expect(await testDb().db.select().from(auditLog).all()).toHaveLength(audits);
+						await start(origin);
+						expect((await commentRow(idAt(0))).status).toBe(RESULT[origin].status);
+					}
+				}
 			}
 		}),
-		{ numRuns: 80 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -342,6 +344,6 @@ test('a reserved write is not sent once its claim changed, and a change or a los
 				expect((failure as Error).cause).toBeInstanceOf(Error);
 			}
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });

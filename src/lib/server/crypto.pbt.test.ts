@@ -41,9 +41,12 @@ test('tamper: a single altered base64 character anywhere in iv|tag|ciphertext ma
 	// — this property goes red.
 	fc.assert(
 		fc.property(
-			fc.string(),
-			fc.nat(),
-			fc.integer({ min: 1, max: BASE64_ALPHABET.length - 1 }),
+			// Burn-in counterexample (seed -1965533364): the empty plaintext pads its
+			// 28-byte payload as "XX==", and indexSeed 74357335 lands the tamper on a
+			// char with padding bits, so both are drawn often.
+			fc.oneof(fc.constant(''), fc.string()),
+			fc.oneof(fc.constant(74357335), fc.nat()),
+			fc.oneof(fc.constant(1), fc.integer({ min: 1, max: BASE64_ALPHABET.length - 1 })),
 			(plaintext, indexSeed, charShift) => {
 				const payload = encrypt(plaintext);
 				// Exclude the last three characters: the final base64 quantum is
@@ -61,11 +64,7 @@ test('tamper: a single altered base64 character anywhere in iv|tag|ciphertext ma
 				const tampered = payload.slice(0, index) + replacement + payload.slice(index + 1);
 				expect(() => decrypt(tampered)).toThrow();
 			}
-		),
-		// Burn-in counterexample (seed -1965533364): the empty plaintext pads its
-		// 28-byte payload as "XX==", and indexSeed lands the tamper on a char with
-		// padding bits — pinned so the quantum-boundary mapping stays honest.
-		{ examples: [['', 74357335, 1]] }
+		)
 	);
 });
 
@@ -76,10 +75,8 @@ test('wrong key: a payload decrypts under its own key and throws under any other
 	fc.assert(
 		fc.property(
 			fc.string(),
-			fc.string({ minLength: 1 }),
-			fc.string({ minLength: 1 }),
-			(plaintext, k1, k2) => {
-				fc.pre(k1 !== k2); // key pair must be distinct; no other rejection
+			fc.uniqueArray(fc.string({ minLength: 1 }), { minLength: 2, maxLength: 2 }),
+			(plaintext, [k1, k2]) => {
 				const payload = withKey(k1, () => encrypt(plaintext));
 				expect(withKey(k1, () => decrypt(payload))).toBe(plaintext);
 				expect(() => withKey(k2, () => decrypt(payload))).toThrow();

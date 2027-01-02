@@ -113,11 +113,7 @@ async function snapshotAll() {
 }
 
 function sortBy<T>(rows: T[], key: (row: T) => string | number): T[] {
-	return [...rows].sort((x, y) => {
-		const kx = key(x);
-		const ky = key(y);
-		return kx < ky ? -1 : kx > ky ? 1 : 0;
-	});
+	return [...rows].sort((x, y) => String(key(x)).localeCompare(String(key(y))));
 }
 
 /**

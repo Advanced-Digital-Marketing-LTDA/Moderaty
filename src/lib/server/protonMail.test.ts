@@ -268,10 +268,13 @@ test('a send ends at ten seconds or the caller\'s deadline, whichever is first, 
 			fc.record({
 				budget: fc.option(fc.integer({ min: -5, max: 15_000 }), { nil: undefined, freq: 5 }),
 				setup: fc.oneof(fc.constant(0), fc.integer({ min: 0, max: 8_000 })),
-				answers: fc.integer({ min: 0, max: 15_000 }),
+				reply: fc.integer({ min: 0, max: 15_000 }),
 				closeFails: fc.boolean()
 			}),
-			async (message, { budget, setup, answers, closeFails }) => {
+			async (message, { budget, setup, reply, closeFails }) => {
+				// An answer on the same millisecond as the end has no winner, so it arrives just after.
+				const left = Math.min(LIMIT, (budget ?? Infinity) - setup);
+				const answers = reply === left ? left + 1 : reply;
 				vi.useFakeTimers();
 				const start = Date.now();
 				resetTransport();
@@ -297,36 +300,34 @@ test('a send ends at ten seconds or the caller\'s deadline, whichever is first, 
 					expect(mocks.createTransport).toHaveBeenCalledTimes(budget > 0 ? 1 : 0);
 					if (budget > 0) expect(mocks.createTransport.mock.calls[0][0].socket.destroyed).toBe(true);
 					expect(mocks.close).toHaveBeenCalledTimes(budget > 0 ? 1 : 0);
-					return;
-				}
-				const [options] = mocks.createTransport.mock.calls[0];
-				const phase = Math.min(LIMIT, budget ?? LIMIT);
-				expect(options).toMatchObject({ connectionTimeout: phase, greetingTimeout: phase, socketTimeout: phase, dnsTimeout: phase });
-				const left = Math.min(LIMIT, (budget ?? Infinity) - setup);
-				fc.pre(answers !== left);
-				const end = Math.min(left, answers);
-				if (closeFails && answers > left) mocks.close.mockImplementationOnce(() => {
-					throw new Error('already closed');
-				});
+				} else {
+					const [options] = mocks.createTransport.mock.calls[0];
+					const phase = Math.min(LIMIT, budget ?? LIMIT);
+					expect(options).toMatchObject({ connectionTimeout: phase, greetingTimeout: phase, socketTimeout: phase, dnsTimeout: phase });
+					const end = Math.min(left, answers);
+					if (closeFails && answers > left) mocks.close.mockImplementationOnce(() => {
+						throw new Error('already closed');
+					});
 
-				if (end > 0) {
-					await vi.advanceTimersByTimeAsync(end - 1);
-					expect([settled, options.socket.destroyed]).toEqual([false, false]);
+					if (end > 0) {
+						await vi.advanceTimersByTimeAsync(end - 1);
+						expect([settled, options.socket.destroyed]).toEqual([false, false]);
+					}
+					await vi.advanceTimersByTimeAsync(1);
+					expect(options.socket.destroyed).toBe(true);
+					expect(mocks.close).toHaveBeenCalled();
+					const { value, error } = await sending;
+					if (answers < left) expect(value).toEqual({ messageId: '<msg-1@moderaty.app>' });
+					else if (left === LIMIT && (budget === undefined || budget - setup > LIMIT)) expect(error).toMatchObject({ outcome: 'unknown', category: 'timeout', message: expect.stringContaining('timed out') });
+					else {
+						expect(error).toBeInstanceOf(DeadlineExceededError);
+						expect(error).not.toBeInstanceOf(ProtonMailPreSubmissionDeadlineError);
+					}
+					expectInformativeLogs(console.error);
+					expect(vi.getTimerCount()).toBe(answers < left ? 0 : 1);
+					await vi.runAllTimersAsync();
+					vi.useRealTimers();
 				}
-				await vi.advanceTimersByTimeAsync(1);
-				expect(options.socket.destroyed).toBe(true);
-				expect(mocks.close).toHaveBeenCalled();
-				const { value, error } = await sending;
-				if (answers < left) expect(value).toEqual({ messageId: '<msg-1@moderaty.app>' });
-				else if (left === LIMIT && (budget === undefined || budget - setup > LIMIT)) expect(error).toMatchObject({ outcome: 'unknown', category: 'timeout', message: expect.stringContaining('timed out') });
-				else {
-					expect(error).toBeInstanceOf(DeadlineExceededError);
-					expect(error).not.toBeInstanceOf(ProtonMailPreSubmissionDeadlineError);
-				}
-				expectInformativeLogs(console.error);
-				expect(vi.getTimerCount()).toBe(answers < left ? 0 : 1);
-				await vi.runAllTimersAsync();
-				vi.useRealTimers();
 			}
 		),
 		{ numRuns: 300 }
@@ -361,7 +362,7 @@ test('a deadline that ends a send is a deadline even if the clock has not caught
 			expect(await failure).toBeInstanceOf(DeadlineExceededError);
 			now.mockRestore();
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -505,9 +506,10 @@ describe('local SMTP integration', () => {
 							const stall = setTimeout(() => {
 								clearInterval(chatter);
 								const w = wire();
-								if (w.destroyed || !w.writable) return;
-								inData = true;
-								write('354 End data with <CR><LF>.<CR><LF>');
+								if (!(w.destroyed || !w.writable)) {
+									inData = true;
+									write('354 End data with <CR><LF>.<CR><LF>');
+								}
 							}, stallDataMs);
 							// A teardown that wins the race drains both pending
 							// callbacks with the session — a surviving timer would
@@ -593,7 +595,7 @@ describe('local SMTP integration', () => {
 				if (message.messageId) expect(messageId).toBe(message.messageId);
 				await session.ended;
 			}),
-			{ numRuns: 15 }
+			{ numRuns: 100 }
 		);
 	});
 
@@ -605,7 +607,7 @@ describe('local SMTP integration', () => {
 				await expect(sendProtonMailEmail(message)).rejects.toMatchObject({ outcome: 'unknown' });
 				expect(sessions[0].data).toContain('html body');
 			}),
-			{ numRuns: 5 }
+			{ numRuns: 100 }
 		);
 	});
 
@@ -617,7 +619,7 @@ describe('local SMTP integration', () => {
 				await expect(sendProtonMailEmail(message)).rejects.toMatchObject({ outcome: 'retryable', category: 'authentication' });
 				expect(sessions[0]).toMatchObject({ sawStarttls: true, authUser: SENDER, mailFrom: null });
 			}),
-			{ numRuns: 5 }
+			{ numRuns: 100 }
 		);
 	});
 
@@ -634,7 +636,8 @@ describe('local SMTP integration', () => {
 				expect(sessions[0].commands.at(-1)).toBe(greets ? 'DATA' : undefined);
 				expect(sessions[0].data).toBe('');
 			}),
-			{ numRuns: 4 }
+			{ numRuns: 100 }
 		);
-	});
+		// Each case waits out a real deadline.
+	}, 120_000);
 });

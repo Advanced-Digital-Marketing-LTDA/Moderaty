@@ -17,7 +17,7 @@ test('a refused handle lookup keeps the provider’s status and detail for the s
 			expect(error).toBeInstanceOf(YoutubeLookupError);
 			expect(error).toMatchObject({ httpStatus: status, message: expect.stringContaining(detail) });
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -86,7 +86,7 @@ test('identities come only from the asked ids’ own snippets, each asked once i
 				if (lookup === fetchAuthorHandles) expect(result.skippedItems ?? 0).toBe(unusable);
 			}
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -97,6 +97,6 @@ test('an identity list without items fails the lookup', async () => {
 			await expect(fetchAuthorHandles(['a'], 'token')).rejects.toThrow();
 			await expect(fetchCommentAuthorIds(['a'], 'token')).rejects.toThrow();
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
 });

@@ -42,9 +42,10 @@ const REFUNDED_AT = -DAY_MS;
 
 async function queueEarly(chargeId: string, early: Early): Promise<void> {
 	if (early.refund) await db().insert(stripePendingReversals).values({ chargeId, reason: 'refund', occurredAt: at(REFUNDED_AT) });
-	if (early.dispute === 'none') return;
-	await db().insert(stripePendingReversals).values({ chargeId, reason: 'dispute', disputeId: `dp-${chargeId}` });
-	await db().insert(stripeDisputeReversals).values({ disputeId: `dp-${chargeId}`, chargeId, status: early.dispute === 'won' ? 'won' : 'pending', source: 'unknown' });
+	if (early.dispute !== 'none') {
+		await db().insert(stripePendingReversals).values({ chargeId, reason: 'dispute', disputeId: `dp-${chargeId}` });
+		await db().insert(stripeDisputeReversals).values({ disputeId: `dp-${chargeId}`, chargeId, status: early.dispute === 'won' ? 'won' : 'pending', source: 'unknown' });
+	}
 }
 
 const disputeRow = (chargeId: string) => db().select().from(stripeDisputeReversals).where(eq(stripeDisputeReversals.chargeId, chargeId)).get();
@@ -100,7 +101,7 @@ test('each invoice grants its paid period once, taking any reversal that arrived
 				expect(await orgRow('org-1')).toMatchObject({ autoTopupEnabled: paused ? 0 : 1, autoTopupPauseReason: paused ? 'refund' : null });
 			}
 		),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -132,7 +133,7 @@ test('a lifetime purchase takes any reversal that arrived before it', async () =
 				if (org.plan === 'lifetime') expect(org).toMatchObject({ autoTopupEnabled: 0, autoTopupState: 'idle' });
 			}
 		),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -146,7 +147,7 @@ test('a dispute queued without its id releases the lifetime slot', async () => {
 			expect(await claimLifetimeSlot({ orgId: 'org-1', checkoutSessionId: 'cs-1', chargeId })).toEqual({ slot: 1, status: 'released' });
 			expect(await lifetimeSlotsRemaining()).toBe(LIFETIME_SLOT_LIMIT);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -181,7 +182,7 @@ test('subscription state always follows the newest event, whatever order events 
 				});
 			}
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -207,7 +208,7 @@ test('a missing org is an error for every write', async () => {
 			await expect(grantSubscriptionPeriod({ orgId, subscriptionId: 's', invoiceId: 'i', includedCredits: 1, periodKey: 'p', periodStart: at(0), periodEnd: at(1), eventCreated: 1, eventId: 'e' })).rejects.toThrow(missing);
 			await expect(claimLifetimeSlot({ orgId, checkoutSessionId: 'cs' })).rejects.toThrow(missing);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -274,7 +275,7 @@ test('a reversal touches only a period that shares an identifier and contradicts
 				}
 			}
 		),
-		{ numRuns: 80 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -391,7 +392,7 @@ test('once the last free slot is claimed, the next purchase is refused', async (
 			}
 			expect((await orgRow(buyers[free])).plan).toBe('free');
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -406,6 +407,6 @@ test('a lifetime reversal on a single identifier shared by two orgs is refused, 
 			await expect(reverse({ [key]: 'shared' })).rejects.toThrow('ambiguous');
 			expect((await db().select().from(stripeLifetimeEntitlements).all()).map((row) => row.status)).toEqual(['active', 'active']);
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
 });

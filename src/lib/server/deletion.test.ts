@@ -6,8 +6,7 @@ const mocks = vi.hoisted(() => ({
 	customersDel: vi.fn(),
 	customersUpdate: vi.fn(),
 	subscriptionsList: vi.fn(),
-	subscriptionsCancel: vi.fn(),
-	revokeGoogleToken: vi.fn()
+	subscriptionsCancel: vi.fn()
 }));
 
 vi.mock('$lib/server/stripe/client', () => ({
@@ -16,8 +15,6 @@ vi.mock('$lib/server/stripe/client', () => ({
 		subscriptions: { list: mocks.subscriptionsList, cancel: mocks.subscriptionsCancel }
 	})
 }));
-
-vi.mock('./google', () => ({ revokeGoogleToken: mocks.revokeGoogleToken }));
 
 vi.mock('$env/dynamic/private', () => ({ env: { ENCRYPTION_KEY: 'deletion-test-key' } }));
 
@@ -195,13 +192,13 @@ test('deleting channels removes exactly their rows, and nothing if one has moved
 				if (moved) {
 					await expect(run).rejects.toThrow('tenancy changed');
 					expect(await channelRows()).toEqual(before);
-					return;
+				} else {
+					await run;
+					const kept = Object.fromEntries(
+						Object.entries(before).map(([table, owners]) => [table, owners.filter((id) => !picked.includes(id))])
+					);
+					expect(await channelRows()).toEqual(kept);
 				}
-				await run;
-				const kept = Object.fromEntries(
-					Object.entries(before).map(([table, owners]) => [table, owners.filter((id) => !picked.includes(id))])
-				);
-				expect(await channelRows()).toEqual(kept);
 			}
 		),
 		{ numRuns: 120 }
@@ -364,13 +361,13 @@ test('the personal team is only erased when its one member is the person leaving
 			if (members.length === 1 && members[0] === 'gone') {
 				await run;
 				expect((await accountState()).organizations).toEqual([]);
-				return;
+			} else {
+				await expect(run).rejects.toThrow('personal organization has other members');
+				expect(await accountState()).toEqual(before);
+				expect(lines(logged)).toContainEqual(expect.stringContaining(`gone's personal org membership is inconsistent (${members.length} rows)`));
 			}
-			await expect(run).rejects.toThrow('personal organization has other members');
-			expect(await accountState()).toEqual(before);
-			expect(lines(logged)).toContainEqual(expect.stringContaining(`gone's personal org membership is inconsistent (${members.length} rows)`));
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -409,22 +406,25 @@ test('a shared team is never left ownerless, and a deletion that fails changes n
 				if (fault === 'vetoed') throw new Error('not deletable');
 			};
 
+			const refused = fault === 'vetoed' || fault === 'tombstone fails' || fault === 'grant dropped' || (fault === 'promotion lost' && promotes);
 			try {
 				const run = deleteUserRecords('gone', { assertDeletable });
-				if (fault === 'vetoed' || fault === 'tombstone fails' || fault === 'grant dropped' || (fault === 'promotion lost' && promotes)) {
+				if (refused) {
 					await expect(run).rejects.toThrow(/\S/);
 					expect({ roles: await roles(), account: await accountState() }).toEqual(before);
 					expect(lines(informed)).toEqual([]);
 					if (fault === 'promotion lost') expect(lines(logged)).toContainEqual(expect.stringContaining(`successor ${successor.id} vanished from org team`));
-					return;
+				} else {
+					await run;
 				}
-				await run;
 			} finally {
 				if (trigger) await testDb().client.execute('DROP TRIGGER fault');
 			}
 
-			expect(await roles()).toEqual(Object.fromEntries(others.map((other) => [other.id, promotes && other.id === successor.id ? 'owner' : other.role])));
-			expect(lines(informed)).toEqual(promotes ? [expect.stringMatching(new RegExp(`user ${successor.id} to owner of org team `))] : []);
+			if (!refused) {
+				expect(await roles()).toEqual(Object.fromEntries(others.map((other) => [other.id, promotes && other.id === successor.id ? 'owner' : other.role])));
+				expect(lines(informed)).toEqual(promotes ? [expect.stringMatching(new RegExp(`user ${successor.id} to owner of org team `))] : []);
+			}
 		}),
 		{ numRuns: 250 }
 	);
@@ -757,11 +757,15 @@ test('a grant leaves the revocation outbox only once Google confirms, on first t
 					grants.push({ id: row.channel, refreshTokenEnc, outboxId: stored.id });
 				}
 				const deadline = budget === undefined ? undefined : start + budget * 1000;
-				const revokedTokens: unknown[][] = [];
-				mocks.revokeGoogleToken.mockImplementation(async (token: string, label: string, given?: number) => {
-					revokedTokens.push([token, label, given]);
+				const revoked: string[] = [];
+				const limits = vi.spyOn(AbortSignal, 'timeout');
+				vi.stubGlobal('fetch', async (url: string, init: { body: URLSearchParams }) => {
+					expect(url).toBe('https://oauth2.googleapis.com/revoke');
+					const token = init.body.get('token')!;
+					revoked.push(token);
 					clock += 1000;
 					if (rows.find((row) => row.token === token)!.fails) throw new Error('google down');
+					return new Response('');
 				});
 				if (marksBreak) await testDb().client.execute("CREATE TRIGGER no_marks BEFORE UPDATE ON google_revocation_outbox BEGIN SELECT RAISE(ABORT, 'broken'); END");
 
@@ -774,7 +778,9 @@ test('a grant leaves the revocation outbox only once Google confirms, on first t
 				}
 
 				const tried = (firstTry ? rows : dueRows(rows, limit)).slice(0, budget);
-				expect(revokedTokens).toEqual(tried.map((row) => [row.token, expect.stringContaining(row.channel), deadline]));
+				expect(revoked).toEqual(tried.map((row) => row.token));
+				// Each call gets what is left of the shared deadline, ten seconds at most.
+				expect(limits.mock.calls.map(([limit]) => limit)).toEqual(tried.map((_, i) => Math.min(10_000, deadline === undefined ? Infinity : deadline - start - i * 1000)));
 				if (!firstTry) expect(confirmed).toBe(tried.filter((row) => !row.fails).length);
 				const outbox = await db().select().from(googleRevocationOutbox).all();
 				for (const row of rows) {
@@ -865,7 +871,7 @@ test('each retention sweep erases only stored identifiers past their cutoff, fif
 				actions: before.actions.map((row) => (oldActions.has(row.commentId) ? { ...row, authorHandle: null } : row))
 			});
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 

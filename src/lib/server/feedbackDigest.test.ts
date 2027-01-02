@@ -162,37 +162,37 @@ test('a run digests exactly the uncovered comments, pays once for each, and leav
 				expect(after).toEqual({ ...start, channel: after.channel, channels: after.channels });
 				expect(after.channel).toEqual({ ...before, feedbackLastDigestAt: expect.any(String) });
 				expect(classifier.fetch.mock.calls).toEqual([]);
-				return;
-			}
-			const since = prior.filter((row) => row.status === 'complete' && row.channelId === 'UC1').map((row) => row.windowEnd).sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? EPOCH;
-			const window = { windowStart: Date.parse(since) <= Date.parse(batch[0].publishedAt) ? since : batch[0].publishedAt, windowEnd: batch.at(-1)!.publishedAt };
-			const analysis = analysisOf(batch, settings);
-			const paid = pays ? batch.length : 0;
-			if (short || analysis.classified === 0) {
-				const outcome = short ? { status: 'deferred', reason: 'credits' } : { status: 'failed', reason: 'error' };
-				expect(result).toEqual(outcome);
-				expect(added).toEqual([expect.objectContaining({ ...window, status: outcome.status, error: outcome.reason, channelId: 'UC1' })]);
-				expect(after).toMatchObject({ channels: start.channels, comments: start.comments, findings: [], evidence: [] });
-				if (short) expect(classifier.fetch).not.toHaveBeenCalled();
-				expect(stopped()).toEqual([{ channelId: 'UC1', phase: short ? 'billing' : 'classification', elapsedMs: expect.any(Number), remainingMs: null, batchSize: batch.length }]);
 			} else {
-				expect(added).toEqual([expect.objectContaining({ ...window, status: 'complete', channelId: 'UC1', creditsUsed: pays ? paid : null })]);
-				expect(result).toEqual(resultOf(analysis, added[0].id, paid));
-				expectStoredAnalysis(after, added[0].id, analysis);
-				const covered = new Set(batch.map(({ id }) => id));
-				expect(after.comments).toEqual(start.comments.map((row) => (covered.has(row.id) ? { ...row, feedbackDigestedAt: expect.any(String) } : row)));
-				expect(after.channel).toEqual({ ...before, feedbackLastDigestAt: expect.any(String) });
-				expect(classifier.classified.toSorted()).toEqual(batch.map(({ text }) => text).toSorted());
-				// A category that cannot reach a finding is never worth a merge request.
-				expect(classifier.merged).toHaveLength(analysis.merges);
-				const key = org.plan === 'lifetime' ? 'decrypted:org' : 'deployment-key';
-				for (const [, init] of classifier.fetch.mock.calls) expect(init.headers).toMatchObject({ Authorization: `Bearer ${key}` });
-				expect(stopped()).toEqual([]);
+				const since = prior.filter((row) => row.status === 'complete' && row.channelId === 'UC1').map((row) => row.windowEnd).sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? EPOCH;
+				const window = { windowStart: Date.parse(since) <= Date.parse(batch[0].publishedAt) ? since : batch[0].publishedAt, windowEnd: batch.at(-1)!.publishedAt };
+				const analysis = analysisOf(batch, settings);
+				const paid = pays ? batch.length : 0;
+				if (short || analysis.classified === 0) {
+					const outcome = short ? { status: 'deferred', reason: 'credits' } : { status: 'failed', reason: 'error' };
+					expect(result).toEqual(outcome);
+					expect(added).toEqual([expect.objectContaining({ ...window, status: outcome.status, error: outcome.reason, channelId: 'UC1' })]);
+					expect(after).toMatchObject({ channels: start.channels, comments: start.comments, findings: [], evidence: [] });
+					if (short) expect(classifier.fetch).not.toHaveBeenCalled();
+					expect(stopped()).toEqual([{ channelId: 'UC1', phase: short ? 'billing' : 'classification', elapsedMs: expect.any(Number), remainingMs: null, batchSize: batch.length }]);
+				} else {
+					expect(added).toEqual([expect.objectContaining({ ...window, status: 'complete', channelId: 'UC1', creditsUsed: pays ? paid : null })]);
+					expect(result).toEqual(resultOf(analysis, added[0].id, paid));
+					expectStoredAnalysis(after, added[0].id, analysis);
+					const covered = new Set(batch.map(({ id }) => id));
+					expect(after.comments).toEqual(start.comments.map((row) => (covered.has(row.id) ? { ...row, feedbackDigestedAt: expect.any(String) } : row)));
+					expect(after.channel).toEqual({ ...before, feedbackLastDigestAt: expect.any(String) });
+					expect(classifier.classified.toSorted()).toEqual(batch.map(({ text }) => text).toSorted());
+					// A category that cannot reach a finding is never worth a merge request.
+					expect(classifier.merged).toHaveLength(analysis.merges);
+					const key = org.plan === 'lifetime' ? 'decrypted:org' : 'deployment-key';
+					for (const [, init] of classifier.fetch.mock.calls) expect(init.headers).toMatchObject({ Authorization: `Bearer ${key}` });
+					expect(stopped()).toEqual([]);
+				}
+				expect(after.charges).toEqual(short || paid === 0 ? [] : batch.map(({ id }) => id).sort());
+				expect(after.chargedFor).toEqual(after.charges.length ? ['feedback'] : []);
+				expect(after.credits).toBe(start.credits === null ? null : start.credits! - after.charges.length);
+				expect((await testDb().db.select().from(stripeSubscriptionPeriods).all()).map(({ consumedCredits }) => consumedCredits)).toEqual(period ? [after.charges.length] : []);
 			}
-			expect(after.charges).toEqual(short || paid === 0 ? [] : batch.map(({ id }) => id).sort());
-			expect(after.chargedFor).toEqual(after.charges.length ? ['feedback'] : []);
-			expect(after.credits).toBe(start.credits === null ? null : start.credits! - after.charges.length);
-			expect((await testDb().db.select().from(stripeSubscriptionPeriods).all()).map(({ consumedCredits }) => consumedCredits)).toEqual(period ? [after.charges.length] : []);
 		}),
 		{ numRuns: 250 }
 	);
@@ -214,7 +214,7 @@ test('a charge that cannot be recorded takes nothing, even from a caller that ca
 			}
 			expect(await held()).toEqual(before);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -253,7 +253,7 @@ test('a backlog drains oldest first in capped batches, at a constant query cost,
 			const { count: clearing } = await countDbStatements(testDb().db, () => generateFeedbackDigest('UC1', { force: true }));
 			expect(clearing).toBeGreaterThan([...costs][0]);
 		}),
-		{ numRuns: 4 }
+		{ numRuns: 100 }
 	);
 }, 60_000);
 
@@ -301,7 +301,7 @@ test('retries never pay twice, and keep a single status row at its first window 
 			expect(digests.filter(({ channelId }) => channelId === 'UC2')).toMatchObject([other]);
 			expect(charges).toEqual(batch.map(({ id }) => (history ? `${id}#scan` : id)));
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -336,30 +336,30 @@ test('a history scan rereads the requested page, pays per scan, and keeps the sn
 			if (batch.length > 0 && analysis.classified === 0) {
 				expect(result).toEqual({ status: 'failed', reason: 'error', historyRemaining: true });
 				expect(after).toMatchObject({ channels: start.channels, comments: start.comments, history: start.history });
-				return;
+			} else {
+				const checkpoint = nextPageToken ? { feedbackHistoryPageToken: nextPageToken } : { feedbackHistoryBoundary: null, feedbackHistoryPageToken: null, feedbackHistoryScanId: null };
+				expect(after.channel).toEqual({ ...before, ...checkpoint });
+				if (batch.length === 0) {
+					expect(result).toEqual({ status: 'empty', historyRemaining: nextPageToken !== null });
+					expect(after).toEqual({ ...start, channel: after.channel, channels: after.channels });
+				} else {
+					expect(result).toEqual({ ...resultOf(analysis, after.digests[0].id, batch.length), historyRemaining: nextPageToken !== null });
+					expect(after.digests).toMatchObject([{ status: 'complete', windowStart: batch[0].publishedAt, windowEnd: batch.at(-1)!.publishedAt }]);
+					expectStoredAnalysis(after, after.digests[0].id, analysis);
+					expect(after.charges).toEqual(batch.map(({ id }) => (scanId ? `${id}#${scanId}` : id)).sort());
+					// Moderation outcomes stand; only the coverage marker moves.
+					const ids = new Set(batch.map(({ id }) => id));
+					expect(after.comments.map(({ feedbackDigestedAt, ...row }) => row)).toEqual(start.comments.map(({ feedbackDigestedAt, ...row }) => row));
+					for (const [index, row] of after.comments.entries()) expect(row.feedbackDigestedAt === start.comments[index].feedbackDigestedAt).toBe(!ids.has(row.id));
+					expect(after.history.map(({ id, channelId, text, publishedAt, scanId: scan }) => ({ id, channelId, text, publishedAt, scan }))).toEqual(
+						read.flatMap((source) => {
+							const old = start.history.find(({ id }) => id === source.id);
+							const refreshed = ids.has(source.id) || scanId === null;
+							return refreshed ? [{ ...source, channelId: old?.channelId ?? 'UC1', scan: scanId }] : [{ ...source, text: old!.text, publishedAt: old!.publishedAt, channelId: old!.channelId, scan: old!.scanId }];
+						})
+					);
+				}
 			}
-			const checkpoint = nextPageToken ? { feedbackHistoryPageToken: nextPageToken } : { feedbackHistoryBoundary: null, feedbackHistoryPageToken: null, feedbackHistoryScanId: null };
-			expect(after.channel).toEqual({ ...before, ...checkpoint });
-			if (batch.length === 0) {
-				expect(result).toEqual({ status: 'empty', historyRemaining: nextPageToken !== null });
-				expect(after).toEqual({ ...start, channel: after.channel, channels: after.channels });
-				return;
-			}
-			expect(result).toEqual({ ...resultOf(analysis, after.digests[0].id, batch.length), historyRemaining: nextPageToken !== null });
-			expect(after.digests).toMatchObject([{ status: 'complete', windowStart: batch[0].publishedAt, windowEnd: batch.at(-1)!.publishedAt }]);
-			expectStoredAnalysis(after, after.digests[0].id, analysis);
-			expect(after.charges).toEqual(batch.map(({ id }) => (scanId ? `${id}#${scanId}` : id)).sort());
-			// Moderation outcomes stand; only the coverage marker moves.
-			const ids = new Set(batch.map(({ id }) => id));
-			expect(after.comments.map(({ feedbackDigestedAt, ...row }) => row)).toEqual(start.comments.map(({ feedbackDigestedAt, ...row }) => row));
-			for (const [index, row] of after.comments.entries()) expect(row.feedbackDigestedAt === start.comments[index].feedbackDigestedAt).toBe(!ids.has(row.id));
-			expect(after.history.map(({ id, channelId, text, publishedAt, scanId: scan }) => ({ id, channelId, text, publishedAt, scan }))).toEqual(
-				read.flatMap((source) => {
-					const old = start.history.find(({ id }) => id === source.id);
-					const refreshed = ids.has(source.id) || scanId === null;
-					return refreshed ? [{ ...source, channelId: old?.channelId ?? 'UC1', scan: scanId }] : [{ ...source, text: old!.text, publishedAt: old!.publishedAt, channelId: old!.channelId, scan: old!.scanId }];
-				})
-			);
 		}),
 		{ numRuns: 200 }
 	);
@@ -378,7 +378,7 @@ test('an unreadable history page leaves the checkpoint alone and never repeats t
 			expect(after).toEqual({ ...start, digests: [expect.objectContaining({ status: outcome.status, error: outcome.reason, windowStart: BOUNDARY })] });
 			expect(logs[2].mock.calls).toEqual(Array(attempts).fill([expect.any(String), 'UC1', cause]));
 		}),
-		{ numRuns: 12 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -418,19 +418,23 @@ test('a channel deleted, moved, or replanted mid-run keeps nothing from the outd
 });
 
 test('a channel deleted during a stored digest leaves no digest behind', async () => {
-	for (const size of [1, DIGEST_COMMENT_CAP + 1]) {
-		await reset();
-		await store(Array.from({ length: size }, (_, index) => plain(index)));
-		let changed: Awaited<ReturnType<typeof world>> | undefined;
-		stubClassifier({
-			beforeReply: async () => {
-				changed ??= await race('deleted');
-			}
-		});
-		expect(await generateFeedbackDigest('UC1', { force: true })).toEqual({ status: 'failed', reason: 'error' });
-		expect(await world()).toEqual({ ...changed!, charges: expect.any(Array), credits: expect.any(Number) });
-	}
-});
+	// One comment, a few, or more than one batch holds.
+	const sizeArb = fc.oneof(fc.integer({ min: 1, max: 3 }), fc.constant(DIGEST_COMMENT_CAP + 1));
+	await fc.assert(
+		fc.asyncProperty(sizeArb, async (size) => {
+			await reset();
+			await store(Array.from({ length: size }, (_, index) => plain(index)));
+			let changed: Awaited<ReturnType<typeof world>> | undefined;
+			stubClassifier({
+				beforeReply: async () => {
+					changed ??= await race('deleted');
+				}
+			});
+			expect(await generateFeedbackDigest('UC1', { force: true })).toEqual({ status: 'failed', reason: 'error' });
+			expect(await world()).toEqual({ ...changed!, charges: expect.any(Array), credits: expect.any(Number) });
+		})
+	);
+}, 180_000);
 
 test('a run that would reach the write without its reserve stops first, and one that is already late spends nothing', async () => {
 	const base = Date.now();
@@ -460,15 +464,16 @@ test('a run that would reach the write without its reserve stops first, and one 
 			const completes = merges ? left > 5_000 : left >= 5_000;
 			expect(outcome === 'complete').toBe(completes);
 			expect(classifier.merged).toHaveLength(merges && left > 5_000 ? 1 : 0);
-			if (completes) return;
-			const after = await world();
-			expect(after).toMatchObject({ channels: start.channels, comments: start.comments, history: [], findings: [], evidence: [] });
-			if (mode === 'preview') {
-				expect(after.digests).toEqual(start.digests);
-				return;
+			if (!completes) {
+				const after = await world();
+				expect(after).toMatchObject({ channels: start.channels, comments: start.comments, history: [], findings: [], evidence: [] });
+				if (mode === 'preview') {
+					expect(after.digests).toEqual(start.digests);
+				} else {
+					expect(after.digests).toMatchObject([{ status: 'deferred', error: 'deadline' }]);
+					expect(stopped()).toEqual([{ channelId: 'UC1', phase: merges ? 'clustering' : 'write-reserve', elapsedMs: 20_000 - left, remainingMs: left, batchSize: 3 }]);
+				}
 			}
-			expect(after.digests).toMatchObject([{ status: 'deferred', error: 'deadline' }]);
-			expect(stopped()).toEqual([{ channelId: 'UC1', phase: merges ? 'clustering' : 'write-reserve', elapsedMs: 20_000 - left, remainingMs: left, batchSize: 3 }]);
 		}),
 		{ numRuns: 120 }
 	);
@@ -485,13 +490,13 @@ test('a paused, disabled, dry-run or not-yet-due channel is left untouched, and 
 			const expected = envDry || forceDry ? { status: 'dry-run' } : !active ? { status: 'skipped', reason: 'inactive' } : feedbackEnabled !== 1 ? { status: 'skipped', reason: 'disabled' } : force || history ? null : { status: 'skipped', reason: 'cadence' };
 			if (!expected) {
 				expect(result).toMatchObject({ status: 'empty' });
-				return;
+			} else {
+				expect(result).toEqual(expected);
+				expect(await world()).toEqual(start);
+				expect(mocks.fetchNewComments).not.toHaveBeenCalled();
+				expect(logs[0]).toHaveBeenCalledTimes(expected.status === 'dry-run' ? 1 : 0);
+				expect(stopped()).toEqual([]);
 			}
-			expect(result).toEqual(expected);
-			expect(await world()).toEqual(start);
-			expect(mocks.fetchNewComments).not.toHaveBeenCalled();
-			expect(logs[0]).toHaveBeenCalledTimes(expected.status === 'dry-run' ? 1 : 0);
-			expect(stopped()).toEqual([]);
 		})
 	);
 });
@@ -515,41 +520,51 @@ test('a misconfigured or unreadable run fails loudly, names the stage it reached
 		{ phase: 'key-resolution', batchSize: 1, arrange: () => db.update(organizations).set({ plan: 'lifetime' }) },
 		{ phase: 'metering', batchSize: 1, thrown: cause.message, arrange: () => vi.spyOn(ledger, 'orgIsMetered').mockRejectedValue(cause) }
 	];
-	for (const { phase, batchSize, thrown, arrange } of cases) {
-		mocks.env.DRY_RUN = 'false';
-		await reset();
-		await store([plain(1)]);
-		await arrange();
-		const { fetch } = stubClassifier();
-		const outcome = await generateFeedbackDigest('UC1', { force: true }).catch((error: Error) => error.message);
-		vi.restoreAllMocks();
-		const log = logs[0].mock.calls;
-		logs = quiet();
-		expect(outcome).toEqual(thrown ?? { status: 'failed', reason: 'no-key' });
-		expect(log).toEqual([['feedback digest stopped:', { channelId: 'UC1', phase, elapsedMs: expect.any(Number), remainingMs: null, batchSize }]]);
-		const after = await world();
-		expect(after.comments).toMatchObject([{ feedbackDigestedAt: null }]);
-		expect(after.charges).toEqual([]);
-		// A missing organization key is the owner's to fix, so it also shows on the page.
-		expect(after.digests).toEqual(thrown ? [] : [expect.objectContaining({ status: 'failed', error: 'scoring' })]);
-		expect(fetch).not.toHaveBeenCalled();
-	}
-});
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(...cases), async ({ phase, batchSize, thrown, arrange }) => {
+			mocks.env.DRY_RUN = 'false';
+			await reset();
+			await store([plain(1)]);
+			await arrange();
+			const { fetch } = stubClassifier();
+			const outcome = await generateFeedbackDigest('UC1', { force: true }).catch((error: Error) => error.message);
+			vi.restoreAllMocks();
+			const log = logs[0].mock.calls;
+			logs = quiet();
+			expect(outcome).toEqual(thrown ?? { status: 'failed', reason: 'no-key' });
+			expect(log).toEqual([['feedback digest stopped:', { channelId: 'UC1', phase, elapsedMs: expect.any(Number), remainingMs: null, batchSize }]]);
+			const after = await world();
+			expect(after.comments).toMatchObject([{ feedbackDigestedAt: null }]);
+			expect(after.charges).toEqual([]);
+			// A missing organization key is the owner's to fix, so it also shows on the page.
+			expect(after.digests).toEqual(thrown ? [] : [expect.objectContaining({ status: 'failed', error: 'scoring' })]);
+			expect(fetch).not.toHaveBeenCalled();
+		})
+	);
+}, 180_000);
 
 test('an organization upgraded to unlimited mid-run owes nothing and is not held for credits', async () => {
-	await reset({}, { creditsRemaining: 0, plan: 'metered' });
-	await testDb().db.insert(stripeSubscriptionPeriods).values({ ...PERIOD, includedCredits: 0 });
-	await store([plain(1)]);
-	stubClassifier();
-	const metered = ledger.orgIsMetered;
-	vi.spyOn(ledger, 'orgIsMetered').mockImplementation(async (orgId) => {
-		const answer = await metered(orgId);
-		await testDb().db.update(organizations).set({ plan: 'lifetime' });
-		return answer;
-	});
-	expect(await generateFeedbackDigest('UC1', { force: true })).toMatchObject({ status: 'complete', creditsUsed: 0 });
-	expect((await world()).charges).toEqual([]);
-});
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 6 }), async (size) => {
+			await reset({}, { creditsRemaining: 0, plan: 'metered' });
+			await testDb().db.insert(stripeSubscriptionPeriods).values({ ...PERIOD, includedCredits: 0 });
+			await store(Array.from({ length: size }, (_, index) => plain(index + 1)));
+			stubClassifier();
+			const metered = ledger.orgIsMetered;
+			const upgrade = vi.spyOn(ledger, 'orgIsMetered').mockImplementation(async (orgId) => {
+				const answer = await metered(orgId);
+				await testDb().db.update(organizations).set({ plan: 'lifetime' });
+				return answer;
+			});
+			try {
+				expect(await generateFeedbackDigest('UC1', { force: true })).toMatchObject({ status: 'complete', creditsUsed: 0 });
+				expect((await world()).charges).toEqual([]);
+			} finally {
+				upgrade.mockRestore();
+			}
+		})
+	);
+}, 180_000);
 
 test('a preview stores what it found as its own row, and spends no credits, coverage or checkpoint', async () => {
 	await fc.assert(
@@ -579,15 +594,15 @@ test('a preview stores what it found as its own row, and spends no credits, cove
 			if (batch.length > 0 && analysis.classified === 0) {
 				expect(outcome).toEqual(new Error(`classification failed for all ${batch.length} preview comments`));
 				expect(after).toMatchObject({ findings: [], digests: [{ id: digestId, status: 'dry-run-failed', error: 'preview' }, {}] });
-				return;
+			} else {
+				expect(after.digests[0]).toMatchObject({ status: 'dry-run', windowStart: BOUNDARY, windowEnd: batch.at(-1)?.publishedAt ?? start.digests[0].windowEnd, creditsUsed: null });
+				expectStoredAnalysis(after, digestId, analysis);
+				// The page shows exactly what was stored.
+				expect(outcome).toEqual({
+					commentsClassified: analysis.classified, commentsFailed: analysis.failed, pooled: analysis.pooled, hasMore: nextPageToken !== null, ...(analysis.degraded ? { clusteringDegraded: true } : {}),
+					findings: after.findings.map(({ id, category, summary, supporterCount }) => ({ category, summary, supporterCount, evidence: after.evidence.filter(({ findingId }) => findingId === id).map(({ sanitizedExcerpt, hasAbuse }) => ({ sanitizedExcerpt, hasAbuse })) }))
+				});
 			}
-			expect(after.digests[0]).toMatchObject({ status: 'dry-run', windowStart: BOUNDARY, windowEnd: batch.at(-1)?.publishedAt ?? start.digests[0].windowEnd, creditsUsed: null });
-			expectStoredAnalysis(after, digestId, analysis);
-			// The page shows exactly what was stored.
-			expect(outcome).toEqual({
-				commentsClassified: analysis.classified, commentsFailed: analysis.failed, pooled: analysis.pooled, hasMore: nextPageToken !== null, ...(analysis.degraded ? { clusteringDegraded: true } : {}),
-				findings: after.findings.map(({ id, category, summary, supporterCount }) => ({ category, summary, supporterCount, evidence: after.evidence.filter(({ findingId }) => findingId === id).map(({ sanitizedExcerpt, hasAbuse }) => ({ sanitizedExcerpt, hasAbuse })) }))
-			});
 		}),
 		{ numRuns: 150 }
 	);
@@ -597,15 +612,27 @@ const LEASE = '2099-01-01T00:00:00.000Z';
 const CLAIM = { orgId: 'org-1', refreshTokenEnc: 'enc', leaseExpiresAt: LEASE };
 
 test('a preview is only planted for the active channel its claim was made on', async () => {
-	const cases: Array<[Partial<Channel> | 'deleted', string]> = [['deleted', 'channel not found: UC1'], [{ active: 0 }, 'channel is paused'], [{ refreshTokenEnc: 'reconnected' }, 'changed under the dry-run claim']];
-	for (const [change, message] of cases) {
-		await reset({ leaseExpiresAt: LEASE });
-		await race(change);
-		await expect(startFeedbackPreview('UC1', { boundary: BOUNDARY, claim: CLAIM })).rejects.toThrow(message);
-		expect((await world()).digests).toEqual([]);
-	}
-	await reset({ leaseExpiresAt: LEASE });
-	expect(await startFeedbackPreview('UC1', { boundary: BOUNDARY, claim: CLAIM })).toBe((await world()).digests[0].id);
+	type Case = { change: Partial<Channel> | 'deleted' | null; message?: string };
+	const caseArb: fc.Arbitrary<Case> = fc.oneof(
+		fc.constant<Case>({ change: null }),
+		fc.constant<Case>({ change: 'deleted', message: 'channel not found: UC1' }),
+		fc.constant<Case>({ change: { active: 0 }, message: 'channel is paused' }),
+		fc.string().map((token): Case => ({ change: { refreshTokenEnc: `reconnected ${token}` }, message: 'changed under the dry-run claim' }))
+	);
+	await fc.assert(
+		fc.asyncProperty(caseArb, async ({ change, message }) => {
+			await reset({ leaseExpiresAt: LEASE });
+			if (change) await race(change);
+			const planted = startFeedbackPreview('UC1', { boundary: BOUNDARY, claim: CLAIM });
+			if (message) {
+				await expect(planted).rejects.toThrow(message);
+				expect((await world()).digests).toEqual([]);
+			} else {
+				const digestId = await planted;
+				expect(digestId).toBe((await world()).digests[0].id);
+			}
+		})
+	);
 });
 
 test('a preview that cannot run says why, fails its own pending row, and never touches any other row', async () => {
@@ -623,32 +650,43 @@ test('a preview that cannot run says why, fails its own pending row, and never t
 		{ message: 'not found for channel UC2', arrange: () => {}, row: 'dry-run-pending', channelId: 'UC2' },
 		...['dry-run', 'dry-run-failed', 'failed', 'complete'].map((status) => ({ message: `is ${status}, not pending`, arrange: setStatus(status), row: status }))
 	];
-	for (const { message, arrange, row = 'dry-run-failed', channelId = 'UC1', boundary = BOUNDARY, fetches = 0 } of cases) {
-		await reset({ leaseExpiresAt: LEASE });
-		await seedChannel({ id: 'UC2', leaseExpiresAt: LEASE });
-		servePage([plain(1)]);
-		stubClassifier();
-		const digestId = await startFeedbackPreview('UC1', { boundary: BOUNDARY, claim: CLAIM });
-		await arrange();
-		await expect(runFeedbackPreview(channelId, digestId, { boundary, claim: CLAIM })).rejects.toThrow(message);
-		const { digests, findings } = await world();
-		expect(digests).toMatchObject([{ id: digestId, status: row, error: row === 'dry-run-failed' && !message.includes(row) ? 'preview' : null }]);
-		expect(findings).toEqual([]);
-		expect(mocks.fetchNewComments).toHaveBeenCalledTimes(fetches);
-		expect(logs[2].mock.calls.at(-1)).toEqual([expect.any(String), channelId, digestId, expect.objectContaining({ message: expect.stringContaining(message) })]);
-	}
-});
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(...cases), async ({ message, arrange, row = 'dry-run-failed', channelId = 'UC1', boundary = BOUNDARY, fetches = 0 }) => {
+			await reset({ leaseExpiresAt: LEASE });
+			await seedChannel({ id: 'UC2', leaseExpiresAt: LEASE });
+			servePage([plain(1)]);
+			stubClassifier();
+			const digestId = await startFeedbackPreview('UC1', { boundary: BOUNDARY, claim: CLAIM });
+			await arrange();
+			await expect(runFeedbackPreview(channelId, digestId, { boundary, claim: CLAIM })).rejects.toThrow(message);
+			const { digests, findings } = await world();
+			expect(digests).toMatchObject([{ id: digestId, status: row, error: row === 'dry-run-failed' && !message.includes(row) ? 'preview' : null }]);
+			expect(findings).toEqual([]);
+			expect(mocks.fetchNewComments).toHaveBeenCalledTimes(fetches);
+			expect(logs[2].mock.calls.at(-1)).toEqual([expect.any(String), channelId, digestId, expect.objectContaining({ message: expect.stringContaining(message) })]);
+		}),
+		{ numRuns: 150 }
+	);
+}, 180_000);
 
 test('a preview failure that cannot be recorded is logged and still reported to the caller', async () => {
-	await reset();
-	const digestId = await startFeedbackPreview('UC1', { boundary: BOUNDARY });
-	const [cause, markCause] = [new Error('youtube down'), new Error('database is read-only')];
-	mocks.fetchNewComments.mockRejectedValue(cause);
-	vi.spyOn(testDb().db, 'update').mockImplementation(() => {
-		throw markCause;
-	});
-	await expect(runFeedbackPreview('UC1', digestId, { boundary: BOUNDARY })).rejects.toBe(cause);
-	expect(logs[2].mock.calls).toEqual([[expect.any(String), 'UC1', digestId, cause], [expect.any(String), digestId, markCause]]);
+	await fc.assert(
+		fc.asyncProperty(fc.string(), fc.string(), async (why, whyMark) => {
+			await reset();
+			const digestId = await startFeedbackPreview('UC1', { boundary: BOUNDARY });
+			const [cause, markCause] = [new Error(`youtube down ${why}`), new Error(`database is read-only ${whyMark}`)];
+			mocks.fetchNewComments.mockRejectedValue(cause);
+			const update = vi.spyOn(testDb().db, 'update').mockImplementation(() => {
+				throw markCause;
+			});
+			try {
+				await expect(runFeedbackPreview('UC1', digestId, { boundary: BOUNDARY })).rejects.toBe(cause);
+				expect(logs[2].mock.calls).toEqual([[expect.any(String), 'UC1', digestId, cause], [expect.any(String), digestId, markCause]]);
+			} finally {
+				update.mockRestore();
+			}
+		})
+	);
 });
 
 test('a digest is due on its cadence, and a requested history scan is always due', async () => {
@@ -673,7 +711,7 @@ test('the per-100 cadence is due at one hundred uncovered comments, however old 
 			await store(Array.from({ length: pending + digested }, (_, index) => ({ ...plain(index, publishedAt), feedbackDigestedAt: index < pending ? null : EPOCH })));
 			expect(await digestDue(channel)).toBe(pending >= 100);
 		}),
-		{ numRuns: 12 }
+		{ numRuns: 100 }
 	);
 });
 

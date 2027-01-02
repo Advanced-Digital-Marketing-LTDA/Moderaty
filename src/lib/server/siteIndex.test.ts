@@ -32,6 +32,8 @@ const RETIRED_PAGE = '/tools/youtube-income-estimator';
 const withoutSlash = (path: string) => (path === '/' ? path : path.replace(/\/$/, ''));
 const PUBLIC_ROUTES = PUBLIC_PAGES.map(withoutSlash);
 
+/** All of the items, in any order. */
+const anyOrder = <T>(items: T[]) => fc.shuffledSubarray(items, { minLength: items.length, maxLength: items.length });
 const labelArb = fc.stringMatching(/^[a-z]([a-z0-9]{0,8}[a-z0-9])?$/);
 /** An address the operator may set, in any spelling, with the origin it stands for. */
 const siteArb = fc
@@ -123,21 +125,34 @@ test('each file is served as what it is, with the built text', async () => {
 		{ get: robotsGet, build: robotsTxt, type: 'text/plain' },
 		{ get: llmsGet, build: llmsTxt, type: 'text/plain' }
 	];
-	for (const { get, build, type } of served) {
-		const response = await get({} as never);
-		expect([response.status, response.headers.get('content-type')]).toEqual([200, `${type}; charset=utf-8`]);
-		expect(await response.text()).toBe(build());
-	}
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(...served), siteArb, async ({ get, build, type }, { setting }) => {
+			mocks.env.APP_URL = setting;
+			const response = await get({} as never);
+			expect([response.status, response.headers.get('content-type')]).toEqual([200, `${type}; charset=utf-8`]);
+			expect(await response.text()).toBe(build());
+		})
+	);
 });
 
 test('every page is either in the sitemap or hidden from search, never both or neither', () => {
-	for (const route of PAGE_ROUTES.filter((id) => id !== RETIRED_PAGE)) expect(isNoIndexRoute(route), route).toBe(!PUBLIC_ROUTES.includes(route));
-	for (const route of PUBLIC_ROUTES) expect(PAGE_ROUTES, route).toContain(route);
-	expect(isNoIndexRoute(RETIRED_PAGE)).toBe(false);
+	const pages = PAGE_ROUTES.filter((id) => id !== RETIRED_PAGE);
+	// Every run checks every route, in any order.
+	fc.assert(
+		fc.property(anyOrder(pages), anyOrder(PUBLIC_ROUTES), (routes, publicRoutes) => {
+			for (const route of routes) expect(isNoIndexRoute(route), route).toBe(!PUBLIC_ROUTES.includes(route));
+			for (const route of publicRoutes) expect(PAGE_ROUTES, route).toContain(route);
+			expect(isNoIndexRoute(RETIRED_PAGE)).toBe(false);
+		})
+	);
 });
 
 test('every endpoint is hidden from search unless it is a published file', () => {
-	for (const route of ENDPOINT_ROUTES) expect(isNoIndexRoute(route), route).toBe(!PUBLISHED_FILES.includes(route));
+	fc.assert(
+		fc.property(anyOrder(ENDPOINT_ROUTES), (routes) => {
+			for (const route of routes) expect(isNoIndexRoute(route), route).toBe(!PUBLISHED_FILES.includes(route));
+		})
+	);
 });
 
 test('a new page under a private section is hidden too, and a public name that only starts alike is not', () => {
@@ -154,19 +169,23 @@ test('a new page under a private section is hidden too, and a public name that o
 });
 
 test('every public page names its one address, and the layout and the page never both do', async () => {
-	for (const path of PUBLIC_PAGES) {
-		const { file, source } = pageSources[withoutSlash(path)];
-		const fromLayout = canonicalUrl(path);
-		if (fromLayout !== null) {
-			expect(fromLayout).toBe(ORIGIN + path);
-			expect(source, path).not.toMatch(/BlogMeta|rel="canonical"/);
-			continue;
-		}
-		const { default: Page } = await import(/* @vite-ignore */ file);
-		const data = { locale: 'en', canonical: ORIGIN + path, siteOrigin: ORIGIN, allowance: { ok: true, allowance: { tier: 'visitor', used: 0, limit: 1 } } };
-		expect(render(Page, { props: { data } as never }).head.match(/<link rel="canonical"/g), path).toHaveLength(1);
-	}
-});
+	await fc.assert(
+		fc.asyncProperty(anyOrder([...PUBLIC_PAGES]), async (paths) => {
+			for (const path of paths) {
+				const { file, source } = pageSources[withoutSlash(path)];
+				const fromLayout = canonicalUrl(path);
+				if (fromLayout !== null) {
+					expect(fromLayout).toBe(ORIGIN + path);
+					expect(source, path).not.toMatch(/BlogMeta|rel="canonical"/);
+					continue;
+				}
+				const { default: Page } = await import(/* @vite-ignore */ file);
+				const data = { locale: 'en', canonical: ORIGIN + path, siteOrigin: ORIGIN, allowance: { ok: true, allowance: { tier: 'visitor', used: 0, limit: 1 } } };
+				expect(render(Page, { props: { data } as never }).head.match(/<link rel="canonical"/g), path).toHaveLength(1);
+			}
+		})
+	);
+}, 180_000);
 
 test('a page keeps its one address with or without a final slash, and a page that is not public has none', () => {
 	fc.assert(
@@ -193,22 +212,36 @@ beforeAll(async () => {
 });
 
 test('a public page is listed with a final slash exactly when the app serves it with one, so no listed address redirects', () => {
-	for (const path of sitemapPaths().filter((page) => page !== '/')) {
-		const served = slashed.some((route) => `${withoutSlash(path)}/`.startsWith(`${route}/`));
-		expect(path.endsWith('/'), path).toBe(served);
-	}
+	fc.assert(
+		fc.property(anyOrder([...PUBLIC_PAGES]), (paths) => {
+			const listed = sitemapPaths();
+			for (const path of paths.filter((page) => page !== '/')) {
+				expect(listed).toContain(path);
+				const served = slashed.some((route) => `${withoutSlash(path)}/`.startsWith(`${route}/`));
+				expect(path.endsWith('/'), path).toBe(served);
+			}
+		})
+	);
 });
 
 test('without an address, a page that needs one fails and any other page still loads', () => {
-	mocks.env.APP_URL = undefined;
-	for (const route of PAGE_ROUTES) {
-		if (PUBLIC_ROUTES.includes(route) && !/BlogMeta|rel="canonical"/.test(pageSources[route].source) && route !== '/') continue;
-		expect(canonicalUrl(route), route).toBeNull();
-	}
+	fc.assert(
+		fc.property(anyOrder(PAGE_ROUTES), (routes) => {
+			mocks.env.APP_URL = undefined;
+			for (const route of routes) {
+				if (PUBLIC_ROUTES.includes(route) && !/BlogMeta|rel="canonical"/.test(pageSources[route].source) && route !== '/') continue;
+				expect(canonicalUrl(route), route).toBeNull();
+			}
+		})
+	);
 });
 
 test('the pages that must load while the database is down are public pages, or the retired address', () => {
-	const listed = sitemapPaths().map(withoutSlash);
-	for (const route of PUBLIC_BLOG_ROUTE_IDS) expect([...listed, RETIRED_PAGE], route).toContain(route);
-	expect(new Set(PUBLIC_BLOG_ROUTE_IDS).size).toBe(PUBLIC_BLOG_ROUTE_IDS.length);
+	fc.assert(
+		fc.property(anyOrder([...PUBLIC_BLOG_ROUTE_IDS]), (routes) => {
+			const listed = sitemapPaths().map(withoutSlash);
+			for (const route of routes) expect([...listed, RETIRED_PAGE], route).toContain(route);
+			expect(new Set(routes).size).toBe(routes.length);
+		})
+	);
 });

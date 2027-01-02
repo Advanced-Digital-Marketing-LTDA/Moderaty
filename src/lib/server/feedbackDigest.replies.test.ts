@@ -41,7 +41,7 @@ test('stored replies never bring a digest forward', async () => {
 			await store(topLevel, replies);
 			expect(await digestDue(channel)).toBe(topLevel >= PER_100_COUNT);
 		}),
-		{ numRuns: 15 }
+		{ numRuns: 100 }
 	);
 });
 

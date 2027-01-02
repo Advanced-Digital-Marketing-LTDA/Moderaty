@@ -30,5 +30,11 @@ test('each consent takes its owner\'s address unless the account was deleted, an
 });
 
 test('the retention sweep finds old evidence without reading the whole log', async () => {
-	await expectServedBy(await migrated(MIGRATION), 'consents', 'consents_email_retention_idx', 'created_at<?', 'email IS NOT NULL AND created_at<?');
+	await fc.assert(
+		fc.asyncProperty(users, consents, async (accounts, given) => {
+			const client = await migrated(MIGRATION, { users: accounts, consents: linked(given, 'user_id', accounts) });
+			await expectServedBy(client, 'consents', 'consents_email_retention_idx', 'created_at<?', 'email IS NOT NULL AND created_at<?');
+			closeMigratedDbs();
+		})
+	);
 });

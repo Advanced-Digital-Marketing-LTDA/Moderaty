@@ -8,7 +8,7 @@ import * as schema from '$lib/server/db/schema';
 // vi.stubEnv cannot unset them; mock the module instead.
 const fakeEnv = vi.hoisted(() => ({ values: {} as Record<string, string | undefined> }));
 vi.mock('$env/dynamic/private', () => ({ env: fakeEnv.values }));
-vi.mock('@libsql/client', async (importOriginal) => ({ ...(await importOriginal<typeof import('@libsql/client')>()), createClient: vi.fn() }));
+vi.mock(import('@libsql/client'), async (importOriginal) => ({ ...(await importOriginal()), createClient: vi.fn() }));
 const openClient = vi.mocked(createClient);
 /** Stands in for a connection; these tests only build queries. */
 class Connection {}
@@ -26,6 +26,8 @@ async function freshDb(url: string | undefined, token: string | undefined) {
 	return await import('./index');
 }
 
+const DONE = 'done';
+
 test('a missing setting stops the first query, never the build, and is named', async () => {
 	await fc.assert(
 		fc.asyncProperty(
@@ -39,7 +41,7 @@ test('a missing setting stops the first query, never the build, and is named', a
 				expect(openClient).not.toHaveBeenCalled();
 			}
 		),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -55,7 +57,7 @@ test('the database named in the settings is opened once, on first use, with its 
 			expect(all[table]()).toContain(`"${table}"`);
 			expect(openClient.mock.calls).toEqual([[{ url, authToken: token || undefined }]]);
 		}),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -74,13 +76,13 @@ test('only a locked database is tried again, up to the limit, a little later eac
 					times.push(Date.now());
 					const failure = failures[times.length - 1];
 					if (failure) throw failure;
-					return 'done';
+					return DONE;
 				});
 				const running = withBusyRetry(work, limit).catch((error: unknown) => error);
 				await vi.runAllTimersAsync();
 				const allowed = limit ?? 3;
 				const tries = Math.min(allowed, locks.length + 1);
-				expect(await running).toBe(failures[tries - 1] ?? 'done');
+				expect(await running).toBe(failures[tries - 1] ?? DONE);
 				expect(times).toHaveLength(tries);
 				const waits = times.slice(1).map((time, i) => time - times[i]);
 				for (const [i, wait] of waits.entries()) expect(wait).toBeGreaterThan(waits[i - 1] ?? 0);

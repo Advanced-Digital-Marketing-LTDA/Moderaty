@@ -2,7 +2,7 @@ import fc from 'fast-check';
 import { afterEach, expect, test, vi } from 'vitest';
 import { setupTestDb, testDb, wipeTables } from '$lib/server/testdb';
 import { publicToolRateLimits } from '$lib/server/db/schema';
-import './testarbitraries';
+import { idArb } from './testarbitraries';
 import { consumeRateLimit, visitorHash, type RateLimitRule } from './rateLimit';
 
 const env = vi.hoisted(() => ({ ENCRYPTION_KEY: 'test-encryption-key' as string | undefined }));
@@ -68,7 +68,7 @@ test('one call clears a bounded batch of ended windows, and a returning visitor 
 			await consumeRateLimit(testDb().db, ruleOf('tool-a', 1), 'newcomer', START);
 			expect(await rows()).toHaveLength(1 + Math.max(0, ended - 50));
 		}),
-		{ numRuns: 15 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -89,10 +89,13 @@ test('a visitor hash is a stable digest that changes with the address and with t
 });
 
 test('without a key or an address nothing is counted', async () => {
-	await expect(consumeRateLimit(testDb().db, ruleOf('tool-a', 1), '', START)).rejects.toThrow('client address is required');
-	for (const key of [undefined, '']) {
-		env.ENCRYPTION_KEY = key;
-		await expect(consumeRateLimit(testDb().db, ruleOf('tool-a', 1), '203.0.113.7', START)).rejects.toThrow('ENCRYPTION_KEY is required');
-	}
-	expect(await rows()).toEqual([]);
+	await fc.assert(
+		fc.asyncProperty(idArb, fc.integer({ min: 1, max: 20 }), fc.ipV4(), fc.constantFrom(undefined, ''), async (scope, limit, address, key) => {
+			env.ENCRYPTION_KEY = 'test-encryption-key';
+			await expect(consumeRateLimit(testDb().db, ruleOf(scope, limit), '', START)).rejects.toThrow('client address is required');
+			env.ENCRYPTION_KEY = key;
+			await expect(consumeRateLimit(testDb().db, ruleOf(scope, limit), address, START)).rejects.toThrow('ENCRYPTION_KEY is required');
+			expect(await rows()).toEqual([]);
+		})
+	);
 });

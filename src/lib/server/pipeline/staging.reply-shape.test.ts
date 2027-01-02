@@ -28,6 +28,6 @@ test('a fetched reply keeps its parent through to storage, and a top-level comme
 			const stored = await testDb().db.select().from(comments).all();
 			expect(new Map(stored.map((row) => [row.id, row.parentId]))).toEqual(new Map(fetched.map((c) => [c.id, c.parentId ?? null])));
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });

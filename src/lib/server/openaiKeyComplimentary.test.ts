@@ -38,14 +38,14 @@ test('a complimentary lifetime organization scores on the deployment key, and an
 				if (complimentary) {
 					expect(outcome).toEqual({ key: 'env-openai-key' });
 					expect(error).not.toHaveBeenCalled();
-					return;
+				} else {
+					expect(error).toHaveBeenCalled();
+					expectInformativeLogs(error);
+					// Without a stored key that can be read, a lifetime organization gets nothing.
+					if (loud && list === 'unset') expect(outcome).toMatchObject({ thrown: { message: expect.stringContaining('UNLIMITED_ACCESS_EMAILS') } });
+					else if (loud && stored !== null) expect(outcome).toHaveProperty('thrown');
+					else expect(outcome).toEqual({ key: undefined });
 				}
-				expect(error).toHaveBeenCalled();
-				expectInformativeLogs(error);
-				// Without a stored key that can be read, a lifetime organization gets nothing.
-				if (loud && list === 'unset') expect(outcome).toMatchObject({ thrown: { message: expect.stringContaining('UNLIMITED_ACCESS_EMAILS') } });
-				else if (loud && stored !== null) expect(outcome).toHaveProperty('thrown');
-				else expect(outcome).toEqual({ key: undefined });
 			}
 		)
 	);

@@ -15,7 +15,9 @@ vi.mock('$app/env', () => ({
 }));
 
 const expected = (journal as { entries: unknown[] }).entries.length;
-const retryLater = { status: 503, body: expect.objectContaining({ message: expect.stringMatching(/^(?!.*(?:migrat|database|\d)).*retry/i) }) };
+/** Asks the caller to come back, and names nothing internal. */
+const PLAIN_ADVICE = new RegExp('^(?!.*(?:migrat|database|\\d)).*retry', 'i');
+const comeBack = { status: 503, body: expect.objectContaining({ message: expect.stringMatching(PLAIN_ADVICE) }) };
 const behindArb = fc.integer({ min: 0, max: expected - 1 });
 const currentArb = fc.integer({ min: expected, max: expected + 3 });
 const callsArb = fc.integer({ min: 1, max: 6 });
@@ -66,7 +68,7 @@ test('a database as new as the code, or newer, lets every request through and is
 			expect(queries).toHaveBeenCalledTimes(1);
 			expect(console.error).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -75,7 +77,7 @@ test('a database behind the code turns requests away with the numbers in the log
 		fc.asyncProperty(behindArb, callsArb, currentArb, async (applied, count, upgraded) => {
 			const { requests, queries } = await coldStart(applied);
 			for (let round = 1; round <= 2; round++) {
-				expect(await requests(count)).toEqual(Array.from({ length: count }, () => ({ status: 'rejected', reason: expect.objectContaining(retryLater) })));
+				expect(await requests(count)).toEqual(Array.from({ length: count }, () => ({ status: 'rejected', reason: expect.objectContaining(comeBack) })));
 				expect(queries).toHaveBeenCalledTimes(round);
 			}
 			expectInformativeLogs(vi.mocked(console.error));
@@ -88,7 +90,7 @@ test('a database behind the code turns requests away with the numbers in the log
 			await migrateTo(upgraded);
 			expect(await requests(count)).toEqual(Array.from({ length: count }, () => ({ status: 'fulfilled', value: undefined })));
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -99,12 +101,12 @@ test('a database that cannot answer is an error, and the next request asks again
 			const ask = vi.spyOn(testDb().db, 'get').mockRejectedValueOnce(new Error(reason));
 			expect(await requests(count)).toEqual(Array.from({ length: count }, () => ({ status: 'rejected', reason: new Error(reason) })));
 			ask.mockResolvedValueOnce(undefined as never);
-			expect(await requests(count)).toEqual(Array.from({ length: count }, () => ({ status: 'rejected', reason: expect.objectContaining(retryLater) })));
+			expect(await requests(count)).toEqual(Array.from({ length: count }, () => ({ status: 'rejected', reason: expect.objectContaining(comeBack) })));
 			expect(vi.mocked(console.error).mock.lastCall?.[0]).toContain(`0/${expected}`);
 			ask.mockRestore();
 			expect((await requests(count)).every(({ status }) => status === 'fulfilled')).toBe(true);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -118,6 +120,6 @@ test('the build never asks for a database', async () => {
 			environmentMock.building = false;
 			expect((await requests(count)).every(({ status }) => status === 'rejected')).toBe(true);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });

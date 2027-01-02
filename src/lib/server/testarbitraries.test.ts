@@ -57,23 +57,35 @@ afterEach(() => {
 // --- runner configuration ---------------------------------------------------
 
 test('pbtNumRuns defaults to 100 when FC_NUM_RUNS is unset or empty', () => {
-	expect(pbtNumRuns()).toBe(100);
-	mocks.env.FC_NUM_RUNS = '';
-	expect(pbtNumRuns()).toBe(100);
+	fc.assert(
+		fc.property(fc.constantFrom(undefined, ''), (value) => {
+			mocks.env.FC_NUM_RUNS = value;
+			expect(pbtNumRuns()).toBe(100);
+		})
+	);
 });
 
 test('pbtNumRuns honors a positive integer FC_NUM_RUNS — including 1', () => {
-	mocks.env.FC_NUM_RUNS = '250';
-	expect(pbtNumRuns()).toBe(250);
-	mocks.env.FC_NUM_RUNS = '1';
-	expect(pbtNumRuns()).toBe(1);
+	fc.assert(
+		fc.property(fc.oneof(fc.constant(1), fc.integer({ min: 1, max: 1_000_000 })), (runs) => {
+			mocks.env.FC_NUM_RUNS = String(runs);
+			expect(pbtNumRuns()).toBe(runs);
+		})
+	);
 });
 
 test('pbtNumRuns throws loudly on garbage FC_NUM_RUNS — never silently defaults', () => {
-	for (const garbage of ['abc', '1.5', '0', '-3']) {
-		mocks.env.FC_NUM_RUNS = garbage;
-		expect(() => pbtNumRuns()).toThrow('FC_NUM_RUNS must be a positive integer');
-	}
+	const garbageArb = fc.oneof(
+		fc.stringMatching(/^[a-z]{1,8}$/),
+		fc.integer({ min: -1_000_000, max: 0 }).map(String),
+		fc.integer({ min: 0, max: 1_000_000 }).map((whole) => `${whole}.5`)
+	);
+	fc.assert(
+		fc.property(garbageArb, (garbage) => {
+			mocks.env.FC_NUM_RUNS = garbage;
+			expect(() => pbtNumRuns()).toThrow('FC_NUM_RUNS must be a positive integer');
+		})
+	);
 });
 
 // --- ids and time ------------------------------------------------------------
@@ -97,8 +109,13 @@ test('channelIdArb generates UC-prefixed channel ids', () => {
 });
 
 test('toIso formats epoch ms in the app ISO storage format', () => {
-	expect(toIso(0)).toBe('1970-01-01T00:00:00.000Z');
-	expect(toIso(Date.UTC(2026, 0, 15, 12, 30, 45, 123))).toBe('2026-01-15T12:30:45.123Z');
+	const part = (min: number, max: number) => fc.integer({ min, max });
+	const pad = (value: number, size = 2) => String(value).padStart(size, '0');
+	fc.assert(
+		fc.property(part(1970, 2099), part(1, 12), part(1, 28), part(0, 23), part(0, 59), part(0, 59), part(0, 999), (year, month, day, hour, minute, second, ms) => {
+			expect(toIso(Date.UTC(year, month - 1, day, hour, minute, second, ms))).toBe(`${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}:${pad(second)}.${pad(ms, 3)}Z`);
+		})
+	);
 });
 
 test('isoTimestampArb only generates parseable timestamps within 2020–2035', () => {
@@ -154,10 +171,14 @@ test('overLimitTextArb always exceeds the 500-char cap', () => {
 });
 
 test('hostileTextArb generates strings, including blank and over-limit samples', () => {
-	const samples = fc.sample(hostileTextArb, { numRuns: 300, seed: 42 });
-	expect(samples.every((sample) => typeof sample === 'string')).toBe(true);
-	expect(samples.some((sample) => sample.length === 0)).toBe(true);
-	expect(samples.some((sample) => sample.length > 500)).toBe(true);
+	fc.assert(
+		fc.property(fc.integer({ min: 300, max: 400 }), (count) => {
+			const samples = fc.sample(hostileTextArb, count);
+			expect(samples.every((sample) => typeof sample === 'string')).toBe(true);
+			expect(samples.some((sample) => sample.length === 0)).toBe(true);
+			expect(samples.some((sample) => sample.length > 500)).toBe(true);
+		})
+	);
 });
 
 // --- row shapes ----------------------------------------------------------------
@@ -194,10 +215,14 @@ test('channelRowArb always honors the channels_org_requires_owner CHECK', () => 
 });
 
 test('channelRowArb generates all three ownership variants', () => {
-	const samples = fc.sample(channelRowArb, { numRuns: 100, seed: 42 });
-	expect(samples.some((row) => row.userId !== null && row.orgId !== null)).toBe(true);
-	expect(samples.some((row) => row.userId === null && row.orgId !== null)).toBe(true);
-	expect(samples.some((row) => row.userId === null && row.orgId === null)).toBe(true);
+	fc.assert(
+		fc.property(fc.integer({ min: 100, max: 150 }), (count) => {
+			const samples = fc.sample(channelRowArb, count);
+			expect(samples.some((row) => row.userId !== null && row.orgId !== null)).toBe(true);
+			expect(samples.some((row) => row.userId === null && row.orgId !== null)).toBe(true);
+			expect(samples.some((row) => row.userId === null && row.orgId === null)).toBe(true);
+		})
+	);
 });
 
 test('commentRowArb stays inside the status/decider vocabularies and the text cap', () => {
@@ -289,7 +314,6 @@ test('valid commentThreads responses: every generated item is processed by the r
 });
 
 test('malformItem breaks exactly the field each malformation names', () => {
-	const [base] = fc.sample(commentThreadItemArb, { numRuns: 1, seed: 42 });
 	const broken: Record<Malformation, (item: CommentThreadItem) => boolean> = {
 		id: (item) => item.snippet.topLevelComment.id === undefined,
 		threadId: (item) => item.id === undefined,
@@ -298,12 +322,14 @@ test('malformItem breaks exactly the field each malformation names', () => {
 		// present-but-unparseable — a different input class than a missing field
 		publishedAtInvalid: (item) => item.snippet.topLevelComment.snippet.publishedAt === 'not-a-date'
 	};
-	for (const kind of MALFORMATIONS) {
-		expect(broken[kind](malformItem(base, kind))).toBe(true);
-	}
-	// The base item is never mutated.
-	expect(base.snippet.topLevelComment.id).toBeTruthy();
-	expect(base.id).toBeTruthy();
+	fc.assert(
+		fc.property(commentThreadItemArb, fc.constantFrom(...MALFORMATIONS), (base, kind) => {
+			expect(broken[kind](malformItem(base, kind))).toBe(true);
+			// The base item is never mutated.
+			expect(base.snippet.topLevelComment.id).toBeTruthy();
+			expect(base.id).toBeTruthy();
+		})
+	);
 });
 
 test('malformed items: always skipped by the real parser, never fatal (I1)', async () => {
@@ -332,14 +358,21 @@ test('mixed responses: the parser never aborts and outputs are well-formed (I1)'
 });
 
 test('mixed mode can actually produce parser-skipped items (not a disguised valid mode)', async () => {
-	let sawSkipped = false;
-	for (const response of fc.sample(commentThreadsResponseArb('mixed'), { numRuns: 20, seed: 42 })) {
-		const body = { ...(response as { items: unknown[] }), nextPageToken: undefined };
-		stubYouTube(body);
-		const page = await fetchNewComments('UCchan', 'token', null, { maxPages: 1 });
-		if (page.comments.length < body.items.length) sawSkipped = true;
-	}
-	expect(sawSkipped).toBe(true);
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 100, max: 150 }), async (count) => {
+			let sawSkipped = false;
+			for (const response of fc.sample(commentThreadsResponseArb('mixed'), count)) {
+				const body = { ...(response as { items: unknown[] }), nextPageToken: undefined };
+				stubYouTube(body);
+				const page = await fetchNewComments('UCchan', 'token', null, { maxPages: 1 });
+				if (page.comments.length < body.items.length) {
+					sawSkipped = true;
+					break;
+				}
+			}
+			expect(sawSkipped).toBe(true);
+		})
+	);
 });
 
 // --- rule regexes (I6) -----------------------------------------------------------

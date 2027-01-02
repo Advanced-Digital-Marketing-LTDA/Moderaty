@@ -18,7 +18,12 @@ test('the log keeps every entry', async () => {
 });
 
 test('a channel\'s log, and its entries of one kind, are found without reading the whole log', async () => {
-	const client = await migrated(MIGRATION);
-	await expectServedBy(client, 'audit_log', 'audit_log_channel_action_idx', 'channel_id=? AND action=?');
-	await expectServedBy(client, 'audit_log', 'audit_log_channel_action_idx', 'channel_id=?');
+	await fc.assert(
+		fc.asyncProperty(audit, async (stored) => {
+			const client = await migrated(MIGRATION, { audit_log: stored });
+			await expectServedBy(client, 'audit_log', 'audit_log_channel_action_idx', 'channel_id=? AND action=?');
+			await expectServedBy(client, 'audit_log', 'audit_log_channel_action_idx', 'channel_id=?');
+			closeMigratedDbs();
+		})
+	);
 });

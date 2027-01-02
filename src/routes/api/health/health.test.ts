@@ -29,6 +29,6 @@ test('the probe answers ok exactly while the database does, and the reason for a
 				expect(vi.mocked(console.error).mock.calls).toEqual([[expect.stringMatching(/\w/), expect.objectContaining({ cause: expect.objectContaining({ message: outage }) })]]);
 			}
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });

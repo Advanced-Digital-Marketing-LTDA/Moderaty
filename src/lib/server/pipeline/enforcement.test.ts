@@ -49,7 +49,7 @@ const idOf = (index: number) => `c${String(index).padStart(3, '0')}`;
 const acted = (result: { acted: number }) => result.acted;
 const enforce = () => runEnforcement('UC1', 'token', undefined, null, 0, EXPECTED);
 
-async function seed(rows: Row[]) {
+async function arrange(rows: Row[]) {
 	await wipeTables(TABLES);
 	youtube.reset();
 	const db = testDb().db;
@@ -76,7 +76,7 @@ const byComment = <T extends { commentId: string }>(rows: T[]) => [...rows].sort
 test('a run applies every outstanding action once, in batches YouTube accepts, audits each and writes nothing the next time', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.array(fc.oneof({ weight: 4, arbitrary: stagedRowArb }, settledRowArb), { minLength: 1, maxLength: 120, size: 'max' }), async (rows) => {
-			const remote = await seed(rows);
+			const remote = await arrange(rows);
 			const live = rows.map((row, index) => ({ row, index })).filter(({ row }) => !TERMINAL.includes(row.state));
 			const unrecorded: string[] = [];
 			remote.intercept = async (write) => {
@@ -100,7 +100,7 @@ test('a run applies every outstanding action once, in batches YouTube accepts, a
 			expect(remote.writes).toHaveLength(writes);
 			expect((await stored()).audits).toHaveLength(live.length);
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -121,7 +121,7 @@ test('whatever was decided while an action was outstanding, or lands during its 
 		});
 	await fc.assert(
 		fc.asyncProperty(fc.array(rowArb, { minLength: 1, maxLength: 5 }), async (rows) => {
-			const remote = await seed(rows);
+			const remote = await arrange(rows);
 			const later = new Map(rows.map((row, index) => [idOf(index), row.later]));
 			remote.intercept = async (write) => {
 				for (const id of write.ids) {
@@ -172,7 +172,7 @@ test('a comment already gone from YouTube never blocks the rest, and is recorded
 		.map(({ row, gone, cancelledOnto }): Row & { gone: boolean } => ({ ...row, ...(cancelledOnto ? { state: 'cancelling' as const, status: cancelledOnto } : {}), gone, remote: gone ? 'deleted' : 'published' }));
 	await fc.assert(
 		fc.asyncProperty(fc.array(rowArb, { minLength: 2, maxLength: 8 }), async (rows) => {
-			const remote = await seed(rows);
+			const remote = await arrange(rows);
 			vi.mocked(console.warn).mockClear();
 			const result = await enforce();
 			const reported = vi.mocked(console.warn).mock.calls.join();
@@ -200,7 +200,7 @@ test('a comment already gone from YouTube never blocks the rest, and is recorded
 			await enforce();
 			expect(remote.writes).toHaveLength(writes);
 		}),
-		{ numRuns: 80 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -210,14 +210,15 @@ test('a decision that lands during a write keeps its action open, and a raced ho
 		// With a missing comment in the batch, YouTube refuses it whole and each comment is written alone.
 		fc.asyncProperty(fc.constantFrom<Verb>('hold', 'reject'), fc.array(laterArb, { minLength: 1, maxLength: 5 }), fc.boolean(), async (verb, laters, oneMissing) => {
 			const row: Row = { verb, status: STAGED[verb][0], state: 'pending', claimed: false, remote: 'published' };
-			const remote = await seed([...laters.map(() => row), ...(oneMissing ? [{ ...row, remote: 'deleted' as const }] : [])]);
+			const remote = await arrange([...laters.map(() => row), ...(oneMissing ? [{ ...row, remote: 'deleted' as const }] : [])]);
 			const due = new Map(laters.map((later, index) => [idOf(index), later]));
 			remote.intercept = async (write) => {
-				if (oneMissing && write.ids.length > 1) return;
-				for (const id of write.ids) {
-					const later = due.get(id);
-					due.delete(id);
-					if (later) await testDb().db.update(comments).set({ status: later }).where(eq(comments.id, id));
+				if (!(oneMissing && write.ids.length > 1)) {
+					for (const id of write.ids) {
+						const later = due.get(id);
+						due.delete(id);
+						if (later) await testDb().db.update(comments).set({ status: later }).where(eq(comments.id, id));
+					}
 				}
 			};
 
@@ -235,7 +236,7 @@ test('a decision that lands during a write keeps its action open, and a raced ho
 				} else expect(state).toBe('cancelling');
 			}
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -244,7 +245,7 @@ test('a correction that fails, or that the owner overtakes, stays open without s
 	await fc.assert(
 		fc.asyncProperty(fc.array(fc.record({ fault: faultArb, status: fc.constantFrom<Status>('approved', 'rejected') }), { minLength: 1, maxLength: 5 }), fc.array(stagedRowArb, { maxLength: 3 }), fc.integer({ min: 1, max: 4_000 }), async (corrections, staged, tooLittle) => {
 			const rows = [...corrections.map(({ fault, status }): Row => ({ verb: 'hold', status, state: 'cancelling', claimed: false, remote: fault === 'overtaken' ? 'deleted' : 'heldForReview' })), ...staged];
-			const remote = await seed(rows);
+			const remote = await arrange(rows);
 			// A corrective write needs 5 seconds; with less left the run ends before any request.
 			await expect(runEnforcement('UC1', 'token', Date.now() + tooLittle, null, 0, EXPECTED)).rejects.toBeInstanceOf(DeadlineExceededError);
 			expect(remote.writes).toEqual([]);
@@ -273,7 +274,7 @@ test('a correction that fails, or that the owner overtakes, stays open without s
 				expect(remote.comments.get(idOf(index))!.state).toBe(DECIDED[status]);
 			}
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -281,7 +282,7 @@ test('a refused or failed write stops the run, keeps what succeeded and leaves t
 	const faultArb = fc.constantFrom<[number, string]>([401, 'authError'], [403, 'quotaExceeded'], [403, 'forbidden'], [429, 'rateLimitExceeded'], [500, 'backendError']);
 	await fc.assert(
 		fc.asyncProperty(fc.array(stagedRowArb, { minLength: 1, maxLength: 7 }), fc.nat(3), faultArb, async (rows, failFrom, [status, reason]) => {
-			const remote = await seed(rows);
+			const remote = await arrange(rows);
 			let broken = true;
 			remote.intercept = async (_, index) => (broken && index >= failFrom ? refusal(status, reason) : undefined);
 			const failed = await enforce().then(() => false, () => true);
@@ -302,23 +303,25 @@ test('a refused or failed write stops the run, keeps what succeeded and leaves t
 			expect(byComment(after.audits)).toEqual(rows.map(auditOf));
 			expect([...after.actions.values()].every((action) => action.state === 'completed')).toBe(true);
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
 test('a channel paused, reconnected, taken over or removed takes no further YouTube write', async () => {
-	const changeArb = fc.constantFrom<Partial<typeof channels.$inferInsert> | null>({ active: 0 }, { userId: 'someone-else' }, { refreshTokenEnc: 'new-grant' }, null);
+	// A deleted channel takes its rows with it, so only the other changes can be seen after a write: removal comes first.
+	const changeArb = fc.oneof(
+		{ weight: 3, arbitrary: fc.tuple(fc.constantFrom<Partial<typeof channels.$inferInsert>>({ active: 0 }, { userId: 'someone-else' }, { refreshTokenEnc: 'new-grant' }), fc.integer({ min: -1, max: 3 })) },
+		{ weight: 1, arbitrary: fc.constant([null, -1] as const) }
+	);
 	const rowArb = fc.record({ row: stagedRowArb, cancelled: fc.boolean() }).map(({ row, cancelled }): Row => (cancelled ? { ...row, state: 'cancelling', status: 'approved' } : row));
 	await fc.assert(
-		fc.asyncProperty(fc.array(rowArb, { minLength: 1, maxLength: 6 }), changeArb, fc.integer({ min: -1, max: 3 }), async (rows, change, at) => {
-			const remote = await seed(rows);
+		fc.asyncProperty(fc.array(rowArb, { minLength: 1, maxLength: 6 }), changeArb, async (rows, [change, at]) => {
+			const remote = await arrange(rows);
 			const apply = async () => {
 				const where = eq(channels.id, 'UC1');
 				if (change) await testDb().db.update(channels).set(change).where(where);
 				else await testDb().db.delete(channels).where(where);
 			};
-			// A deleted channel takes its rows with it, so only the other changes can be seen afterwards.
-			fc.pre(change !== null || at === -1);
 			if (at === -1) await apply();
 			remote.intercept = async (_, index) => {
 				if (index === at) await apply();
@@ -335,7 +338,7 @@ test('a channel paused, reconnected, taken over or removed takes no further YouT
 				expect(audited.every((id) => earlier.has(id))).toBe(true);
 			}
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -343,7 +346,7 @@ test('an action another worker claims or settles first is neither written, compl
 	const holdArb = fc.constantFrom<Row>({ verb: 'hold', status: 'pending', state: 'pending', claimed: false, remote: 'published' });
 	await fc.assert(
 		fc.asyncProperty(fc.array(fc.record({ row: holdArb, taken: fc.boolean() }), { minLength: 1, maxLength: 6 }), fc.boolean(), async (entries, duringWrite) => {
-			const remote = await seed(entries.map((entry) => entry.row));
+			const remote = await arrange(entries.map((entry) => entry.row));
 			const taken = entries.flatMap((entry, index) => (entry.taken ? [idOf(index)] : []));
 			const state = duringWrite ? 'superseded' : 'dispatched';
 			const take = () => testDb().db.update(moderationActions).set({ state }).where(inArray(moderationActions.commentId, taken));
@@ -367,14 +370,14 @@ test('an action another worker claims or settles first is neither written, compl
 			expect(after.audits).toHaveLength(free);
 			if (!duringWrite) expect(remote.writes.flatMap((write) => write.ids).filter((id) => taken.includes(id))).toEqual([]);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });
 
 test('a hold is not dropped when its comment returns to review before the drop commits', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom<Status>('approved', 'rejected', 'deleted'), fc.constantFrom<Status>('pending', 'held'), async (decided, back) => {
-			await seed([{ verb: 'hold', status: decided, state: 'pending', claimed: false, remote: 'published' }]);
+			await arrange([{ verb: 'hold', status: decided, state: 'pending', claimed: false, remote: 'published' }]);
 			const transaction = testDb().db.transaction.bind(testDb().db);
 			const spy = vi.spyOn(testDb().db, 'transaction');
 			// Claim and dispatch commit first; the third transaction is the one that drops the hold.
@@ -387,31 +390,31 @@ test('a hold is not dropped when its comment returns to review before the drop c
 			expect((await stored()).actions.get(idOf(0))!.state).toBe('dispatched');
 			await expect(enforce().then(acted)).resolves.toBe(1);
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
 });
 
 test('an unknown stored action stops the run by name before anything is written', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.stringMatching(/^[a-z]{1,12}$/).filter((word) => !(word in OUTCOME)), fc.array(stagedRowArb, { maxLength: 3 }), async (word, rows) => {
-			const remote = await seed([...rows, { verb: word as Verb, status: 'pending', state: 'pending', claimed: false, remote: 'published' }]);
+			const remote = await arrange([...rows, { verb: word as Verb, status: 'pending', state: 'pending', claimed: false, remote: 'published' }]);
 			await expect(enforce()).rejects.toThrow(`invalid: ${word}`);
 			expect(remote.writes).toEqual([]);
 		}),
-		{ numRuns: 15 }
+		{ numRuns: 100 }
 	);
 });
 
 test('each run for an organization offers it one automatic top-up, whose failure never fails the run', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom(null, 'org'), fc.nat(3), fc.boolean(), fc.array(stagedRowArb, { maxLength: 3 }), async (org, deferred, fails, rows) => {
-			await seed(rows);
+			await arrange(rows);
 			topUp.mockReset().mockImplementation(async () => {
 				if (fails) throw new Error('card declined');
 			});
 			await expect(runEnforcement('UC1', 'token', undefined, org, deferred, EXPECTED)).resolves.toEqual({ acted: rows.length, outOfCredits: deferred > 0, replyActionFailures: 0 });
 			expect(topUp.mock.calls).toEqual(org ? [[org]] : []);
 		}),
-		{ numRuns: 30 }
+		{ numRuns: 100 }
 	);
 });

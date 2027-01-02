@@ -16,6 +16,9 @@ const typedArb = fc.record({ handle: handleArb, at: fc.boolean(), pad: fc.consta
 	typed: `${pad}${at ? '@' : ''}${[...handle].map((c, i) => (casing[i] ? c.toUpperCase() : c)).join('')}${pad}`
 }));
 
+/** The channel identity the provider answers with; it must never be stored. */
+const AUTHOR = 'verified-author';
+
 test('however a handle is typed it is stored in one form, and only YouTube’s handle alphabet and length pass', () => {
 	fc.assert(
 		fc.property(typedArb, fc.constantFrom(' ', '!', 'ü', '@', '/', ':'), fc.nat(), fc.nat(40), ({ handle, typed }, bad, at, length) => {
@@ -63,7 +66,7 @@ test('each channel keeps its own handles, once each and newest first, through an
 				expect(await loadHandleSet(channel)).toEqual(new Set(model[channel]));
 			}
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -76,7 +79,7 @@ test('an unusable handle or row id changes nothing', async () => {
 			await expect(removeHandle('UC1', id)).rejects.toThrow('Invalid handle ID');
 			expect(await rows()).toEqual([row]);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -91,7 +94,7 @@ test('the cap holds against adds that wait for verification at the same time, an
 			const gate = new Promise<void>((resolve) => (release = resolve));
 			const pending = Array.from({ length: adds }, (_, i) => addHandle('UC1', `new-${i}`, async () => {
 				await gate;
-				return 'verified-author';
+				return AUTHOR;
 			}));
 			release();
 			const results = await Promise.allSettled(pending);
@@ -110,14 +113,15 @@ test('the cap holds against adds that wait for verification at the same time, an
 			// No channel identity is ever written.
 			expect(JSON.stringify(stored)).not.toContain('verified-author');
 		}),
-		{ numRuns: 12 }
+		{ numRuns: 100 }
 	);
 });
 
 test('what happens while the provider is asked decides whether the handle is stored', async () => {
 	await fc.assert(
-		fc.asyncProperty(handleArb, fc.boolean(), fc.constantFrom('fails', 'removed', 'added', 'reconnected', 'unchanged'), async (name, existed, meanwhile) => {
-			fc.pre(meanwhile !== 'removed' || existed);
+		fc.asyncProperty(handleArb, fc.boolean(), fc.constantFrom('fails', 'removed', 'added', 'reconnected', 'unchanged'), async (name, stored, meanwhile) => {
+			// Only a handle that is there can be removed meanwhile.
+			const existed = stored || meanwhile === 'removed';
 			await wipeTables(TABLES);
 			await testDb().db.insert(channels).values({ id: 'UC1', title: 'Channel', refreshTokenEnc: 'grant', orgId: null });
 			if (existed) await addHandle('UC1', name);
@@ -129,7 +133,7 @@ test('what happens while the provider is asked decides whether the handle is sto
 				if (meanwhile === 'added') await addHandle('UC1', name);
 				if (meanwhile === 'reconnected') await testDb().db.update(channels).set({ refreshTokenEnc: 'new-grant' });
 				during = await rows();
-				return 'verified-author';
+				return AUTHOR;
 			}, { orgId: null, refreshTokenEnc: 'grant' });
 			if (meanwhile === 'fails') {
 				await expect(run).rejects.toThrow('lookup unavailable');
@@ -143,6 +147,6 @@ test('what happens while the provider is asked decides whether the handle is sto
 				if (existed || meanwhile === 'added') expect(await rows()).toEqual(during);
 			}
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
