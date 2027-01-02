@@ -79,6 +79,21 @@ test('only the fields of the chosen type are shown, and what was typed survives 
 	);
 });
 
+/**
+ * The result follows the reader down the form, so compare them from the top. The page can start scrolling again
+ * after a resize, so go to the top and read both boxes in one step, with no time for it to move in between.
+ */
+const boxesFromTop = (page: Page) => page.evaluate(() => {
+	const box = (selector: string) => {
+		const found = document.querySelector(selector);
+		if (!found) throw new Error(`${selector} is not on the page`);
+		const { x, y, width, height } = found.getBoundingClientRect();
+		return { x, y, width, height };
+	};
+	window.scrollTo({ top: 0, behavior: 'instant' });
+	return { entry: box('form.calculator'), results: box('.results') };
+});
+
 test('the result sits beside the form on a wide screen and under it on a narrow one, and always fits', async ({ page }) => {
 	await fc.assert(
 		fc.asyncProperty(formArb, fc.boolean(), fc.integer({ min: 760, max: 1920 }), fc.integer({ min: 320, max: 759 }), async (form, calculated, wide, narrow) => {
@@ -89,17 +104,7 @@ test('the result sits beside the form on a wide screen and under it on a narrow 
 				await expectNoSidewaysScroll(page, String(width));
 				await expect(page.locator('form.calculator')).toBeVisible();
 				await expect(page.locator('.results')).toBeVisible();
-				// The result follows the reader down the form, so compare them from the top. One evaluation reads both
-				// boxes at the same scroll position, so a scroll between two reads cannot shift one against the other.
-				const { entry, results } = await page.evaluate(() => {
-					window.scrollTo({ top: 0, behavior: 'instant' });
-					const box = (selector: string) => {
-						const found = document.querySelector(selector);
-						if (!found) throw new Error(`${selector} is not on the page`);
-						return found.getBoundingClientRect().toJSON() as DOMRect;
-					};
-					return { entry: box('form.calculator'), results: box('.results') };
-				});
+				const { entry, results } = await boxesFromTop(page);
 				if (width === wide) {
 					expect(results.x).toBeGreaterThanOrEqual(entry.x + entry.width - 1);
 					expect(Math.abs(results.y - entry.y)).toBeLessThan(8);
