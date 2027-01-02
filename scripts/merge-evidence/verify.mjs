@@ -11,11 +11,15 @@ function requireEvidence(condition, message) {
 	if (!condition) throw new Error(`Merge evidence rejected: ${message}`);
 }
 
+// Date.parse alone also reads text such as "invalid a-1" as a date.
+const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/;
+const timestamp = (value) => (ISO_TIME.test(value) ? Date.parse(value) : NaN);
+
 export function verifyReceipt(receipt, { headSha, baseSha, startedAt }) {
 	requireEvidence(receipt?.schema === 'merge-evidence/receipt/v1', 'invalid receipt schema');
 	requireEvidence(receipt.pr?.head_sha === headSha && receipt.pr?.base_sha === baseSha, 'revision mismatch');
-	const start = Date.parse(startedAt);
-	const generated = Date.parse(receipt.generatedAt);
+	const start = timestamp(startedAt);
+	const generated = timestamp(receipt.generatedAt);
 	requireEvidence(Number.isFinite(start) && Number.isFinite(generated) && generated >= Math.floor(start / 1000) * 1000,
 		'receipt predates this execution or has an invalid timestamp');
 	verifyExecution(receipt.observed);

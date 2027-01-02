@@ -24,7 +24,7 @@ test('everything a process prints and the way it ends are reported', async () =>
 			const ended = typeof ending === 'number' ? { status: ending, signal: null } : { status: null, signal: ending };
 			expect(result).toEqual({ stdout, stderr, error: undefined, ...ended });
 		}),
-		{ numRuns: 25 }
+		{ numRuns: 100 }
 	);
 }, 60_000);
 
@@ -35,7 +35,7 @@ test('an executable that is missing is an error and not a pass', async () => {
 			expect(result.error.code).toBe('ENOENT');
 			expect(result.status).not.toBe(0);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -59,7 +59,7 @@ const alive = (pid) => {
 	}
 };
 
-test.skipIf(process.platform !== 'linux')('on a timeout every process of the family stops, asked first and forced when it refuses', async () => {
+test('on a timeout every process of the family stops, asked first and forced when it refuses', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.array(fc.constantFrom('willing', 'stubborn'), { minLength: 1, maxLength: 3 }), async (family) => {
 			const directory = folder();
@@ -79,6 +79,6 @@ test.skipIf(process.platform !== 'linux')('on a timeout every process of the fam
 				for (const pid of pids.filter(alive)) process.kill(pid, 'SIGKILL');
 			}
 		}),
-		{ numRuns: 6 }
+		{ numRuns: 100 }
 	);
-}, 60_000);
+}, 540_000);

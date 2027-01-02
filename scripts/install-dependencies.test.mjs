@@ -21,8 +21,13 @@ vi.mock('node:child_process', async (importOriginal) => {
 const root = fileURLToPath(new URL('..', import.meta.url));
 const helper = join(root, 'scripts/install-dependencies.mjs');
 
+const preloading = (env, module) => ({ ...env, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --import=${module instanceof URL ? module.href : pathToFileURL(module).href}`.trim() });
+const folderNameArb = fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9 _#%é-]{0,12}$/);
+/** How many bytes of the archive arrive before the connection is cut. */
+const cutArb = fc.integer({ min: 1, max: 100 });
+
 /** Serve a locked fixture tarball, optionally interrupting its body before later requests succeed. */
-async function fixture(resetCount = 1) {
+async function fixture(resetCount, { cut = 30, name = 'project' } = {}) {
 	const directory = await mkdtemp(join(tmpdir(), 'moderaty-install-'));
 	const dependency = { name: 'stream-reset-fixture', version: '1.0.0', scripts: { install: "node -e \"require('node:fs').writeFileSync('lifecycle-ran', 'unsafe')\"" } };
 	// This fixed archive contains the metadata above and index.js. Real npm
@@ -34,12 +39,12 @@ async function fixture(resetCount = 1) {
 		requests++;
 		response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': body.length });
 		if (requests <= resetCount) {
-			response.write(body.subarray(0, 30));
+			response.write(body.subarray(0, cut));
 			setTimeout(() => response.destroy(), 30);
 		} else response.end(body);
 	});
 	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-	const project = join(directory, 'project');
+	const project = join(directory, name);
 	await mkdir(join(project, 'scripts'), { recursive: true });
 	if (existsSync(helper)) await copyFile(helper, join(project, 'scripts/install-dependencies.mjs'));
 	const metadata = { name: 'fixture-project', version: '1.0.0', dependencies: { 'stream-reset-fixture': '1.0.0' }, scripts: { prepare: "node -e \"require('node:fs').writeFileSync('root-lifecycle-ran', 'unsafe')\"" } };
@@ -52,7 +57,7 @@ async function fixture(resetCount = 1) {
 		project,
 		dependency,
 		get requests() { return requests; },
-		env: { ...process.env, npm_config_cache: join(directory, 'cache'), npm_config_audit: 'false', npm_config_fund: 'false', npm_config_update_notifier: 'false' },
+		env: preloading({ ...process.env, npm_config_cache: join(directory, 'cache'), npm_config_audit: 'false', npm_config_fund: 'false', npm_config_update_notifier: 'false' }, new URL('./fixtures/quick-retries.mjs', import.meta.url)),
 		close: async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await rm(directory, { recursive: true, force: true }); }
 	};
 }
@@ -118,29 +123,35 @@ test('installs the real fixture when host tar and Unix shell executables are una
 		if (executable === '/bin/sh') throw unavailable('/bin/sh');
 		return native.spawn(executable, ...args);
 	});
-	let context;
 	try {
-		context = await fixture(0);
-		const preload = join(context.project, 'no external tools.mjs');
-		await copyFile(new URL('./fixtures/no-external-tools.mjs', import.meta.url), preload);
-		context.env = { ...context.env, NODE_OPTIONS: `${context.env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(preload).href}`.trim() };
-		for (const executable of ['/usr/bin/tar', '/bin/sh']) {
-			const probe = await runNode(context, ['--input-type=module', '--eval', 'import { execFileSync } from "node:child_process"; execFileSync(process.argv[1], ["--version"]);', executable]);
-			expect(probe.code, probe.output).not.toBe(0);
-			expect(probe.output).toContain('external executables unavailable in install fixture');
-		}
-		const result = await runDockerInstall(context);
-		expect(result.code, result.output).toBe(0);
-		expect(result.output).toContain('external tools disabled for install-dependencies.mjs');
-		expect(result.output).toContain('external tools disabled for npm-cli.js');
-		expect(await readFile(join(context.project, 'node_modules/stream-reset-fixture/index.js'), 'utf8')).toBe('module.exports = 42;\n');
-		expect(execFileSync).not.toHaveBeenCalled();
+		await fc.assert(
+			fc.asyncProperty(folderNameArb, async (name) => {
+				const context = await fixture(0, { name });
+				try {
+					const preload = join(context.project, 'no external tools.mjs');
+					await copyFile(new URL('./fixtures/no-external-tools.mjs', import.meta.url), preload);
+					context.env = preloading(context.env, preload);
+					for (const executable of ['/usr/bin/tar', '/bin/sh']) {
+						const probe = await runNode(context, ['--input-type=module', '--eval', 'import { execFileSync } from "node:child_process"; execFileSync(process.argv[1], ["--version"]);', executable]);
+						expect(probe.code, probe.output).not.toBe(0);
+						expect(probe.output).toContain('external executables unavailable in install fixture');
+					}
+					const result = await runDockerInstall(context);
+					expect(result.code, result.output).toBe(0);
+					expect(result.output).toContain('external tools disabled for install-dependencies.mjs');
+					expect(result.output).toContain('external tools disabled for npm-cli.js');
+					expect(await readFile(join(context.project, 'node_modules/stream-reset-fixture/index.js'), 'utf8')).toBe('module.exports = 42;\n');
+					expect(execFileSync).not.toHaveBeenCalled();
+				} finally {
+					await context.close();
+				}
+			})
+		);
 	} finally {
 		execFileSync.mockImplementation(native.execFileSync);
 		spawn.mockImplementation(native.spawn);
-		if (context) await context.close();
 	}
-}, 35_000);
+}, 600_000);
 
 test('the npm beside the running Node is used, wherever Node is installed', () => {
 	const folderArb = fc.array(fc.stringMatching(/^[A-Za-z][A-Za-z0-9 ._-]{0,10}$/), { minLength: 1, maxLength: 4 });
@@ -156,42 +167,56 @@ test('the npm beside the running Node is used, wherever Node is installed', () =
 });
 
 test('the actual Docker install automatically recovers an interrupted tarball without running lifecycle scripts', async () => {
-	const context = await fixture();
-	try {
-		const result = await runDockerInstall(context);
-		expect(result.code, result.output).toBe(0);
-		expect(context.requests).toBe(2);
-		expect(JSON.parse(await readFile(join(context.project, 'node_modules/stream-reset-fixture/package.json'), 'utf8'))).toEqual(context.dependency);
-		expect(await readFile(join(context.project, 'node_modules/stream-reset-fixture/index.js'), 'utf8')).toBe('module.exports = 42;\n');
-		expect(existsSync(join(context.project, 'root-lifecycle-ran'))).toBe(false);
-		expect(existsSync(join(context.project, 'node_modules/stream-reset-fixture/lifecycle-ran'))).toBe(false);
-		expect(result.output).toMatch(/ECONNRESET/);
-	} finally { await context.close(); }
-}, 35_000);
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: 1, max: 2 }), cutArb, async (interruptions, cut) => {
+			const context = await fixture(interruptions, { cut });
+			try {
+				const result = await runDockerInstall(context);
+				expect(result.code, result.output).toBe(0);
+				expect(context.requests).toBe(interruptions + 1);
+				expect(JSON.parse(await readFile(join(context.project, 'node_modules/stream-reset-fixture/package.json'), 'utf8'))).toEqual(context.dependency);
+				expect(await readFile(join(context.project, 'node_modules/stream-reset-fixture/index.js'), 'utf8')).toBe('module.exports = 42;\n');
+				expect(existsSync(join(context.project, 'root-lifecycle-ran'))).toBe(false);
+				expect(existsSync(join(context.project, 'node_modules/stream-reset-fixture/lifecycle-ran'))).toBe(false);
+				expect(result.output).toMatch(/ECONNRESET/);
+			} finally { await context.close(); }
+		})
+	);
+}, 900_000);
 
 test('a missing lockfile fails immediately without retrying the install', async () => {
-	const context = await fixture(0);
-	try {
-		await rm(join(context.project, 'package-lock.json'));
-		const result = await runDockerInstall(context);
-		expect(result.code).not.toBe(0);
-		expect(result.output).toMatch(/npm error code EUSAGE/);
-		expect(result.output).not.toMatch(/retrying|attempt 2/i);
-		expect(context.requests).toBe(0);
-	} finally { await context.close(); }
-}, 35_000);
+	await fc.assert(
+		fc.asyncProperty(fc.option(fc.integer({ min: 0, max: 60 }), { nil: 'removed' }), async (kept) => {
+			const context = await fixture(0);
+			try {
+				const lockfile = join(context.project, 'package-lock.json');
+				if (kept === 'removed') await rm(lockfile);
+				else await writeFile(lockfile, (await readFile(lockfile, 'utf8')).slice(0, kept));
+				const result = await runDockerInstall(context);
+				expect(result.code).not.toBe(0);
+				expect(result.output).toMatch(/npm error code E/);
+				expect(result.output).not.toMatch(/retrying|attempt 2/i);
+				expect(context.requests).toBe(0);
+			} finally { await context.close(); }
+		})
+	);
+}, 600_000);
 
 test('persistent interrupted downloads stop after three complete installs', async () => {
-	const context = await fixture(Infinity);
-	try {
-		const result = await runDockerInstall(context);
-		expect(result.code).not.toBe(0);
-		expect(context.requests).toBe(3);
-		expect(result.output).toMatch(/blocking the build after attempt 3\/3/);
-		expect(result.output).not.toMatch(/attempt 4/);
-		expect(existsSync(join(context.project, 'root-lifecycle-ran'))).toBe(false);
-	} finally { await context.close(); }
-}, 35_000);
+	await fc.assert(
+		fc.asyncProperty(cutArb, async (cut) => {
+			const context = await fixture(Infinity, { cut });
+			try {
+				const result = await runDockerInstall(context);
+				expect(result.code).not.toBe(0);
+				expect(context.requests).toBe(3);
+				expect(result.output).toMatch(/blocking the build after attempt 3\/3/);
+				expect(result.output).not.toMatch(/attempt 4/);
+				expect(existsSync(join(context.project, 'root-lifecycle-ran'))).toBe(false);
+			} finally { await context.close(); }
+		})
+	);
+}, 900_000);
 
 const NETWORK_CODES = ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'];
 const networkArb = fc.record({ code: fc.integer({ min: 1, max: 255 }), errorCode: fc.constantFrom(...NETWORK_CODES) });

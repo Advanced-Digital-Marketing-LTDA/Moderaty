@@ -40,9 +40,9 @@ test('a writable database passes and keeps exactly what it held', async () => {
 			expect(run.stdout).not.toBe('');
 			expect(await contents(url)).toEqual(before);
 		}),
-		{ numRuns: 4 }
+		{ numRuns: 100 }
 	);
-});
+}, 50_000);
 
 test('an address that is no database, or that nobody answers, stops the deploy with the real error', async () => {
 	await fc.assert(
@@ -50,9 +50,9 @@ test('an address that is no database, or that nobody answers, stops the deploy w
 			expectBlocked(await preflight(word), /URL_INVALID/);
 			expectBlocked(await preflight(`http://127.0.0.1:${port}`, word), /fetch failed|ECONNREFUSED|bad port/i);
 		}),
-		{ numRuns: 3 }
+		{ numRuns: 100 }
 	);
-});
+}, 90_000);
 
 test('a database that can be read but not written stops the deploy', async () => {
 	await fc.assert(
@@ -63,6 +63,6 @@ test('a database that can be read but not written stops the deploy', async () =>
 			chmodSync(path, 0o444);
 			expectBlocked(await preflight(`file:${path}`), /read.?only/i);
 		}),
-		{ numRuns: 2 }
+		{ numRuns: 100 }
 	);
-});
+}, 90_000);

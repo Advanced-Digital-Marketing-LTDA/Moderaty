@@ -107,8 +107,8 @@ async function withoutContract(rows, replacement) {
 }
 
 test('a database whose tenancy rules hold passes every check', async () => {
-	await fc.assert(fc.asyncProperty(healthyArb, async (rows) => { await expectFailures(await world(rows), []); }), { numRuns: 6 });
-});
+	await fc.assert(fc.asyncProperty(healthyArb, async (rows) => { await expectFailures(await world(rows), []); }), { numRuns: 100 });
+}, 70_000);
 
 test('each broken rule is named with the offending row, and the other rules are still checked', async () => {
 	const healthy = await probe(await world({}));
@@ -123,9 +123,9 @@ test('each broken rule is named with the offending row, and the other rules are 
 				for (const { detail } of run.failed) expect(detail).toContain(violation.names ?? 'bad');
 			}
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
-});
+}, 260_000);
 
 test('a database without the channel rule fails both checks, and the probe row is removed again', async () => {
 	await fc.assert(
@@ -135,9 +135,9 @@ test('a database without the channel rule fails both checks, and the probe row i
 			const run = await expectFailures(url, [CONTRACT_DDL, CONTRACT_BITES, ...(violated ? ['zero channels with user_id set and org_id NULL'] : [])]);
 			expect(run.stdout).toMatch(/PASS {2}probe row is gone/);
 		}),
-		{ numRuns: 4 }
+		{ numRuns: 100 }
 	);
-});
+}, 140_000);
 
 test('a probe row refused for any other reason is no proof of the channel rule', async () => {
 	await fc.assert(
@@ -151,10 +151,15 @@ test('a probe row refused for any other reason is no proof of the channel rule',
 			expect(run.failed.map(({ label }) => label)).toEqual(expect.arrayContaining([CONTRACT_DDL, CONTRACT_BITES, 'zero rules with channel_id missing from channels']));
 			expect(run.stdout).toContain(`${run.failed.length} CHECK(S) FAILED`);
 		}),
-		{ numRuns: 2 }
+		{ numRuns: 100 }
 	);
-});
+}, 180_000);
 
 test('without a database address the probe fails and says so', async () => {
-	expect(await runScript('verify-tenancy')).toMatchObject({ code: 1, stdout: '', stderr: expect.stringContaining('TURSO_DATABASE_URL') });
-});
+	await fc.assert(
+		fc.asyncProperty(fc.constantFrom(undefined, ''), fc.option(fc.stringMatching(/^[a-z0-9]{1,20}$/), { nil: undefined }), async (address, token) => {
+			const env = Object.fromEntries(Object.entries({ TURSO_DATABASE_URL: address, TURSO_AUTH_TOKEN: token }).filter(([, value]) => value !== undefined));
+			expect(await runScript('verify-tenancy', { env })).toMatchObject({ code: 1, stdout: '', stderr: expect.stringContaining('TURSO_DATABASE_URL') });
+		})
+	);
+}, 180_000);

@@ -38,9 +38,9 @@ test('every build except a preview checks the database, migrates it and verifies
 			expect(run, run.output).toMatchObject({ code: 0, steps: STEPS, stderr: '' });
 			expect(run.stdout).toContain('proceeding');
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
-});
+}, 50_000);
 
 test('a preview build never touches a database and still passes, with or without credentials', async () => {
 	await fc.assert(
@@ -49,7 +49,7 @@ test('a preview build never touches a database and still passes, with or without
 			expect(run, run.output).toMatchObject({ code: 0, steps: [] });
 			expect(run.stdout).toMatch(/skipping/i);
 		}),
-		{ numRuns: 4 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -61,9 +61,9 @@ test('a failing step stops the build there, with its own exit code and reason', 
 			for (const text of [`cause of ${failing}`, `db:${failing} failed`, `exit ${exit}`, 'blocking the deploy']) expect(run.stderr).toContain(text);
 			expect(run.stdout).not.toContain('proceeding');
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
-});
+}, 40_000);
 
 test('missing credentials stop the build before any step and name what is missing', async () => {
 	await fc.assert(
@@ -73,7 +73,7 @@ test('missing credentials stop the build before any step and name what is missin
 			expect(run.stderr).toContain(`${hasUrl ? 'TURSO_AUTH_TOKEN' : 'TURSO_DATABASE_URL'} is not set`);
 			expect(run.stderr).toContain('blocking the deploy');
 		}),
-		{ numRuns: 6 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -85,6 +85,6 @@ test('outside the test suite the steps cannot be replaced: the real ones run and
 			for (const step of STEPS) expect(run.stderr).toContain(`ignoring MODERATY_${step.toUpperCase()}_BIN`);
 			expect(run.stderr).toContain('db:preflight failed');
 		}),
-		{ numRuns: 2 }
+		{ numRuns: 100 }
 	);
-});
+}, 50_000);

@@ -47,9 +47,9 @@ test('vouched-for drift is repaired on every row, and a second run finds nothing
 			expect(again).toMatchObject({ code: 0, now: wanted });
 			expect(again.stdout).toContain('no drift');
 		}),
-		{ numRuns: 6 }
+		{ numRuns: 100 }
 	);
-});
+}, 90_000);
 
 test('a row nobody vouched for stops the whole repair, naming the row', async () => {
 	await fc.assert(
@@ -59,9 +59,9 @@ test('a row nobody vouched for stops the whole repair, naming the row', async ()
 			await expectRefused({ migrations, held, attested: wrong }, new RegExp(`${doubted.tag}.*does not match the approved`));
 			await expectRefused({ migrations, held }, new RegExp(`${edited[0].tag}.*RECONCILE_EXPECTED_HASHES`, 's'));
 		}),
-		{ numRuns: 5 }
+		{ numRuns: 100 }
 	);
-});
+}, 80_000);
 
 test('a database with more or fewer migrations than the build is never repaired', async () => {
 	await fc.assert(
@@ -70,18 +70,18 @@ test('a database with more or fewer migrations than the build is never repaired'
 			await expectRefused({ migrations, held: other, attested: other }, new RegExp(`${other.length} applied migrations but the journal has ${migrations.length}`));
 			await expectRefused({ migrations, held, attested: other }, new RegExp(`has ${other.length} entries but the database has ${held.length}`));
 		}),
-		{ numRuns: 4 }
+		{ numRuns: 100 }
 	);
-});
+}, 80_000);
 
 test('a malformed list of vouched-for hashes is refused before the database is read', async () => {
 	await fc.assert(
 		fc.asyncProperty(driftArb, fc.constantFrom((held) => held[0], () => '{}', () => 'null', (held) => [...held.slice(1), held[0].slice(1)], (held) => [...held.slice(1), `${held[0]}0`], (held) => [...held.slice(1), held[0].toUpperCase().replace(/^./, 'G')], (held) => [...held.slice(1), 7]), async ({ migrations, held }, damage) => {
 			await expectRefused({ migrations, held, attested: damage(held) }, /must be a JSON array of 64-char hex/);
 		}),
-		{ numRuns: 7 }
+		{ numRuns: 100 }
 	);
-});
+}, 40_000);
 
 test('a write that fails on any row takes the earlier rows back', async () => {
 	await fc.assert(
@@ -92,9 +92,9 @@ test('a write that fails on any row takes the earlier rows back', async () => {
 			await withDatabase(url, (client) => client.executeMultiple(`CREATE TRIGGER stop BEFORE UPDATE ON __drizzle_migrations WHEN OLD.rowid = ${rowid} BEGIN SELECT RAISE(ABORT, 'forced failure'); END;`));
 			await expectRefused({ migrations, held, attested: held, url }, /rolled back.*forced failure/);
 		}),
-		{ numRuns: 4 }
+		{ numRuns: 100 }
 	);
-});
+}, 50_000);
 
 test('a build whose migration file is gone cannot be used for a repair', async () => {
 	await fc.assert(
@@ -109,6 +109,6 @@ test('a build whose migration file is gone cannot be used for a repair', async (
 			expect(run.stderr).toContain(file);
 			expect(await recordedHashes(url)).toEqual(held);
 		}),
-		{ numRuns: 2 }
+		{ numRuns: 100 }
 	);
-});
+}, 40_000);

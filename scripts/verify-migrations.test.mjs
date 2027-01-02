@@ -39,9 +39,9 @@ test('a database that records every migration of the build passes, in any order'
 			for (const { tag } of [...migrations.slice(0, 1), ...migrations.slice(-1)]) expect(run.stdout).toContain(tag);
 			if (migrations.length > 0) expect(run.stdout).toContain(`all ${migrations.length} migrations`);
 		}),
-		{ numRuns: 6 }
+		{ numRuns: 100 }
 	);
-});
+}, 50_000);
 
 test('every migration that is missing, or was edited after it ran, is named, and nothing else is', async () => {
 	await fc.assert(
@@ -53,9 +53,9 @@ test('every migration that is missing, or was edited after it ran, is named, and
 			expect(missingIn(run)).toEqual(missing.map(({ tag }) => tag));
 			expect(/does not exist/.test(run.stderr)).toBe(how === 'fresh');
 		}),
-		{ numRuns: 9 }
+		{ numRuns: 100 }
 	);
-});
+}, 40_000);
 
 test('a recorded migration that the build does not have stops the deploy', async () => {
 	await fc.assert(
@@ -64,9 +64,9 @@ test('a recorded migration that the build does not have stops the deploy', async
 			expectStopped(run, new RegExp(`0 missing, ${unknown.length} extra`));
 			expect([...run.stderr.matchAll(/EXTRA applied hash ([0-9a-f]+)/g)].map((match) => match[1])).toEqual(unknown.map((hash) => hash.slice(0, 12)));
 		}),
-		{ numRuns: 5 }
+		{ numRuns: 100 }
 	);
-});
+}, 40_000);
 
 test('a check that cannot read its inputs never passes', async () => {
 	await fc.assert(
@@ -81,6 +81,6 @@ test('a check that cannot read its inputs never passes', async () => {
 			rmSync(join(metaDir, '..', `${tag}.sql`));
 			expectStopped(await verify(metaDir, { TURSO_DATABASE_URL: url }), new RegExp(`${tag}.*broken journal`));
 		}),
-		{ numRuns: 2 }
+		{ numRuns: 100 }
 	);
-});
+}, 190_000);

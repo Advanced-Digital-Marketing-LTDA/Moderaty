@@ -52,9 +52,9 @@ test('npm run db:migrate applies every pending migration once, and the check aft
 			}
 			expect(await script(db, 'verify-migrations')).toMatchObject({ code: 0 });
 		}),
-		{ numRuns: 2 }
+		{ numRuns: 100 }
 	);
-});
+}, 730_000);
 
 test('a migration that fails takes the earlier ones of the run back, and the deploy stops with the cause', async () => {
 	await fc.assert(
@@ -69,9 +69,9 @@ test('a migration that fails takes the earlier ones of the run back, and the dep
 			expect(await columns(db.url)).toEqual([]);
 			expect(await everyRow(db.url)).toEqual({ __drizzle_migrations: [] });
 		}),
-		{ numRuns: 4 }
+		{ numRuns: 100 }
 	);
-});
+}, 200_000);
 
 test('a failure never shows the credentials, wherever they were configured', async () => {
 	await fc.assert(
@@ -88,9 +88,9 @@ test('a failure never shows the credentials, wherever they were configured', asy
 				for (const hidden of [secret, username, password, encodeURIComponent(password)]) expect(run.output).not.toContain(hidden);
 			}
 		}),
-		{ numRuns: 2 }
+		{ numRuns: 100 }
 	);
-});
+}, 550_000);
 
 test('a folder that is not a migration folder is refused before the database is touched', async () => {
 	await fc.assert(
@@ -99,6 +99,6 @@ test('a folder that is not a migration folder is refused before the database is 
 			expectStopped(await script(db, 'db-migrate', { args: [join(db.root, 'drizzle', `not-${name}`)] }), 'must be named meta');
 			expect(await everyRow(db.url)).toEqual({});
 		}),
-		{ numRuns: 2 }
+		{ numRuns: 100 }
 	);
-});
+}, 200_000);

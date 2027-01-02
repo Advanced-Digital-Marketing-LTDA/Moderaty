@@ -106,8 +106,9 @@ describe('approvedChanges', () => {
 	});
 
 	test('a new target for an already listed test is a new approval', () => {
-		fc.assert(fc.property(entry, identity, (old, target) => {
-			fc.pre(!old.to || identityKey(old.to) !== identityKey(target));
+		fc.assert(fc.property(entry, identity, (old, drawn) => {
+			// A draw of the listed target itself is renamed, so the target is always a new one.
+			const target = old.to && identityKey(old.to) === identityKey(drawn) ? { ...drawn, name: `${drawn.name} again` } : drawn;
 			const retargeted = { ...old, to: target };
 			expect(approvedChanges(map([retargeted]), map([old]))).toEqual([retargeted]);
 		}));
@@ -255,8 +256,8 @@ describe('verifyInventory', () => {
 				for (const runner of ['vitest:', 'playwright:']) expect(problems.some((p) => p.startsWith(runner))).toBe(true);
 				expect(verifyInventory(approved.options)).toEqual([]);
 			} finally { clean.remove(); dropped.remove(); approved.remove(); }
-		}), { numRuns: 8 });
-	});
+		}), { numRuns: 100 });
+	}, 300_000);
 
 	test('refuses a changed list and a report that is empty or from before the run', () => {
 		fc.assert(fc.property(scenario, fc.integer({ min: 1, max: 10_000 }), fc.constantFrom('vitestReport', 'playwrightReport'), (tests, seconds, key) => {
@@ -277,8 +278,8 @@ describe('verifyInventory', () => {
 				writeFileSync(options.requiredPath, JSON.stringify({ vitest: [], playwright: [] }));
 				expect(() => verifyInventory(options)).toThrow('required list changed');
 			} finally { fixture.remove(); }
-		}), { numRuns: 6 });
-	});
+		}), { numRuns: 100 });
+	}, 120_000);
 
 	test('the command line reports the same verdict through its exit code', () => {
 		fc.assert(fc.property(scenario, fc.integer({ min: 1, max: 10_000 }), (tests, seconds) => {
@@ -299,6 +300,6 @@ describe('verifyInventory', () => {
 				expect(tampered.status).toBe(1);
 				expect(tampered.stderr).toContain('required list changed');
 			} finally { fixture.remove(); }
-		}), { numRuns: 4 });
-	});
+		}), { numRuns: 100 });
+	}, 150_000);
 });
