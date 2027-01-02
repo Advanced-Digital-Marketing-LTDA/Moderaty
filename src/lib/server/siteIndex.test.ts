@@ -57,7 +57,7 @@ beforeEach(() => {
 	mocks.env.APP_URL = ORIGIN;
 });
 
-test('the sitemap lists every live public page once, under the configured address', () => {
+test('the sitemap lists every public page once, under the configured address', () => {
 	fc.assert(
 		fc.property(siteArb, ({ origin, setting }) => {
 			mocks.env.APP_URL = setting;
@@ -215,8 +215,10 @@ test('a public page is listed with a final slash exactly when the app serves it 
 	fc.assert(
 		fc.property(anyOrder([...PUBLIC_PAGES]), (paths) => {
 			const listed = sitemapPaths();
+			const live = livePages(new Date());
 			for (const path of paths.filter((page) => page !== '/')) {
-				expect(listed.includes(path), path).toBe(livePages(new Date()).includes(path));
+				if (live.includes(path)) expect(listed).toContain(path);
+				else expect(listed).not.toContain(path);
 				const served = slashed.some((route) => `${withoutSlash(path)}/`.startsWith(`${route}/`));
 				expect(path.endsWith('/'), path).toBe(served);
 			}

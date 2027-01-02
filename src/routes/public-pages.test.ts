@@ -129,7 +129,7 @@ test('no link on a public page is broken, insecure to follow, or tied to the pro
 	);
 });
 
-test('every live public page is offered to search engines and language models, and editorial and legal pages need no database', () => {
+test('every public page is offered to search engines and language models, and editorial and legal pages need no database', () => {
 	// These read a session or the database, or are dated pages, which may.
 	const needDatabase = ['/', '/pricing', '/contact', '/login', YOUTUBE_COMMENT_SEARCHER.path, ...SCHEDULED_PAGES.map((page) => page.path)];
 	fc.assert(
