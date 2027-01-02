@@ -80,6 +80,8 @@ client.close();
 const vite = await createServer({
 	configFile: false,
 	envDir: false,
+	// node_modules is a link to the checkout's, so the default cache there would be shared by every test server running at once.
+	cacheDir: join(resolve(process.env.MODERATY_E2E_DIRECTORY), 'vite-cache'),
 	plugins: [sveltekit({ ...appOptions, env: { dir: isolatedEnvDirectory } })],
 	server: {
 		fs: { allow: [root, await realpath(join(root, 'src')), await realpath(join(root, 'node_modules'))] },
