@@ -6,7 +6,7 @@ const ORIGIN = 'https://moderaty.example';
 const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 vi.mock('$app/state', () => ({
-	page: { data: { locale: 'en', canonical: 'https://moderaty.example/' }, url: new URL('https://moderaty.example/') },
+	page: { data: { locale: 'en', canonical: 'https://moderaty.example/', livePages: [] }, url: new URL('https://moderaty.example/') },
 	navigating: { to: null }
 }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn() }));
@@ -17,6 +17,9 @@ import { GET as robotsGet } from '../../routes/robots.txt/+server';
 import { GET as sitemapGet } from '../../routes/sitemap.xml/+server';
 import { canonicalUrl, isNoIndexRoute, llmsTxt, PUBLIC_BLOG_ROUTE_IDS, PUBLIC_PAGES, robotsTxt, sitemapXml } from './siteIndex';
 import './testarbitraries';
+
+// Late enough that every dated page is live, so PUBLIC_PAGES is the whole list.
+vi.useFakeTimers({ toFake: ['Date'], now: new Date('2999-01-01T12:00:00Z') });
 
 const routeId = (file: string) => file.replace('../../routes', '').replace(/\/\+[^/]*$/, '') || '/';
 const pageSources = Object.fromEntries(

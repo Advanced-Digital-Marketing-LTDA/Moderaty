@@ -1,5 +1,6 @@
 import { error } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import { routes } from '$app/manifest';
 import { HATE_COMMENTS } from '$lib/blogs/hate-comments';
 import { SPAM_COMMENTS } from '$lib/blogs/spam-comments';
 import { MODERATION_GUIDE } from '$lib/blogs/moderation-guide';
@@ -14,6 +15,8 @@ import { YOUTUBE_RULE_TESTER } from '$lib/tools/rule-tester-content';
 import { SECURITY_PAGE } from '$lib/landing/security';
 import { YOUTUBE_MONEY_CALCULATOR } from '$lib/tools/youtube-money-content';
 import { YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
+import { assertPagesDated, publishedPages } from './publishing';
+import { SCHEDULED_PAGES } from './scheduledPages';
 
 // Editorial and tool pages, in sitemap order. Each one renders its own
 // <link rel="canonical">, so the sitemap, canonical and route lists below
@@ -35,11 +38,16 @@ const EDITORIAL_PATHS: readonly string[] = [
 	SECURITY_PAGE.path
 ];
 
+// Retired estimator URL: it still serves the calculator while the database is down.
+const RETIRED_ESTIMATOR = '/tools/youtube-income-estimator';
+
 // The crawlable surface: marketing, legal, public utility and editorial
 // pages. Everything else — the (app) console, OAuth/consent/invite/verify
 // flow pages, and /api — is authenticated or single-use and stays out of
 // the sitemap on purpose.
-export const PUBLIC_PAGES = [
+// This list and EDITORIAL_PATHS are closed: they hold the pages that were live
+// before publish dates existed. A new page goes in scheduledPages.ts.
+const UNDATED_PAGES = [
 	'/',
 	'/how-it-works/',
 	'/pricing',
@@ -52,9 +60,17 @@ export const PUBLIC_PAGES = [
 	...EDITORIAL_PATHS
 ] as const;
 
-// Pages whose own route renders <link rel="canonical">; the root layout covers the rest.
+/** Every public page, including the dated ones whose day has not started. */
+export const PUBLIC_PAGES: readonly string[] = [...UNDATED_PAGES, ...SCHEDULED_PAGES.map((page) => page.path)];
+
+/** The public pages a visitor can open at an instant, in sitemap order. */
+export function livePages(now: Date): string[] {
+	return [...UNDATED_PAGES, ...publishedPages(now).map((page) => page.path)];
+}
+
+// Pages whose own route renders <link rel="canonical">, as every dated page does; the root layout covers the rest.
 const SELF_CANONICAL_PAGES: readonly string[] = ['/', '/blogs/', ...EDITORIAL_PATHS];
-const LAYOUT_CANONICAL_PAGES = PUBLIC_PAGES.filter((path) => !SELF_CANONICAL_PAGES.includes(path));
+const LAYOUT_CANONICAL_PAGES = UNDATED_PAGES.filter((path) => !SELF_CANONICAL_PAGES.includes(path));
 
 // Runtime-rendered editorial and legal pages need the configured origin, not a session or DB.
 // The comment searcher is left off this list.
@@ -62,8 +78,7 @@ export const PUBLIC_BLOG_ROUTE_IDS = [
 	'/how-it-works',
 	'/blogs',
 	...EDITORIAL_PATHS.filter((path) => path !== YOUTUBE_COMMENT_SEARCHER.path).map((path) => path.slice(0, -1)),
-	// Retired estimator URL: it still serves the calculator while the database is down.
-	'/tools/youtube-income-estimator',
+	RETIRED_ESTIMATOR,
 	'/privacy',
 	'/terms',
 	'/dpa'
@@ -83,6 +98,12 @@ export function isNoIndexRoute(routeId: string | null | undefined): boolean {
 	if (!routeId) return false;
 	return NOINDEX_ROUTES.includes(routeId) || NOINDEX_PREFIXES.some((prefix) => routeId.startsWith(prefix));
 }
+
+// Runs when the build loads the server code, so a page without a date stops the build.
+assertPagesDated(
+	routes.filter((route) => route.page && !isNoIndexRoute(route.id)).map((route) => route.id),
+	[...UNDATED_PAGES, RETIRED_ESTIMATOR]
+);
 
 /**
  * Return the canonical public APP_URL origin, independent of the request host.
@@ -138,10 +159,10 @@ export function robotsTxt(): string {
 	].join('\n');
 }
 
-/** List only reviewed public routes as absolute URLs under the configured origin. */
-export function sitemapXml(): string {
+/** List only reviewed public routes that are live as absolute URLs under the configured origin. */
+export function sitemapXml(now = new Date()): string {
 	const base = siteOrigin();
-	const urls = PUBLIC_PAGES.map((path) =>
+	const urls = livePages(now).map((path) =>
 		['\t<url><loc>', new URL(path, base).toString(), '</loc></url>'].join('')
 	).join('\n');
 	return [
@@ -153,8 +174,8 @@ export function sitemapXml(): string {
 	].join('\n');
 }
 
-/** Build the product, blog, and legal discovery links under the configured origin. */
-export function llmsTxt(): string {
+/** Build the product, blog, and legal discovery links of live pages under the configured origin. */
+export function llmsTxt(now = new Date()): string {
 	const base = siteOrigin();
 	const link = (path: string) => new URL(path, base).toString();
 	return [
@@ -191,6 +212,7 @@ export function llmsTxt(): string {
 		`- [${YOUTUBE_RULE_TESTER.title}](${link(YOUTUBE_RULE_TESTER.path)}) — free test of keyword, regex and blocked-user rules on sample comments`,
 		`- [${COMMENTSHARK_COMPARISON.title}](${link(COMMENTSHARK_COMPARISON.path)}) — what each does, how each bills, and which fits your channel`,
 		`- [${YOUTUBE_STUDIO_COMPARISON.title}](${link(YOUTUBE_STUDIO_COMPARISON.path)}) — YouTube's native comment controls next to Moderaty's rules, AI scoring and review`,
+		...publishedPages(now).map((page) => `- [${page.title}](${link(page.path)}) — ${page.description}`),
 		'',
 		'## Legal',
 		'',

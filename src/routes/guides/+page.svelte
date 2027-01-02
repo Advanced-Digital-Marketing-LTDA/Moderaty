@@ -1,5 +1,6 @@
 <script lang="ts">
 	import BlogMeta from '$lib/components/blogs/BlogMeta.svelte';
+	import PublishedPages from '$lib/components/blogs/PublishedPages.svelte';
 	import { MODERATION_GUIDE } from '$lib/blogs/moderation-guide';
 	import { COMMENT_SETTINGS_GUIDE } from '$lib/blogs/comment-settings-guide';
 	import { COMMENT_REVIEW_ROUTINE } from '$lib/blogs/comment-review-routine';
@@ -32,3 +33,4 @@
 	<h2><a href={MODERATOR_PERMISSIONS_GUIDE.path}>{MODERATOR_PERMISSIONS_GUIDE.title}</a></h2>
 	<p>{MODERATOR_PERMISSIONS_GUIDE.description}</p>
 </article>
+<PublishedPages pages={data.published} />

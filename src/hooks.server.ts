@@ -1,12 +1,13 @@
 import type { Handle, HandleServerError } from '@sveltejs/kit/hooks';
 import { randomUUID } from 'node:crypto';
 
-import { isHttpError, isRedirect, json } from '@sveltejs/kit';
+import { error, isHttpError, isRedirect, json } from '@sveltejs/kit';
 
 import { cookieSecure } from '$lib/server/oauthState';
 import { LOCALE_COOKIE, isBilingualPath, resolveLocale } from '$lib/i18n/locale';
 import { assertMigrationsCurrent } from '$lib/server/migrationGuard';
 import { getSessionUser, SESSION_COOKIE } from '$lib/server/session';
+import { isUnpublishedRoute } from '$lib/server/publishing';
 import { isNoIndexRoute, PUBLIC_BLOG_ROUTE_IDS } from '$lib/server/siteIndex';
 import { emitOperationalEvent } from '$lib/server/operationalEvents';
 import { escapeHtml } from '$lib/server/emailText';
@@ -149,6 +150,8 @@ async function resolveSession(event: Event): Promise<void> {
 // maintenance overlay. A valid user sees a loud maintenance state, never a
 // silent downgrade to signed-out.
 const handleRequest: Handle = async ({ event, resolve }) => {
+	// Before any route code runs, so neither the page nor its data gives a dated page away.
+	if (isUnpublishedRoute(event.route.id, new Date())) error(404, 'Not Found');
 	// The html lang must describe the actual content (MOD-11): the stored or
 	// browser preference only applies on fully translated surfaces — anywhere
 	// else the page is English and must say so.

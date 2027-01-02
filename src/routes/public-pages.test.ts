@@ -3,7 +3,8 @@ import * as fc from 'fast-check';
 import { createRawSnippet } from 'svelte';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
-import { PUBLIC_BLOG_ROUTE_IDS, PUBLIC_PAGES, canonicalUrl, llmsTxt, sitemapXml } from '$lib/server/siteIndex';
+import { PUBLIC_BLOG_ROUTE_IDS, PUBLIC_PAGES, canonicalUrl, livePages, llmsTxt, sitemapXml } from '$lib/server/siteIndex';
+import { SCHEDULED_PAGES } from '$lib/server/scheduledPages';
 import { YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
 import { COMMENTSHARK_COMPARISON } from '$lib/blogs/commentshark-comparison';
 import { GUIDES_INDEX } from '$lib/blogs/guides-index';
@@ -19,6 +20,9 @@ vi.mock('$app/state', () => ({
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn() }));
 vi.mock('$lib/tools/ruleTester.worker?worker', () => ({ default: class {} }));
 
+// Late enough that every dated page is live, so PUBLIC_PAGES is the whole list.
+vi.useFakeTimers({ toFake: ['Date'], now: new Date('2999-01-01T12:00:00Z') });
+
 const trimmed = (path: string) => (path.length > 1 ? path.replace(/\/$/, '') : path);
 
 // Every page outside the signed-in app, by the address it serves.
@@ -31,6 +35,7 @@ function draw(path: string, origin: string) {
 	const data = {
 		locale: 'en',
 		canonical: canonicalUrl(path),
+		livePages: livePages(new Date()),
 		siteOrigin: origin,
 		sent: false,
 		optInText: 'opt in',
@@ -128,8 +133,8 @@ test('no link on a public page is broken, insecure to follow, or tied to the pro
 });
 
 test('every public page is offered to search engines and language models, and editorial and legal pages need no database', () => {
-	// These read a session or the database.
-	const needDatabase = ['/', '/pricing', '/contact', '/login', YOUTUBE_COMMENT_SEARCHER.path];
+	// These read a session or the database, or are dated pages, which may.
+	const needDatabase = ['/', '/pricing', '/contact', '/login', YOUTUBE_COMMENT_SEARCHER.path, ...SCHEDULED_PAGES.map((page) => page.path)];
 	fc.assert(
 		fc.property(origin, (configured) => {
 			state.env.APP_URL = configured;

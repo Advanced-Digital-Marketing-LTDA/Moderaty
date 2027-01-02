@@ -255,6 +255,23 @@ are held for human review, never auto-rejected or deleted. Detector failures
 queue through `aiUnavailable`; deadline expiry aborts the run instead. The
 optional `OPENAI_JAILBREAK_MODEL` defaults to `gpt-6-luna`.
 
+## Publish dates for new pages
+
+Every new public page goes live on its It's a Plan due date and on no other
+date. Add one entry to `src/lib/server/scheduledPages.ts` with `publishOn` set
+to that date; never add a new page to `EDITORIAL_PATHS` or `UNDATED_PAGES` in
+`siteIndex.ts`. The page can then be merged early.
+
+- Until the day starts in America/Sao_Paulo, the page returns 404 and is absent
+  from the sitemap, `llms.txt` and the Blogs and Guides indexes. The date is
+  checked on each request, so nothing has to run or merge on the day.
+- `listing` names the index page that lists it: `blogs`, `guides` or `null`.
+- The page renders `BlogMeta`, which gives it its canonical address.
+- Link to a dated page with `PageLink` (`src/lib/components/PageLink.svelte`),
+  never with a plain `<a>`. It shows plain text until the page is live.
+- A public page with no valid date stops the build. There is no default date.
+- When a due date moves, change `publishOn` to match.
+
 ## Demo Pages (screenshots only)
 
 `/demo/*` (`src/routes/demo/`) renders the real dashboard and channel pages
