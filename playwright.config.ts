@@ -3,8 +3,8 @@ import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
 	testDir: './e2e',
 	testMatch: '**/*.pw.ts',
-	fullyParallel: false,
-	workers: 1,
+	fullyParallel: true,
+	workers: 4,
 	retries: 0,
 	timeout: 60_000,
 	outputDir: 'reports/playwright-results',
