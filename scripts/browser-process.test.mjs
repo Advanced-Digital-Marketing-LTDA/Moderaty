@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import fc from 'fast-check';
 import { expect, test } from 'vitest';
@@ -60,6 +60,8 @@ const alive = (pid) => {
 };
 
 test('on a timeout every process of the family stops, asked first and forced when it refuses', async () => {
+	// Without /proc every process would read as stopped.
+	expect(existsSync('/proc/self/status'), 'this test needs Linux /proc').toBe(true);
 	await fc.assert(
 		fc.asyncProperty(fc.array(fc.constantFrom('willing', 'stubborn'), { minLength: 1, maxLength: 3 }), async (family) => {
 			const directory = folder();

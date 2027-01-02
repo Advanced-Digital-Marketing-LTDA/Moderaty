@@ -103,7 +103,9 @@ test('one customer\'s protection and pages never reach another customer', async 
 			// Another customer's page does not exist, whichever page of the channel is asked for.
 			expect(response?.status()).toBe(ownChannel ? 200 : 404);
 			if (section === '/rules') {
-				await expect(page.getByRole('heading', { name: 'Protected handles', exact: true })).toHaveCount(ownChannel ? 1 : 0);
+				const heading = page.getByRole('heading', { name: 'Protected handles', exact: true });
+				await expect(heading).toHaveCount(ownChannel ? 1 : 0);
+				if (ownChannel) await expect(heading).toBeVisible();
 				await expect(removeButton(page)).toHaveCount(ownChannel && !second ? 1 : 0);
 			}
 		}),

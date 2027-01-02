@@ -44,7 +44,7 @@ test('a recovery confirmation stays with its comment and binding through any ref
 			const boxes = page.locator('input[name=confirmRestore]');
 			const ticked = new Set<string>();
 			for (const { rows, check } of steps) {
-				await page.evaluate((next: Row[]) => (window as unknown as { updateRecovery(rows: Row[]): void }).updateRecovery(next), rows.map((row) => ({ ...row, text: row.id.toUpperCase() })));
+				await page.evaluate((next: Row[]) => (window as typeof window & { updateRecovery(rows: Row[]): void }).updateRecovery(next), rows.map((row) => ({ ...row, text: row.id.toUpperCase() })));
 				const keys = rows.map((row) => `${row.id} ${row.restoreIntentId}`);
 				// A row that left the list, or came back bound differently, starts unconfirmed.
 				for (const key of ticked) if (!keys.includes(key)) ticked.delete(key);
