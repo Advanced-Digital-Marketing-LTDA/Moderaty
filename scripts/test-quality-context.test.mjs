@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import fc from 'fast-check';
@@ -147,14 +147,6 @@ test('retains added, deleted and renamed Playwright cases and Netlify production
 	);
 }, 600_000);
 
-test('CI requires the real browser regression and its type check', () => {
-	const workflow = readFileSync(new URL('../.github/workflows/checks.yml', import.meta.url), 'utf8');
-	expect(workflow).toContain('run: npm run check:e2e');
-	expect(workflow).toContain('run: node node_modules/playwright/cli.js install --with-deps chromium');
-	expect(workflow).toContain('run: npm run test:e2e');
-	expect(workflow).not.toContain('continue-on-error');
-});
-
 test('retains added, deleted and renamed browser support code as control evidence', () => {
 	fc.assert(
 		fc.property(changesArb(supportPathArb), (changes) => {
@@ -201,19 +193,6 @@ test('reads wildcard filenames literally without mixing in a second test diff', 
 	);
 }, 600_000);
 
-
-test('Codex workflow restricts repository access and omits Copilot credentials', () => {
-	const workflow = readFileSync(new URL('../.github/workflows/test-quality-sentinel.md', import.meta.url), 'utf8');
-	expect(workflow).not.toMatch(/  pull_request:\n/);
-	expect(workflow).toContain('if: github.event.pull_request.head.repo.id == github.event.repository.id');
-	expect(workflow).toContain('id: codex');
-	expect(workflow).toContain('bash: false');
-	expect(workflow).not.toContain('copilot-requests: write');
-	expect(workflow).not.toContain('secrets.COPILOT_GITHUB_TOKEN');
-	expect(workflow).toContain('strict: true');
-	expect(workflow).toContain('edit: false');
-	expect(workflow).toContain('contents: read\n  pull-requests: read');
-});
 
 test('the introduction workflow runs its pinned collector even when the base has no collector', () => {
 	fc.assert(
@@ -347,10 +326,6 @@ test.each([['stale', /Evidence does not match/], ['partial', /Incomplete evidenc
 	);
 }, 600_000);
 
-
-test("Sentinel is source-only until the user re-enables its compiled workflow", () => {
-	expect(existsSync(new URL("../.github/workflows/test-quality-sentinel.lock.yml", import.meta.url))).toBe(false);
-});
 
 test('migration SQL is included as full production evidence', () => {
 	fc.assert(

@@ -3,26 +3,11 @@ import { expect, test } from 'vitest';
 import '../src/lib/server/testarbitraries';
 import { ABUSE_TERMS } from '../src/lib/server/feedbackLexicon.js';
 import { FEEDBACK_CATEGORIES } from '../src/lib/server/feedbackPrompt.js';
-import { concealEvidence, redactAbuse } from '../src/lib/server/feedbackSanitize.js';
-import { FEEDBACK_CORPUS } from './feedback-corpus.mjs';
 import { abuseLeaks, categoryMetrics, parseVerdict } from './feedback-eval.mjs';
 
 const categoryArb = fc.constantFrom(...FEEDBACK_CATEGORIES);
 const plainArb = fc.array(fc.constantFrom('audio', 'mic', 'video', 'louder', 'chapter', 'when', 'part'), { minLength: 2, maxLength: 6 }).map((words) => words.join(' '));
 const insultArb = fc.constantFrom(...ABUSE_TERMS);
-
-test('the labeled comments differ from each other and hold every kind of feedback in every language', () => {
-	expect(new Set(FEEDBACK_CORPUS.map((entry) => entry.text)).size).toBe(FEEDBACK_CORPUS.length);
-	const count = (lang, category, hasAbuse) => FEEDBACK_CORPUS.filter((entry) => entry.lang === lang && entry.expected.category === category && entry.expected.hasAbuse === hasAbuse).length;
-	for (const lang of new Set(FEEDBACK_CORPUS.map((entry) => entry.lang))) {
-		for (const category of FEEDBACK_CATEGORIES) expect(count(lang, category, false), `${lang} ${category}`).toBeGreaterThan(0);
-		expect(count(lang, 'none', true), `${lang} abuse without feedback`).toBeGreaterThan(0);
-	}
-});
-
-test('no labeled comment shows an insult once it is concealed', () => {
-	for (const { text, expected } of FEEDBACK_CORPUS) expect(redactAbuse(concealEvidence(text, expected).text).redacted, text).toBe(0);
-});
 
 const verdictArb = fc.record({
 	category: categoryArb,

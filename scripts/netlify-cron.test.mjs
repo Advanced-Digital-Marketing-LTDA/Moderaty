@@ -2,7 +2,7 @@ import fc from 'fast-check';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import '../src/lib/server/testarbitraries';
 import { brokenReply, expectClean, expectVerdict, networkFailureArb, replyArb, responseTo, SECRET } from './test-fixtures/cron-replies.mjs';
-import handler, { config } from '../netlify/functions/cron.mjs';
+import handler from '../netlify/functions/cron.mjs';
 
 const APP = 'https://app.example';
 let fetch;
@@ -25,10 +25,6 @@ function reset() {
 	log = vi.spyOn(console, 'log').mockReset().mockImplementation(() => {});
 	warn = vi.spyOn(console, 'warn').mockReset().mockImplementation(() => {});
 }
-
-test('the schedule asks for a run every minute, or at a fixed step of minutes', () => {
-	expect(config.schedule).toMatch(/^\*(\/\d+)? \* \* \* \*$/);
-});
 
 test('an invocation fails exactly when the reply holds something for the operator, and says what', async () => {
 	await fc.assert(

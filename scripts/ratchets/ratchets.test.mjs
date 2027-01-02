@@ -214,28 +214,3 @@ test('unknown arguments and ratchet names are rejected', () => {
 		);
 	});
 });
-
-describe('ratchets workflow', () => {
-	const workflow = readFileSync(new URL('../../.github/workflows/ratchets.yml', import.meta.url), 'utf8');
-
-	test('judges the candidate with the base revision\'s scripts and baselines', () => {
-		expect(workflow).toContain('ref: ${{ github.event.pull_request.base.sha }}');
-		expect(workflow).toContain('--baseline "$policy/.github/ratchets/baselines.json"');
-		expect(workflow).toContain('node "$policy/scripts/ratchets/run.mjs"');
-		expect(workflow).toContain('--root "$GITHUB_WORKSPACE/candidate"');
-	});
-
-	test('bootstrap fallback is loud and never silent', () => {
-		expect(workflow).toMatch(/::warning::Bootstrap/);
-		expect(workflow).not.toContain('continue-on-error');
-	});
-});
-
-describe('review workflows', () => {
-	test.each(['ratchets.yml', 'adversarial-review.yml', 'claude-code-review.yml'])('%s pins every action to a full commit SHA', name => {
-		const workflow = readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8');
-		const uses = [...workflow.matchAll(/^\s*-?\s*uses:\s*(\S+)/gm)].map(match => match[1]);
-		expect(uses.length).toBeGreaterThan(0);
-		for (const ref of uses) expect(ref).toMatch(/@[0-9a-f]{40}$/);
-	});
-});

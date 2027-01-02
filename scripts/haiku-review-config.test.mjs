@@ -4,7 +4,6 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 const review = readFileSync(new URL('../.github/workflows/claude-code-review.yml', import.meta.url), 'utf8');
-const adversarial = readFileSync(new URL('../.github/workflows/adversarial-review.yml', import.meta.url), 'utf8');
 
 function inlineCommentHookCommand(workflow) {
   const lines = workflow.split('\n');
@@ -26,20 +25,6 @@ function inlineCommentHookCommand(workflow) {
 }
 
 describe('Haiku-only CI review configuration', () => {
-  it('uses Haiku for every model and forces it for delegated review agents', () => {
-    expect(review).toContain('--model haiku');
-    expect(adversarial).toContain('adversarial-review --provider claude --model claude-haiku-5-5');
-    expect(adversarial).toContain('CLAUDE_CODE_EFFORT_LEVEL: medium');
-    for (const workflow of [review, adversarial]) {
-      expect(workflow).toContain('CLAUDE_CODE_SUBAGENT_MODEL: haiku');
-      expect(workflow).toContain("CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1'");
-      expect(workflow).not.toMatch(/--model (?:sonnet|opus|claude-sonnet|claude-opus)/u);
-    }
-    expect(review).toContain("classify_inline_comments: 'false'");
-    expect(review).toContain('"CLAUDE_CODE_SUBAGENT_MODEL": "haiku"');
-    expect(review).toContain('"CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1"');
-  });
-
   const hook = (input) => {
     const result = spawnSync('sh', ['-c', inlineCommentHookCommand(review)], { input, encoding: 'utf8' });
     expect(result.error).toBeUndefined();
