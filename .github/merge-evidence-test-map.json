@@ -33310,6 +33310,41 @@
 				"name": "replies another run stores mid-check stop the pass where it was"
 			},
 			"reason": "The same guard, reached the way it can happen in production instead of by changing the returned count."
+		},
+		{
+			"from": {
+				"file": "scripts/ratchets/ratchets.test.mjs",
+				"name": "compare > a missing or invalid baseline throws loudly ({})"
+			},
+			"to": {
+				"file": "scripts/ratchets/ratchets.test.mjs",
+				"name": "compare > a missing or invalid baseline throws loudly"
+			},
+			"reason": "Four fixed baselines became one test over generated broken baselines."
+		},
+		{
+			"from": {
+				"file": "scripts/ratchets/ratchets.test.mjs",
+				"name": "compare > a missing or invalid baseline throws loudly ({\"skipped-tests\":1,\"focused-tests\":0,\"test-cases\":10,\"assertions\":\"20\",\"ts-suppressions\":2,\"lint-suppressions\":2,\"coverage-suppressions\":0,\"explicit-any\":5,\"double-casts\":3})"
+			},
+			"to": null,
+			"reason": "Covered by \"compare > a missing or invalid baseline throws loudly\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/ratchets/ratchets.test.mjs",
+				"name": "compare > a missing or invalid baseline throws loudly ({\"skipped-tests\":1,\"focused-tests\":0,\"test-cases\":10,\"assertions\":-1,\"ts-suppressions\":2,\"lint-suppressions\":2,\"coverage-suppressions\":0,\"explicit-any\":5,\"double-casts\":3})"
+			},
+			"to": null,
+			"reason": "Covered by \"compare > a missing or invalid baseline throws loudly\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/ratchets/ratchets.test.mjs",
+				"name": "compare > a missing or invalid baseline throws loudly (null)"
+			},
+			"to": null,
+			"reason": "Covered by \"compare > a missing or invalid baseline throws loudly\" in the same file."
 		}
 	]
 }
