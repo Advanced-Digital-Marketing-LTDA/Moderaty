@@ -45,7 +45,7 @@ test('Moderaty’s own figures follow the plan constants, and every cited source
 			expect(body).toContain(`which is ${+((price * 100) / comments).toFixed(2)}¢ per comment`);
 			// No mention of the plan is left behind at another figure.
 			expect(body).not.toContain(`$${MONTHLY_PLAN_USD} a month`);
-			expect(body).not.toContain(`${INCLUDED_COMMENTS} AI classifications`);
+			expect(body).not.toMatch(new RegExp(`(?<!\\d)${INCLUDED_COMMENTS} AI classifications`));
 			for (const { href } of Object.values(COMMENTSHARK_SOURCES)) {
 				expect(href).toMatch(/^https:\/\//);
 				expect(body).toContain(`href="${href}"`);
