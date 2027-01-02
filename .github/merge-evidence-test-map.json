@@ -33620,6 +33620,30 @@
 			},
 			"to": null,
 			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/test-recovery-confirmation.test.mjs",
+				"name": "rejects a relative PYTHON_BINARY before a shadow executable on PATH can run"
+			},
+			"to": null,
+			"reason": "the analytics and recovery checks are browser tests now (e2e/analytics.pw.ts, e2e/recovery-confirmation.pw.ts), so the Python launcher and its settings are gone"
+		},
+		{
+			"from": {
+				"file": "scripts/test-recovery-confirmation.test.mjs",
+				"name": "rejects a relative CHROMIUM_BINARY before a shadow executable on PATH can run"
+			},
+			"to": null,
+			"reason": "the analytics and recovery checks are browser tests now (e2e/analytics.pw.ts, e2e/recovery-confirmation.pw.ts), so the Python launcher and its settings are gone"
+		},
+		{
+			"from": {
+				"file": "scripts/test-recovery-confirmation.test.mjs",
+				"name": "runs the absolute Python override while ignoring a shadow python3 on PATH"
+			},
+			"to": null,
+			"reason": "the analytics and recovery checks are browser tests now (e2e/analytics.pw.ts, e2e/recovery-confirmation.pw.ts), so the Python launcher and its settings are gone"
 		}
 	]
 }

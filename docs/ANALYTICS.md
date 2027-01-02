@@ -173,17 +173,13 @@ need assessment. The published Privacy page explains the scope and preference.
 
 ## Local browser regression
 
-Run `MODERATY_ADAPTER=node npm run build`, then
-`node scripts/test-analytics-browser.mjs`. This uses Python 3 Playwright and
-Chromium; set absolute `PYTHON_BINARY` and `CHROMIUM_BINARY` paths if needed.
-The runner requires Linux or macOS process groups and terminates the regression
-runner and its local server group on timeout. Browser cleanup relies on Playwright's
-shutdown handlers. Python optimization is rejected so assertions
-cannot silently disappear.
-One unchanged Node build is restarted with disabled, enabled, denied-host and
-invalid runtime settings. Chromium exercises actual SvelteKit navigation,
-pending-configuration races, CTA clicks, private-document blocking, browser
-privacy signals, storage errors, cross-tab opt-out and generic failure reporting.
+Run `npm run test:e2e`, or `npx playwright test analytics` for these alone. Set
+`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an installed Chromium. The tests
+build the app with the Node adapter and start that build with disabled, enabled,
+denied-host and invalid runtime settings. Chromium exercises actual SvelteKit
+navigation, pending-configuration races, CTA clicks, private-document blocking,
+browser privacy signals, storage errors, cross-tab opt-out and generic failure
+reporting.
 
 All collector and other external requests are intercepted. The temporary local
 database contains only synthetic migration-count bookkeeping for anonymous public
