@@ -138,14 +138,14 @@ test('a confirmed deletion erases the account, revokes each grant and signs out;
 					expect(await state()).toEqual(before);
 					expect(revoked).toEqual([]);
 					expect(cookies.deleteCalls).toEqual([]);
-					return;
+				} else {
+					expect(result).toMatchObject({ status: 303, location: '/account-deleted' });
+					expect(await state()).toEqual({ users: [`deleted:${TEST_OWNER.id}`], sessions: 0, channels: 0 });
+					// A grant Google refuses to revoke is logged and the others are still revoked.
+					expect(revoked.sort()).toEqual(revocationsFail.map((_, i) => `token-${i}`));
+					expect(logged.mock.calls.length > 0).toBe(revocationsFail.some(Boolean));
+					expect(cookies.deleteCalls).toEqual([{ name: SESSION_COOKIE, opts: { path: '/' } }]);
 				}
-				expect(result).toMatchObject({ status: 303, location: '/account-deleted' });
-				expect(await state()).toEqual({ users: [`deleted:${TEST_OWNER.id}`], sessions: 0, channels: 0 });
-				// A grant Google refuses to revoke is logged and the others are still revoked.
-				expect(revoked.sort()).toEqual(revocationsFail.map((_, i) => `token-${i}`));
-				expect(logged.mock.calls.length > 0).toBe(revocationsFail.some(Boolean));
-				expect(cookies.deleteCalls).toEqual([{ name: SESSION_COOKIE, opts: { path: '/' } }]);
 			}
 		),
 		{ numRuns: 100 }

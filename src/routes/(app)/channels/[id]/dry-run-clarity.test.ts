@@ -37,12 +37,13 @@ test('the older-comments notice and its offer appear exactly when the preview re
 				expect(body.includes('data-testid="preview-before-connect"')).toBe(reached);
 				const offer = /<form[^>]*data-testid="preview-analyze-history"[^>]*>([\s\S]*?)<\/form>/.exec(body);
 				expect(offer !== null).toBe(reached && !dryRunDeployment);
-				if (!offer) return;
-				expect(offer[0]).toContain('action="?/analyzeHistory"');
-				expect(offer[1]).toContain(`name="channelId" value="${ch.id}"`);
-				const selected = [...offer[1].matchAll(/<option value="(\d+)"[^>]*\sselected/g)].map((match) => match[1]);
-				expect(selected).toEqual([String(historyMonthsForPreview(months))]);
-				expect(/<button[^>]*>([^<]*)<\/button>/.exec(offer[1])![1]).toContain(ch.title);
+				if (offer) {
+					expect(offer[0]).toContain('action="?/analyzeHistory"');
+					expect(offer[1]).toContain(`name="channelId" value="${ch.id}"`);
+					const selected = [...offer[1].matchAll(/<option value="(\d+)"[^>]*\sselected/g)].map((match) => match[1]);
+					expect(selected).toEqual([String(historyMonthsForPreview(months))]);
+					expect(/<button[^>]*>([^<]*)<\/button>/.exec(offer[1])![1]).toContain(ch.title);
+				}
 			}
 		),
 		{ numRuns: 200 }
@@ -51,8 +52,7 @@ test('the older-comments notice and its offer appear exactly when the preview re
 
 test('the layout load passes the deployment’s dry-run flag through, with the connect time rather than the scan cursor', async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.boolean(), past, past, async (dryRun, connectedAt, cursor) => {
-			fc.pre(connectedAt !== cursor);
+		fc.asyncProperty(fc.boolean(), fc.uniqueArray(past, { minLength: 2, maxLength: 2 }), async (dryRun, [connectedAt, cursor]) => {
 			await wipeTables(TABLES);
 			testEnv.DRY_RUN = String(dryRun);
 			await testDb().db.insert(channels).values({ id: 'UC1', userId: TEST_OWNER.id, orgId: TEST_OWNER.orgId, title: 'Mine', refreshTokenEnc: 'enc', cursor, createdAt: connectedAt });
@@ -63,6 +63,6 @@ test('the layout load passes the deployment’s dry-run flag through, with the c
 			expect(data.ch.connectedAt).toBe(connectedAt);
 			delete testEnv.DRY_RUN;
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });

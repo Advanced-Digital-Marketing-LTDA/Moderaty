@@ -124,15 +124,15 @@ test('the shell marks one tab of five, shows its child, and in an outage shows n
 				expect(body).toContain('role="alert"');
 				expect(tabs).toEqual([]);
 				expect(body).not.toContain('CHILD_PAGE_CONTENT');
-				return;
+			} else {
+				const base = `/channels/${data.ch.id}`;
+				const hrefs = { overview: base, rules: `${base}/rules`, queue: `${base}/queue`, feedback: `${base}/feedback`, log: `${base}/log` };
+				expect(tabs.map((tab) => tab.href)).toEqual(Object.values(hrefs));
+				expect(tabs.filter((tab) => tab.selected).map((tab) => tab.href)).toEqual([hrefs[data.tab]]);
+				expect(tabs[2].label).toContain(String(data.pending));
+				expect(body).toContain('CHILD_PAGE_CONTENT');
+				expect(body.includes('data-testid="dry-run-deployment-banner"')).toBe(data.dryRunDeployment);
 			}
-			const base = `/channels/${data.ch.id}`;
-			const hrefs = { overview: base, rules: `${base}/rules`, queue: `${base}/queue`, feedback: `${base}/feedback`, log: `${base}/log` };
-			expect(tabs.map((tab) => tab.href)).toEqual(Object.values(hrefs));
-			expect(tabs.filter((tab) => tab.selected).map((tab) => tab.href)).toEqual([hrefs[data.tab]]);
-			expect(tabs[2].label).toContain(String(data.pending));
-			expect(body).toContain('CHILD_PAGE_CONTENT');
-			expect(body.includes('data-testid="dry-run-deployment-banner"')).toBe(data.dryRunDeployment);
 		})
 	);
 });
@@ -324,7 +324,7 @@ test('the preview button stays disabled while the preview runs', async () => {
 			await done({ update: async () => {} });
 			expect(overview.handles.read().dryRunPending).toBe(false);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 

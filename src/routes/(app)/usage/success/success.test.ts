@@ -159,7 +159,7 @@ test('a paid purchase is fulfilled once however often the page loads, and never 
 			if (expected === 'granted') expect(await attemptStatus()).toBe('fulfilled');
 			else expect(await attemptStatus()).not.toBe('fulfilled');
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -176,7 +176,7 @@ test('the webhook and the page agree on a test checkout whichever org plan it la
 			expect(outcomeOf(await loadPage(sessionId))).toBe(plan === 'lifetime' ? 'refunded' : 'granted');
 			expect(await testDb().db.select().from(creditTransactions)).toHaveLength(plan === 'lifetime' ? 0 : 1);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -221,12 +221,16 @@ test('when Stripe cannot be read, an unknown id is no purchase and anything else
 });
 
 test('without a session, a database or a sign-in there is nothing to report and Stripe is not asked', async () => {
-	await fresh();
-	const none = await loadPage(null);
-	expect(OUTCOMES.filter((o) => none[o])).toEqual([]);
-	expect(none.maintenance).toBe(false);
-	const url = new URL('http://localhost/usage/success?session_id=cs_1');
-	await expect(load({ locals: { dbDown: true }, url } as never)).resolves.toMatchObject({ maintenance: true, user: null, granted: false });
-	await expect(load({ locals: { user: null }, url } as never)).rejects.toMatchObject({ status: 401 });
-	expect(mocks.sessionsRetrieve).not.toHaveBeenCalled();
+	await fc.assert(
+		fc.asyncProperty(fc.stringMatching(/^cs_[A-Za-z0-9_]{1,24}$/), fc.constantFrom('free', 'lifetime'), async (sessionId, plan) => {
+			await fresh(plan);
+			const none = await loadPage(null);
+			expect(OUTCOMES.filter((o) => none[o])).toEqual([]);
+			expect(none.maintenance).toBe(false);
+			const url = new URL(`http://localhost/usage/success?session_id=${sessionId}`);
+			await expect(load({ locals: { dbDown: true }, url } as never)).resolves.toMatchObject({ maintenance: true, user: null, granted: false });
+			await expect(load({ locals: { user: null }, url } as never)).rejects.toMatchObject({ status: 401 });
+			expect(mocks.sessionsRetrieve).not.toHaveBeenCalled();
+		})
+	);
 });

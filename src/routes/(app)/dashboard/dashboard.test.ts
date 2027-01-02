@@ -49,7 +49,7 @@ const stored = fc.record({
 });
 const stores = fc.uniqueArray(stored, { selector: (one) => one.id, maxLength: 4 });
 
-async function seed(rows: (typeof stored extends fc.Arbitrary<infer T> ? T : never)[]) {
+async function arrange(rows: (typeof stored extends fc.Arbitrary<infer T> ? T : never)[]) {
 	await wipeTables(TABLES);
 	for (const row of rows) await testDb().db.insert(channels).values({ ...row, refreshTokenEnc: 'secret-refresh' });
 }
@@ -57,7 +57,7 @@ async function seed(rows: (typeof stored extends fc.Arbitrary<infer T> ? T : nev
 test('the team’s channels, whoever connected them, reach the browser with no token or credential', async () => {
 	await fc.assert(
 		fc.asyncProperty(stores, async (rows) => {
-			await seed(rows);
+			await arrange(rows);
 
 			const data = await open();
 
@@ -66,7 +66,7 @@ test('the team’s channels, whoever connected them, reach the browser with no t
 			expect([data.maintenance, data.orgRole]).toEqual([false, TEST_OWNER.orgRole]);
 			expect(JSON.stringify(data)).not.toContain('secret-');
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -76,7 +76,7 @@ test('comments are counted by status and bans by ban event, for the team’s cha
 	const logged = fc.array(fc.tuple(at, fc.constantFrom('ban', 'reject', 'dry-run', 'hold')), { maxLength: 10 });
 	await fc.assert(
 		fc.asyncProperty(stores.filter((rows) => rows.length === 3), held, logged, async (rows, status, actions) => {
-			await seed(rows);
+			await arrange(rows);
 			for (const [index, [target, value]] of status.entries()) {
 				await testDb().db.insert(comments).values({ id: `c${index}`, channelId: rows[target].id, text: 't', publishedAt: NOW, status: value, decidedBy: 'ai' });
 			}
@@ -95,7 +95,7 @@ test('comments are counted by status and bans by ban event, for the team’s cha
 			expect(data.bans).toHaveLength(banned.size);
 			for (const [channelId, n] of banned) expect(data.bans).toContainEqual({ channelId, n });
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -106,19 +106,25 @@ test('the deployment’s dry-run flag is passed through', async () => {
 			testEnv.DRY_RUN = String(dryRun);
 			expect((await open()).dryRunDeployment).toBe(dryRun);
 		}),
-		{ numRuns: 6, examples: [[true], [false]] }
+		{ numRuns: 100 }
 	);
 });
 
 const MAINTENANCE = { chs: [], stats: [], bans: [], maintenance: true, orgRole: null };
 
 test('a signed-out request is refused, while an outage is answered without asking who is there', async () => {
-	await expect(open({ user: null })).rejects.toMatchObject({ status: 401 });
-	expect(await open({ user: null, dbDown: true })).toEqual(MAINTENANCE);
+	// Whoever the request claims nothing about: no user, and any other locals.
+	const extra = fc.dictionary(fc.stringMatching(/^x[a-z]{1,6}$/), fc.anything(), { maxKeys: 3 });
+	await fc.assert(
+		fc.asyncProperty(extra, fc.constantFrom(null, undefined), async (other, nobody) => {
+			await expect(open({ ...other, user: nobody })).rejects.toMatchObject({ status: 401 });
+			expect(await open({ ...other, user: nobody, dbDown: true })).toEqual(MAINTENANCE);
+		})
+	);
 });
 
 test('a database failure part-way degrades to maintenance and is logged, while a deliberate HTTP error passes through', async () => {
-	await seed([]);
+	await arrange([]);
 	await testDb().db.insert(channels).values({ id: 'UC1', userId: TEST_OWNER.id, orgId: TEST_OWNER.orgId, title: 't', refreshTokenEnc: 'enc' });
 	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 	const select = testDb().db.select.bind(testDb().db) as (...args: unknown[]) => unknown;
@@ -136,7 +142,7 @@ test('a database failure part-way degrades to maintenance and is logged, while a
 			spy.mockRestore();
 			expect(log).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message }));
 		}),
-		{ numRuns: 9 }
+		{ numRuns: 100 }
 	);
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 1, max: 3 }), fc.integer({ min: 400, max: 599 }), async (nth, status) => {
@@ -146,6 +152,6 @@ test('a database failure part-way degrades to maintenance and is logged, while a
 			spy.mockRestore();
 			expect(log).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 6 }
+		{ numRuns: 100 }
 	);
 });

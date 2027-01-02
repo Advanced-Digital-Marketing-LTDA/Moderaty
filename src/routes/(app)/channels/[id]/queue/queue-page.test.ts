@@ -93,7 +93,7 @@ test('an empty queue says so, a queue still loading does not, and neither shows 
 			reset();
 			expect(emptyNote.test(draw(pending).body)).toBe(false);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 	const empty = draw([]);
 	const loading = draw(undefined);
@@ -114,7 +114,7 @@ test('a delete or ban is posted only for the row being confirmed', () => {
 				expect(posts(chunks[index])).toEqual(expected);
 			}
 		}),
-		{ numRuns: 50 }
+		{ numRuns: 100 }
 	);
 });
 

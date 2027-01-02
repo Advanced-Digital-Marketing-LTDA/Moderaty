@@ -58,31 +58,31 @@ test('Generate now runs one digest under the channel’s claim and tells the own
 				else failed(409, /mid-scan/);
 				expect(mocks.generateFeedbackDigest).not.toHaveBeenCalled();
 				expect(await row()).toEqual(before);
-				return;
-			}
-			expect(mocks.generateFeedbackDigest.mock.calls).toEqual([['UC1', { force: true, deadline: expect.any(Number) }]]);
-			const { deadline } = mocks.generateFeedbackDigest.mock.calls[0][1];
-			expect(deadline).toBeGreaterThan(from);
-			expect(Date.parse(held)).toBeGreaterThan(deadline);
-			// Another run's claim is not ours to release.
-			expect(await row()).toEqual({ ...before, leaseExpiresAt: leaseLost ? stolen : null });
+			} else {
+				expect(mocks.generateFeedbackDigest.mock.calls).toEqual([['UC1', { force: true, deadline: expect.any(Number) }]]);
+				const { deadline } = mocks.generateFeedbackDigest.mock.calls[0][1];
+				expect(deadline).toBeGreaterThan(from);
+				expect(Date.parse(held)).toBeGreaterThan(deadline);
+				// Another run's claim is not ours to release.
+				expect(await row()).toEqual({ ...before, leaseExpiresAt: leaseLost ? stolen : null });
 
-			// Nothing retries a manual channel, unless its history scan is still draining.
-			const retry = channel.feedbackCadence === 'manual' && !channel.feedbackHistoryBoundary ? 'Generate now' : 'automatically';
-			const reason = 'reason' in result ? result.reason : undefined;
-			if (result.status === 'complete' || result.status === 'empty') {
-				expect(reply).toEqual({ ok: true, scope: 'digest', message: expect.any(String) });
-				if ('findings' in result) expect(reply.message).toMatch(new RegExp(`${result.findings}.*${result.commentsClassified}`));
-				expect(/continues in the background|runs automatically/.test(String(reply.message))).toBe('historyRemaining' in result && result.historyRemaining);
-			} else if (reason === 'unpaid') failed(402, /paused.*credits/);
-			else if (result.status === 'deferred') failed(409, new RegExp(`${reason ?? 'busy'}.*${retry}`));
-			else if (result.status === 'failed') failed(502, new RegExp(`${reason ?? 'error'}.*${retry}`));
-			else if (result.status === 'throws') {
-				failed(502, /failed/);
-				expect(JSON.stringify(reply)).not.toContain(SECRET);
-				expect(error.mock.calls).toEqual([[expect.any(String), 'UC1', expect.objectContaining({ message: SECRET })]]);
-			} else failed(409, result.status === 'skipped' ? /paused/ : /dry-run mode/);
-			expectInformativeLogs(error);
+				// Nothing retries a manual channel, unless its history scan is still draining.
+				const nextTry = channel.feedbackCadence === 'manual' && !channel.feedbackHistoryBoundary ? 'Generate now' : 'automatically';
+				const reason = 'reason' in result ? result.reason : undefined;
+				if (result.status === 'complete' || result.status === 'empty') {
+					expect(reply).toEqual({ ok: true, scope: 'digest', message: expect.any(String) });
+					if ('findings' in result) expect(reply.message).toMatch(new RegExp(`${result.findings}.*${result.commentsClassified}`));
+					expect(/continues in the background|runs automatically/.test(String(reply.message))).toBe('historyRemaining' in result && result.historyRemaining);
+				} else if (reason === 'unpaid') failed(402, /paused.*credits/);
+				else if (result.status === 'deferred') failed(409, new RegExp(`${reason ?? 'busy'}.*${nextTry}`));
+				else if (result.status === 'failed') failed(502, new RegExp(`${reason ?? 'error'}.*${nextTry}`));
+				else if (result.status === 'throws') {
+					failed(502, /failed/);
+					expect(JSON.stringify(reply)).not.toContain(SECRET);
+					expect(error.mock.calls).toEqual([[expect.any(String), 'UC1', expect.objectContaining({ message: SECRET })]]);
+				} else failed(409, result.status === 'skipped' ? /paused/ : /dry-run mode/);
+				expectInformativeLogs(error);
+			}
 		}),
 		{ numRuns: 300 }
 	);

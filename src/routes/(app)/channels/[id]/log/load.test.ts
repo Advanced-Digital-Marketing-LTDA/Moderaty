@@ -137,7 +137,7 @@ test('the log lists this channel’s entries newest first, offering Undo only wh
 			expect(result.ch).toEqual({ id: 'UC1', title: 'Ch' });
 			expect(JSON.stringify(result)).not.toMatch(/refresh-token|dispatch-owner-secret/);
 		}),
-		{ numRuns: 80 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -161,7 +161,7 @@ test('pending writes and unverified claims stay visible, and only an owner may r
 			);
 			expect(result.canRecover).toBe(role === 'owner');
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -186,7 +186,8 @@ test('blocked lists page independently with bounded payloads and visible continu
 		}
 	}
 
-	const count = fc.integer({ min: 0, max: 230 });
+	// Half the draws sit on the page boundary.
+	const count = fc.oneof(fc.integer({ min: 0, max: 230 }), fc.constantFrom(99, 100, 101));
 	await fc.assert(
 		fc.asyncProperty(count, count, async (dispatching, blocked) => {
 			await seedChannels();
@@ -216,7 +217,7 @@ test('blocked lists page independently with bounded payloads and visible continu
 			const offered = (await loadPage()).entries.filter((entry) => entry.action === 'hold').map((entry) => [entry.commentId, entry.undoable]);
 			expect(Object.fromEntries(offered)).toEqual({ 'z-dispatch': null, 'z-restore': 'full' });
 		}),
-		{ numRuns: 5, examples: [[101, 101], [99, 100]] }
+		{ numRuns: 100 }
 	);
 });
 
@@ -224,10 +225,11 @@ test('following the cursor visits every entry once, newest first, even while new
 	const actions = ['hold', 'approve', 'reject', 'restore', 'ban', 'delete'];
 	await fc.assert(
 		fc.asyncProperty(
-			fc.integer({ min: 150, max: 450 }),
-			fc.integer({ min: 1, max: 90 }),
-			fc.integer({ min: 1, max: 997 }),
-			fc.integer({ min: 40, max: 120 }),
+			// Each is drawn at its edge often: one full page exactly and one over, all ties and almost none.
+			fc.oneof(fc.integer({ min: 150, max: 450 }), fc.constantFrom(200, 201)),
+			fc.oneof(fc.integer({ min: 1, max: 90 }), fc.constantFrom(1, 90)),
+			fc.oneof(fc.integer({ min: 1, max: 997 }), fc.constantFrom(1, 7)),
+			fc.oneof(fc.integer({ min: 40, max: 120 }), fc.constant(40)),
 			async (count, times, step, pool) => {
 				await seedChannels();
 				// Few distinct times in a scrambled order: ties and out-of-order clocks.
@@ -253,7 +255,7 @@ test('following the cursor visits every entry once, newest first, even while new
 				expect(seen).toEqual(rows.map((row) => [row.id, undoable(undefined, row.action, rows.find((other) => other.commentId === row.commentId) === row)]));
 			}
 		),
-		{ numRuns: 6, examples: [[200, 1, 1, 40], [201, 90, 7, 40]] }
+		{ numRuns: 100 }
 	);
 });
 
@@ -291,7 +293,7 @@ test('the log is readable by the channel’s team only, and an outage asks the d
 			if (callerOrg === channelOrg) expect(((await read) as { ch: unknown }).ch).toEqual({ id: 'UC1', title: 'Ch' });
 			else await expect(read).rejects.toMatchObject({ status: 404 });
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 	await expect(load({ params: { id: 'UC1' }, locals: { user: null }, url: LOG_URL } as never)).rejects.toMatchObject({ status: 401 });
 	await fc.assert(
@@ -345,6 +347,6 @@ test('sparse blocked lists use bounded SQLite work through the recovery indexes'
 			expect(steps).toBeGreaterThan(0);
 			expect(steps).toBeLessThan(500);
 		}),
-		{ numRuns: 3 }
+		{ numRuns: 100 }
 	);
 });

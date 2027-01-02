@@ -34,14 +34,14 @@ test('the status reports the recheck’s own state and shortfall, and only an ow
 			expect(form !== undefined).toBe(orgRole === 'owner');
 			if (form === undefined) {
 				expect(body).not.toContain('name="enabled"');
-				return;
+			} else {
+				const boxTag = /<input[^>]*type="checkbox"[^>]*>/.exec(form)![0];
+				expect(/\schecked(?=[\s=/>])/.test(boxTag)).toBe(state !== 'off');
+				expect(form).toContain(`for="${/id="([^"]*)"/.exec(boxTag)![1]}"`);
+				// The unticked value follows the box: the action reads the first one.
+				expect([...form.matchAll(/name="enabled" value="(\w+)"/g)].map((match) => match[1])).toEqual(['true', 'false']);
+				expect(/<button[^>]*type="submit"[^>]*aria-label="([^"]*)"/.exec(form)![1]).toContain(ch.title);
 			}
-			const boxTag = /<input[^>]*type="checkbox"[^>]*>/.exec(form)![0];
-			expect(/\schecked(?=[\s=/>])/.test(boxTag)).toBe(state !== 'off');
-			expect(form).toContain(`for="${/id="([^"]*)"/.exec(boxTag)![1]}"`);
-			// The unticked value follows the box: the action reads the first one.
-			expect([...form.matchAll(/name="enabled" value="(\w+)"/g)].map((match) => match[1])).toEqual(['true', 'false']);
-			expect(/<button[^>]*type="submit"[^>]*aria-label="([^"]*)"/.exec(form)![1]).toContain(ch.title);
 		})
 	);
 });

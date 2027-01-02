@@ -41,7 +41,7 @@ const rowOf = (id: string) => testDb().db.select().from(channels).where(eq(chann
 const everything = () => snapshot(TABLES);
 
 /** The caller's channel UC1 and its neighbour UC2, in an organization that can pay unless told otherwise. */
-async function seed({ channel = {}, org = {} }: { channel?: Partial<typeof channels.$inferInsert>; org?: Partial<typeof organizations.$inferInsert> } = {}) {
+async function arrange({ channel = {}, org = {} }: { channel?: Partial<typeof channels.$inferInsert>; org?: Partial<typeof organizations.$inferInsert> } = {}) {
 	await wipeTables(TABLES);
 	// Clearing the spies would hide what earlier inputs logged from the check after the test.
 	expectInformativeLogs(...Object.values(logs));
@@ -86,7 +86,7 @@ test('no action touches a channel for a signed-out caller, or one that is missin
 			fc.constantFrom('signed out', 'foreign', 'missing', 'unnamed'),
 			fc.constantFrom(null, 100),
 			async (name, caller, creditsRemaining) => {
-				await seed({ org: { creditsRemaining }, channel: caller === 'foreign' ? { orgId: 'org-2' } : {} });
+				await arrange({ org: { creditsRemaining }, channel: caller === 'foreign' ? { orgId: 'org-2' } : {} });
 				// The text a mutation run puts in place of an empty default, so an unnamed channel can never match one.
 				await testDb().db.insert(channels).values({ id: 'Stryker was here!', userId: 'user-1', orgId: 'org-1', title: 'Decoy', refreshTokenEnc: 'enc' });
 				const before = await everything();
@@ -113,7 +113,7 @@ test('no action touches a channel for a signed-out caller, or one that is missin
 test('the sensitivity becomes the chosen level, and any other value is refused and changes nothing', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.option(fc.constantFrom(1, 2), { nil: null }), fc.oneof({ weight: 2, arbitrary: fc.constantFrom('1', '2') }, fc.constantFrom('0', '3', '1.5', ''), fc.string()), roleArb, async (toneLevel, value, role) => {
-			await seed({ channel: { toneLevel } });
+			await arrange({ channel: { toneLevel } });
 			const [before, row] = [await everything(), (await rowOf('UC1'))!];
 			const reply = await submit(actions.setToneLevel, { fields: { channelId: 'UC1', toneLevel: value }, user: userOf(role) });
 			const valid = [1, 2].includes(Number(value));
@@ -125,13 +125,20 @@ test('the sensitivity becomes the chosen level, and any other value is refused a
 });
 
 test('a sensitivity that cannot be saved is reported without the database detail', async () => {
-	await seed();
-	vi.spyOn(testDb().db, 'update').mockImplementation(() => {
-		throw new Error(SECRET);
-	});
-	const reply = await submit(actions.setToneLevel, { fields: { channelId: 'UC1', toneLevel: '2' } });
-	expect(reply).toMatchObject({ status: 502, data: { error: expect.stringMatching(/\w/) } });
-	expectHiddenCause(reply);
+	await fc.assert(
+		fc.asyncProperty(fc.option(fc.constantFrom(1, 2), { nil: null }), fc.constantFrom('1', '2'), roleArb, async (toneLevel, chosen, role) => {
+			await arrange({ channel: { toneLevel } });
+			const before = await everything();
+			const broken = vi.spyOn(testDb().db, 'update').mockImplementation(() => {
+				throw new Error(SECRET);
+			});
+			const reply = await submit(actions.setToneLevel, { fields: { channelId: 'UC1', toneLevel: chosen }, user: userOf(role) });
+			broken.mockRestore();
+			expect(reply).toMatchObject({ status: 502, data: { error: expect.stringMatching(/\w/) } });
+			expectHiddenCause(reply);
+			expect(await everything()).toEqual(before);
+		})
+	);
 });
 
 test('each protection is on exactly when its box is ticked, whatever it was before', async () => {
@@ -139,7 +146,7 @@ test('each protection is on exactly when its box is ticked, whatever it was befo
 	const boxArb = fc.constantFrom('on', null);
 	await fc.assert(
 		fc.asyncProperty(fc.record({ protectLgbtqia: flagArb, protectWomen: flagArb }), fc.record({ protectLgbtqia: boxArb, protectWomen: boxArb }), roleArb, async (flags, boxes, role) => {
-			await seed({ channel: flags });
+			await arrange({ channel: flags });
 			const [before, row] = [await everything(), (await rowOf('UC1'))!];
 			expect(await submit(actions.setProtections, { fields: { channelId: 'UC1', ...boxes }, user: userOf(role) })).toEqual({ ok: true });
 			await expectOnlyChannelChange(before, row, { protectLgbtqia: boxes.protectLgbtqia ? 1 : 0, protectWomen: boxes.protectWomen ? 1 : 0 });
@@ -151,17 +158,17 @@ test('pausing and resuming change only the running state, and only a real resume
 	const healthArb = fc.record({ active: fc.constantFrom(0, 1), lastRunStatus: fc.constantFrom('success', 'failed'), lastRunError: fc.constantFrom(null, 'quota'), lastSuccessAt: isoTimestampArb, lastRunAt: isoTimestampArb, cursor: isoTimestampArb });
 	await fc.assert(
 		fc.asyncProperty(healthArb, fc.constantFrom('true', 'false', 'true', 'false', 'yes', '1', '', null), roleArb, async (health, paused, role) => {
-			await seed({ channel: health });
+			await arrange({ channel: health });
 			const [before, row] = [await everything(), (await rowOf('UC1'))!];
 			const reply = await submit(actions.setPaused, { fields: { channelId: 'UC1', paused }, user: userOf(role) });
 			if (paused !== 'true' && paused !== 'false') {
 				expect(reply).toMatchObject({ status: 400, data: { scope: 'pause', channelId: 'UC1', error: expect.stringMatching(/true.*false/) } });
 				await expectOnlyChannelChange(before, row, {});
-				return;
+			} else {
+				expect(reply).toEqual({ ok: true, scope: 'pause', channelId: 'UC1', paused: paused === 'true' });
+				const resumed = paused === 'false' && health.active === 0;
+				await expectOnlyChannelChange(before, row, { active: paused === 'true' ? 0 : 1, ...(resumed ? { lastRunStatus: null, lastRunError: null } : {}) });
 			}
-			expect(reply).toEqual({ ok: true, scope: 'pause', channelId: 'UC1', paused: paused === 'true' });
-			const resumed = paused === 'false' && health.active === 0;
-			await expectOnlyChannelChange(before, row, { active: paused === 'true' ? 0 : 1, ...(resumed ? { lastRunStatus: null, lastRunError: null } : {}) });
 		})
 	);
 });
@@ -179,7 +186,7 @@ test('a history scan restarts from the chosen window when it can run and is paid
 		fc.asyncProperty(
 			fc.record({ scan: scanStateArb, dryRun: envArb, months: fc.oneof({ weight: 4, arbitrary: presetArb.map(String) }, badMonthsArb, fc.constantFrom('all', null)), payer: payerArb, busyUntil: fc.option(futureIsoArb(NOW + 60_000), { nil: null, freq: 2 }), lease: freeLeaseArb, role: roleArb }),
 			async ({ scan, dryRun, months, payer, busyUntil, lease, role }) => {
-				await seed({ channel: { ...scan, leaseExpiresAt: busyUntil ?? lease }, org: payer.org });
+				await arrange({ channel: { ...scan, leaseExpiresAt: busyUntil ?? lease }, org: payer.org });
 				mocks.env.DRY_RUN = dryRun;
 				const [before, row] = [await everything(), (await rowOf('UC1'))!];
 				const request = () => submit(actions.analyzeHistory, { fields: { channelId: 'UC1', months }, user: userOf(role) });
@@ -190,30 +197,30 @@ test('a history scan restarts from the chosen window when it can run and is paid
 				if (dryRun !== 'true' && dryRun !== 'false') {
 					await expect(request()).rejects.toMatchObject({ status: 500, body: { message: expect.stringContaining('DRY_RUN') } });
 					expect(await everything()).toEqual(before);
-					return;
-				}
-				if (!isPreset(months)) return refused(400, /1, 3, 6, 12, or 24/);
-				// A scan planted on a dry-run deployment could never advance.
-				if (dryRun === 'true') return refused(409, /DRY_RUN=false/);
-				if (payer.denied) {
-					await refused(402, payer.denied === 'key' ? /requires your own OpenAI API key/ : /purchase credits/, { historyAccess: payer.denied });
-					expect(logs.warn.mock.calls).toEqual([[expect.any(String), { channelId: 'UC1', orgId: 'org-1', reason: payer.denied }]]);
-					return;
-				}
-				// The run in flight would overwrite the new scan.
-				if (busyUntil) return refused(409, /mid-scan/);
+				} else {
+					if (!isPreset(months)) return refused(400, /1, 3, 6, 12, or 24/);
+					// A scan planted on a dry-run deployment could never advance.
+					if (dryRun === 'true') return refused(409, /DRY_RUN=false/);
+					if (payer.denied) {
+						await refused(402, payer.denied === 'key' ? /requires your own OpenAI API key/ : /purchase credits/, { historyAccess: payer.denied });
+						expect(logs.warn.mock.calls).toEqual([[expect.any(String), { channelId: 'UC1', orgId: 'org-1', reason: payer.denied }]]);
+					} else {
+						// The run in flight would overwrite the new scan.
+						if (busyUntil) return refused(409, /mid-scan/);
 
-				const from = Date.now();
-				const reply = await request();
-				expect(reply).toEqual({ ok: true, scope: 'history', channelId: 'UC1', months: Number(months) });
-				const { cursor, historyScanId } = (await rowOf('UC1'))!;
-				expectWindowStart(cursor!, Number(months), from, Date.now());
-				await expectOnlyChannelChange(before, row, { cursor, historyBoundary: cursor, nextPageToken: null, scanCursor: null, historyScanId: expect.any(String) as unknown as string });
-				expect(historyScanId).not.toBe(scan.historyScanId);
-				expect(logs.info.mock.calls).toEqual([[expect.stringMatching(new RegExp(`UC1.*${cursor}`))]]);
-				// Each accepted request is billed as its own scan.
-				await request();
-				expect((await rowOf('UC1'))!.historyScanId).not.toBe(historyScanId);
+						const from = Date.now();
+						const reply = await request();
+						expect(reply).toEqual({ ok: true, scope: 'history', channelId: 'UC1', months: Number(months) });
+						const { cursor, historyScanId } = (await rowOf('UC1'))!;
+						expectWindowStart(cursor!, Number(months), from, Date.now());
+						await expectOnlyChannelChange(before, row, { cursor, historyBoundary: cursor, nextPageToken: null, scanCursor: null, historyScanId: expect.any(String) as unknown as string });
+						expect(historyScanId).not.toBe(scan.historyScanId);
+						expect(logs.info.mock.calls).toEqual([[expect.stringMatching(new RegExp(`UC1.*${cursor}`))]]);
+						// Each accepted request is billed as its own scan.
+						await request();
+						expect((await rowOf('UC1'))!.historyScanId).not.toBe(historyScanId);
+					}
+				}
 			}
 		),
 		{ numRuns: 200 }
@@ -223,7 +230,7 @@ test('a history scan restarts from the chosen window when it can run and is paid
 test('a history request whose access check fails at any step is reported as unverified, never as unpaid', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.constantFrom('free', 'lifetime'), fc.nat(), async (plan, step) => {
-			await seed({ org: { plan, openaiKeyEnc: encrypt('sk-stored') } });
+			await arrange({ org: { plan, openaiKeyEnc: encrypt('sk-stored') } });
 			const db = testDb().db;
 			const select = db.select.bind(db);
 			const request = () => submit(actions.analyzeHistory, { fields: { channelId: 'UC1', months: '3' } });
@@ -243,19 +250,23 @@ test('a history request whose access check fails at any step is reported as unve
 			expectHiddenCause(reply);
 			expect(await everything()).toEqual(before);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
 test('a stored key that cannot be read, or a lost organization, is an unverified check too', async () => {
-	for (const org of [{ plan: 'lifetime', openaiKeyEnc: 'not-ciphertext' }, null]) {
-		await seed({ org: org ?? {} });
-		if (!org) await testDb().db.delete(organizations).where(eq(organizations.id, 'org-1'));
-		const before = await everything();
-		expect(await submit(actions.analyzeHistory, { fields: { channelId: 'UC1', months: '3' } })).toMatchObject({ status: 503, data: { scope: 'history' } });
-		expect(await everything()).toEqual(before);
-		expect(logs.error).toHaveBeenCalledWith(expect.any(String), 'UC1', expect.any(Error));
-	}
+	// A string is a stored key that cannot be decrypted; null is an organization that is gone.
+	const damage = fc.option(fc.stringMatching(/^[a-z-]{1,24}$/));
+	await fc.assert(
+		fc.asyncProperty(damage, presetArb.map(String), async (unreadable, months) => {
+			await arrange({ org: unreadable === null ? {} : { plan: 'lifetime', openaiKeyEnc: unreadable } });
+			if (unreadable === null) await testDb().db.delete(organizations).where(eq(organizations.id, 'org-1'));
+			const before = await everything();
+			expect(await submit(actions.analyzeHistory, { fields: { channelId: 'UC1', months } })).toMatchObject({ status: 503, data: { scope: 'history' } });
+			expect(await everything()).toEqual(before);
+			expect(logs.error).toHaveBeenCalledWith(expect.any(String), 'UC1', expect.any(Error));
+		})
+	);
 });
 
 const previewArb = fc.record({
@@ -277,7 +288,7 @@ test('a preview runs once on a usable channel, hands a longer window to the back
 	await fc.assert(
 		fc.asyncProperty(previewArb, async ({ months, dryRun, funded, freeRunSpent, refusal, drain, outcome, leaseLost, counts, role }) => {
 			const spentAt = freeRunSpent ? new Date(NOW - DAY_MS).toISOString() : null;
-			await seed({ org: { creditsRemaining: funded ? 5 : null, freeDryRunUsedAt: spentAt }, channel: { ...drain, ...(refusal ? REFUSED[refusal] : {}) } });
+			await arrange({ org: { creditsRemaining: funded ? 5 : null, freeDryRunUsedAt: spentAt }, channel: { ...drain, ...(refusal ? REFUSED[refusal] : {}) } });
 			mocks.env.DRY_RUN = dryRun;
 			const [before, row] = [await everything(), (await rowOf('UC1'))!];
 			const stolen = new Date(NOW + 2 * DAY_MS).toISOString();
@@ -303,40 +314,39 @@ test('a preview runs once on a usable channel, hands a longer window to the back
 				}
 				expect(mocks.runChannel).not.toHaveBeenCalled();
 				expect(await everything()).toEqual(before);
-				return;
+			} else {
+				const reply = await request;
+				const to = Date.now();
+				const chosen = window === 'all' ? 'all' : Number(window);
+				expect(mocks.runChannel.mock.calls).toEqual([['UC1', {
+					deadline: expect.any(Number), forceDryRun: true, window: { boundary: expect.any(String), pageToken: null },
+					claim: { orgId: 'org-1', refreshTokenEnc: 'enc', leaseExpiresAt: held }, ...(funded ? {} : { maxPages: 1 })
+				}]]);
+				const { deadline, window: { boundary } } = mocks.runChannel.mock.calls[0][1];
+				expect(deadline).toBeGreaterThanOrEqual(from + 20_000);
+				expect(deadline).toBeLessThanOrEqual(to + 20_000);
+				// The channel stays claimed for as long as the preview may run.
+				expect(Date.parse(held!)).toBeGreaterThan(deadline);
+				expectWindowStart(boundary, chosen, from, to);
+
+				// Only a paid preview that still owns the channel may touch the background window.
+				const mayDrain = funded && !leaseLost;
+				const background = funded && (outcome === 'more' || outcome === 'out of time');
+				const drained = mayDrain && outcome === 'complete' ? { dryRunBoundary: null, dryRunPageToken: null } : mayDrain && background ? { dryRunBoundary: boundary, dryRunPageToken: outcome === 'more' ? 'page-2' : null } : {};
+				expect(await rowOf('UC1')).toEqual({ ...row, moderationDryRunUsedAt: expect.any(String), leaseExpiresAt: leaseLost ? stolen : null, ...drained });
+				const after = await everything();
+				expect(after.organizations).toEqual(before.organizations.map((org) => (org.id === 'org-1' && !funded ? { ...org, free_dry_run_used_at: expect.any(String) } : org)));
+				if (outcome === 'throws') {
+					expect(reply).toEqual({ status: 502, data: { scope: 'dryRun', channelId: 'UC1', attempted: true, error: expect.stringMatching(/used your one free/) } });
+					expectHiddenCause(reply);
+				} else expect(reply).toEqual({ ok: true, scope: 'dryRun', channelId: 'UC1', months: chosen, boundary, dryRunUsed: true, ...result, background, capped: !funded });
+
+				// Trying again is refused: the channel's run is spent, and so is an unpaid organization's only one.
+				await testDb().db.update(channels).set({ leaseExpiresAt: null }).where(eq(channels.id, 'UC1'));
+				expect(await submit(actions.dryRun, { fields: { channelId: 'UC1' } })).toMatchObject({ status: 409 });
+				if (!funded) expect(await submit(actions.dryRun, { fields: { channelId: 'UC2' } })).toMatchObject({ status: 402 });
+				expect(mocks.runChannel).toHaveBeenCalledTimes(1);
 			}
-
-			const reply = await request;
-			const to = Date.now();
-			const chosen = window === 'all' ? 'all' : Number(window);
-			expect(mocks.runChannel.mock.calls).toEqual([['UC1', {
-				deadline: expect.any(Number), forceDryRun: true, window: { boundary: expect.any(String), pageToken: null },
-				claim: { orgId: 'org-1', refreshTokenEnc: 'enc', leaseExpiresAt: held }, ...(funded ? {} : { maxPages: 1 })
-			}]]);
-			const { deadline, window: { boundary } } = mocks.runChannel.mock.calls[0][1];
-			expect(deadline).toBeGreaterThanOrEqual(from + 20_000);
-			expect(deadline).toBeLessThanOrEqual(to + 20_000);
-			// The channel stays claimed for as long as the preview may run.
-			expect(Date.parse(held!)).toBeGreaterThan(deadline);
-			expectWindowStart(boundary, chosen, from, to);
-
-			// Only a paid preview that still owns the channel may touch the background window.
-			const mayDrain = funded && !leaseLost;
-			const background = funded && (outcome === 'more' || outcome === 'out of time');
-			const drained = mayDrain && outcome === 'complete' ? { dryRunBoundary: null, dryRunPageToken: null } : mayDrain && background ? { dryRunBoundary: boundary, dryRunPageToken: outcome === 'more' ? 'page-2' : null } : {};
-			expect(await rowOf('UC1')).toEqual({ ...row, moderationDryRunUsedAt: expect.any(String), leaseExpiresAt: leaseLost ? stolen : null, ...drained });
-			const after = await everything();
-			expect(after.organizations).toEqual(before.organizations.map((org) => (org.id === 'org-1' && !funded ? { ...org, free_dry_run_used_at: expect.any(String) } : org)));
-			if (outcome === 'throws') {
-				expect(reply).toEqual({ status: 502, data: { scope: 'dryRun', channelId: 'UC1', attempted: true, error: expect.stringMatching(/used your one free/) } });
-				expectHiddenCause(reply);
-			} else expect(reply).toEqual({ ok: true, scope: 'dryRun', channelId: 'UC1', months: chosen, boundary, dryRunUsed: true, ...result, background, capped: !funded });
-
-			// Trying again is refused: the channel's run is spent, and so is an unpaid organization's only one.
-			await testDb().db.update(channels).set({ leaseExpiresAt: null }).where(eq(channels.id, 'UC1'));
-			expect(await submit(actions.dryRun, { fields: { channelId: 'UC1' } })).toMatchObject({ status: 409 });
-			if (!funded) expect(await submit(actions.dryRun, { fields: { channelId: 'UC2' } })).toMatchObject({ status: 402 });
-			expect(mocks.runChannel).toHaveBeenCalledTimes(1);
 		}),
 		{ numRuns: 250 }
 	);
@@ -345,49 +355,53 @@ test('a preview runs once on a usable channel, hands a longer window to the back
 test('of any number of simultaneous previews exactly one runs', async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 2, max: 5 }), async (clicks) => {
-			await seed();
+			await arrange();
 			mocks.runChannel.mockResolvedValue({ windowComplete: true });
 			const replies = await Promise.all(Array.from({ length: clicks }, () => submit(actions.dryRun, { fields: { channelId: 'UC1' } })));
 			expect(replies.filter(({ ok }) => ok)).toHaveLength(1);
 			expect(replies.filter(({ status }) => status === 409)).toHaveLength(clicks - 1);
 			expect(mocks.runChannel).toHaveBeenCalledTimes(1);
 		}),
-		{ numRuns: 10 }
+		{ numRuns: 100 }
 	);
 });
 
 test('a refused preview that cannot give the free run back says both, and one that cannot start hides the cause', async () => {
-	const request = () => submit(actions.dryRun, { fields: { channelId: 'UC1' } });
+	const request = (months: string) => submit(actions.dryRun, { fields: { channelId: 'UC1', months } });
 	const unpaidAndBusy = { org: { creditsRemaining: null }, channel: REFUSED.busy };
-	await seed(unpaidAndBusy);
-	const usual = String((await request()).data!.error);
-	expect(logs.error).not.toHaveBeenCalled();
 	const LOST = {
 		'the release fails': { trigger: `BEFORE UPDATE ON organizations WHEN NEW.free_dry_run_used_at IS NULL BEGIN SELECT RAISE(ABORT, '${SECRET}'); END`, logged: { orgId: 'org-1', cause: expect.any(Error) } },
 		'a newer claim holds the run': { trigger: `AFTER UPDATE ON organizations WHEN NEW.free_dry_run_used_at IS NOT NULL BEGIN UPDATE organizations SET free_dry_run_used_at = 'newer' WHERE id = NEW.id; END`, logged: { orgId: 'org-1' } }
 	};
-	for (const { trigger, logged } of Object.values(LOST)) {
-		await seed(unpaidAndBusy);
-		await testDb().client.execute(`CREATE TRIGGER lose_run ${trigger}`);
-		try {
-			const lost = String((await request()).data!.error);
-			expect(lost.startsWith(usual)).toBe(true);
-			expect(lost.length).toBeGreaterThan(usual.length);
-			expect(lost).not.toContain(SECRET);
-			expect(logs.error.mock.calls).toEqual([[expect.any(String), logged]]);
-		} finally {
-			await testDb().client.execute('DROP TRIGGER lose_run');
-		}
-	}
+	await fc.assert(
+		fc.asyncProperty(presetArb.map(String), fc.constantFrom(...(Object.keys(LOST) as (keyof typeof LOST)[])), async (months, lossName) => {
+			await arrange(unpaidAndBusy);
+			const usual = String((await request(months)).data!.error);
+			expect(logs.error).not.toHaveBeenCalled();
+			const { trigger, logged } = LOST[lossName];
+			await arrange(unpaidAndBusy);
+			await testDb().client.execute(`CREATE TRIGGER lose_run ${trigger}`);
+			try {
+				const lost = String((await request(months)).data!.error);
+				expect(lost.startsWith(usual)).toBe(true);
+				expect(lost.length).toBeGreaterThan(usual.length);
+				expect(lost).not.toContain(SECRET);
+				expect(logs.error.mock.calls).toEqual([[expect.any(String), logged]]);
+			} finally {
+				await testDb().client.execute('DROP TRIGGER lose_run');
+			}
 
-	await seed();
-	vi.spyOn(testDb().db, 'update').mockImplementation(() => {
-		throw new Error(SECRET);
-	});
-	const reply = await request();
-	expect(reply).toEqual({ status: 500, data: { scope: 'dryRun', channelId: 'UC1', error: expect.stringMatching(/\w/) } });
-	expectHiddenCause(reply);
-	expect(mocks.runChannel).not.toHaveBeenCalled();
+			await arrange();
+			const broken = vi.spyOn(testDb().db, 'update').mockImplementation(() => {
+				throw new Error(SECRET);
+			});
+			const reply = await request(months);
+			broken.mockRestore();
+			expect(reply).toEqual({ status: 500, data: { scope: 'dryRun', channelId: 'UC1', error: expect.stringMatching(/\w/) } });
+			expectHiddenCause(reply);
+			expect(mocks.runChannel).not.toHaveBeenCalled();
+		})
+	);
 });
 
 /** One row in every table a channel owns, so a partial erase shows. */
@@ -404,7 +418,7 @@ test('disconnecting asks an admin to confirm, revokes the grant and erases that 
 		fc.asyncProperty(
 			fc.record({ role: roleArb, confirm: fc.constantFrom('on', 'on', 'on', 'yes', null), token: fc.option(idArb, { nil: null, freq: 3 }), google: fc.constantFrom('ok', 'ok', 'refuses', 'offline', 'moves channel') }),
 			async ({ role, confirm, token, google }) => {
-				await seed({ channel: { refreshTokenEnc: token === null ? 'not-ciphertext' : encrypt(token) } });
+				await arrange({ channel: { refreshTokenEnc: token === null ? 'not-ciphertext' : encrypt(token) } });
 				for (const id of ['UC1', 'UC2']) await seedOwnedRows(id);
 				const revoke = vi.fn(async (_url: string, _init: RequestInit) => {
 					if (google === 'offline') throw new Error(SECRET);
@@ -420,23 +434,23 @@ test('disconnecting asks an admin to confirm, revokes the grant and erases that 
 					else expect(await request).toEqual({ status: 400, data: { scope: 'disconnect', channelId: 'UC1', error: expect.stringMatching(/confirm/) } });
 					expect(revoke).not.toHaveBeenCalled();
 					expect(await everything()).toEqual(before);
-					return;
+				} else {
+					if (token !== null && google === 'moves channel') {
+						// Another team took the channel over meanwhile: its data is not ours to erase.
+						await expect(request).rejects.toThrow(/tenancy changed/);
+						expect(await everything()).toEqual({ ...before, channels: before.channels.map((row) => (row.id === 'UC1' ? { ...row, org_id: 'org-2' } : row)) });
+					} else {
+						await expect(request).rejects.toMatchObject({ status: 303, location: '/dashboard' });
+						expect(revoke.mock.calls.map(([url, { body }]) => [String(url), (body as URLSearchParams).get('token')])).toEqual(token === null ? [] : [['https://oauth2.googleapis.com/revoke', token]]);
+						const kept = Object.entries(before).map(([table, rows]) => [table, rows.filter((row) => row.id !== 'UC1' && row.channel_id !== 'UC1')]);
+						expect(await everything()).toEqual(Object.fromEntries(kept));
+						if (token === null || google !== 'ok') expect(logs.error).toHaveBeenCalledWith(expect.any(String), 'UC1', expect.any(Error));
+						else expect(logs.error).not.toHaveBeenCalled();
+						expect(logs.info).toHaveBeenCalledWith(expect.stringMatching(/UC1.*user-1/));
+					}
 				}
-				if (token !== null && google === 'moves channel') {
-					// Another team took the channel over meanwhile: its data is not ours to erase.
-					await expect(request).rejects.toThrow(/tenancy changed/);
-					expect(await everything()).toEqual({ ...before, channels: before.channels.map((row) => (row.id === 'UC1' ? { ...row, org_id: 'org-2' } : row)) });
-					return;
-				}
-				await expect(request).rejects.toMatchObject({ status: 303, location: '/dashboard' });
-				expect(revoke.mock.calls.map(([url, { body }]) => [String(url), (body as URLSearchParams).get('token')])).toEqual(token === null ? [] : [['https://oauth2.googleapis.com/revoke', token]]);
-				const kept = Object.entries(before).map(([table, rows]) => [table, rows.filter((row) => row.id !== 'UC1' && row.channel_id !== 'UC1')]);
-				expect(await everything()).toEqual(Object.fromEntries(kept));
-				if (token === null || google !== 'ok') expect(logs.error).toHaveBeenCalledWith(expect.any(String), 'UC1', expect.any(Error));
-				else expect(logs.error).not.toHaveBeenCalled();
-				expect(logs.info).toHaveBeenCalledWith(expect.stringMatching(/UC1.*user-1/));
 			}
 		),
-		{ numRuns: 80 }
+		{ numRuns: 100 }
 	);
 });

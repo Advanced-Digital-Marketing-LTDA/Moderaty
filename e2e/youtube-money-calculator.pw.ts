@@ -102,6 +102,8 @@ test('the result sits beside the form on a wide screen and under it on a narrow 
 			for (const width of [wide, narrow]) {
 				await page.setViewportSize({ width, height: 900 });
 				await expectNoSidewaysScroll(page, String(width));
+				await expect(page.locator('form.calculator')).toBeVisible();
+				await expect(page.locator('.results')).toBeVisible();
 				const { entry, results } = await boxesFromTop(page);
 				if (width === wide) {
 					expect(results.x).toBeGreaterThanOrEqual(entry.x + entry.width - 1);

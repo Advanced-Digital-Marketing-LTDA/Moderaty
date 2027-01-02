@@ -92,15 +92,15 @@ test('the header totals every channel and claims as protected only those whose l
 			if (pending > 0) {
 				expect(numbers(headline)).toEqual([pending]);
 				expect(numbers(subline)).toEqual([pending]);
-				return;
+			} else {
+				const running = chs.filter((ch) => ch.active !== 0);
+				const worked = running.filter((ch) => ch.lastRunStatus === 'success').length;
+				const failed = running.filter((ch) => ch.lastRunStatus === 'failed').length;
+				const paused = chs.length - running.length;
+				const unchecked = running.length - worked - failed;
+				const rest = [failed, paused, unchecked].filter((n) => n > 0);
+				expect(numbers(subline)).toEqual(rest.length ? [worked, chs.length, ...rest] : [chs.length]);
 			}
-			const running = chs.filter((ch) => ch.active !== 0);
-			const worked = running.filter((ch) => ch.lastRunStatus === 'success').length;
-			const failed = running.filter((ch) => ch.lastRunStatus === 'failed').length;
-			const paused = chs.length - running.length;
-			const unchecked = running.length - worked - failed;
-			const rest = [failed, paused, unchecked].filter((n) => n > 0);
-			expect(numbers(subline)).toEqual(rest.length ? [worked, chs.length, ...rest] : [chs.length]);
 		}),
 		{ numRuns: 200 }
 	);
@@ -178,6 +178,6 @@ test('the page offers connecting and nothing destructive, warns on a dry-run dep
 				expect(body).not.toContain('<a ');
 			}
 		}),
-		{ numRuns: 40 }
+		{ numRuns: 100 }
 	);
 });

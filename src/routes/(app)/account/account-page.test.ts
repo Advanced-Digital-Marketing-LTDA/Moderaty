@@ -31,19 +31,19 @@ test('the page offers deletion only when up, and the button stays locked until c
 			if (data.maintenance) {
 				expect(body).toContain('role="alert"');
 				expect(body).not.toContain('<form');
-				return;
+			} else {
+				// Whatever a name or address holds, it is shown as text and never as markup.
+				const escaped = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+				for (const shown of [data.user.displayName, data.user.email, String(data.channelCount)]) expect(body).toContain(escaped(shown));
+				expect(body).toMatch(/<form[^>]*method="POST"[^>]*action="\/logout"/);
+				expect(body).toMatch(/<form[^>]*method="POST"[^>]*action="\?\/deleteAccount"/);
+				expect(body).toMatch(/<input[^>]*name="confirm"/);
+				const button = (html: string) => html.match(/<button[^>]*delete-btn[^>]*>([\s\S]*?)<\/button>/)!;
+				const [tag, label] = button(body);
+				expect(tag.split('>')[0].includes('disabled')).toBe(!confirmed);
+				// A first click arms the button, which changes what it says before anything is sent.
+				if (confirmed) expect(button(page(true))[1]).not.toBe(label);
 			}
-			// Whatever a name or address holds, it is shown as text and never as markup.
-			const escaped = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
-			for (const shown of [data.user.displayName, data.user.email, String(data.channelCount)]) expect(body).toContain(escaped(shown));
-			expect(body).toMatch(/<form[^>]*method="POST"[^>]*action="\/logout"/);
-			expect(body).toMatch(/<form[^>]*method="POST"[^>]*action="\?\/deleteAccount"/);
-			expect(body).toMatch(/<input[^>]*name="confirm"/);
-			const button = (html: string) => html.match(/<button[^>]*delete-btn[^>]*>([\s\S]*?)<\/button>/)!;
-			const [tag, label] = button(body);
-			expect(tag.split('>')[0].includes('disabled')).toBe(!confirmed);
-			// A first click arms the button, which changes what it says before anything is sent.
-			if (confirmed) expect(button(page(true))[1]).not.toBe(label);
 		})
 	);
 });

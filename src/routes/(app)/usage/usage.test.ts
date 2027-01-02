@@ -415,13 +415,14 @@ test('a database outage yields the maintenance page with no forms; a missing org
 			vi.spyOn(client, 'execute').mockImplementation(((statement: never) => (calls++ >= after ? Promise.reject(new Error(`hrana ${failure}`)) : execute(statement))) as never);
 			const data = known ? ((await load({ locals: { dbDown: true } } as never)) as Awaited<ReturnType<typeof loadData>>) : await loadData();
 			vi.mocked(client.execute).mockRestore();
-			if (!data.maintenance) return;
-			expect(data).toMatchObject({ user: null, summary: null, credits: null });
-			if (!known) expect(logged()).toContain('load failed for org org-1');
-			const body = renderBody(data);
-			expect([...body.matchAll(/role="alert"/g)]).toHaveLength(1);
-			expect(formsOf(body)).toEqual([]);
-			expect(body).not.toContain('stat-card');
+			if (data.maintenance) {
+				expect(data).toMatchObject({ user: null, summary: null, credits: null });
+				if (!known) expect(logged()).toContain('load failed for org org-1');
+				const body = renderBody(data);
+				expect([...body.matchAll(/role="alert"/g)]).toHaveLength(1);
+				expect(formsOf(body)).toEqual([]);
+				expect(body).not.toContain('stat-card');
+			}
 		})
 	);
 	await fresh();
@@ -431,8 +432,14 @@ test('a database outage yields the maintenance page with no forms; a missing org
 
 test('an outage on the first statement is reported as maintenance', async () => {
 	await seedOrg();
-	vi.spyOn(testDb().client, 'execute').mockRejectedValue(new Error('hrana 502'));
-	expect((await loadData()).maintenance).toBe(true);
+	await fc.assert(
+		fc.asyncProperty(fc.string({ minLength: 1, maxLength: 40 }), fc.constantFrom('member', 'admin', 'owner'), async (cause, orgRole) => {
+			const down = vi.spyOn(testDb().client, 'execute').mockRejectedValue(new Error(cause));
+			const data = await loadData({ ...OWNER, orgRole });
+			down.mockRestore();
+			expect(data.maintenance).toBe(true);
+		})
+	);
 });
 
 const sentinelArb = fc.stringMatching(/^secret[a-z0-9]{6}$/);
@@ -492,7 +499,7 @@ test('a purchase the org can never complete is refused with its own reason befor
 			await noCheckout();
 			expect(mocks.customersCreate).not.toHaveBeenCalled();
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -503,16 +510,17 @@ test('only a signed-in owner can spend or change billing, and only the operator 
 			await seedOrg({ stripeCustomerId: 'cus_1', autoTopupEnabled: 1, autoTopupState: 'idle' });
 			const stranger = who === 'stranger';
 			// A signed-in owner who is not the operator is only barred from the test checkout.
-			if (stranger && action !== 'buyTest') return;
-			const before = await orgRow();
-			const user = who === null ? null : stranger ? OWNER : { ...OPERATOR, orgRole: who };
-			const result = await submit(action, { bundle: 'credits_500', plan: 'hosted', enabled: 'on', threshold: '5', consent: 'on' }, user);
-			expect(result.status).toBe(who === null ? 401 : 403);
-			expect(await orgRow()).toEqual(before);
-			expect(mocks.portalCreate).not.toHaveBeenCalled();
-			await noCheckout();
+			if (!(stranger && action !== 'buyTest')) {
+				const before = await orgRow();
+				const user = who === null ? null : stranger ? OWNER : { ...OPERATOR, orgRole: who };
+				const result = await submit(action, { bundle: 'credits_500', plan: 'hosted', enabled: 'on', threshold: '5', consent: 'on' }, user);
+				expect(result.status).toBe(who === null ? 401 : 403);
+				expect(await orgRow()).toEqual(before);
+				expect(mocks.portalCreate).not.toHaveBeenCalled();
+				await noCheckout();
+			}
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -536,17 +544,17 @@ test('the card manager opens only for a usable APP_URL and https portal, reusing
 				expect(result.status).toBe(500);
 				expect(mocks.customersCreate).not.toHaveBeenCalled();
 				expect(mocks.portalCreate).not.toHaveBeenCalled();
-				return;
-			}
-			const customer = known ? 'cus_known' : 'cus_new';
-			expect(mocks.customersCreate).toHaveBeenCalledTimes(known ? 0 : 1);
-			expect(mocks.portalCreate).toHaveBeenCalledWith({ customer, return_url: new URL('/usage', appUrl).toString() });
-			if (portal?.startsWith('https://')) {
-				expect(result).toMatchObject({ status: 303, location: new URL(portal).toString() });
 			} else {
-				expect(result.status).toBe(500);
-				expect(result.error).not.toContain(customer);
-				expect(logged()).toContain(customer);
+				const customer = known ? 'cus_known' : 'cus_new';
+				expect(mocks.customersCreate).toHaveBeenCalledTimes(known ? 0 : 1);
+				expect(mocks.portalCreate).toHaveBeenCalledWith({ customer, return_url: new URL('/usage', appUrl).toString() });
+				if (portal?.startsWith('https://')) {
+					expect(result).toMatchObject({ status: 303, location: new URL(portal).toString() });
+				} else {
+					expect(result.status).toBe(500);
+					expect(result.error).not.toContain(customer);
+					expect(logged()).toContain(customer);
+				}
 			}
 		})
 	);
@@ -607,41 +615,41 @@ test('saving auto top-up is accepted only when valid and consented, and writes e
 				expect(recorded).toHaveLength(claim ? 1 : 0);
 				// A payment that may have been submitted stays open for recovery.
 				if (claim) expect(recorded[0].resolvedAt === null).toBe(c.org.autoTopupAttemptAt === null || c.org.autoTopupSubmittedAt !== null);
-				return;
+			} else {
+				const threshold = c.threshold === undefined || c.threshold.trim() === '' ? NaN : Number(c.threshold);
+				const available = (BUNDLES as readonly string[]).includes(c.bundle);
+				const needsConsent = c.org.autoTopupEnabled !== 1 || !(BUNDLES as readonly string[]).includes(c.org.autoTopupBundle ?? '');
+				const rejected =
+					!(Number.isInteger(threshold) && threshold >= 0 && threshold <= 1_000_000) ? 400
+					: c.org.plan === 'lifetime' ? 400
+					: needsConsent && !c.consent ? 400
+					: !available ? 400
+					: c.bundle !== c.org.autoTopupBundle && claim ? 409
+					: c.org.autoTopupPausedAt !== null && c.sentVersion === 'stale' ? 409
+					: c.recovery ? 409
+					: null;
+				if (rejected) {
+					expect(result.status).toBe(rejected);
+					expect(result.error).toBeTruthy();
+					expect(after).toEqual(before);
+				} else {
+					expect(result).toMatchObject({ ok: true });
+					// Enabling afresh, or recovering a disabled one, discards the dead attempt; a plain edit keeps the live claim.
+					const reset = c.org.autoTopupEnabled !== 1 || c.org.autoTopupState === 'disabled';
+					const consentedAt = needsConsent ? expect.any(String) : before.autoTopupConsentedAt;
+					expect(after).toEqual({
+						...before,
+						autoTopupEnabled: 1,
+						autoTopupThreshold: threshold,
+						autoTopupBundle: c.bundle,
+						autoTopupPauseReason: null,
+						...(reset ? { autoTopupState: 'idle', autoTopupFailures: 0, autoTopupAttemptAt: null, autoTopupSubmittedAt: null } : {}),
+						...(needsConsent ? { autoTopupConsentText: AUTO_TOPUP_CONSENT_TEXT, autoTopupConsentVersion: LEGAL_VERSION, autoTopupConsentedBy: OWNER.id } : {}),
+						autoTopupConsentedAt: consentedAt
+					});
+					if (needsConsent) expect(after.autoTopupConsentedAt).not.toBe(before.autoTopupConsentedAt);
+				}
 			}
-			const threshold = c.threshold === undefined || c.threshold.trim() === '' ? NaN : Number(c.threshold);
-			const available = (BUNDLES as readonly string[]).includes(c.bundle);
-			const needsConsent = c.org.autoTopupEnabled !== 1 || !(BUNDLES as readonly string[]).includes(c.org.autoTopupBundle ?? '');
-			const rejected =
-				!(Number.isInteger(threshold) && threshold >= 0 && threshold <= 1_000_000) ? 400
-				: c.org.plan === 'lifetime' ? 400
-				: needsConsent && !c.consent ? 400
-				: !available ? 400
-				: c.bundle !== c.org.autoTopupBundle && claim ? 409
-				: c.org.autoTopupPausedAt !== null && c.sentVersion === 'stale' ? 409
-				: c.recovery ? 409
-				: null;
-			if (rejected) {
-				expect(result.status).toBe(rejected);
-				expect(result.error).toBeTruthy();
-				expect(after).toEqual(before);
-				return;
-			}
-			expect(result).toMatchObject({ ok: true });
-			// Enabling afresh, or recovering a disabled one, discards the dead attempt; a plain edit keeps the live claim.
-			const reset = c.org.autoTopupEnabled !== 1 || c.org.autoTopupState === 'disabled';
-			const consentedAt = needsConsent ? expect.any(String) : before.autoTopupConsentedAt;
-			expect(after).toEqual({
-				...before,
-				autoTopupEnabled: 1,
-				autoTopupThreshold: threshold,
-				autoTopupBundle: c.bundle,
-				autoTopupPauseReason: null,
-				...(reset ? { autoTopupState: 'idle', autoTopupFailures: 0, autoTopupAttemptAt: null, autoTopupSubmittedAt: null } : {}),
-				...(needsConsent ? { autoTopupConsentText: AUTO_TOPUP_CONSENT_TEXT, autoTopupConsentVersion: LEGAL_VERSION, autoTopupConsentedBy: OWNER.id } : {}),
-				autoTopupConsentedAt: consentedAt
-			});
-			if (needsConsent) expect(after.autoTopupConsentedAt).not.toBe(before.autoTopupConsentedAt);
 		}),
 		{ numRuns: 300 }
 	);

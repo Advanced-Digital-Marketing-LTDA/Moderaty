@@ -32,7 +32,7 @@ interface Page {
 const read = async (query = '', locals: object = { user: TEST_OWNER }, id = 'UC1') =>
 	(await load({ params: { id }, locals, url: new URL(`http://localhost/channels/${id}/feedback${query}`) } as never)) as unknown as Page;
 
-async function seed(channel: Partial<typeof channels.$inferInsert> = {}, org: Partial<typeof organizations.$inferInsert> | null = {}) {
+async function arrange(channel: Partial<typeof channels.$inferInsert> = {}, org: Partial<typeof organizations.$inferInsert> | null = {}) {
 	await wipeTables(TABLES);
 	if (org) await testDb().db.insert(organizations).values({ id: 'org-1', name: 'Org', creditsRemaining: 100, ...org });
 	await testDb().db.insert(channels).values([{ id: 'UC1', userId: 'user-1', orgId: 'org-1', title: 'Mine', refreshTokenEnc: 'secret-grant', ...channel }]);
@@ -54,7 +54,7 @@ const historyArb = fc.oneof(rowsArb(['complete', 'complete', 'complete', ...STAT
 test('paging lists every finished digest and whatever is newer than the last complete one, newest first, with the banners on every page', async () => {
 	await fc.assert(
 		fc.asyncProperty(historyArb, async (rows) => {
-			await seed();
+			await arrange();
 			const ids = await addDigests(rows);
 			const mine = rows.flatMap(({ status, channelId }, index) => (channelId === 'UC1' ? [{ id: ids[index], status }] : []));
 			const latest = newest(mine.filter(({ status }) => status === 'complete'));
@@ -77,19 +77,19 @@ test('paging lists every finished digest and whatever is newer than the last com
 			} while (cursor !== null);
 			expect(listed).toEqual(mine.filter((row) => finished(row) || current.includes(row)).toReversed());
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
 test('a cursor that is not a digest number shows the first page', async () => {
-	await seed();
+	await arrange();
 	await addDigests(Array.from({ length: PAGE + 5 }, () => ({ status: 'complete' })));
 	const first = await read();
 	await fc.assert(
 		fc.asyncProperty(fc.oneof(fc.constantFrom('', '0', '1.5', 'abc', '1e20', '9007199254740992'), fc.integer({ max: 0 }).map(String)), async (cursor) => {
 			expect(await read(`?history=${cursor}`)).toEqual(first);
 		}),
-		{ numRuns: 20 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -99,7 +99,7 @@ test('the chosen digest is shown with its own findings, best supported first; an
 	const digestArb = fc.record({ status: fc.constantFrom(...STATUSES), channelId: fc.constantFrom('UC1', 'UC1', 'UC1', 'UC2'), findings: findingsArb });
 	await fc.assert(
 		fc.asyncProperty(fc.array(digestArb, { maxLength: 5 }), fc.oneof(fc.nat(4), fc.constantFrom('abc', '99999', '1.5', null)), async (rows, choice) => {
-			await seed();
+			await arrange();
 			const ids = await addDigests(rows);
 			const contents = new Map<number, Page['findings']>();
 			for (const [index, { findings }] of rows.entries()) {
@@ -129,7 +129,7 @@ test('the chosen digest is shown with its own findings, best supported first; an
 			// The exact words and the comment behind them stay on the server until revealed.
 			expect(JSON.stringify(page)).not.toMatch(/raw words|private-comment/);
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -141,7 +141,7 @@ test('the page gets the channel’s own state and settings, and none of its secr
 	});
 	await fc.assert(
 		fc.asyncProperty(channelArb, fc.constantFrom(null, 0, 5), fc.constantFrom('true', 'false', undefined), async (channel, creditsRemaining, dryRun) => {
-			await seed({ ...channel, feedbackHistoryPageToken: 'secret-page-token' }, { creditsRemaining });
+			await arrange({ ...channel, feedbackHistoryPageToken: 'secret-page-token' }, { creditsRemaining });
 			mocks.env.DRY_RUN = dryRun;
 			const comment = { id: 'secret-comment', channelId: 'UC1', text: 'secret words', publishedAt: '2026-01-01T00:00:00.000Z' };
 			await testDb().db.insert(comments).values({ ...comment, status: 'approved', decidedBy: 'ai' });
@@ -155,28 +155,36 @@ test('the page gets the channel’s own state and settings, and none of its secr
 			});
 			expect(JSON.stringify(page)).not.toContain('secret');
 		}),
-		{ numRuns: 60 }
+		{ numRuns: 100 }
 	);
 });
 
 test('the page belongs to the team, survives an outage, and fails loudly when the billing state cannot be read', async () => {
 	const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-	await seed();
-	await expect(read('', { user: null })).rejects.toMatchObject({ status: 401 });
-	await expect(read('', undefined, 'UC-missing')).rejects.toMatchObject({ status: 404 });
-	expect(await read('', { user: null, dbDown: true })).toEqual({ ch: { id: 'UC1', title: '' }, maintenance: true });
-	await testDb().db.update(channels).set({ orgId: 'org-2' }).where(eq(channels.id, 'UC1'));
-	await expect(read()).rejects.toMatchObject({ status: 404 });
-	expect(error).not.toHaveBeenCalled();
-	await seed({}, null);
-	await expect(read()).rejects.toMatchObject({ status: 500, body: { message: expect.stringMatching(/billing state/) } });
-	expect(error.mock.calls).toEqual([[expect.any(String), 'org-1', expect.any(Error)]]);
-	expectInformativeLogs(error);
+	const query = fc.oneof(fc.constant(''), fc.integer({ min: 1, max: 500 }).map((before) => `?before=${before}`), fc.stringMatching(/^\?[a-z]{1,6}=[a-z0-9]{0,6}$/));
+	const elsewhere = fc.stringMatching(/^org-[a-z]{2,8}$/);
+	const missing = fc.stringMatching(/^UC-[a-z0-9]{1,8}$/);
+	await fc.assert(
+		fc.asyncProperty(query, elsewhere, missing, async (asked, orgId, unknown) => {
+			await arrange();
+			error.mockClear();
+			await expect(read(asked, { user: null })).rejects.toMatchObject({ status: 401 });
+			await expect(read(asked, undefined, unknown)).rejects.toMatchObject({ status: 404 });
+			expect(await read(asked, { user: null, dbDown: true })).toEqual({ ch: { id: 'UC1', title: '' }, maintenance: true });
+			await testDb().db.update(channels).set({ orgId }).where(eq(channels.id, 'UC1'));
+			await expect(read(asked)).rejects.toMatchObject({ status: 404 });
+			expect(error).not.toHaveBeenCalled();
+			await arrange({}, null);
+			await expect(read(asked)).rejects.toMatchObject({ status: 500, body: { message: expect.stringMatching(/billing state/) } });
+			expect(error.mock.calls).toEqual([[expect.any(String), 'org-1', expect.any(Error)]]);
+			expectInformativeLogs(error);
+		})
+	);
 });
 
 test('however long the history is, a page reads a bounded number of digests in a fixed number of queries', async () => {
 	const cost = async (digests: number) => {
-		await seed();
+		await arrange();
 		await addDigests(Array.from({ length: digests }, () => ({ status: 'complete' })));
 		const { client, db } = testDb();
 		const execute = vi.spyOn(client, 'execute');
@@ -185,7 +193,12 @@ test('however long the history is, a page reads a bounded number of digests in a
 		execute.mockRestore();
 		return { count, largest: Math.max(...sizes) };
 	};
-	const [short, long] = [await cost(PAGE * 2), await cost(PAGE * 4)];
-	expect(long).toEqual(short);
-	expect(long.largest).toBeLessThanOrEqual(PAGE + 1);
+	const short = await cost(PAGE * 2);
+	await fc.assert(
+		fc.asyncProperty(fc.integer({ min: PAGE * 2, max: PAGE * 4 }), async (digests) => {
+			const long = await cost(digests);
+			expect(long).toEqual(short);
+			expect(long.largest).toBeLessThanOrEqual(PAGE + 1);
+		})
+	);
 });
