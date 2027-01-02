@@ -17,6 +17,7 @@ async function addHandle(page: Page, written: string) {
 }
 
 test('a UI-added protected handle survives reload and prevents a ban despite a different display name', async ({ app, page, context }, testInfo) => {
+	test.setTimeout(900_000);
 	const browserErrors: string[] = [];
 	const unexpectedBrowserRequests: string[] = [];
 	page.on('pageerror', error => browserErrors.push(error.message));
@@ -41,7 +42,7 @@ test('a UI-added protected handle survives reload and prevents a ban despite a d
 			await expect(removeButton(page)).toBeVisible();
 			await expect(page.locator('code').getByText(protectedHandle, { exact: true })).toBeVisible();
 		}),
-		{ numRuns: 4 }
+		{ numRuns: 100 }
 	);
 	expect((await app.state()).handles[0]).not.toHaveProperty('resolvedChannelId');
 	expect((await app.state()).handles).toEqual([expect.objectContaining({ channelId: app.channelId, handle: bareHandle })]);
@@ -83,23 +84,31 @@ test('a UI-added protected handle survives reload and prevents a ban despite a d
 });
 
 test('one customer\'s protection and pages never reach another customer', async ({ app, page, context }) => {
+	test.setTimeout(900_000);
 	const signIn = async (token: string) => {
 		await context.clearCookies();
 		await context.addCookies([{ name: 'moderaty_session', value: token, url: app.baseURL, httpOnly: true, sameSite: 'Lax' }]);
 	};
-	const rules = (channelId: string) => `${app.baseURL}/channels/${channelId}/rules`;
 
 	await signIn(app.token);
-	await page.goto(rules(app.channelId));
+	await page.goto(`${app.baseURL}/channels/${app.channelId}/rules`);
+	await page.waitForLoadState('networkidle');
 	await addHandle(page, protectedHandle);
 
-	// The second customer cannot open the first one's page and sees nothing of it on their own.
-	await signIn(app.otherToken);
-	expect((await page.goto(rules(app.channelId)))?.status()).toBe(404);
-	await expect(removeButton(page)).toHaveCount(0);
-	expect((await page.goto(rules(app.otherChannelId)))?.status()).toBe(200);
-	await expect(page.getByRole('heading', { name: 'Protected handles', exact: true })).toBeVisible();
-	await expect(removeButton(page)).toHaveCount(0);
+	await fc.assert(
+		fc.asyncProperty(fc.boolean(), fc.boolean(), fc.constantFrom('', '/rules', '/log', '/queue'), async (second, ownChannel, section) => {
+			await signIn(second ? app.otherToken : app.token);
+			const channelId = second === ownChannel ? app.otherChannelId : app.channelId;
+			const response = await page.goto(`${app.baseURL}/channels/${channelId}${section}`);
+			// Another customer's page does not exist, whichever page of the channel is asked for.
+			expect(response?.status()).toBe(ownChannel ? 200 : 404);
+			if (section === '/rules') {
+				await expect(page.getByRole('heading', { name: 'Protected handles', exact: true })).toHaveCount(ownChannel ? 1 : 0);
+				await expect(removeButton(page)).toHaveCount(ownChannel && !second ? 1 : 0);
+			}
+		}),
+		{ numRuns: 100 }
+	);
 
 	await app.run(app.otherChannelId);
 	const observed = await app.run(app.channelId);
