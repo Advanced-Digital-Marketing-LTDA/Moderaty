@@ -1,7 +1,7 @@
 import fc from 'fast-check';
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from './support/fixture';
-import { boxOf, openPage, widthArb } from './support/pages';
+import { boxOf, goBackTo, openPage, resizePage, widthArb } from './support/pages';
 
 /** From this width on the bar shows every link; below it a button opens them. */
 const WIDE = 1152;
@@ -12,7 +12,7 @@ const desktopArb = fc.integer({ min: WIDE, max: 1920 });
 async function openNavigation(page: Page) {
 	const menu = page.locator('header.nav .menu-btn');
 	const folded = await menu.isVisible();
-	if (folded) await menu.click();
+	if (folded && (await menu.getAttribute('aria-expanded')) !== 'true') await menu.click();
 	const navigation = page.locator(folded ? '.mobile-links' : '.links');
 	await expect(navigation).toBeVisible();
 	return { folded, navigation, toggle: navigation.locator('button[aria-controls]') };
@@ -21,9 +21,13 @@ async function openNavigation(page: Page) {
 const panelOf = async (page: Page, toggle: Locator) => page.locator(`#${await toggle.getAttribute('aria-controls')}`);
 
 test('every tool can be reached from the menu at any width', async ({ app, page, request }) => {
+	test.setTimeout(600_000);
+	const home = `${app.baseURL}/`;
+	await openPage(page, home, WIDE);
 	await fc.assert(
 		fc.asyncProperty(widthArb(WIDE), fc.nat(), async (width, pick) => {
-			await openPage(page, `${app.baseURL}/`, width);
+			await goBackTo(page, home, page.locator('section.final-cta'));
+			await resizePage(page, width);
 			const { folded, toggle } = await openNavigation(page);
 			expect(folded).toBe(width < WIDE);
 			const panel = await panelOf(page, toggle);
@@ -42,11 +46,12 @@ test('every tool can be reached from the menu at any width', async ({ app, page,
 			await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
 			await expect(panel).toHaveCount(0);
 		}),
-		{ numRuns: 5, examples: [[WIDE - 1, 0], [WIDE, 1]] }
+		{ numRuns: 100 }
 	);
 });
 
 test('the open tools menu closes on Escape, on its button and on a click elsewhere, and never otherwise', async ({ app, page }) => {
+	test.setTimeout(600_000);
 	await openPage(page, `${app.baseURL}/`, WIDE);
 	const { toggle } = await openNavigation(page);
 	const panel = await panelOf(page, toggle);
@@ -68,14 +73,15 @@ test('the open tools menu closes on Escape, on its button and on a click elsewhe
 				await expect(panel).toHaveCount(open ? 1 : 0);
 			}
 		}),
-		{ numRuns: 8 }
+		{ numRuns: 100 }
 	);
 });
 
 test('the full bar fits on one row with room between its groups from the width where it appears', async ({ app, page }) => {
+	test.setTimeout(600_000);
 	await openPage(page, `${app.baseURL}/`, WIDE);
 	await fc.assert(
-		fc.asyncProperty(desktopArb, async (width) => {
+		fc.asyncProperty(fc.oneof(desktopArb, fc.constant(WIDE)), async (width) => {
 			await page.setViewportSize({ width, height: 900 });
 			const bar = page.locator('.nav-inner');
 			const [wordmark, links, cta, inner] = await Promise.all([boxOf(bar.locator('.wordmark')), boxOf(bar.locator('.links')), boxOf(bar.locator('.cta')), boxOf(bar)]);
@@ -86,22 +92,26 @@ test('the full bar fits on one row with room between its groups from the width w
 			const middles = await bar.locator('.links > *').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect()).map((box) => box.top + box.height / 2));
 			expect(Math.max(...middles) - Math.min(...middles)).toBeLessThan(4);
 		}),
-		{ numRuns: 15, examples: [[WIDE]] }
+		{ numRuns: 100 }
 	);
 });
 
 test('the tools button looks like the links beside it at any width', async ({ app, page }) => {
+	test.setTimeout(600_000);
+	await openPage(page, `${app.baseURL}/`, WIDE);
 	await fc.assert(
 		fc.asyncProperty(widthArb(WIDE), async (width) => {
-			await openPage(page, `${app.baseURL}/`, width);
+			await resizePage(page, width);
 			const { navigation, toggle } = await openNavigation(page);
 			const look = (locator: Locator) =>
 				locator.evaluate((element) => {
 					const style = getComputedStyle(element);
 					return [style.fontFamily, style.fontSize, style.fontWeight, style.letterSpacing, style.textTransform, style.color];
 				});
+			// The pointer is left where it last clicked; a link under it would show its hover color.
+			await page.mouse.move(0, 899);
 			expect(await look(toggle)).toEqual(await look(navigation.locator('> a').first()));
 		}),
-		{ numRuns: 3 }
+		{ numRuns: 100 }
 	);
 });

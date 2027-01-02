@@ -16,7 +16,10 @@ const amount = (text: string) => Number(text.replace(/[$,]/g, ''));
 const streamArb = fc.record({ thousands: fc.integer({ min: 1, max: 90_000 }), cents: fc.integer({ min: 1, max: 9_999 }) });
 const formArb = fc.record({ type: fc.constantFrom(...(Object.keys(TYPES) as (keyof typeof TYPES)[])), 'Long-form': streamArb, Shorts: streamArb });
 
-test.beforeEach(({ app, page }) => openPage(page, `${app.baseURL}/tools/youtube-money-calculator/`, 1280));
+test.beforeEach(({ app, page }) => {
+	test.setTimeout(600_000);
+	return openPage(page, `${app.baseURL}/tools/youtube-money-calculator/`, 1280);
+});
 
 async function fill(page: Page, form: { type: keyof typeof TYPES } & Record<Stream, { thousands: number; cents: number }>) {
 	await choose(page, form.type);
@@ -41,7 +44,7 @@ test('the earnings shown are the views times the RPM of the chosen types, and an
 			await rpm(page, edited).fill(((form[edited].cents + 1) / 100).toFixed(2));
 			await expect(page.locator('.figures')).toHaveCount(0);
 		}),
-		{ numRuns: 12 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -57,7 +60,7 @@ test('a missing or wrong number gives a message about that field instead of earn
 			await expect(page.locator('.results')).toBeFocused();
 			await expect(page.locator('.figures')).toHaveCount(0);
 		}),
-		{ numRuns: 12 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -75,7 +78,7 @@ test('only the fields of the chosen type are shown, and what was typed survives 
 			await choose(page, 'Both (mixed)');
 			for (const stream of TYPES['Both (mixed)']) await expect(views(page, stream)).toHaveValue(String(form[stream].thousands * 1000));
 		}),
-		{ numRuns: 6 }
+		{ numRuns: 100 }
 	);
 });
 
@@ -111,6 +114,6 @@ test('the result sits beside the form on a wide screen and under it on a narrow 
 				} else expect(results.y).toBeGreaterThanOrEqual(entry.y + entry.height - 1);
 			}
 		}),
-		{ numRuns: 6 }
+		{ numRuns: 100 }
 	);
 });

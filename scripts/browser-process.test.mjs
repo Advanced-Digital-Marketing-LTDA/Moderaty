@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import fc from 'fast-check';
 import { expect, test } from 'vitest';
@@ -39,16 +39,17 @@ test('an executable that is missing is an error and not a pass', async () => {
 	);
 });
 
-/** Starts the rest of the family, notes its own id, then waits; a stubborn one ignores the request to stop. */
+/**
+ * Starts the rest of the family, notes its own id, then waits; a stubborn one ignores the request to stop.
+ * A shell starts in milliseconds, so the whole family is up long before the time limit on a busy machine too.
+ */
 const MEMBER = `
-import { spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
-const [folder, ...family] = process.argv.slice(2);
-if (family[0] === 'stubborn') process.on('SIGTERM', () => {});
-else process.on('SIGTERM', () => { writeFileSync(folder + '/stopped-' + family.length, ''); process.exit(0); });
-if (family.length > 1) spawn(process.execPath, [process.argv[1], folder, ...family.slice(1)], { stdio: 'ignore' });
-writeFileSync(folder + '/pid-' + family.length, String(process.pid));
-setInterval(() => {}, 1000);`;
+folder=$1; shift
+if [ "$1" = stubborn ]; then trap ':' TERM
+else trap ': > "$folder/stopped-$#"; exit 0' TERM; fi
+if [ $# -gt 1 ]; then (shift; exec sh "$0" "$folder" "$@") >/dev/null 2>&1 & fi
+echo $$ > "$folder/pid-$#"
+while :; do sleep 0.05; done`;
 
 const alive = (pid) => {
 	try {
@@ -60,12 +61,14 @@ const alive = (pid) => {
 };
 
 test('on a timeout every process of the family stops, asked first and forced when it refuses', async () => {
+	// Without /proc every process would read as stopped.
+	expect(existsSync('/proc/self/status'), 'this test needs Linux /proc').toBe(true);
 	await fc.assert(
 		fc.asyncProperty(fc.array(fc.constantFrom('willing', 'stubborn'), { minLength: 1, maxLength: 3 }), async (family) => {
 			const directory = folder();
-			const script = join(directory, 'member.mjs');
+			const script = join(directory, 'member.sh');
 			writeFileSync(script, MEMBER);
-			const result = await runBrowserProcess(process.execPath, [script, directory, ...family], { timeoutMs: 1500 });
+			const result = await runBrowserProcess('sh', [script, directory, ...family], { timeoutMs: 1500 });
 			const files = readdirSync(directory);
 			const pids = files.filter((file) => file.startsWith('pid-')).map((file) => Number(readFileSync(join(directory, file), 'utf8')));
 			try {

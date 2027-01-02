@@ -10,6 +10,7 @@ const history = 'How far back to analyze comments on Synthetic Channel';
 const ONE_COLUMN = 1020;
 
 test('Tab follows the layout of the channel overview at any width, and pausing can be undone', async ({ app, page, context }) => {
+	test.setTimeout(900_000);
 	await context.addCookies([{ name: 'moderaty_session', value: app.token, url: app.baseURL, httpOnly: true, sameSite: 'Lax' }]);
 	await fc.assert(
 		fc.asyncProperty(fc.boolean().chain((wide) => fc.record({ wide: fc.constant(wide), width: wide ? fc.integer({ min: ONE_COLUMN + 1, max: 1920 }) : fc.integer({ min: 360, max: ONE_COLUMN }) })), async ({ wide, width }) => {
@@ -36,6 +37,6 @@ test('Tab follows the layout of the channel overview at any width, and pausing c
 			await resume.click();
 			await expect(page.getByRole('button', { name: pause })).toBeVisible();
 		}),
-		{ numRuns: 4, examples: [[{ wide: true, width: 1280 }], [{ wide: false, width: 390 }]] }
+		{ numRuns: 100 }
 	);
 });

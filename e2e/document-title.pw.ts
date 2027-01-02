@@ -20,13 +20,21 @@ function onlyTitle(html: string, path: string) {
 }
 
 test('every public page is served with one title of its own', async ({ app, request }) => {
-	const titles = new Map<string, string>();
-	for (const path of await publicPaths(request, app.baseURL)) {
-		const response = await request.get(`${app.baseURL}${path}`);
-		expect(response.status(), path).toBe(200);
-		titles.set(path, onlyTitle(await response.text(), path));
-	}
-	expect(new Set(titles.values()).size).toBe(titles.size);
+	test.setTimeout(600_000);
+	const paths = await publicPaths(request, app.baseURL);
+	// Every page in each case, in any order: a title must not depend on what was served before it.
+	await fc.assert(
+		fc.asyncProperty(fc.shuffledSubarray(paths, { minLength: paths.length }), async (order) => {
+			const titles = new Set<string>();
+			for (const path of order) {
+				const response = await request.get(`${app.baseURL}${path}`);
+				expect(response.status(), path).toBe(200);
+				titles.add(onlyTitle(await response.text(), path));
+			}
+			expect(titles.size).toBe(paths.length);
+		}),
+		{ numRuns: 100 }
+	);
 });
 
 test('an address that does not exist is a 404 with one title', async ({ app, request }) => {
@@ -37,19 +45,20 @@ test('an address that does not exist is a 404 with one title', async ({ app, req
 			expect(response.status(), path).toBe(404);
 			onlyTitle(await response.text(), path);
 		}),
-		{ numRuns: 15 }
+		{ numRuns: 100 }
 	);
 });
 
 test('moving between pages by link always leaves the one title the next page is served with', async ({ app, page, request }) => {
+	test.setTimeout(600_000);
 	const known = new Set(await publicPaths(request, app.baseURL));
 	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.goto(`${app.baseURL}/`);
+	await page.waitForLoadState('networkidle');
+	// A full load would pass without the client-side navigation this is about.
+	await page.evaluate(() => Object.assign(window, { stayed: true }));
 	await fc.assert(
 		fc.asyncProperty(fc.array(fc.nat(), { minLength: 2, maxLength: 4 }), async (picks) => {
-			await page.goto(`${app.baseURL}/`);
-			await page.waitForLoadState('networkidle');
-			// A full load would pass without the client-side navigation this is about.
-			await page.evaluate(() => Object.assign(window, { stayed: true }));
 			for (const pick of picks) {
 				const here = new URL(page.url()).pathname;
 				const links = page.locator('footer a[href^="/"]');
@@ -57,6 +66,8 @@ test('moving between pages by link always leaves the one title the next page is 
 				const reachable = hrefs.flatMap((href, index) => (known.has(href) && href !== here ? [{ href, index }] : []));
 				const next = reachable[pick % reachable.length];
 				if (!next) throw new Error(`no link leads on from ${here}`);
+				// Brings the footer into view at once, without waiting out the smooth scroll of the last move.
+				await links.nth(next.index).evaluate((link) => link.scrollIntoView({ behavior: 'instant', block: 'center' }));
 				await links.nth(next.index).click();
 				await page.waitForURL(`${app.baseURL}${next.href}`);
 				await expect(page.locator('head title')).toHaveCount(1);
@@ -65,6 +76,6 @@ test('moving between pages by link always leaves the one title the next page is 
 				expect(await page.evaluate(() => 'stayed' in window)).toBe(true);
 			}
 		}),
-		{ numRuns: 3 }
+		{ numRuns: 100 }
 	);
 });
