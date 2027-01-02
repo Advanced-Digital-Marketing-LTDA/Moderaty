@@ -20,6 +20,9 @@ vi.mock('$app/state', () => ({
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn() }));
 vi.mock('$lib/tools/ruleTester.worker?worker', () => ({ default: class {} }));
 
+// Late enough that every dated page is live, so PUBLIC_PAGES is the whole list.
+vi.useFakeTimers({ toFake: ['Date'], now: new Date('2999-01-01T12:00:00Z') });
+
 const trimmed = (path: string) => (path.length > 1 ? path.replace(/\/$/, '') : path);
 
 // Every page outside the signed-in app, by the address it serves.
@@ -136,7 +139,7 @@ test('every public page is offered to search engines and language models, and ed
 		fc.property(origin, (configured) => {
 			state.env.APP_URL = configured;
 			const listed = [...sitemapXml().matchAll(/<loc>(.*?)<\/loc>/g)].map((match) => match[1]);
-			expect(listed).toEqual(livePages(new Date()).map((path) => new URL(path, configured).href));
+			expect(listed).toEqual(PUBLIC_PAGES.map((path) => new URL(path, configured).href));
 			const index = llmsTxt();
 			for (const url of listed) expect(index).toContain(`](${url})`);
 		})
