@@ -1,4 +1,4 @@
-<!-- Copyright (C) 2026 Advanced Digital Marketing LTDA. Licensed under PolyForm Shield 1.0.0. See LICENSE. -->
+<!-- Copyright (C) 2026 Advanced Digital Marketing LTDA. Licensed under PolyForm Noncommercial 1.0.0. See LICENSE. -->
 <script lang="ts">
 	import Nav from '$lib/components/landing/Nav.svelte';
 	import SkipLink from '$lib/components/landing/SkipLink.svelte';
@@ -232,7 +232,7 @@
 		<div class="plans">
 			<article class="plan-card">
 				<h3>Self-hosted</h3>
-				<p><strong>$0 from Moderaty.</strong> Run the source-available software on your own infrastructure and provide your OpenAI key. Provider and API costs are separate.</p>
+				<p><strong>$0 from Moderaty.</strong> Run the source-available software on your own infrastructure, for noncommercial use, and provide your OpenAI key. Provider and API costs are separate.</p>
 				<a href={sourceReadme} target="_blank" rel="noopener">Read the source and self-hosting notes.</a>
 			</article>
 			<article class="plan-card">

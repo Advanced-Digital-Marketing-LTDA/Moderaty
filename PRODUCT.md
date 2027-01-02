@@ -41,9 +41,9 @@ community's own norms (plain keyword/regex/blocked-user rules) with AI scoring
 as a second opinion and route uncertain decisions to review. DB-before-remote
 action recording, bounded checkpointed cron runs, and crash reconciliation are
 durability safeguards, not a verified guarantee that no enforcement action can
-ever be lost or doubled. Moderaty is source-available under the PolyForm Shield
-License 1.0.0, with commercial licensing available (see `COMMERCIAL.md`), and
-can be self-hosted with dry-run mode and a full audit log instead of a black box.
+ever be lost or doubled. Moderaty is source-available under the PolyForm
+Noncommercial License 1.0.0, with commercial licensing available (see
+`COMMERCIAL.md`), and can be self-hosted for noncommercial use with dry-run mode and a full audit log instead of a black box.
 
 Category line: "Comment protection for YouTube creators."
 
@@ -108,7 +108,7 @@ Category line: "Comment protection for YouTube creators."
 - Disengagement-fighter line (top of funnel): "'Just don't read the comments'
   is not a strategy. It's a surrender."
 - Voice: protective, plain-English, on the creator's side.
-- License: PolyForm Shield License 1.0.0 with commercial licensing option
+- License: PolyForm Noncommercial License 1.0.0 with commercial licensing option
   (see `COMMERCIAL.md`); copyright
   Andrew Philip Weilbacher; license header required on new source/doc files.
 

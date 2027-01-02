@@ -236,8 +236,8 @@
 			<p class="plan-tag">Self-hosted</p>
 			<p class="plan-price">$0 <span>Moderaty subscription</span></p>
 			<p>
-				Run the source-available software on your own infrastructure under the
-				PolyForm Shield 1.0.0 license. Supply your own OpenAI API key for AI
+				Run the source-available software on your own infrastructure, for
+				noncommercial use, under the PolyForm Noncommercial 1.0.0 license. Supply your own OpenAI API key for AI
 				features. Infrastructure and API costs are separate.
 			</p>
 			<a href={GITHUB_URL} target="_blank" rel="noopener noreferrer" data-moderaty-event="source_click" data-moderaty-placement="plan_self_hosted">View the source on GitHub <span aria-hidden="true">↗</span></a>

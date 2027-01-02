@@ -1,7 +1,7 @@
 # Moderaty
 
 Moderaty is a source-available YouTube comment protection platform for creators,
-licensed under [PolyForm Shield License 1.0.0](LICENSE). It checks comments
+licensed under [PolyForm Noncommercial License 1.0.0](LICENSE). It checks comments
 and replies on connected channels, applies your rules before AI, and sends uncertain
 decisions to a human review queue.
 
@@ -81,7 +81,7 @@ replies, posts, or changes a comment's moderation.
 
 ## Plans, credits and teams
 
-Self-hosted Moderaty costs nothing from Moderaty; infrastructure and OpenAI
+Self-hosted Moderaty costs nothing from Moderaty for noncommercial use; infrastructure and OpenAI
 charges are yours. The hosted service has three paid routes, with current prices
 on the public pricing page:
 
@@ -312,14 +312,9 @@ production one. Never enable them on `moderaty-prod`.
 
 Moderaty is source-available under a dual-license model:
 
-- **PolyForm Shield 1.0.0:** [LICENSE](LICENSE) — free to use, self-host,
-  modify, and distribute, including for commercial purposes, provided that
-  you do not use Moderaty to provide a product or service that competes with
-  Moderaty or another product or service provided by Advanced Digital
-  Marketing LTDA using Moderaty.
-- **Commercial license:** available for competing hosted services,
-  competing white-label products, competing SaaS offerings, or other uses
-  not permitted by the PolyForm Shield License.
+- **PolyForm Noncommercial 1.0.0:** [LICENSE](LICENSE) — free to use,
+  self-host, modify, and distribute for noncommercial purposes.
+- **Commercial license:** needed for commercial use.
 
 For commercial licensing, contact
 [contact@Moderaty.com](mailto:contact@Moderaty.com).

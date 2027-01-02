@@ -167,7 +167,7 @@ export function llmsTxt(): string {
 		'> on a later check instead. Replies are checked on channels where the owner has turned on reply moderation.',
 		'> Live chat moderation is coming soon. Until it ships, live chat is outside this scope. Separate sweeps of YouTube-held or spam comments are also outside',
 		'> this scope. An optional read-only feedback digest groups recurring viewer feedback.',
-		'> Moderaty is source-available under PolyForm Shield License 1.0.0.',
+		'> Moderaty is source-available under PolyForm Noncommercial License 1.0.0.',
 		'',
 		'## Product',
 		'',

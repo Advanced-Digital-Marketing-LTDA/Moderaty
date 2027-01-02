@@ -23,7 +23,7 @@ export const PRICING_FAQ_ENTRIES: { q: string; a: string; link?: { href: string;
 	},
 	{
 		q: 'Why is self-hosting free?',
-		a: 'Self-hosted Moderaty costs $0 from Moderaty under the source-available PolyForm Shield 1.0.0 license. The license excludes using the software to provide a competing product. You provide your own hosting and OpenAI API key. Your infrastructure provider and OpenAI charge separately, and those costs vary by provider, setup, and use.'
+		a: 'Self-hosted Moderaty costs $0 from Moderaty for noncommercial use under the source-available PolyForm Noncommercial 1.0.0 license. Commercial use needs a commercial license from us. You provide your own hosting and OpenAI API key. Your infrastructure provider and OpenAI charge separately, and those costs vary by provider, setup, and use.'
 	},
 	{
 		q: 'What happens when my 900 AI classifications run out?',
@@ -31,7 +31,7 @@ export const PRICING_FAQ_ENTRIES: { q: string; a: string; link?: { href: string;
 	},
 	{
 		q: 'Which one should I pick?',
-		a: 'Choose hosted monthly if you want Moderaty to run the service and handle the AI key. Choose lifetime if you want hosted access without a monthly subscription and can provide an OpenAI key. Self-host if you can operate the infrastructure and want to manage your own key and deployment. Contact us for custom or volume pricing.'
+		a: 'Choose hosted monthly if you want Moderaty to run the service and handle the AI key. Choose lifetime if you want hosted access without a monthly subscription and can provide an OpenAI key. Self-host if your use is noncommercial, you can operate the infrastructure and you want to manage your own key and deployment. Contact us for custom or volume pricing.'
 	},
 	{
 		q: 'Can I get a refund?',

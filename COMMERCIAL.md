@@ -1,58 +1,28 @@
 # Moderaty Commercial Licensing
 
 Moderaty is source-available under the
-[PolyForm Shield License 1.0.0](LICENSE).
+[PolyForm Noncommercial License 1.0.0](LICENSE).
 
-## Free Use
+## Noncommercial Use
 
-You may use Moderaty under the PolyForm Shield License, including for
-commercial purposes, provided your use complies with that license.
+You may use, change and share Moderaty for any noncommercial purpose, under
+the terms of that license. Personal study, hobby projects, and use by
+charities, schools, public research organizations and government
+institutions are examples.
 
-Examples of uses that generally do not require a separate commercial
-license include:
+## Commercial Use
 
-- self-hosting Moderaty for yourself;
-- self-hosting Moderaty for your business;
-- modifying Moderaty for your own use;
-- using Moderaty internally in a commercial organization; and
-- using Moderaty in connection with products or services that do not
-  compete with Moderaty or products or services offered by
-  Advanced Digital Marketing LTDA using Moderaty.
+Commercial use needs a commercial license. Examples:
 
-## Competing Products and Services
-
-PolyForm Shield does not grant permission to use Moderaty to provide a
-product that competes with Moderaty or with a product or service provided
-by Advanced Digital Marketing LTDA using Moderaty.
-
-This can include, depending on the circumstances:
-
-- offering a competing hosted Moderaty service;
-- launching a competing SaaS product based on Moderaty;
-- providing Moderaty under another brand as a competing product;
-- selling a competing content-moderation platform based on Moderaty; or
-- otherwise offering Moderaty as a practical substitute for our products
-  or services.
-
-PolyForm Shield treats products as potentially competing even when they
-use different interfaces, platforms, or technologies, and even when the
-competing product is provided free of charge.
+- running Moderaty for your business;
+- using Moderaty internally in a commercial organization;
+- selling Moderaty, or a product or service based on it; and
+- offering Moderaty as a hosted service.
 
 ## Commercial License
 
-If your intended use is not permitted under PolyForm Shield, Advanced
-Digital Marketing LTDA may grant those rights under a separate commercial
-license.
-
-Commercial licenses may permit:
-
-- competing hosted services;
-- white-label competing products;
-- SaaS offerings;
-- OEM arrangements;
-- reseller arrangements;
-- proprietary commercial deployments; or
-- other uses specifically agreed to in writing.
+Advanced Digital Marketing LTDA may grant commercial rights under a separate
+written license.
 
 Commercial licensing:
 
@@ -65,7 +35,7 @@ Moderaty.
 
 You may therefore choose between:
 
-1. **Self-hosting** Moderaty under PolyForm Shield; or
+1. **Self-hosting** Moderaty for noncommercial use under PolyForm Noncommercial; or
 2. **Using our hosted service** under the applicable subscription terms.
 
 Copyright (C) 2026 Advanced Digital Marketing LTDA.

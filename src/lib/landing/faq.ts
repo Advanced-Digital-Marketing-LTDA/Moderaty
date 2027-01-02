@@ -7,7 +7,7 @@ export type FaqEntry = { q: string; a: string };
 const FAQ_COPY: [question: string, answer: string][] = [
 	[
 		'What is Moderaty?',
-		"Moderaty checks published comments and replies on connected, active YouTube channels in background batches. Protected handles skip rules and AI. AI screening and scoring check what your rules leave, and custom rules are optional; uncertain results and scoring failures go to your review queue. If a check runs out of time, unfinished comments retry on a later check instead. Replies are checked on channels where the owner has turned on reply moderation. A separate sweep of YouTube's held-for-review or spam queues is outside the current scanning scope. Live chat moderation is coming soon, and until then it is outside this scope. It's source-available and costs $0 from Moderaty to self-host under PolyForm Shield License 1.0.0, subject to its commercial restrictions."
+		"Moderaty checks published comments and replies on connected, active YouTube channels in background batches. Protected handles skip rules and AI. AI screening and scoring check what your rules leave, and custom rules are optional; uncertain results and scoring failures go to your review queue. If a check runs out of time, unfinished comments retry on a later check instead. Replies are checked on channels where the owner has turned on reply moderation. A separate sweep of YouTube's held-for-review or spam queues is outside the current scanning scope. Live chat moderation is coming soon, and until then it is outside this scope. It's source-available and costs $0 from Moderaty to self-host for noncommercial use under PolyForm Noncommercial License 1.0.0."
 	],
 	[
 		'Will Moderaty ban my real fans?',
@@ -35,11 +35,11 @@ const FAQ_COPY: [question: string, answer: string][] = [
 	],
 	[
 		'What YouTube account access does Moderaty need?',
-		'Google\'s standard YouTube permission, the youtube.force-ssl scope; YouTube offers no comments-only permission. Moderaty uses it only to read and moderate comments on the channels you connect, to read your videos\' titles and descriptions as context for the AI\'s tone analysis, and, during setup, to list the channels your Google account owns (titles and IDs) so you can pick which one to connect. If you own several, that list is held briefly in an encrypted cookie while you choose, then discarded. Nothing else. The code is source-available under PolyForm Shield, so you can verify exactly what it does with that access.'
+		'Google\'s standard YouTube permission, the youtube.force-ssl scope; YouTube offers no comments-only permission. Moderaty uses it only to read and moderate comments on the channels you connect, to read your videos\' titles and descriptions as context for the AI\'s tone analysis, and, during setup, to list the channels your Google account owns (titles and IDs) so you can pick which one to connect. If you own several, that list is held briefly in an encrypted cookie while you choose, then discarded. Nothing else. The code is source-available under PolyForm Noncommercial, so you can verify exactly what it does with that access.'
 	],
 	[
 		'Is Moderaty really free?',
-		'Self-hosted Moderaty costs $0 from Moderaty under the source-available PolyForm Shield license; infrastructure and OpenAI charges are separate. Hosted is $9 a month with 900 AI classifications shared by moderation scoring and enabled feedback digests, or $49 once for one of 1,000 lifetime places, using your own OpenAI key.'
+		'Self-hosted Moderaty costs $0 from Moderaty for noncommercial use under the source-available PolyForm Noncommercial license; infrastructure and OpenAI charges are separate. Hosted is $9 a month with 900 AI classifications shared by moderation scoring and enabled feedback digests, or $49 once for one of 1,000 lifetime places, using your own OpenAI key.'
 	],
 	[
 		'How is Moderaty different from CommentShark or YouTube Studio?',

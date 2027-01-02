@@ -275,8 +275,8 @@
 		</li>
 		<li>
 			<strong>Self-hosted:</strong> use your own infrastructure and service credentials.
-			Moderaty is source-available under <a href={POLYFORM_URL}>PolyForm Shield</a>, with
-			commercial restrictions. Free self-hosting does not cover your hosting or provider costs.
+			Moderaty is source-available under <a href={POLYFORM_URL}>PolyForm Noncommercial</a>, for
+			noncommercial use. Free self-hosting does not cover your hosting or provider costs.
 		</li>
 	</ul>
 	<p>

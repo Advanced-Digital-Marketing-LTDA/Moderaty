@@ -16,6 +16,13 @@ export type LegalDoc = {
 };
 
 export const LEGAL_EFFECTIVE_DATE = '11 October 2026';
+// 1.26: LICENSE SWAP — the free self-hosted version is now for noncommercial
+// use under the PolyForm Noncommercial License 1.0.0 (Terms §6.1(a); footer,
+// FAQ, pricing, and the license link updated to match the LICENSE file).
+// §17.5 lets holders of lifetime plans bought under 1.24 or 1.25 keep the
+// last PolyForm Shield version. Material change: users without a 1.26
+// consent row are routed back through /consent. The effective date constant
+// is unchanged pending the owner's publication date.
 // 1.25: CREDIT PERSISTENCE — Terms §6.1(d) now states that purchased comment
 // credits, whether bought as a bundle or through automatic top-up, do not
 // expire (MD-126). Billing already worked this way. Material change: users
@@ -127,7 +134,7 @@ export const LEGAL_EFFECTIVE_DATE = '11 October 2026';
 // previously named only name, e-mail, purchase history, and tax ID.
 // Material change: users without a 1.17 consent row are routed back
 // through /consent.
-export const LEGAL_VERSION = '1.25';
+export const LEGAL_VERSION = '1.26';
 export const LEGAL_KICKER = 'YouTube Comment Moderation Service';
 
 /**

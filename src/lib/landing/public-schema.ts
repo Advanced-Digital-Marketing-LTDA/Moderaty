@@ -12,7 +12,7 @@ function publicOffers(home: string, organizationId: string) {
 		{
 			...common, '@id': new URL('/pricing#self-hosted-offer', home).href,
 			name: 'Self-hosted', price: '0',
-			description: 'Self-hosted Moderaty costs $0 from Moderaty under the source-available PolyForm Shield 1.0.0 license. You provide your own infrastructure and your own OpenAI key. Infrastructure and OpenAI charges are separate.'
+			description: 'Self-hosted Moderaty costs $0 from Moderaty for noncommercial use under the source-available PolyForm Noncommercial 1.0.0 license. You provide your own infrastructure and your own OpenAI key. Infrastructure and OpenAI charges are separate.'
 		},
 		{
 			...common, '@id': new URL('/pricing#hosted-offer', home).href,

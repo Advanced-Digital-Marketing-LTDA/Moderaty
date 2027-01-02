@@ -95,7 +95,7 @@
 		<li><strong>Insights.</strong> It scores sentiment, tags comments, charts trends and emails you when negative comments pass a threshold you set.</li>
 		<li><strong>Reach.</strong> It has a REST API, a connector for Claude, email approval and push notifications from an installable web app.</li>
 		<li><strong>Rule controls.</strong> Rules can be limited to chosen videos, delayed, exported and imported.</li>
-		<li><strong>A free hosted plan.</strong> Free is 3 rules and 20 actions a month, with no card. Moderaty's hosted service has one free dry run in total; self-hosting is free.</li>
+		<li><strong>A free hosted plan.</strong> Free is 3 rules and 20 actions a month, with no card. Moderaty's hosted service has one free dry run in total; self-hosting is free for noncommercial use.</li>
 	</ul>
 
 	<h2 id="moderaty-stronger" tabindex="-1">Where Moderaty is stronger</h2>
@@ -105,7 +105,7 @@
 		<li><strong>Screening beyond keywords.</strong> AI moderation scoring covers harm categories, an optional tone pass looks for demeaning or sarcastic comments, and a jailbreak screen holds suspicious comments for you. The tone and jailbreak signals only ever hold a comment for your review.</li>
 		<li><strong>Preview before it acts.</strong> A dry run covers 1, 3, 6, 12 or 24 months of past comments and changes nothing on YouTube. A history scan can then moderate that window for real.</li>
 		<li><strong>Undo.</strong> Hold and reject actions can be restored from the activity log. Delete is permanent, and so is a ban.</li>
-		<li><strong>Ownership.</strong> You can self-host it for free, or buy lifetime hosted access for $49 once. Top-up credits stay on your balance. Commenter handles in the log are erased after 30 days.</li>
+		<li><strong>Ownership.</strong> You can self-host it for free for noncommercial use, or buy lifetime hosted access for $49 once. Top-up credits stay on your balance. Commenter handles in the log are erased after 30 days.</li>
 	</ul>
 
 	<h2 id="neither" tabindex="-1">What neither tool does</h2>
@@ -138,7 +138,7 @@
 	<h3>Can Moderaty reply to comments?</h3>
 	<p>No. Moderaty moderates published comments and replies, and it never writes a reply.</p>
 	<h3>Does Moderaty have a free plan?</h3>
-	<p>Self-hosting is free from Moderaty, and you pay your own infrastructure and OpenAI costs. On the hosted service, an unpaid account gets one free dry run in total, which scores the newest 100 comments. See the <a href="/pricing">pricing page</a>.</p>
+	<p>Self-hosting is free from Moderaty for noncommercial use, and you pay your own infrastructure and OpenAI costs. On the hosted service, an unpaid account gets one free dry run in total, which scores the newest 100 comments. See the <a href="/pricing">pricing page</a>.</p>
 	<h3>How does Moderaty decide what to hold?</h3>
 	<p>Protected handles are approved first, then your rules apply, then a jailbreak screen, AI scoring and an optional tone pass. Uncertain comments go to your review queue. The <a href="/how-it-works/">how it works page</a> has the full order.</p>
 

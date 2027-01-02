@@ -95,7 +95,7 @@ export const COMPARISON_ROWS = [
 	{
 		topic: 'Cost',
 		studio: 'Built into YouTube Studio.',
-		moderaty: `Self-hosted $0 from Moderaty, hosted $${MONTHLY_PLAN_USD} a month, or lifetime $49 once.`
+		moderaty: `Self-hosted $0 from Moderaty for noncommercial use, hosted $${MONTHLY_PLAN_USD} a month, or lifetime $49 once.`
 	}
 ] as const;
 
@@ -119,7 +119,7 @@ export const MODERATY_OPTIONS = [
 		name: 'Self-hosted',
 		price: '$0 from Moderaty',
 		alsoPay: 'Your hosting and your OpenAI API usage',
-		get: 'The source-available software under PolyForm Shield 1.0.0. You run and update it.'
+		get: 'The source-available software for noncommercial use under PolyForm Noncommercial 1.0.0. You run and update it.'
 	},
 	{
 		name: 'Hosted monthly',

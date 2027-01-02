@@ -27,7 +27,7 @@
 	const socialImage = $derived(new URL('/og.png', pageUrl).href);
 	const socialTitle = 'Protection, priced like a utility.';
 	const socialDescription =
-		'Self-hosted Moderaty costs $0 from Moderaty under the source-available PolyForm Shield license; infrastructure and OpenAI charges are separate. Hosted: $9 a month for 900 AI classifications shared by moderation scoring and feedback digests, or $49 once for lifetime hosting (1,000 lifetime places, your own OpenAI key).';
+		'Self-hosted Moderaty costs $0 from Moderaty for noncommercial use under the source-available PolyForm Noncommercial license; infrastructure and OpenAI charges are separate. Hosted: $9 a month for 900 AI classifications shared by moderation scoring and feedback digests, or $49 once for lifetime hosting (1,000 lifetime places, your own OpenAI key).';
 	const softwareApplication = $derived(publicSoftwareSchema(pageUrl, socialDescription));
 
 	const faqPage = {
@@ -45,7 +45,7 @@
 	<title>YouTube Comment Moderation Pricing | Moderaty</title>
 	<meta
 		name="description"
-		content={`Self-hosted Moderaty costs $0 from us. Hosted is $${MONTHLY_PLAN_USD} a month for ${INCLUDED_COMMENTS} AI classifications, or $49 once for lifetime hosting with your own OpenAI key.`}
+		content={`Self-hosted Moderaty costs $0 from us for noncommercial use. Hosted is $${MONTHLY_PLAN_USD} a month for ${INCLUDED_COMMENTS} AI classifications, or $49 once for lifetime hosting with your own OpenAI key.`}
 	/>
 	<meta property="og:type" content="website" />
 	<meta property="og:site_name" content="Moderaty" />

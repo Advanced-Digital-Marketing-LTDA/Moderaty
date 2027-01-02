@@ -8,7 +8,7 @@ tags: [billing, payments]
 depends-on: [persistence-boundary]
 ---
 
-<!-- Copyright Andrew Philip Weilbacher; PolyForm Shield License 1.0.0. See LICENSE. -->
+<!-- Copyright Andrew Philip Weilbacher; PolyForm Noncommercial License 1.0.0. See LICENSE. -->
 
 ## Responsibility
 

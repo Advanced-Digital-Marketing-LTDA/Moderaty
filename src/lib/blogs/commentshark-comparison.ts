@@ -50,7 +50,7 @@ export const COMMENTSHARK_ACTION_PACKS = [
 
 // Moderaty's own numbers come from the plan constants, so this page cannot drift from the pricing page.
 export const MODERATY_PLANS = [
-	{ name: 'Self-hosted', price: '$0 from Moderaty', covers: 'Your own infrastructure and OpenAI key; their charges are separate.' },
+	{ name: 'Self-hosted', price: '$0 from Moderaty', covers: 'Noncommercial use, on your own infrastructure and OpenAI key; their charges are separate.' },
 	{ name: 'Hosted monthly', price: `$${MONTHLY_PLAN_USD} a month`, covers: `${INCLUDED_COMMENTS} AI classifications shared by moderation scoring and enabled feedback digests. Unused monthly allowance does not carry over.` },
 	{ name: 'Top-up credits', price: TOP_UP_BUNDLES_COPY, covers: 'Purchased credits stay on your balance until used.' },
 	{ name: 'Lifetime', price: '$49 once', covers: '1,000 lifetime places, hosted access with your own OpenAI key.' }
@@ -114,7 +114,7 @@ export const COMPARISON_ROWS = [
 	},
 	{
 		topic: 'Self-hosting',
-		moderaty: 'Yes, free under the PolyForm Shield license.',
+		moderaty: 'Yes, free for noncommercial use under the PolyForm Noncommercial license.',
 		commentshark: 'Described as a hosted service; no self-hosted option appears on its site.'
 	}
 ] as const;

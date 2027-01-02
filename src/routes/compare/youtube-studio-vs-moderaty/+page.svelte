@@ -170,7 +170,7 @@
 	</TableScroll>
 	<p>One credit covers one AI moderation score, and a digest classification uses another. Rule matches and protected handles use no moderation credit. When credits run out, AI scoring pauses and your rules and protected handles keep working.</p>
 	<p>Say a month brings 900 moderation scores and 100 digest classifications. That uses the full allowance plus one 500-credit bundle: $29.40 including the subscription, with 400 purchased credits left on your balance.</p>
-	<p>Pick self-hosted if you can run a server and want to manage your own key. Pick hosted monthly if you want Moderaty to run the service and supply the AI key. Pick lifetime if you want hosted access with no monthly bill and can provide an OpenAI key. You can get a full refund within 7 days of any charge. The <a href="/pricing">pricing page</a> has current offers and availability.</p>
+	<p>Pick self-hosted if your use is noncommercial, you can run a server and you want to manage your own key. Pick hosted monthly if you want Moderaty to run the service and supply the AI key. Pick lifetime if you want hosted access with no monthly bill and can provide an OpenAI key. You can get a full refund within 7 days of any charge. The <a href="/pricing">pricing page</a> has current offers and availability.</p>
 
 	<h2 id="sources" tabindex="-1">{heading.sources}</h2>
 	<p>Every YouTube Studio fact on this page was read from the YouTube Help pages below on <time datetime={YOUTUBE_STUDIO_RETRIEVED}>{YOUTUBE_STUDIO_RETRIEVED}</time>.</p>
@@ -188,7 +188,7 @@
 	<h3>Can I undo a Moderaty action?</h3>
 	<p>You can restore held and rejected comments from the audit log. Deletions are permanent, and Moderaty cannot lift a ban.</p>
 	<h3>How much does Moderaty cost?</h3>
-	<p>Self-hosting is $0 from Moderaty, and you pay your own hosting and OpenAI costs. Hosted is ${MONTHLY_PLAN_USD} a month with {INCLUDED_COMMENTS} AI classifications. Lifetime is $49 once, on your own OpenAI key.</p>
+	<p>Self-hosting for noncommercial use is $0 from Moderaty, and you pay your own hosting and OpenAI costs. Hosted is ${MONTHLY_PLAN_USD} a month with {INCLUDED_COMMENTS} AI classifications. Lifetime is $49 once, on your own OpenAI key.</p>
 	<h3>Does Moderaty reply to comments?</h3>
 	<p>No. Moderaty never writes replies or posts as you.</p>
 
