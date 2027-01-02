@@ -3,7 +3,8 @@ import * as fc from 'fast-check';
 import { createRawSnippet } from 'svelte';
 import { render } from 'svelte/server';
 import { expect, test, vi } from 'vitest';
-import { PUBLIC_BLOG_ROUTE_IDS, PUBLIC_PAGES, canonicalUrl, llmsTxt, sitemapXml } from '$lib/server/siteIndex';
+import { PUBLIC_BLOG_ROUTE_IDS, PUBLIC_PAGES, canonicalUrl, livePages, llmsTxt, sitemapXml } from '$lib/server/siteIndex';
+import { SCHEDULED_PAGES } from '$lib/server/scheduledPages';
 import { YOUTUBE_COMMENT_SEARCHER } from '$lib/tools/youtube-comment-search-content';
 import { COMMENTSHARK_COMPARISON } from '$lib/blogs/commentshark-comparison';
 import { GUIDES_INDEX } from '$lib/blogs/guides-index';
@@ -31,6 +32,7 @@ function draw(path: string, origin: string) {
 	const data = {
 		locale: 'en',
 		canonical: canonicalUrl(path),
+		livePages: livePages(new Date()),
 		siteOrigin: origin,
 		sent: false,
 		optInText: 'opt in',
@@ -127,14 +129,14 @@ test('no link on a public page is broken, insecure to follow, or tied to the pro
 	);
 });
 
-test('every public page is offered to search engines and language models, and editorial and legal pages need no database', () => {
-	// These read a session or the database.
-	const needDatabase = ['/', '/pricing', '/contact', '/login', YOUTUBE_COMMENT_SEARCHER.path];
+test('every live public page is offered to search engines and language models, and editorial and legal pages need no database', () => {
+	// These read a session or the database, or are dated pages, which may.
+	const needDatabase = ['/', '/pricing', '/contact', '/login', YOUTUBE_COMMENT_SEARCHER.path, ...SCHEDULED_PAGES.map((page) => page.path)];
 	fc.assert(
 		fc.property(origin, (configured) => {
 			state.env.APP_URL = configured;
 			const listed = [...sitemapXml().matchAll(/<loc>(.*?)<\/loc>/g)].map((match) => match[1]);
-			expect(listed).toEqual(PUBLIC_PAGES.map((path) => new URL(path, configured).href));
+			expect(listed).toEqual(livePages(new Date()).map((path) => new URL(path, configured).href));
 			const index = llmsTxt();
 			for (const url of listed) expect(index).toContain(`](${url})`);
 		})

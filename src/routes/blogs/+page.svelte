@@ -1,5 +1,6 @@
 <script lang="ts">
 	import BlogMeta from '$lib/components/blogs/BlogMeta.svelte';
+	import PublishedPages from '$lib/components/blogs/PublishedPages.svelte';
 	import { HATE_COMMENTS } from '$lib/blogs/hate-comments';
 	import { SPAM_COMMENTS } from '$lib/blogs/spam-comments';
 	import type { PageData } from './$types';
@@ -22,3 +23,4 @@
 	<h2><a href={SPAM_COMMENTS.path}>{SPAM_COMMENTS.title}</a></h2>
 	<p>{SPAM_COMMENTS.description}</p>
 </article>
+<PublishedPages pages={data.published} />

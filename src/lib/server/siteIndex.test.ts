@@ -6,7 +6,7 @@ const ORIGIN = 'https://moderaty.example';
 const mocks = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
 vi.mock('$env/dynamic/private', () => ({ env: mocks.env }));
 vi.mock('$app/state', () => ({
-	page: { data: { locale: 'en', canonical: 'https://moderaty.example/' }, url: new URL('https://moderaty.example/') },
+	page: { data: { locale: 'en', canonical: 'https://moderaty.example/', livePages: [] }, url: new URL('https://moderaty.example/') },
 	navigating: { to: null }
 }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn() }));
@@ -15,7 +15,7 @@ vi.mock('$lib/tools/ruleTester.worker?worker', () => ({ default: class {} }));
 import { GET as llmsGet } from '../../routes/llms.txt/+server';
 import { GET as robotsGet } from '../../routes/robots.txt/+server';
 import { GET as sitemapGet } from '../../routes/sitemap.xml/+server';
-import { canonicalUrl, isNoIndexRoute, llmsTxt, PUBLIC_BLOG_ROUTE_IDS, PUBLIC_PAGES, robotsTxt, sitemapXml } from './siteIndex';
+import { canonicalUrl, isNoIndexRoute, livePages, llmsTxt, PUBLIC_BLOG_ROUTE_IDS, PUBLIC_PAGES, robotsTxt, sitemapXml } from './siteIndex';
 import './testarbitraries';
 
 const routeId = (file: string) => file.replace('../../routes', '').replace(/\/\+[^/]*$/, '') || '/';
@@ -45,10 +45,10 @@ const siteArb = fc
 
 const BUILDERS = [robotsTxt, sitemapXml, llmsTxt, () => canonicalUrl('/pricing')];
 const locations = (xml: string) => [...xml.matchAll(/<url><loc>([^<]*)<\/loc><\/url>/g)].map(([, url]) => url);
-/** The paths the sitemap lists: one for every public page. */
+/** The paths the sitemap lists: one for every live public page. */
 function sitemapPaths() {
 	const paths = locations(sitemapXml()).map((url) => url.slice(ORIGIN.length));
-	expect(paths).toHaveLength(PUBLIC_PAGES.length);
+	expect(paths).toHaveLength(livePages(new Date()).length);
 	return paths;
 }
 const links = (markdown: string) => [...markdown.matchAll(/^- \[([^\]]+)\]\(([^)]+)\)/gm)].map(([, name, url]) => ({ name, url }));
@@ -57,14 +57,14 @@ beforeEach(() => {
 	mocks.env.APP_URL = ORIGIN;
 });
 
-test('the sitemap lists every public page once, under the configured address', () => {
+test('the sitemap lists every live public page once, under the configured address', () => {
 	fc.assert(
 		fc.property(siteArb, ({ origin, setting }) => {
 			mocks.env.APP_URL = setting;
 			const xml = sitemapXml();
 			expect(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">')).toBe(true);
 			expect(xml.trimEnd().endsWith('</urlset>')).toBe(true);
-			expect(locations(xml)).toEqual(PUBLIC_PAGES.map((path) => origin + path));
+			expect(locations(xml)).toEqual(livePages(new Date()).map((path) => origin + path));
 			expect(new Set(PUBLIC_ROUTES).size).toBe(PUBLIC_PAGES.length);
 		})
 	);
@@ -216,7 +216,7 @@ test('a public page is listed with a final slash exactly when the app serves it 
 		fc.property(anyOrder([...PUBLIC_PAGES]), (paths) => {
 			const listed = sitemapPaths();
 			for (const path of paths.filter((page) => page !== '/')) {
-				expect(listed).toContain(path);
+				expect(listed.includes(path), path).toBe(livePages(new Date()).includes(path));
 				const served = slashed.some((route) => `${withoutSlash(path)}/`.startsWith(`${route}/`));
 				expect(path.endsWith('/'), path).toBe(served);
 			}
