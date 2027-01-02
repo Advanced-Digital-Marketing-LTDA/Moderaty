@@ -669,8 +669,11 @@ test('a database failure at any step is reported once under its phase, without s
 	}
 	const { statements: steps } = await sweepFailingAt(0, '');
 	const phases = new Map<number, string>();
+	// The refused statement takes each position in turn, so none is left to chance.
+	let turn = 0;
 	await fc.assert(
-		fc.asyncProperty(fc.integer({ min: 1, max: steps }), fc.stringMatching(/^test-secret[a-z]{0,8}$/), async (failAt, secret) => {
+		fc.asyncProperty(fc.stringMatching(/^test-secret[a-z]{0,8}$/), async (secret) => {
+			const failAt = (turn++ % steps) + 1;
 			const { diagnostics, thrown } = await sweepFailingAt(failAt, secret);
 			const failures = thrown ? [describeCronFailure(thrown, 'auto top-up sweep')] : diagnostics.failures;
 			expect(failures).toHaveLength(1);
@@ -681,9 +684,9 @@ test('a database failure at any step is reported once under its phase, without s
 			if (!mocks.stripe.paymentIntents.create.mock.calls.length) expect((await orgRow()).autoTopupState).toBe('idle');
 			expect(logged()).not.toMatch(SECRETS);
 		}),
-		// Enough draws that every statement of the sweep is the refused one at some point.
 		{ numRuns: steps * 12 }
 	);
+	expect(turn).toBeGreaterThanOrEqual(steps);
 	const inOrder = [...phases].sort(([a], [b]) => a - b).map(([, phase]) => phase);
 	// Once the charge has begun, no failure is blamed on the reconciliation before it.
 	expect(inOrder.lastIndexOf('auto_topup.eligible_reconciliation')).toBeLessThan(inOrder.indexOf('auto_topup.precharge_reconciliation'));
