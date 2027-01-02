@@ -33345,6 +33345,281 @@
 			},
 			"to": null,
 			"reason": "Covered by \"compare > a missing or invalid baseline throws loudly\" in the same file."
+		},
+		{
+			"from": {
+				"file": "scripts/agentshield-scan.test.mjs",
+				"name": "the approved AgentShield repository command uses the exact locked dependency"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/checks-workflow.test.mjs",
+				"name": "installs dependencies without automatically running package lifecycle scripts"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/checks-workflow.test.mjs",
+				"name": "treats event names literally rather than as regular expressions"
+			},
+			"to": null,
+			"reason": "It tested a helper that only the removed configuration test used."
+		},
+		{
+			"from": {
+				"file": "scripts/checks-workflow.test.mjs",
+				"name": "validates direct pushes and pull requests on both long-lived branches"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/ci-workflows.test.mjs",
+				"name": "AgentShield CI installs the pinned scanner before running the reviewed repository gate"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/ci-workflows.test.mjs",
+				"name": "ESLint uses the supported runtime and an isolated tool installation"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/ci-workflows.test.mjs",
+				"name": "the duplicate advanced CodeQL workflow does not conflict with active default setup"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/dockerfile.test.mjs",
+				"name": "Coolify runbook (operator setting that makes the secret mounts work) > documents the Build-Variable-ON requirement for the TURSO_* variables"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/dockerfile.test.mjs",
+				"name": "Coolify runbook (operator setting that makes the secret mounts work) > marks the TURSO_* build variables as secret mounts, not plain build args"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/dockerfile.test.mjs",
+				"name": "Coolify runbook (operator setting that makes the secret mounts work) > pins the \"Use Docker Build Secrets\" setting"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/dockerfile.test.mjs",
+				"name": "Coolify runbook (operator setting that makes the secret mounts work) > pins the toggle location (Environment Variables settings, not the Advanced menu)"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/dockerfile.test.mjs",
+				"name": "Dockerfile (docker:S6472 — no secrets via ARG/ENV) > declares no SOURCE_COMMIT_SHA ARG/ENV (the name Coolify never defined)"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/dockerfile.test.mjs",
+				"name": "Dockerfile (docker:S6472 — no secrets via ARG/ENV) > declares no TURSO_* ARG instructions"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/dockerfile.test.mjs",
+				"name": "Dockerfile (docker:S6472 — no secrets via ARG/ENV) > declares no TURSO_* ENV instructions"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/dockerfile.test.mjs",
+				"name": "Dockerfile (docker:S6472 — no secrets via ARG/ENV) > feeds the commit marker from Coolify's SOURCE_COMMIT variable (secret mount + ARG fallback)"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/dockerfile.test.mjs",
+				"name": "Dockerfile (docker:S6472 — no secrets via ARG/ENV) > keeps the BuildKit syntax directive (required for secret mounts)"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/dockerfile.test.mjs",
+				"name": "Dockerfile (docker:S6472 — no secrets via ARG/ENV) > mounts the secrets on the migrate-gate RUN, not on a baked layer"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/dockerfile.test.mjs",
+				"name": "Dockerfile (docker:S6472 — no secrets via ARG/ENV) > passes TURSO_AUTH_TOKEN to the migrate gate as a BuildKit secret mount"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/dockerfile.test.mjs",
+				"name": "Dockerfile (docker:S6472 — no secrets via ARG/ENV) > passes TURSO_DATABASE_URL to the migrate gate as a BuildKit secret mount"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/dockerfile.test.mjs",
+				"name": "Dockerfile (docker:S6505 — no third-party install scripts) > copies and executes the dependency helper before copying application code"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "no labeled comment shows an insult once it is concealed"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/feedback-eval.test.mjs",
+				"name": "the labeled comments differ from each other and hold every kind of feedback in every language"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/haiku-review-config.test.mjs",
+				"name": "Haiku-only CI review configuration > uses Haiku for every model and forces it for delegated review agents"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/lockfile-floor.test.mjs",
+				"name": "the floor comparison rejects versions below the floor and accepts newer ones"
+			},
+			"to": {
+				"file": "scripts/version-floor.test.mjs",
+				"name": "the first segment that differs decides, read as a number, and every version meets itself"
+			},
+			"reason": "The version comparison moved to scripts/version-floor.mjs and is tested over generated versions."
+		},
+		{
+			"from": {
+				"file": "scripts/lockfile-floor.test.mjs",
+				"name": "the lockfile keeps brace-expansion at or above the 5.0.12 security fix"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/netlify-cron.test.mjs",
+				"name": "the schedule asks for a run every minute, or at a fixed step of minutes"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/ratchets/ratchets.test.mjs",
+				"name": "ratchets workflow > bootstrap fallback is loud and never silent"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/ratchets/ratchets.test.mjs",
+				"name": "ratchets workflow > judges the candidate with the base revision's scripts and baselines"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/ratchets/ratchets.test.mjs",
+				"name": "review workflows > adversarial-review.yml pins every action to a full commit SHA"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/ratchets/ratchets.test.mjs",
+				"name": "review workflows > claude-code-review.yml pins every action to a full commit SHA"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/ratchets/ratchets.test.mjs",
+				"name": "review workflows > ratchets.yml pins every action to a full commit SHA"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/test-quality-context.test.mjs",
+				"name": "CI requires the real browser regression and its type check"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/test-quality-context.test.mjs",
+				"name": "Codex workflow restricts repository access and omits Copilot credentials"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
+		},
+		{
+			"from": {
+				"file": "scripts/test-quality-context.test.mjs",
+				"name": "Sentinel is source-only until the user re-enables its compiled workflow"
+			},
+			"to": null,
+			"reason": "It read settings or data files rather than testing behavior; scripts/check-config.mjs, run by npm run check, holds the same rule."
 		}
 	]
 }
