@@ -1,7 +1,7 @@
 import fc from 'fast-check';
 import type { Page } from '@playwright/test';
 import { test, expect } from './support/fixture';
-import { boxOf, expectNoSidewaysScroll, openPage } from './support/pages';
+import { expectNoSidewaysScroll, openPage } from './support/pages';
 
 const TYPES = { 'Long-form': ['Long-form'], Shorts: ['Shorts'], 'Both (mixed)': ['Long-form', 'Shorts'] } as const;
 type Stream = 'Long-form' | 'Shorts';
@@ -79,6 +79,21 @@ test('only the fields of the chosen type are shown, and what was typed survives 
 	);
 });
 
+/**
+ * The result follows the reader down the form, so compare them from the top. The page can start scrolling again
+ * after a resize, so go to the top and read both boxes in one step, with no time for it to move in between.
+ */
+const boxesFromTop = (page: Page) => page.evaluate(() => {
+	const box = (selector: string) => {
+		const found = document.querySelector(selector);
+		if (!found) throw new Error(`${selector} is not on the page`);
+		const { x, y, width, height } = found.getBoundingClientRect();
+		return { x, y, width, height };
+	};
+	window.scrollTo({ top: 0, behavior: 'instant' });
+	return { entry: box('form.calculator'), results: box('.results') };
+});
+
 test('the result sits beside the form on a wide screen and under it on a narrow one, and always fits', async ({ page }) => {
 	await fc.assert(
 		fc.asyncProperty(formArb, fc.boolean(), fc.integer({ min: 760, max: 1920 }), fc.integer({ min: 320, max: 759 }), async (form, calculated, wide, narrow) => {
@@ -87,10 +102,7 @@ test('the result sits beside the form on a wide screen and under it on a narrow 
 			for (const width of [wide, narrow]) {
 				await page.setViewportSize({ width, height: 900 });
 				await expectNoSidewaysScroll(page, String(width));
-				// The result follows the reader down the form, so compare them from the top.
-				await page.evaluate(() => window.scrollTo(0, 0));
-				const entry = await boxOf(page.locator('form.calculator'));
-				const results = await boxOf(page.locator('.results'));
+				const { entry, results } = await boxesFromTop(page);
 				if (width === wide) {
 					expect(results.x).toBeGreaterThanOrEqual(entry.x + entry.width - 1);
 					expect(Math.abs(results.y - entry.y)).toBeLessThan(8);
