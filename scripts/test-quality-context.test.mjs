@@ -53,19 +53,17 @@ const fixtureOf = (changes) => {
 
 const STATUS = { added: /^A$/, deleted: /^D$/, modified: /^M$/, renamed: /^R100$/ };
 
+const byPath = (entries) => [...entries].sort((a, b) => a.path.localeCompare(b.path));
+const sortedEvidence = (result) => Object.fromEntries(['changed', 'tests', 'controls', 'productionChanges'].map((list) => [list, byPath(result[list])]));
+
 /** Every changed file is evidence of exactly its own kind, with both versions. */
-function expectEvidence(result, changes) {
-	expect(result.changed.map(({ path }) => path).sort()).toEqual(changes.map(({ path }) => path).sort());
-	for (const bucket of ['tests', 'controls', 'productionChanges']) {
-		const wanted = changes.filter(({ category }) => category === bucket);
-		expect(result[bucket].map(({ path }) => path).sort()).toEqual(wanted.map(({ path }) => path).sort());
-		for (const { kind, path, previousPath, old, fresh } of wanted) {
-			const found = result[bucket].find((entry) => entry.path === path);
-			expect(found).toMatchObject({ previousPath, before: old, after: fresh });
-			expect(found.status).toMatch(STATUS[kind]);
-			if (kind !== 'renamed') expect(found.diff).toContain(kind === 'deleted' ? `-${old}` : `+${fresh}`);
-		}
-	}
+function evidenceOf(changes) {
+	const entry = ({ kind, path, previousPath, old, fresh }) => ({
+		path, previousPath, before: old, after: fresh, status: expect.stringMatching(STATUS[kind]),
+		...(kind !== 'renamed' && { diff: expect.stringContaining(kind === 'deleted' ? `-${old}` : `+${fresh}`) })
+	});
+	const bucket = (category) => byPath(changes.filter((change) => change.category === category)).map(entry);
+	return { changed: byPath(changes).map(({ path }) => ({ path })), tests: bucket('tests'), controls: bucket('controls'), productionChanges: bucket('productionChanges') };
 }
 
 afterEach(() => repos.splice(0).forEach((repo) => rmSync(repo, { recursive: true, force: true })));
@@ -112,7 +110,7 @@ test('provides full before/after evidence of a weakened TypeScript assertion and
 test('retains deleted tests, renamed tests and test configuration changes', () => {
 	fc.assert(
 		fc.property(changesArb(testPathArb, controlPathArb), (changes) => {
-			expectEvidence(collectContext(fixtureOf(changes)), changes);
+			expect(sortedEvidence(collectContext(fixtureOf(changes)))).toMatchObject(evidenceOf(changes));
 		})
 	);
 }, 600_000);
@@ -142,7 +140,7 @@ test('reports no test changes for documentation-only edits', () => {
 test('retains added, deleted and renamed Playwright cases and Netlify production', () => {
 	fc.assert(
 		fc.property(changesArb(playwrightPathArb, netlifyPathArb), (changes) => {
-			expectEvidence(collectContext(fixtureOf(changes)), changes);
+			expect(sortedEvidence(collectContext(fixtureOf(changes)))).toMatchObject(evidenceOf(changes));
 		})
 	);
 }, 600_000);
@@ -150,7 +148,7 @@ test('retains added, deleted and renamed Playwright cases and Netlify production
 test('retains added, deleted and renamed browser support code as control evidence', () => {
 	fc.assert(
 		fc.property(changesArb(supportPathArb), (changes) => {
-			expectEvidence(collectContext(fixtureOf(changes)), changes);
+			expect(sortedEvidence(collectContext(fixtureOf(changes)))).toMatchObject(evidenceOf(changes));
 		})
 	);
 }, 600_000);
@@ -241,7 +239,7 @@ test('a candidate-controlled PATH cannot replace the Git executable', () => {
 test('retains package and nested runner configuration as control evidence', () => {
 	fc.assert(
 		fc.property(changesArb(runnerPathArb), (changes) => {
-			expectEvidence(collectContext(fixtureOf(changes)), changes);
+			expect(sortedEvidence(collectContext(fixtureOf(changes)))).toMatchObject(evidenceOf(changes));
 		})
 	);
 }, 600_000);
@@ -280,7 +278,7 @@ test('includes root deployment files and files moved out of production directori
 			const { before, after } = filesOf(changes);
 			const moved = `export const moved = '${text}';\n`;
 			const result = collectContext(fixture({ ...before, 'src/moved.js': moved }, { ...after, 'src/moved.js': null, 'archive/moved.js': moved }));
-			expectEvidence(result, [...changes, { kind: 'renamed', category: 'productionChanges', path: 'archive/moved.js', previousPath: 'src/moved.js', old: moved, fresh: moved }]);
+			expect(sortedEvidence(result)).toMatchObject(evidenceOf([...changes, { kind: 'renamed', category: 'productionChanges', path: 'archive/moved.js', previousPath: 'src/moved.js', old: moved, fresh: moved }]));
 		})
 	);
 }, 600_000);
@@ -330,7 +328,7 @@ test.each([['stale', /Evidence does not match/], ['partial', /Incomplete evidenc
 test('migration SQL is included as full production evidence', () => {
 	fc.assert(
 		fc.property(changesArb(migrationPathArb), (changes) => {
-			expectEvidence(collectContext(fixtureOf(changes)), changes);
+			expect(sortedEvidence(collectContext(fixtureOf(changes)))).toMatchObject(evidenceOf(changes));
 		})
 	);
 }, 600_000);
